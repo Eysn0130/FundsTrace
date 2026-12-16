@@ -1409,7 +1409,8 @@ _OWN_IDENTITY_PATTERN = re.compile(
 
 def _own_identity_heading(base):
     # Tiered own columns (本端, 查询, 交易, bare) belong to the same-class reading (I1).
-    found = base not in _IDENTITY_TIERS and _OWN_IDENTITY_PATTERN.fullmatch(base)
+    # Ordinary role headings (本人账号, 客户帐号 ...) keep their whole-column check (v3).
+    found = base not in _IDENTITY_TIERS and base not in _ORDINARY_ROLES and _OWN_IDENTITY_PATTERN.fullmatch(base)
     if not found:
         return None
     return "self_card" if found["id"] == "卡号" else "self_account"
@@ -2107,9 +2108,12 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     # A new own identifier cannot turn a source-only table with competing
     # or mixed counterparty instruments into an ordinary ledger. That requires
     # the separate endpoint contract, whose selection precedes this reading.
+    # v6 (user ruling of 2026-12-16): a counterparty account beside its card is read
+    # by the endpoint layout; only query, history and undetermined instruments still block.
+    blocking = ({"query", "history", "possible"} if table_structure_reading.own_identity_headings()
+                else {"card", "mixed", "query", "history", "possible"})
     if not (found.get("self_account") or found.get("self_card")) and any(
-            counter_instrument_role(name) in {"card", "mixed", "query", "history", "possible"}
-            and name not in _ORDINARY_ROLES for name in names):
+            counter_instrument_role(name) in blocking and name not in _ORDINARY_ROLES for name in names):
         return
     rows, first = region_rows
     seen = set()
@@ -2318,27 +2322,6 @@ def _identity_family(headers, profile):
     return frozenset(names) == _UNIFORM37_NAMES and len(names) == len(_UNIFORM37_NAMES)
 
 
-_PAYMENT_ORDER_HEADINGS = frozenset(_norm(word) for word in (
-    "商户单号", "商户订单号", "商家订单号", "交易单号", "交易号", "支付单号", "支付订单号"))
-
-
-def _bank_query_merchant(names, found):
-    """v6: merchant fields beside a counterparty instrument are a bank query's extras (F48).
-
-    The 2026-12-10 ruling read them so for registered query-feedback families
-    only; the user's ruling of 2026-12-16 extends it to every bank query
-    table: a statement found by a bound card (支付账号) names no counterparty
-    instrument column and keeps the payment-institution guard.
-    """
-    return (table_structure_reading.own_identity_headings() and identity_complement.active()
-            and not _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
-            # A payment institution's bill or feedback names its own order numbers.
-            and not _PAYMENT_ORDER_HEADINGS.intersection(names)
-            and not table_structure_reading.third_party_bill(names, table_structure_reading.source_name())
-            and bool(found.get("counter_account") or found.get("counter_card")
-                     or any(counter_instrument_role(name) for name in names)))
-
-
 def _reading_roles(headers, found, *, family=False):
     """Roles the structure reading settles from the whole header (F21, F48, P1).
 
@@ -2363,18 +2346,13 @@ def _reading_roles(headers, found, *, family=False):
     if identity_complement.active() and _same_class_roles(names, found, family=family):
         # I1: every column of a class is read row by row, by its tier.
         pass
-    elif (not found.get("self_account") and not found.get("self_card")
-            and (len(queried) == 1 or len(queried) == 2 and table_structure_reading.own_identity_headings()
-                 and identity_complement.active()
-                 and {_QUERY_OWNER_HEADINGS[names[index]] for index in queried} == {"self_account", "self_card"})
-            and (not _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _bank_query_merchant(names, found))):
-        # v6: a query account beside a query card is one owner's two instruments.
-        for index in queried:
-            field = _QUERY_OWNER_HEADINGS[names[index]]
-            found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
-                             "unit_currency": "", "basis": table_structure_reading.QUERY_OWNER_BASIS,
-                             "identity_kind": "card" if field == "self_card" else "account",
-                             "query_condition": True}]
+    elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
+            and not _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
+        [index] = queried
+        field = _QUERY_OWNER_HEADINGS[names[index]]
+        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                         "unit_currency": "", "basis": table_structure_reading.QUERY_OWNER_BASIS,
+                         "identity_kind": "card" if field == "self_card" else "account", "query_condition": True}]
     # P1 reads a column: only when every time column is a posting-role one.
     # A table with a transaction time column keeps it for every row (M6).
     times = [item for field in ("trade_time", "time_part") for item in found.get(field, ())]

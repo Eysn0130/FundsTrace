@@ -27,7 +27,9 @@ LITERAL = {
                           "对方交易账号名", "对方客户名", "对手名", "交易对手姓名或名称"),
 }
 UNPROVED = {
-    1: ("本人账号/卡号", "查询涉及账（卡）号", "客户账卡号", "账/卡号", "产品号"),
+    # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
+    # by value (tests/test_own_identity_headings.py); a product number still is not.
+    1: ("产品号",),
     2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
@@ -229,11 +231,11 @@ def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client
     job = _commit(client, cid, view)
     assert job["stage"] == "done"
     base = f"/api/v1/cases/{cid}"
-    expected = "10.01" if other == "本人账号/卡号" else "24.51"
-    assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": expected}]
+    # v6: the joined 本人账号/卡号 heading is an own column too, read value by value.
+    assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "24.51"}]
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
     assert records[1]["reason_code"] == "repeated_header"
-    assert bool(records[2]["flow_id"]) == (other != "本人账号/卡号")
+    assert records[2]["flow_id"]
 
 
 @pytest.mark.parametrize("extra,agree,disagree", [

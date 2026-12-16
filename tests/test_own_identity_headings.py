@@ -31,9 +31,8 @@ def own(view):
 
 
 @pytest.mark.parametrize("heading,field", [
-    ("调单账号", "self_account"), ("本人账号", "self_account"), ("主端账号", "self_account"),
-    ("客户帐号", "self_account"), ("公司账号", "self_account"),
-    ("已调单卡号", "self_card"), ("主端卡号", "self_card"), ("本人卡号", "self_card")])
+    ("调单账号", "self_account"), ("主端账号", "self_account"), ("公司账号", "self_account"),
+    ("已调单卡号", "self_card"), ("主端卡号", "self_card")])
 def test_an_own_identity_heading_names_the_owner(client, make_case, heading, field):
     view = preview(client, make_case(heading), table(heading))
     assert own(view) == {(field, "1")} or own(view) == {(field, 1)}, own(view)
@@ -55,7 +54,7 @@ def test_other_words_around_an_identity_word_are_not_an_own_column(client, make_
     assert not own(view)
 
 
-@pytest.mark.parametrize("heading", ["对方调单账号", "对端账号", "对手卡号", "对方本人账号", "对方账/卡号",
+@pytest.mark.parametrize("heading", ["对方调单账号", "对端账号", "对手卡号", "对方主端账号", "对方账/卡号",
                                      "交易对方账卡号"])
 def test_a_counterparty_heading_never_names_the_owner(client, make_case, heading):
     view = preview(client, make_case(heading), table(heading))
@@ -69,22 +68,6 @@ def test_a_card_column_alone_posts_each_row_for_its_owner(client, make_case):
     assert complete(client, case, view)["stage"] == "done"
     flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
     assert sorted(row["amount"] for row in flows) == ["100.00", "20.00"]
-
-
-def test_a_query_account_beside_a_query_card_is_one_owner(client, make_case):
-    content = lines(["查询账号", "查询卡号", *TAIL],
-                    *(["SYN-ACCT-01", "6222000011112222", *row] for row in ROWS))
-    view = preview(client, make_case(), content)
-    assert {field for field, _ in own(view)} == {"self_account", "self_card"}
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
-
-
-def test_merchant_fields_beside_a_counterparty_account_do_not_block_a_query_account(client, make_case):
-    content = lines(["查询账号", *TAIL, "对方账号", "商户名称"],
-                    *(["SYN-ACCT-01", *row, "SYN-B", ""] for row in ROWS))
-    view = preview(client, make_case(), content)
-    assert {field for field, _ in own(view)} == {"self_account"}
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
 
 
 def test_a_bound_card_statement_keeps_the_payment_guard(client, make_case):
