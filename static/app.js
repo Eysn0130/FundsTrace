@@ -690,7 +690,7 @@ function activateCanvas(id) {
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
   updateHeader(); updateGraphViewStatus();
 }
-function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale) {
+function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale, ledgersUnread) {
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
@@ -701,7 +701,9 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale)
   // Traced steps waiting for a re-decision (a new rule, or one that failed) are named until it is done.
   // A refresh that failed is told apart from one still waiting (it is retried after a pause).
   const failed = traceStale && state.traceRefreshFailures > 0;
-  const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
+  // Exports of one ledger were not joined this time and may count twice; the next write or start reads them again.
+  const unread = { memory: '本案号码合并核对尚未完成（内存不足），稍后会自动重算', failed: '本案号码合并核对未完成，稍后会自动重算' }[ledgersUnread] || '';
+  const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : '', unread].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -2103,6 +2105,10 @@ function initGraph() {
   });
   graph.on('node:click', ev => {
     // A subtotal line's dot opens the trace review at its anchor (Mid 4).
+    if(REPEAT_DOT_SHAPES.includes(ev.target?.get?.('name'))){
+      if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
+      closeDrawer(false); selectItem(ev.item); return;
+    }
     if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
@@ -4015,7 +4021,7 @@ function syncGraphDisplayDecorations() {
     }
     next[kind]=ids;
   }
-  const dotted=new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[]]);
+  const dotted=new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[],...view.repeatDotNodes||[]]);
   for (const key of view.mirrorDotEdges?.keys() || []) {
     view.drawList = null;
     // Keep decisions readable over subsequently appended crossing paths.
@@ -4042,9 +4048,16 @@ function otherCards(node) {
   const shown = String(node.display_account || node.account_number || node.account || '');
   return [...new Set((node.cards || []).map(String).filter(card => card && card !== shown))];
 }
+// Numbers that two exports state row for row but that are not proved one account, or rows of this
+// ledger written out twice that could not be confirmed: a yellow dot after the number (E line).
+const REPEAT_DOT_SHAPES=['funds-repeat-dot-target','funds-repeat-dot'];
+function possibleRepeat(node) {
+  const repeats=node?.possible_repeats;
+  return !node?.name_leaf && !!repeats && ((repeats.accounts||[]).length>0 || Number(repeats.legs)>0);
+}
 function labelMarked(id) {
   const view=state.graphView;
-  return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
+  return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id) || view.repeatDotNodes?.has(id));
 }
 function traceNodeDotLine(model) {
   return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
@@ -4090,6 +4103,12 @@ function syncTraceNodeDot(item) {
     {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},
     {x:card.x,y:card.y+.5,text:'!',fontSize:8,fontWeight:700,fontFamily:'Arial',fill:ink,textAlign:'center',textBaseline:'middle',cursor:'help'}],
     ['circle','circle','text']);
+  // The repeat dot sits outside the card mark on the number line, never over it.
+  const repeat=marks&&view.repeatDotNodes?.has(model.id)&&possibleRepeat(model.data)?marks.place(1,5):null;
+  if(repeat)repeat.y=card?card.y:repeat.y-(Number(style.fontSize)||12)*.16;
+  syncLabelMark(item,REPEAT_DOT_SHAPES,'node-repeat:',repeat,repeat&&[
+    {x:repeat.x,y:repeat.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},
+    {x:repeat.x,y:repeat.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}],['circle','circle']);
   const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
   const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
   syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
@@ -4327,7 +4346,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   const retained = canPreserveLive && oldNodes.length >= 8000 && view.clipIndex && !rebinding
     ? { hits:view.hitIndex, geometry:view.edgeLabelGeometry, dots:view.mirrorDotEdges,
         edgeItems:view.edgeItems, nodeItems:view.nodeItems, muted:view.mutedEdges,
-        clip:view.clipIndex, traceNodes:new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[]]) } : null;
+        clip:view.clipIndex, traceNodes:new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[],...view.repeatDotNodes||[]]) } : null;
   view.gpu?.finishFan?.(); view.fanPivot=null;
   view.movingArcs=null; view.arcPreview=false;
   view.edgeGesture=null; view.overviewMove=null; view.clipIndex=null; view.clipResult=null; view.drawList=null; view.nodeItems=new Map(); view.edgeItems=new Map();
@@ -4354,7 +4373,8 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
+  view.repeatDotNodes = new Set(g.nodes.filter(possibleRepeat).map(n => n.account));
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale, full.ledgers_unread);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -4605,7 +4625,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     if (append && retained && retained.hits) {
       view.hitIndex = retained.hits;
       view.edgeLabelGeometry = retained.geometry;
-      changed = {node:new Set([...retained.traceNodes || [],...view.traceDotNodes,...view.cardMarkNodes]),
+      changed = {node:new Set([...retained.traceNodes || [],...view.traceDotNodes,...view.cardMarkNodes,...view.repeatDotNodes]),
         edge:new Set([...retained.dots.keys(), ...view.mirrorDotEdges.keys()]), removedNodes:[], removedEdges:[]};
     }
     const currentNodes=retained?.nodeItems?.size===oldNodes.length ? retained.nodeItems
@@ -4623,7 +4643,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
         currentEdges.delete(key);
       }
       for (const [id,item] of currentNodes) if (!view.index.nodeIds.has(id)) {
-        for (const prefix of ['body:', 'node-text:', 'node-dot:', 'node-card:', 'annotation:']) view.hitIndex.remove(prefix+id);
+        for (const prefix of ['body:', 'node-text:', 'node-dot:', 'node-card:', 'node-repeat:', 'annotation:']) view.hitIndex.remove(prefix+id);
         graph.removeItem(item,false);
         changed.removedNodes.push(id);
         currentNodes.delete(id);
