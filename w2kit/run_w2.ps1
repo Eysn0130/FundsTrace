@@ -222,7 +222,8 @@ if (-not $NoCapture) {
     $CaptureOpen = $true
     $DnsWasEnabled = ((& wevtutil.exe gl $DnsLog) -match '^enabled:\s*true').Count -gt 0
     # The runner's own traffic fills the default 1 MB log within minutes; keep the whole run.
-    $DnsSizeBefore = [int64](((& wevtutil.exe gl $DnsLog) -match '^maxSize:') -replace '^maxSize:\s*', '')
+    $SizeLine = @(& wevtutil.exe gl $DnsLog) | Where-Object { $_ -match '^\s*maxSize:\s*\d+' } | Select-Object -First 1
+    if ($SizeLine) { $DnsSizeBefore = [int64]($SizeLine -replace '^\s*maxSize:\s*', '').Trim() }
     & wevtutil.exe sl $DnsLog /e:true /ms:268435456 | Out-Null
     # The DNS client service's process: a query it sends was made for someone, unlike an in-process attempt.
     $Summary.dnscache_pid = (Get-CimInstance Win32_Service -Filter "Name='Dnscache'").ProcessId
