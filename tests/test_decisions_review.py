@@ -291,6 +291,23 @@ def test_weak_answers_receive_a_blind_review_and_bound_tool_check_but_no_write(
     assert db.q_raw("select position from import_column_decisions where case_id=?", [cid]) == []
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
 
+
+@pytest.mark.parametrize("old_review_measured", [False, True])
+def test_narrowing_a_mixed_question_never_qualifies_a_weak_direction_match(
+        client, make_case, runtime, monkeypatch, old_review_measured):
+    monkeypatch.setattr(import_queue, "REVIEW_MEASURED", old_review_measured)
+    provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION.replace("对方".encode(), "业务附言".encode()))
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
+    blind, lookup = provider.prompts
+    assert blind[5]["properties"]["choice"]["enum"] == ["direction", "NEW", "NONE"]
+    assert "首判候选" not in blind[0] and lookup[4]["columns"] == [3, 5]
+    assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+
+
 @pytest.mark.parametrize("tail,allowed", [("D", True), ("J", True), ("20260821", False), ("", False)])
 def test_only_the_whole_marker_column_can_be_suggested_after_a_weak_match(
         client, make_case, runtime, tail, allowed):

@@ -17,6 +17,8 @@ from .queue import OVER_BUDGET, Decision
 MATERIAL_VERSION = "import-columns-v1"
 FIVE_FIELD_VERSION = "import-column-use-v2"
 COLUMN_VERSION = "import-column-use-v3"
+# Same column packet, different question when some regional choices are ruled out.
+SCOPED_QUESTION_VERSION = "import-column-roles-v1"
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
 # (this material, both first answers agreeing): for the five fields asked here
@@ -95,7 +97,7 @@ class ColumnMaterial(NamedTuple):
     open_columns: frozenset
 
 
-def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION):
+def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None):
     """Ask what one physical column means. Keep each original string intact.
 
     A wide table can omit other columns for context budget, never the target.
@@ -137,8 +139,14 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
         remaining -= len(line) + 1
     text = "\n".join([intro, *(lines[n] for n in sorted(lines))])
     opened = frozenset(n for n in lines if by_column[n].decided is None)
-    digest = sha256(json.dumps([version, text, question, options], ensure_ascii=False,
-                               separators=(",", ":")).encode()).hexdigest()
+    packet = [version, text, question, options]
+    if region_fields is not None:
+        # Even identical visible options cannot turn a narrowed question into
+        # a measured single-role question when the proof rebuilds the packet.
+        if version != COLUMN_VERSION or not set(fields) < set(region_fields) <= targets.keys():
+            raise ValueError("invalid regional column choices")
+        packet.extend((SCOPED_QUESTION_VERSION, region_fields))
+    digest = sha256(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     counts = {"columns_total": len(columns), "columns_sent": len(lines), "sample_rows": len(sample_rows),
               "columns_omitted": len(columns) - len(lines), "values_truncated": 0, "headings_truncated": 0}
     return ColumnMaterial(text, question, options, counts, digest, column, opened)

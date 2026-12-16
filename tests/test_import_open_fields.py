@@ -46,6 +46,9 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     assert {f"C{d['column']}": d["field"] for d in decisions} == choices
     assert view["column_questions"] == len(choices)
     assert sorted(asked_column(text) for _, text in seen) == sorted(list(choices) * 2)
+    for _, text in seen:
+        assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
+        assert "无关附项" in text and "合成说明一" in text
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
                and d["gate"]["material_version"] == "import-column-use-v3" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
@@ -81,6 +84,91 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
     client.delete(base + f"/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+
+
+def test_notes_about_other_subjects_stay_open_and_preserve_competing_originals(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {f"C{n}": "summary" for n in range(7, 14)})
+    case = make_case()
+    data = _ledger("上一笔交易摘要,网点备注,开卡用途,金额备注,开户用途,业务附言,客户附言",
+                   ["货款,营业点,日常支出,含税,代发工资,交通费,夜间", "水电费,分行,存款,税后,理财,房租,转账"])
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
+        (12, "summary", "confirm_required"), (13, "summary", "confirm_required")}
+    assert sorted(asked_column(text) for _, text in seen) == ["C12", "C12", "C13", "C13"]
+    assert all("上一笔交易摘要" in text and "货款" in text and "客户附言" in text for _, text in seen)
+    state = staged(client, case, view).raise_for_status().json()
+    assert state["pending"] == 0 and view["column_questions"] == len(state["questions"]) == 7
+    assert {q["column"] for q in state["questions"] if q["state"] == "undecided"
+            and (q["reason"], q["reason_class"]) == ("column_role_conflict", "improvable")} == set(range(7, 12))
+    assert "summary" not in view["mapping"]
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 2
+    base = f"/api/v1/cases/{case}"
+    readback = client.get(base + f"/imports/{view['import_id']}/review",
+                          params={"member_path": "table.csv", "view": "all"}).raise_for_status().json()["items"]
+    assert [[cell["value"] for cell in row["original"]] for row in readback] == [
+        line.split(",") for line in data.decode().splitlines()[1:]]
+    assert not any("summary" in cell["fields"] for row in readback for cell in row["original"])
+
+
+def test_only_this_postings_notes_and_channels_can_be_suggested(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C7": "summary", "C8": "summary", "C9": "channel", "C10": "channel",
+                    "C11": "summary", "C12": "summary", "C13": "channel"})
+    case = make_case()
+    data = _ledger("原交易摘要,账户用途,开户渠道,原交易渠道,客户附言,业务附言,办理渠道",
+                   ["货款,工资,网点,网银,代办,差旅费,柜面", "房租,结算,柜面,手机银行,加急,退款,网银"])
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert {(d["column"], d["field"], d["admission"]) for d in decisions} == {
+        (11, "summary", "confirm_required"), (12, "summary", "confirm_required"), (13, "channel", "confirm_required")}
+    assert sorted(asked_column(text) for _, text in seen) == ["C11", "C11", "C12", "C12", "C13", "C13"]
+    assert all("原交易摘要" in text and "账户用途" in text and "开户渠道" in text for _, text in seen)
+    state = staged(client, case, view).raise_for_status().json()
+    assert state["pending"] == 0 and view["column_questions"] == len(state["questions"]) == 7
+    assert {q["column"] for q in state["questions"]
+            if q["state"] == "undecided" and q["reason"] == "column_role_conflict"} == {7, 8, 9, 10}
+
+
+@pytest.mark.parametrize("heading, expected", [
+    ("原 交易 说明", ()), ("个人帐户用途", ()), ("上一笔交易渠道", ()), ("开卡渠道名称", ()),
+    ("原文摘要", ("summary",)), ("账户交易摘要", ("summary",)), ("本笔交易渠道名称", ("channel",)),
+])
+def test_subject_limits_only_apply_to_the_complete_heading(heading, expected):
+    profile = table_import.VOUCHER_REFERENCE_PROFILE
+    assert table_import._model_confirm_headings(heading, profile)
+    assert import_queue._column_roles(heading, profile) == expected
+
+
+def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C3": "direction", "C7": "NEW", "C8": "NONE"})
+    case = make_case()
+    data = _ledger("网点备注,业务附言", ["柜面,货款", "大厅,餐费"]).replace("借贷标志".encode(), "标记".encode())
+    view = preview(client, case, data)
+    decisions = _decisions(client, case, view)
+    assert [(d["column"], d["field"], d["admission"]) for d in decisions] == [(3, "direction", "confirm_required")]
+    assert sorted(asked_column(text) for _, text in seen) == ["C3", "C3", "C7", "C7", "C8", "C8"]
+    for _, text in seen:
+        roles = {"direction", "NEW", "NONE"}
+        if asked_column(text) == "C8":
+            roles.add("summary")
+        assert set(json.loads(text)["questions"]["choice"]["criteria"]) == roles
+        assert "SYN-A" not in text and "SYN-B" not in text
+    assert attempts(case)["c7"] == ("undecided", import_queue.NEW_COLUMN_SUGGESTED)
+    assert attempts(case)["c8"][0] == "undecided" and not db.q_raw("select 1 from flows")
+    # A remembered marker takes only its own question on the next preview.
+    revised = repreview(client, case, view, column_decisions=_confirm(decisions)).raise_for_status().json()
+    assert complete(client, case, revised, ready=True)["result"]["ok"] == 2
+    other = make_case("Synthetic remembered direction")
+    assert import_queue.settle(client.app, 10)
+    seen.clear()
+    later = preview(client, other, data)
+    [remembered] = _decisions(client, other, later)
+    assert (remembered["column"], remembered["basis"]) == (3, "remembered_confirmation")
+    assert [asked_column(text) for _, text in seen] == ["C8", "C8"]
+    assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
 
 
 def test_missing_half_of_split_amount_uses_the_original_unit_and_direction(client, make_case, models):
@@ -249,3 +337,33 @@ def test_a_missing_sample_never_proves_an_empty_column(client, make_case, models
     assert [asked_column(text) for _, text in seen] == ["C7", "C7"]
     assert [(item["column"], item["field"]) for item in decisions] == [(7, "summary")]
     assert not db.q_raw("select 1 from flows")
+
+
+def test_ruled_out_and_blank_roles_do_not_exhaust_the_question_budget(client, make_case, models, monkeypatch):
+    seen, rule = models
+    monkeypatch.setattr(import_queue, "MAX_ITEMS", 1)
+    _replies(rule, {"C9": "summary", "C10": "channel"})
+    case = make_case()
+    view = preview(client, case, _ledger("网点备注,汇款附注,业务附言,办理渠道", ["分行,,货款,网银", "支行,,水电费,手机银行"]))
+    decisions = _decisions(client, case, view)
+    assert [asked_column(text) for _, text in seen] == ["C9", "C9"]
+    assert [(d["column"], d["field"]) for d in decisions] == [(9, "summary")]
+    assert attempts(case) == {
+        "c7": ("undecided", import_queue.COLUMN_ROLE_CONFLICT),
+        "c8": ("undecided", import_queue.SHAPE_UNTOLD),
+        "c9": ("suggested", None),
+        "c10": ("undecided", import_queue.QUESTION_LIMIT),
+    }
+    result = staged(client, case, view).raise_for_status().json()
+    assert result["pending"] == 0 and len(result["questions"]) == view["column_questions"] == 4
+
+
+def test_a_possessive_does_not_change_the_subject_of_a_note(client, make_case, models):
+    seen, rule = models
+    _replies(rule, {"C7": "summary", "C8": "channel", "C9": "summary"})
+    cid = make_case()
+    view = preview(client, cid, _ledger("原交易的摘要,原交易的渠道,客户附言", ["代扣,网银,货款", "缴费,柜面,退款"]))
+    decisions = _decisions(client, cid, view)
+    assert [asked_column(text) for _, text in seen] == ["C9", "C9"]
+    assert [(d["column"], d["field"]) for d in decisions] == [(9, "summary")]
+    assert all(attempts(cid)[c] == ("undecided", import_queue.COLUMN_ROLE_CONFLICT) for c in ("c7", "c8"))

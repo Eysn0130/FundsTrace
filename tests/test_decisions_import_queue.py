@@ -725,3 +725,62 @@ def test_unresolved_identity_is_neither_target_nor_context(client, make_case, mo
         assert asked_column(text) == "C3"
         assert heading not in text and "62220000111" not in text
     assert [d["column"] for d in staged(client, cid, view).raise_for_status().json()["decisions"]] == [3]
+
+
+def test_full_ledger_refutes_a_serial_before_asking_about_direction(client, make_case, models):
+    seen, rule = models
+    rule["answer"] = lambda role, text: ("direction", 0.99)
+    raw = ["交易时间,交易金额,识别项,标记,账号"]
+    for i, marker in enumerate(("入", "出", "入", "出")):
+        raw.append(f"2026-01-01 09:10:0{i},12.00,SYN-{i},{marker},SYN-A")
+    cid = make_case()
+    view = preview(client, cid, ("\n".join(raw) + "\n").encode())
+    assert import_queue.settle(client.app, 10)
+    payload = staged(client, cid, view).raise_for_status().json()
+    assert [asked_column(text) for _, text in seen] == ["C4", "C4"]
+    assert payload["pending"] == 0 and len(payload["questions"]) == view["column_questions"]
+    [excluded] = [q for q in payload["questions"] if q.get("column") == 3]
+    assert excluded["reason"] == import_queue.SHAPE_VETO
+    assert attempts(cid)["c3"] == ("undecided", import_queue.SHAPE_VETO)
+    assert [(d["column"], d["field"], d["admission"]) for d in payload["decisions"]] == [
+        (4, "direction", "confirm_required")]
+    assert not db.q_raw("select 1 from flows")
+
+
+@pytest.mark.parametrize("markers", [("入", "出", "入", "出", "入", "出", "入", "出", "入", "出", "未知"),
+                                      ("入", "出", "入", "出")])
+def test_partial_scan_and_paired_markers_keep_the_original_question(client, make_case, models, markers):
+    seen, rule = models
+    rule["answer"] = lambda role, text: ("direction", 0.99)
+    raw = ["交易时间,交易金额,标记,账号"]
+    for i, marker in enumerate(markers):
+        raw.append(f"2026-01-01 09:10:{i:02d},12.00,{marker},SYN-A")
+    cid = make_case()
+    view = preview(client, cid, ("\n".join(raw) + "\n").encode())
+    assert import_queue.settle(client.app, 10)
+    assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
+    payload = staged(client, cid, view).raise_for_status().json()
+    assert len(payload["decisions"]) == int(len(markers) == 4)
+    if len(markers) > 10:
+        assert attempts(cid)["c3"] == ("undecided", import_queue.SHAPE_VETO)
+    assert not db.q_raw("select 1 from flows")
+
+
+def test_formulas_with_distinct_references_are_not_three_different_markers(client, make_case, models):
+    from test_formula_results import _workbook
+
+    seen, rule = models
+    rule["answer"] = lambda role, text: ("direction", 0.99)
+    rows = [["交易时间", "交易金额", "标记", "本方账号", "对方账号", "对方户名"]]
+    stored = {}
+    for r in range(2, 6):
+        rows.append([f"2026-01-01 09:00:0{r}", 20 if r % 2 else 10, f'=IF(B{r}=10,"入","出")',
+                     "SYN-A", "SYN-B", "合成乙"])
+        stored[f"C{r}"] = ("str", "出" if r % 2 else "入")
+    cid = make_case()
+    view = preview(client, cid, _workbook(rows, stored), "SYN-formula.xlsx")
+    assert import_queue.settle(client.app, 10)
+    assert [asked_column(text) for _, text in seen] == ["C3", "C3"]
+    [hint] = staged(client, cid, view).raise_for_status().json()["decisions"]
+    assert (hint["field"], hint["column"], hint["admission"]) == ("direction", 3, "confirm_required")
+    assert not db.q_raw("select 1 from flows")

@@ -1,8 +1,9 @@
 """After a ready ledger preview, ask one question per unresolved physical column.
 
-Only fields still open under the rules and not reserved for manual review
-are options. A proposal stays bound to the original region, physical column
-and preview revision. The first-answer gate alone never changes a mapping.
+Only unresolved fields outside manual review are options. Extended fields
+must also fit the target heading. Narrowing a choice cannot qualify it for
+a single-field measurement. A proposal stays bound to the original region,
+physical column and preview revision. First answers alone never change a mapping.
 An earlier user confirmation under the same heading row is offered without
 calling either model. Late replies survive a commit of the same revision,
 but never a new preview, a manual mapping, a failed import or a deleted case.
@@ -16,7 +17,7 @@ import logging
 import re
 import threading
 
-from ... import analysis_snapshot, db, table_amount_sign, table_financial, table_import
+from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
@@ -47,7 +48,8 @@ def _private_identity(heading):
 
 RULE_ONLY = "field_rule_only"
 NEW_COLUMN_SUGGESTED = "new_column_suggested"
-registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED}, kind="improvable")
+COLUMN_ROLE_CONFLICT = "column_role_conflict"
+registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED, COLUMN_ROLE_CONFLICT}, kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
 # Direction and own identity are often given outside the columns (a declaration,
@@ -311,6 +313,25 @@ def _layout(case_id, import_id, preview):
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
+# A note or channel can describe an earlier posting or opening an account.
+# Match the whole subject so a customer note or a current transaction survives.
+_OTHER_NOTE = re.compile(
+    r"(?:(?:[上下前后另]一?[笔次](?:交易|业务|转账|支付|汇款)?|原(?:交易|业务|转账|支付|汇款)"
+    r"|(?:[账帐]户)?(?:开户|开卡|办卡))的?"
+    r"(?:摘要|附言|附注|附记|用途|事由|备注|(?:交易)?(?:描述|内容|说明)|渠道|通道|办理方式|支付方式|结算方式|交易类别|业务类别)"
+    r"|(?:银行|个人|单位|本方|对方)?[账帐]户的?(?:用途|事由|备注|附注|附记)"
+    r"|(?:交易|营业|开户|经办|受理|办理)?网点的?(?:摘要|附言|附注|附记|用途|事由|备注|交易描述|交易内容|交易说明)"
+    r"|(?:交易|业务|记账|支付|汇款|转账)?(?:时间|日期|类型|渠道|金额|余额|手续费)的?(?:摘要|备注|附注|附记))"
+    r"(?:信息|内容|说明|栏|名称|类型)?")
+
+
+def _column_roles(heading, profile):
+    roles = table_import._model_confirm_headings(heading, profile)
+    if ("summary" in roles or "channel" in roles) and _OTHER_NOTE.fullmatch(table_import._norm(heading)):
+        return tuple(role for role in roles if role not in {"summary", "channel"})
+    return roles
+
+
 def plan(case_id, import_id, preview, *, layout=None):
     """The physical questions and manual positions of one ready preview."""
     from .. import import_ready_evidence, imports
@@ -340,11 +361,9 @@ def plan(case_id, import_id, preview, *, layout=None):
         fields = tuple(field for field in fields if field not in RULE_ONLY_FIELDS)
         if not fields or not targets:
             continue
-        room = MAX_ITEMS - len(asks)
-        skipped.extend((prefix + f"c{n}", (member, header, f"C{n}"), QUESTION_LIMIT) for n in targets[room:])
-        if not room:
+        if len(asks) >= MAX_ITEMS:
+            skipped.extend((prefix + f"c{n}", (member, header, f"C{n}"), QUESTION_LIMIT) for n in targets)
             continue
-        targets = targets[:room]
         last = ends.get((member, header))
         if last is None:
             last = min((row - 1 for other, row in regions if other == member and row > header), default=None)
@@ -359,46 +378,86 @@ def plan(case_id, import_id, preview, *, layout=None):
         headings = {column.column: column.heading for column in columns}
         # Only a complete physical read can prove an optional column empty.
         # Reuse the bounded scan, including rows beyond the three sent as examples.
-        if (set(fields) <= {"summary", "channel", "trade_no"} and (member, header) in ends
-                and header < last <= header + _SCAN_ROWS and rows <= cells.keys()):
+        complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
+        empty_columns = set()
+        if set(fields) <= {"summary", "channel", "trade_no"} and complete:
             written = {cell["column"] for r in rows if r != header for cell in cells[r]
                        if cell["value"] is not None and str(cell["value"]).strip()}
-            scope["empty_columns"] = headings.keys() - written
-        scope.update(decided=set(reserved.get((member, header), {})), fields=fields)
+            empty_columns = headings.keys() - written
+        # Only plain-text ledger rows can refute a flag from the scan.
+        # A workbook citation can show formulas instead of their stored results.
+        # Mixed real markers still go through the full direction and memory checks.
+        nonbinary = set()
+        summary = preview["table_summary"]
+        if (fields == ("direction",) and complete and entry["encoding"] in import_originals.CSV_ENCODINGS
+                and len(ends) == 1 and header == 1
+                and len(summary["documents"]) == 1 and summary["record_total"] == last - header
+                and set(summary["reason_counts"]) <= {"transaction_valid", "missing_direction", "invalid_direction"}):
+            markers = {}
+            for r in rows - {header}:
+                for cell in cells[r]:
+                    if value := table_import._enum(cell["value"]):
+                        markers.setdefault(cell["column"], set()).add(value)
+            nonbinary = {n for n, values in markers.items()
+                         if len(values) > 2 and not any(values & pair for pair in _DIRECTION_MARKERS)}
+        scope.update(decided=set(reserved.get((member, header), {})), region_fields=fields)
         for n in targets:
             position = prefix + f"c{n}"
+            key = (member, header, f"C{n}")
             if n not in headings:
-                skipped.append((position, (member, header, f"C{n}"), "no_open_columns"))
+                skipped.append((position, key, "no_open_columns"))
+                continue
+            if n in empty_columns:
+                skipped.append((position, key, SHAPE_UNTOLD))
+                continue
+            if n in nonbinary:
+                skipped.append((position, key, SHAPE_VETO))
+                continue
+            # Only extended roles require a compatible heading. In particular
+            # a column of unfamiliar direction markers is still askable.
+            roles = _column_roles(headings[n], profile)
+            choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
+            if not choices:
+                skipped.append((position, key, COLUMN_ROLE_CONFLICT))
+            elif len(asks) >= MAX_ITEMS:
+                skipped.append((position, key, QUESTION_LIMIT))
             else:
-                asks.append((position, (member, header, f"C{n}"), columns, scope, headings))
+                asks.append((position, key, columns, {**scope, "fields": choices}, headings))
     return asks, skipped
 
 
-def _question(target_column, columns, fields, header, sample):
+def _question(target_column, columns, fields, header, sample, *, region_fields=None):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
     if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
         columns = [item for item in columns if item.decided not in _IDENTITY_ROLES and not _private_identity(item.heading)]
-    return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample)
+    return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
+                                          region_fields=region_fields)
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
     runtime = service._runtime
-    asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"])
+    narrowed = scope["fields"] != scope["region_fields"]
+    review_measured = REVIEW_MEASURED and not narrowed
+    asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
+                      region_fields=scope["region_fields"] if narrowed else None)
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION,
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
-               "review": review.binding(runtime(), measured=REVIEW_MEASURED)}
+               "review": review.binding(runtime(), measured=review_measured)}
 
+    if narrowed:
+        binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
+        binding["region_fields"] = ",".join(scope["region_fields"])
     summary_gate = (import_agreement.summary_gate(runtime_revision(runtime()))
-                    if scope["fields"] == ("summary",) else None)
+                    if not narrowed and scope["fields"] == ("summary",) else None)
     if summary_gate:
         binding["summary_measurement"] = summary_gate["measurement_sha256"]
 
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
-        if DIRECTION_HINT_VERSION:
+        if DIRECTION_HINT_VERSION and not narrowed:
             binding["direction_hint"] = DIRECTION_HINT_VERSION
 
     def evidence():
@@ -434,10 +493,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
-                                      measured=REVIEW_MEASURED, active=active)
+                                      measured=review_measured, active=active)
         if not active():
             return "stale"
-        if (DIRECTION_HINT_VERSION and decision.review_gate
+        if (DIRECTION_HINT_VERSION and not narrowed and decision.review_gate
                 and decision.review_gate.reason == "review_vote_unmeasured"
                 and decision.gate.reason == "confidence_below_gate"
                 and decision.review == "direction" and set(scope["fields"]) == {"direction"}
@@ -476,7 +535,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
-                elif not REVIEW_MEASURED:
+                elif not review_measured:
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
                               and result.answer == decision.review else "review_vote_unmeasured")
@@ -591,6 +650,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
                      "material_version": import_columns.COLUMN_VERSION},
         }
+        if narrowed:
+            staged["gate"]["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         if proof := decision.payload.get("summary_proof"):
             staged["material_counts"].pop("summary_verified_column")
             if (_current(case_id, import_id, revision) and analysis_snapshot.revision(int(case_id)) == analysis
@@ -699,7 +760,7 @@ def _field_shape(field, column, region, profile):
     on the user's repreview, including documentary units and row conflicts.
     """
     heading = region.headings.get(column, "")
-    if (column in region.decided or field not in table_import._model_confirm_headings(heading, profile)
+    if (column in region.decided or field not in _column_roles(heading, profile)
             or table_import._MODEL_COVERS[field].intersection(region.decided.values())):
         return "misfits"
     cells = region.cells.get(column, ())
@@ -841,14 +902,14 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
         known = remembered[region]
         column = int(code[1:])
         fields = tuple(field for field in scope["fields"] if field not in known)
-        if column in known.values() or not fields:
+        if column in known.values():
             continue
-        if (known and not set(fields).intersection(import_columns.FIELDS)
-                and not set(fields).intersection(table_import._model_confirm_headings(headings[column], policy))):
-            continue
-        if column in scope.get("empty_columns", ()):
-            # Keep the original location and refusal in the ordinary progress receipt.
-            skipped.append((position, key, SHAPE_UNTOLD))
+        if not fields:
+            # A remembered marker can take the last compatible choice.
+            # Preserve a separate note ruled out for the remaining field.
+            hints = table_import._model_confirm_headings(headings[column], policy)
+            if set(scope["region_fields"]).intersection(hints):
+                skipped.append((position, key, COLUMN_ROLE_CONFLICT))
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]

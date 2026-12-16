@@ -136,6 +136,24 @@ def test_unique_summary_can_have_independent_metadata_but_no_other_text_or_field
     assert seen and not active_sources(case)
 
 
+def test_narrowed_choices_cannot_reuse_the_summary_measurement(client, make_case, models, measured, monkeypatch):
+    calls = []
+    monkeypatch.setattr(import_proofs, "summary", lambda *args: calls.append(True))
+    models[1]["answer"] = lambda _role, text: ("summary" if "第9列" in text else "NONE", 0.98)
+    case = make_case()
+    view = preview(client, case, _ledger("业务附言,办理渠道", ("货款,网银", "交通费,柜面")))
+    [offer] = _offers(client, case, view)
+    assert not calls and offer["admission"] == "confirm_required" and offer["proof"] == {"kind": "none"}
+    assert offer["gate"]["question_version"] == "import-column-roles-v1"
+    assert offer["gate"]["threshold_basis"] == "suggestion_only_unmeasured"
+    [(position, _, columns, scope, _)] = [
+        item for item in import_queue.plan(case, view["import_id"], view)[0] if item[1][2] == "C9"]
+    assert position == offer["position"] and scope["fields"] == ("summary",)
+    original = import_queue._question(9, columns, ("summary",), 1, scope["sample_rows"])
+    assert original.sha256 != offer["material_sha256"]
+    assert _submit(client, case, view, offer).status_code == 422
+
+
 def test_every_original_cell_is_checked_including_the_unsampled_tail(client, make_case, measured):
     case = make_case()
     for bad in ("001234", "001-A", "￥３００.００", "贰佰元整", "借", "转入", "周某", "某某有限责任公司",
