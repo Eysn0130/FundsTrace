@@ -11,14 +11,18 @@ from urllib.parse import urlsplit
 
 from ... import db, paths as app_paths
 from .. import agent_model, model_runtime
-from . import engine as engine_files, routes
+from . import engine as engine_files, paths, routes
 from .service import KnowledgeService
 
 
 class EngineCheck:
-    """The engine folder, usable once its executable matches the digest Main was given. Checked once, off the start."""
+    """The engine folder, usable once its executable matches the digest Main was given. Checked off the start, and
+    hashed only when the executable is new or changed (first run, an update): a record of the size and modification
+    time it was verified at skips reading the 278 MB again. This guards against a damaged file; whoever can replace
+    the engine can replace the application as well."""
 
-    def __init__(self, entry):
+    def __init__(self, entry, record=None):
+        self._record = record
         self.folder = Path(entry["path"]) if entry else app_paths.BUNDLE_DIR / "knowledge-engine"
         self._expected = entry["sha256"] if entry else None
         self._result = None if entry else False
@@ -29,9 +33,24 @@ class EngineCheck:
             self._done.set()
 
     def _check(self):
+        executable = self.folder / engine_files.EXECUTABLE
         try:
-            engine_files.verify(self.folder / engine_files.EXECUTABLE, self._expected)
+            stat = executable.stat()
+            seen = {"path": str(executable), "sha256": self._expected, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            try:
+                if self._record is not None and engine_files.read(self._record) == seen:
+                    self._result = True
+                    return
+            except (OSError, ValueError):
+                pass
+            engine_files.verify(executable, self._expected)
             self._result = True
+            if self._record is not None:
+                try:
+                    self._record.parent.mkdir(parents=True, exist_ok=True)
+                    engine_files.write(self._record, seen)
+                except OSError:
+                    pass  # checked again at the next start
         except (OSError, ValueError):
             self._result = False
         finally:
@@ -102,7 +121,7 @@ def attach(app, engine=None, node=None):
     if node:
         # The workers inherit it; it names a file of the installation, never a secret.
         os.environ["FUNDS_TRACE_NODE"] = node
-    check = EngineCheck(engine)
+    check = EngineCheck(engine, paths.knowledge_root() / "engine-verified.json")
 
     def harness():
         locations = getattr(model_runtime.current(app), "review_locations", None)
