@@ -44,17 +44,24 @@ let workspaceGraphObservationKey=null;
 // fold it first with the product's own entry, and reopen it once it can dock again or before closing.
 let agentFoldedByCheck=false;
 async function settleAgent(target=page) {
+  // A window without the Agent workbench has nothing to settle; one whose dock is still loading is waited for.
   const read=`(() => { const shell=document.getElementById('appShell'),dock=document.getElementById('agentPreviewDock');
-    return dock&&window.FundsAgentPanel?{overlay:shell.hasAttribute('data-agent-overlay'),hidden:dock.hidden,
-      sliding:shell.hasAttribute('data-agent-sliding')}:null; })()`;
-  const state=await evaluate(read,target);
+    if(!dock||!window.FundsAgentPanel)return window.FundsAgentWorkbench?'loading':null;
+    return {overlay:shell.hasAttribute('data-agent-overlay'),hidden:dock.hidden,sliding:shell.hasAttribute('data-agent-sliding')}; })()`;
+  let state=await evaluate(read,target);
+  if(state==='loading')state=await until(async()=>{const now=await evaluate(read,target);return now!=='loading'&&now;},15000);
   if(!state)return;
+  // The page is the truth: an open Agent (after a reload too) is no longer folded by a check.
+  if(!state.hidden)agentFoldedByCheck=false;
   const fold=state.overlay&&!state.hidden, reopen=!state.overlay&&state.hidden&&agentFoldedByCheck;
-  if(fold||reopen){
+  const hidden=fold||state.hidden&&!reopen;
+  // toggle() is a no-op until the panel is bound; its result shows synchronously on the dock.
+  if(fold||reopen)await until(async()=>{
     await evaluate(`window.FundsAgentPanel.toggle()`,target);
-    agentFoldedByCheck=fold;
-  }
-  await until(async()=>{const now=await evaluate(read,target);return !now.sliding&&now.hidden===(fold||state.hidden&&!reopen);},10000);
+    return (await evaluate(read,target)).hidden===hidden||(await new Promise(resolve=>setTimeout(resolve,300,false)));
+  },10000);
+  agentFoldedByCheck=fold||agentFoldedByCheck&&!reopen;
+  await until(async()=>{const now=await evaluate(read,target);return !now.sliding&&now.hidden===hidden;},10000);
 }
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1207,8 +1214,9 @@ async function restorePresentationPreferences(snapshot) {
       } finally { if(value)samples.push({label,...value}); }
       assertWorkspaceTools(value,expected);
     };
+    // 1040 is the narrowest docked window of #290 (table 300, canvas 360, Agent 320).
     try {
-      for(const size of [null,[1280,688,1],[1440,808,1],[1024,648,1.5]]) {
+      for(const size of [null,[1040,688,1],[1280,688,1],[1440,808,1],[1024,648,1.5]]) {
         if(size) await cdp.send('Emulation.setDeviceMetricsOverride',{width:size[0],height:size[1],deviceScaleFactor:size[2],mobile:false},page.sessionId);
         else await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
         await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
@@ -1257,7 +1265,7 @@ async function restorePresentationPreferences(snapshot) {
       await fs.writeFile(config.screenshot, bytes, { flag: 'wx' });
     }
   });
-  await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check,
+  await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, settleAgent,
     // test-windows-installer.ps1 seeds all four fields before the long journey.
     createdCase: CREATED_CASE, seedCase: SEED_CASE, seededLabels: true,
     captureGraph: config.screenshot ? () => check('installedGraphScreenshot', async () => {
@@ -1498,10 +1506,17 @@ async function restorePresentationPreferences(snapshot) {
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
   });
   await check('floatingAgentReopens', async () => {
-    if(!agentFoldedByCheck)return;
-    await evaluate(`window.FundsAgentPanel.toggle()`);
-    await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
-    agentFoldedByCheck=false;
+    // At the installed minimum width the Agent floats; folded, its edge tab brings it back under a real pointer.
+    await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:676,deviceScaleFactor:1,mobile:false,screenWidth:1024,screenHeight:676},page.sessionId);
+    try {
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
+      assert.equal(agentFoldedByCheck,true,'AGENT_NOT_FLOATING_AT_MINIMUM_WIDTH');
+      await clickElement(`document.querySelector('#agentPreviewReopen')`);
+      await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&document.getElementById('appShell').hasAttribute('data-agent-overlay')
+        &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
+      agentFoldedByCheck=false;
+    } finally { await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId); }
   });
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);

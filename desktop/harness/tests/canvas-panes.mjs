@@ -360,7 +360,9 @@ async function checkFloatingAgent(page) {
       const r = button.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       return !!hit && (hit === button || button.contains(hit));
     }));
-  await page.evaluate(() => window.FundsAgentPanel.toggle());
+  // With motion, as an ordinary user, through the panel's own 收起 Agent button.
+  await page.emulateMedia({reducedMotion: 'no-preference'});
+  await page.frameLocator('#agentPreviewDock > iframe:not([hidden])').locator('#fold').click();
   await page.waitForFunction(() => document.getElementById('agentPreviewDock').hidden); await settled();
   for (const tab of ['common', 'trace', 'style', 'view']) {
     await page.locator('#ribbonTab-' + tab).click(); await settled();

@@ -628,7 +628,7 @@ const GRAPH_PROBE = `(() => {
     }) };
 })()`;
 
-async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph, seededLabels = false }) {
+async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph, seededLabels = false, settleAgent = async () => {} }) {
   let step = null, flowIds;
   let cloneTypeFailure=null,cloneFailureSnapshot=null,clonePreClone=null;
   const key = async (name, code, virtual, modifiers = 0) => {
@@ -1148,6 +1148,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     // Match the other viewport journeys: shell zoom/layout settles on RAF.
     // Do not aim a real pointer at coordinates from the preceding viewport.
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    // At 1600 the Agent docks again: reopen it if a narrower check folded it.
+    await settleAgent();
     await check('installedGraphModulesLoaded', async () => {
       assert.equal(await evaluate(`typeof FundsGraphSelection?.create === 'function'
         && !!state.graphSelection && !state.graphSelection.status().destroyed
