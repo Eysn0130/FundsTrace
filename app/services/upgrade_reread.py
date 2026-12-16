@@ -1368,7 +1368,7 @@ def reread_case(case_id):
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
-                    raise _Unchanged(_labels(), _identity_cells_read(case_id))
+                    raise _Unchanged(_labels(), _identity_cells_read(directory))
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
@@ -1399,13 +1399,13 @@ def reread_case(case_id):
         _drain_folders()
         return "current"
     except _Unchanged as unchanged:
-        _discard(prepared, staging)
+        # The cells file lives in the staging folder _discard queues for deletion: read it first.
+        cells = unchanged.args[1] if len(unchanged.args) > 1 else None
         with db.transaction():
             # Nothing persisted changes: the generation is recorded, any earlier revision stays as it was.
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
-            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (),
-                       unchanged.args[1] if len(unchanged.args) > 1 else None)
+            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (), cells)
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
                 _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
             else:
@@ -1413,6 +1413,7 @@ def reread_case(case_id):
                 _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
                      progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
                      **_unreachable(previous, state))
+        _discard(prepared, staging)
         _drain_folders()
         return "unchanged"
     except _NeedsReview as reasons:
@@ -1491,17 +1492,20 @@ _IDENTITY_COLUMNS = ("record_no", "side", "account_column", "account_value", "ca
                      "joined_column", "joined_value", "joined_shape", "key_from", "others_json")
 
 
-def _identity_cells_read(case_id):
+def _identity_cells_read(directory):
     """The identity cells the re-read wrote for its replaced sources, kept past the rollback.
 
-    Exported by the engine to a Parquet file beside the database (never read
-    into Python): a source read alike keeps its records, numbered as before,
-    and takes these cells in place (_mark_read). None when there are none."""
-    path = Path(tempfile.mkdtemp(prefix="reread-identity-", dir=db.DATA_DIR)) / "cells.parquet"
+    Exported by the engine (never read into Python) to a file in this re-read's
+    own working directory, which its end and the start's recovery clear: a
+    source read alike keeps its records, numbered as before, and takes these
+    cells in place (_mark_read)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"identity-cells-{uuid.uuid4().hex}.parquet"
     columns = ",".join(f"c.{column}" for column in _IDENTITY_COLUMNS)
+    literal = path.as_posix().replace("'", "''")  # COPY takes no parameter for its target
     db.x(f"""copy (select p.old_source source_id,{columns} from reread_sources p join import_identity_cells c
                    on c.case_id=p.case_id and c.source_id=p.new_source where p.replaced)
-             to '{path.as_posix()}' (format parquet, compression zstd)""")
+             to '{literal}' (format parquet, compression zstd)""")
     return path
 
 
@@ -1520,13 +1524,13 @@ def _mark_read(case_id, originals, labels, cells=None):
             columns = ",".join(_IDENTITY_COLUMNS)
             active = """exists (select 1 from import_source_operations o
                          where o.case_id=? and o.source_id=x.source_id and o.active)"""
-            source = f"read_parquet('{Path(cells).as_posix()}') x"
+            path = Path(cells).as_posix()
             db.x(f"""delete from import_identity_cells where case_id=? and source_id in
-                     (select distinct x.source_id from {source} where {active})""", [case_id, case_id])
+                     (select distinct x.source_id from read_parquet(?) x where {active})""", [case_id, path, case_id])
             db.x(f"""insert into import_identity_cells(case_id,source_id,{columns})
-                     select ?,x.source_id,{columns} from {source} where {active}""", [case_id, case_id])
+                     select ?,x.source_id,{columns} from read_parquet(?) x where {active}""", [case_id, path, case_id])
         finally:
-            shutil.rmtree(Path(cells).parent, ignore_errors=True)
+            Path(cells).unlink(missing_ok=True)
     for source_id, reading in labels:
         db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
                 from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",

@@ -2269,3 +2269,18 @@ def test_a_source_read_alike_takes_its_identity_cells_in_place(client, database,
     assert database.q(records, [cid]) == before
     cells = database.q("select record_no,side,key_from from import_identity_cells where case_id=? order by record_no,side", [cid])
     assert cells and all(row["record_no"] == 1 for row in cells)
+
+
+@pytest.mark.parametrize("folder", ["O'Brien", "数据目录"])
+def test_identity_cells_survive_a_data_folder_with_a_quote_or_chinese(client, database, make_case, monkeypatch,
+                                                                     tmp_path, folder):
+    root = tmp_path / folder / "revisions"
+    monkeypatch.setattr(upgrade_reread, "revision_root", lambda: root)
+    cid = make_case("Synthetic case in an unusual folder")
+    load(client, cid, HEADER + "2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n")
+    database.x("delete from import_identity_cells where case_id=?", [cid])
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert database.q("select count(*) n from import_identity_cells where case_id=?", [cid])[0]["n"] > 0
+    # Nothing of the identity cells is left on disk.
+    assert not list(root.rglob("identity-cells-*.parquet"))
