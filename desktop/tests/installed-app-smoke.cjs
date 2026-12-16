@@ -100,6 +100,28 @@ async function windowIcons(installRoot, processId, minimumWindows, taskbarScreen
   assert.ok(result.visibleWindowCount >= minimumWindows);
   return result;
 }
+// The helper's own code and caption step, and both window readings of a geometry mismatch:
+// fixed names and integers only, so a failure says what moved without carrying any other text.
+const NATIVE_DETAIL_CODES=['TWO_OWNED_WINDOWS_REQUIRED','UNIQUE_WINDOW_REQUIRED','WINDOW_ENUMERATION_FAILED','WINDOW_BINDING_FAILED',
+  'WINDOW_BINDING_CHANGED','OWNED_FOREGROUND_REQUIRED','NATIVE_CAPTION_BUTTON_HIT_MISSING','CAPTION_INPUT_HIT_MISMATCH',
+  'CAPTION_HIT_UNAVAILABLE','CAPTION_POINT_UNAVAILABLE','CAPTION_DRAG_PREVIEW_HIT_MISMATCH','CAPTION_EXPECTED_NORMAL_WINDOW',
+  'CAPTION_UNEXPECTED_WINDOW_STATE','WINDOW_STATE_CHANGED','CAPTION_DRAG_RESIZED_WINDOW','CAPTION_RESTORE_BOUNDS_FAILED',
+  'CAPTION_STATE_TIMEOUT','PROCESS_BINDING_FAILED','PATH_BINDING_FAILED','BOUNDS_UNAVAILABLE','BOUNDS_CHANGED',
+  'MIN_TRACK_UNAVAILABLE','FRAME_INSETS_UNAVAILABLE','WORK_AREA_UNAVAILABLE','DPI_UNAVAILABLE','DPI_CONTEXT_UNAVAILABLE',
+  'INPUT_POINT_UNAVAILABLE','INPUT_DESKTOP_UNAVAILABLE','INPUT_FOREGROUND_UNAVAILABLE','INPUT_KEYS_ALREADY_PRESSED',
+  'INPUT_INJECTION_FAILED','INPUT_CURSOR_UNAVAILABLE','other'];
+const NATIVE_DETAIL_STEPS=['','before','closeButton','moved','minimizeButton','maximizeButton','restoreButton','after'];
+function nativeFailureDetail(value) {
+  if(!value||typeof value!=='object')return null;
+  const rect=item=>item&&['x','y','width','height'].every(key=>Number.isSafeInteger(item[key]))
+    ?{x:item.x,y:item.y,width:item.width,height:item.height}:null;
+  const reading=item=>item&&typeof item==='object'
+    ?{window:rect(item.window),client:rect(item.client),dpi:Number.isSafeInteger(item.dpi)?item.dpi:null}:null;
+  const detail={code:NATIVE_DETAIL_CODES.includes(value.code)?value.code:'other',
+    step:NATIVE_DETAIL_STEPS.includes(value.step)?value.step:'unknown'};
+  if(value.first||value.final){detail.first=reading(value.first);detail.final=reading(value.final);}
+  return detail;
+}
 async function nativeStartupWindow(installRoot, processId, { action = 'Inspect', widthDip, heightDip, screenshotPath, dragXDip, menuXDip } = {}) {
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
     path.resolve(__dirname, '../../scripts/test-windows-startup-window.ps1'),
@@ -126,6 +148,8 @@ async function nativeStartupWindow(installRoot, processId, { action = 'Inspect',
     report.startupNativeFailure = { action:actions.includes(action) ? action : 'unknown',
       failedCheck:stages.includes(result.failedCheck) ? result.failedCheck : 'unknown', processBound:result.processBound === true,
       failureCode:codes.includes(result.failureCode) ? result.failureCode : action==='CaptionCloseForeground' ? 'NATIVE_CLOSE_FAILED' : 'NATIVE_WINDOW_FAILED' };
+    const detail = nativeFailureDetail(result.failureDetail);
+    if (detail) report.startupNativeFailure.detail = detail;
   }
   assert.equal(result.processBound, true);
   assert.ok(result.status === 'passed' || ['Capture','CaptionProbe','CaptionClose','CaptionCloseForeground','ZoomIn','ZoomReset'].includes(action) && result.status === 'unavailable');
