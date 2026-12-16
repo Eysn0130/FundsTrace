@@ -76,12 +76,17 @@ def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, 
         _two_exports(client, cid)
         assert account_identity.wait_idle(120)
         canvas = _canvas(client, cid)
-        assert canvas.pop("unread") == (None if state == "waiting" else state) and expected[0].pop("unread") is None
+        assert canvas.pop("unread") == ("pending" if state == "waiting" else state) and expected[0].pop("unread") is None
         assert (canvas, _totals(client, cid)) == expected and CARD in canvas["nodes"]
         assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
-    # The next start reads the case.
+    # The next start reads a waiting or failed case; one short of memory waits for its next write.
     account_identity.ensure_all()
     assert account_identity.wait_idle(120)
+    if state == "memory":
+        assert account_identity.unread(cid) == "memory"
+        with db.transaction():
+            account_identity.read_later(cid)
+        assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)
     assert CARD not in canvas["nodes"] and canvas["unread"] is None
 
@@ -237,10 +242,57 @@ def test_identities_stored_but_not_taken_up_stand_for_no_reader(client, make_cas
     with db.transaction():
         db.x("update ledger_identity_state set policy=? where case_id=?",
              [account_identity.POLICY + account_identity._TAKING_UP, cid])
-    assert CARD in _canvas(client, cid)["nodes"]
+    canvas = _canvas(client, cid)
+    assert CARD in canvas["nodes"] and canvas["unread"] == "pending"
     with db.transaction():
         account_identity.read_later(cid)
     assert account_identity.wait_idle(120)
     assert (_canvas(client, cid), _totals(client, cid)) == joined
     assert db.q_raw("select policy from ledger_identity_state where case_id=?", [cid]) == [
         {"policy": account_identity.POLICY}]
+
+
+def test_running_out_of_memory_while_taking_up_the_identities_leaves_the_case_as_written(client, make_case,
+                                                                                         monkeypatch):
+    """The second transaction fails: it rolls back whole, the stored identities stand for no reader,
+    every derived table is the one the write left, and the case says the memory ran short."""
+    from app import event_resolution
+    off, cid = make_case("readers short off"), make_case("readers short memory")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "off")
+        _two_exports(client, off)
+        expected = _canvas(client, off), _totals(client, off)
+    rebuild = event_resolution.rebuild
+
+    def short(case_id, **how):
+        if how.get("ledgers_read"):
+            rebuild(case_id, **how)
+            raise db.duckdb.OutOfMemoryException("synthetic")
+        return rebuild(case_id, **how)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(event_resolution, "rebuild", short)
+        _two_exports(client, cid)
+        assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas.pop("unread") == "memory" and expected[0].pop("unread") is None
+    assert (canvas, _totals(client, cid)) == expected
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=?", [cid]) == [{"n": 0}]
+    assert db.q_raw("select count(*) n from ledger_identities where case_id=?", [cid]) == [{"n": 1}]
+
+
+def test_a_restored_package_is_reported_done_once_its_ledgers_are_joined(client, make_case):
+    """The restore job settles after the identities are read: done means the canvas is joined."""
+    import time
+    cid = make_case("readers job")
+    _two_exports(client, cid)
+    started = client.post("/api/cases/import-jobs", files={
+        "file": ("ledgers.fundcase", client.get(f"/api/cases/{cid}/export").content)}).json()
+    for _ in range(1200):
+        job = client.get(f"/api/cases/import-jobs/{started['job_id']}").json()
+        if job["stage"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert job["stage"] == "done", job
+    new = int(job["case_id"])
+    assert account_identity.unread(new) is None
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [new]) == [{"n": 60}]

@@ -1167,13 +1167,20 @@ def _failed(case_id, error):
 
 
 def unread(case_id):
-    """Why the case's last read left nothing joined, ``"memory"`` or ``"failed"``, else None: the
-    canvas says that exports of one ledger were not joined and may count twice. The next write or
-    start reads the case again."""
+    """Why no identity of the case stands, else None: ``"pending"`` while the case waits to be read
+    (or its identities wait to be taken up), ``"memory"`` or ``"failed"`` after a read that did not
+    complete. The canvas says that exports of one ledger are not joined and may count twice; the
+    revision moves once they are. The next write or start reads a failed case again."""
     from . import db
-    rows = db.q_raw("select policy from ledger_identity_state where case_id=? and starts_with(policy,?)",
-                    [case_id, _UNREAD])
-    return rows[0]["policy"][len(_UNREAD):] if rows else None
+    if not enabled() or mode() == "shadow":
+        return None
+    rows = db.q_raw("select policy from ledger_identity_state where case_id=?", [case_id])
+    policy = rows[0]["policy"] if rows else None
+    if policy == POLICY:
+        return None
+    if policy is not None and policy.startswith(_UNREAD):
+        return policy[len(_UNREAD):]
+    return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
 def _work():
@@ -1224,14 +1231,17 @@ def read_later(case_id):
 def ensure_all():
     """After start: queue each case not read under this policy.
 
-    A case that fails keeps what it had (nothing, after an upgrade) and is
-    tried again at the next start; the failure is recorded."""
+    A case whose read failed counts each record as written, says why, and is
+    tried again at the next start; one that ran out of memory is tried again
+    by its next write instead, so that a machine short of memory does not
+    spend each start on a read that fails again."""
     from . import db
     if enabled():
         _queue([row["id"] for row in db.q_raw(
             """select c.id from cases c left join ledger_identity_state s on s.case_id=c.id
-               where coalesce(s.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
-            [_reading()])])
+               where coalesce(s.policy,'')<>? and coalesce(s.policy,'')<>?
+                 and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
+            [_reading(), _UNREAD + "memory"])])
 
 
 PAGE = 200
