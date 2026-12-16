@@ -813,7 +813,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
                                                   "posting-identity-v7+unmapped-source-reference-v5",
-                                                  "posting-identity-v8+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v8+unmapped-source-reference-v5",
+                                                  "posting-identity-v9+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",

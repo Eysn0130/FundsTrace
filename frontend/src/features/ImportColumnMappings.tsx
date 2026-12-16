@@ -96,7 +96,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && item.job?.result?.batch_id && item.job.result.source_id === item.importId
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
     && documents.length === 1 && documents[0].header_row != null
-    && (item.preview?.automatic === true || !item.preview && item.resume?.source_available);
+    && (item.preview?.automatic === true || !item.preview && item.resume?.source_available
+      || fields.some(field => field.agreed?.field === 'summary'));
   function change(row: ColumnUseDecision, tick: boolean) {
     // Each original column can be confirmed for at most one field.
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
@@ -181,7 +182,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               {row.basis === 'remembered_confirmation' ? '上次确认' : '已判'} · 待确认
             </div>) : cell && !entries.length ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
-              <span title={agreed ? '三模型一致采用' : undefined}>{smart ? '智能映射'
+              <span title={frozen?.proof.kind === 'three_vote_agreement' ? '三模型一致采用' : undefined}>{smart ? '智能映射'
                 : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {

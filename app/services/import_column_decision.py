@@ -6,7 +6,8 @@ the session only through a repreview of that same preview revision:
 
 - a choice proved against the whole column (`admission` "auto") enters as
   `model_verified`;
-- a choice the three models named independently, in a field opened for it
+- a measured first-pair agreement on the entire summary column, or a
+  historical choice the three models named independently in an open field
   (`decisions/import_agreement.py`), enters without the user as `model_agreed`
   ("智能映射"); the user can withdraw it before the import
   (`rejected_by_user`), and the same column under the same heading row is
@@ -26,7 +27,7 @@ a choice the user confirmed follows the rules of a manual mapping.
 from datetime import datetime, timezone
 import json
 
-from app import db, table_import
+from app import analysis_snapshot, db, table_import
 
 from .cases import ServiceError
 from .decisions import import_agreement
@@ -57,8 +58,13 @@ def regions(request):
     """The parse input: {(member_path, header_row): {field: (column, basis)}}, or None."""
     chosen = {}
     for entry in frozen(request):
+        basis = entry["basis"]
+        if entry["field"] == "summary" and basis == AGREED:
+            if entry.get("proof_kind") != import_agreement.SUMMARY_KIND:
+                raise ServiceError(422, "column_decision_invalid", "摘要列缺少整列核证")
+            basis = table_import.AGREED_SUMMARY
         chosen.setdefault((entry["member_path"], entry["header_row"]), {})[entry["field"]] = (
-            entry["column"], entry["basis"])
+            entry["column"], basis)
     return chosen or None
 
 
@@ -86,6 +92,18 @@ def supersede(request):
                      [header, entry["field"], entry["column"]])
 
 
+def release_unqualified_summary(request):
+    """A changed qualification is not a user rejection. Preserve the earlier decision."""
+    current = request.get(KEY) or {}
+    decisions = frozen(request)
+    expired = [entry for entry in decisions if entry["field"] == "summary" and entry["basis"] == AGREED
+               and not import_agreement.summary_admitted(entry["decision"])]
+    if expired:
+        _store(request, [item for item in decisions if item not in expired],
+               [*current.get("superseded", ()), *expired], list(current.get("rejected", ())))
+    return bool(expired)
+
+
 def admit(case_id, import_id, session, request, choices, revision):
     """Freeze the staged choices of preview `revision` into `request`, and drop
     the agreed ones the user withdrew, all or none."""
@@ -103,6 +121,9 @@ def admit(case_id, import_id, session, request, choices, revision):
             withdrawn.append((choice.receipt_id, applied[choice.receipt_id]["decision"]))
             continue
         staged = _staged(case_id, import_id, session, choice, revision)
+        if (staged["proof"]["kind"] == import_agreement.SUMMARY_KIND and not choice.rejected_by_user
+                and (len(choices) != 1 or "confirmed_by_user" not in choice.model_fields_set)):
+            raise ServiceError(422, "column_decision_invalid", "自动摘要须单独按当前预览核对")
         if choice.rejected_by_user:
             withdrawn.append((choice.receipt_id, staged))
         else:
@@ -155,6 +176,28 @@ def forget(header_sha256, field):
     return bool(found)
 
 
+def _verify_summary(case_id, import_id, position, staged, *, confirmed):
+    """Reproduce the question and proof, and match the actual queue attempt."""
+    from .decisions import import_proofs, registry
+
+    proof, scope, column = staged["proof"], staged["scope"], staged["column"]
+    valid = import_agreement.summary_pair(staged) if confirmed else import_agreement.summary_admitted(staged)
+    if (not valid or staged.get("origin")
+            or type(column) is not int or position != f"{scope['preview_revision'][:12]}:0:1:c{column}"
+            or proof.get("analysis_revision") != analysis_snapshot.revision(int(case_id))
+            or not isinstance(proof.get("binding_sha256"), str)):
+        return False
+    attempt = registry.terminal(case_id, "import", position, proof["binding_sha256"])
+    if (not attempt or attempt["outcome"] != "suggested" or attempt["gate_passed"] is not True
+            or attempt["runtime_revision"] != staged["runtime_revision"]
+            or attempt["material_sha256"] != staged.get("material_sha256")
+            or attempt["counts"].get("summary_verified_column") != column):
+        return False
+    expected = import_proofs.summary(case_id, import_id, scope, column, staged)
+    return bool(expected and proof == {**expected, "binding_sha256": proof["binding_sha256"],
+                                       "analysis_revision": proof["analysis_revision"]})
+
+
 def _staged(case_id, import_id, session, choice, revision):
     rows = db.q_raw("""select preview_revision, decision_json from import_column_decisions
                        where case_id=? and import_id=? and position=?""",
@@ -167,7 +210,12 @@ def _staged(case_id, import_id, session, choice, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import._MODEL_COVERS:
         raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
-    if staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
+    proof = staged.get("proof") or {}
+    if (proof.get("kind") == import_agreement.SUMMARY_KIND or proof.get("version") == import_agreement.SUMMARY_VERSION
+            or staged.get("gate", {}).get("threshold_basis") == "summary_column_holdout"):
+        if not _verify_summary(case_id, import_id, choice.receipt_id, staged, confirmed=choice.confirmed_by_user):
+            raise ServiceError(422, "column_decision_unproven", "摘要列核证已失效，请重新预览")
+    elif staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
         from .decisions import import_columns
 
         if not choice.confirmed_by_user:
@@ -176,7 +224,8 @@ def _staged(case_id, import_id, session, choice, revision):
                 or staged["proof"]["kind"] != "none"
                 or staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION):
             raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
-    if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] != import_agreement.PROOF_KIND):
+    if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] not in (
+            import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND)):
         raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
     if staged["field"] == "direction" and not choice.rejected_by_user:
         # Late and historical suggestions may predate the sign check. Recheck
@@ -209,9 +258,10 @@ def _entry(choice, staged, rejected):
         # Rechecked now: the field's switch and the user's withdrawals may have changed since staging.
         now = import_agreement.current(staged)
         kind = now["proof"]["kind"]
-        if now["admission"] != "auto" or kind == "none" or choice.receipt_id in rejected:
+        if (now["admission"] != "auto" or kind in ("none", "balance_sign_agreement", "balance_group_chain")
+                or choice.receipt_id in rejected):
             raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
-        basis = AGREED if kind == import_agreement.PROOF_KIND else VERIFIED
+        basis = AGREED if kind in (import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND) else VERIFIED
     return {"member_path": scope["member_path"], "header_row": scope["header_row"],
             "field": staged["field"], "column": staged["column"], "heading_sha256": staged["heading_sha256"],
             "basis": basis, "model_suggested": basis == CONFIRMED and not remembered,
@@ -227,6 +277,26 @@ def check_applied(request, plan):
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
             raise ServiceError(422, "column_decision_not_applied", "模型映射未能用于所指表区，请重新预览")
+        if entry["field"] == "summary" and entry["basis"] == AGREED:
+            from .decisions import import_proofs
+            staged = entry["decision"]
+            if (not import_agreement.summary_admitted(staged) or len(frozen(request)) != 1
+                    or staged["column"] != entry["column"] or staged["scope"]["member_path"] != entry["member_path"]
+                    or staged["scope"]["header_row"] != entry["header_row"]
+                    or not staged["proof"].get("facts_sha256")
+                    or staged["proof"]["facts_sha256"] != import_proofs.summary_facts(plan)):
+                raise ServiceError(422, "column_decision_not_applied", "采用摘要会改变原行或其他已核字段，请重新预览")
+
+
+def check_summary_overlap(case_id, request, rows):
+    """Inside the write transaction, new postings may now compete on the same facts."""
+    for item in frozen(request):
+        if item["field"] != "summary" or item["basis"] != AGREED:
+            continue
+        from .decisions import import_proofs
+        separation = import_proofs.summary_separation(case_id, rows)
+        if separation is None or separation != item["decision"]["proof"].get("separation_sha256", ""):
+            raise ServiceError(409, "preview_history_changed", "本案出现可比原行，请重新预览后核对摘要")
 
 
 def mapping_without_frozen(request, mapping):

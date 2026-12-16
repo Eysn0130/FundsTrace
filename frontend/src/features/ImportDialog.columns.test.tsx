@@ -123,6 +123,36 @@ describe('columns mapped by the models\' agreement', () => {
   });
 });
 
+test('a verified two-judge summary is mapped once and can be withdrawn before committing', async () => {
+  const next = 'b'.repeat(32);
+  const receipt = `${revision.slice(0, 12)}:0:1:c2`;
+  const proposed = { ...decision('model_header_choice'), position: receipt, field: 'summary' as const,
+    admission: 'auto' as const, gate: { material_version: 'import-column-use-v3' }, agreement: { admitted: true },
+    proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
+  const client = clientFor([
+    { planned: true, pending: 0, decisions: [proposed], questions: [{
+      member_path: 'table.csv', header_row: 1, column: 2, field: 'C2', position: receipt, state: 'decided',
+      reason: null, reason_class: null }] },
+    { revision: next, planned: true, pending: 0, decisions: [{ ...proposed, status: 'frozen' }] },
+  ]);
+  vi.mocked(client.preview).mockResolvedValue({ ...preview, automatic: true });
+  const evidence = { ...summary({ summary: columns[1] }).mapping_evidence[0], basis: 'model_agreed' };
+  const revised = { ...preview, column_questions: 0, ready_evidence: { ...preview.ready_evidence!, revision: next },
+    table_summary: { ...preview.table_summary!, mapping_evidence: [...preview.table_summary!.mapping_evidence!, evidence] } };
+  vi.mocked(client.repreview).mockResolvedValueOnce(revised as ImportPreview);
+  show(client);
+  await waitFor(() => expect(client.repreview).toHaveBeenCalledTimes(1));
+  expect(client.repreview).toHaveBeenCalledWith(preview.import_id, { mode: 'B', mapping: preview.mapping,
+    ready_revision: revision, column_decisions: [{ receipt_id: receipt, confirmed_by_user: false }] }, expect.any(AbortSignal));
+  await waitFor(() => expect(row(columns[1]).textContent).toContain('智能映射'));
+  expect(screen.queryByTitle('三模型一致采用')).toBeNull();
+  fireEvent.click(await within(row(columns[1])).findByRole('button', { name: /撤回这项/ }));
+  await waitFor(() => expect(client.repreview).toHaveBeenLastCalledWith(preview.import_id, { mode: 'B',
+    mapping: preview.mapping, ready_revision: next, column_decisions: [{ receipt_id: receipt, rejected_by_user: true }] },
+    expect.any(AbortSignal)));
+  expect(client.commit).not.toHaveBeenCalled();
+});
+
 describe('which suggestions start ticked', () => {
   it('offers identity fields without ticking any and prevents using a column twice', async () => {
     const name = { ...decision('model_header_choice'), field: 'counter_name', column: 2, position: `${revision.slice(0, 12)}:0:1:counter_name` };

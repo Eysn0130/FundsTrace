@@ -28,6 +28,13 @@ export function hasFixedPdfLayout(preview) {
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
 }
 
+// A summary may be staged for automatic repreview. The server reopens
+// the bound source and verifies the decision before it changes the mapping.
+function verifiedSummary(row) {
+  return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
+    && row.gate?.material_version === 'import-column-use-v3' && row.agreement?.admitted === true
+    && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
+}
 export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
@@ -126,11 +133,24 @@ export function createImportWorkflow(options) {
         const waitingForPlan = !expired && item.preview?.column_review_positions && !response.planned;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
-        if (suggested) item.autoHeld = item.autoSubmit = false;
+        const [row] = decisions;
+        if (suggested && item.autoHeld && item.phase === 'ready' && !retry && !expired && !stopped &&
+            !item.batch && !item.directory && !item.resume && !item.replacement && !item.checkedColumns?.length &&
+            response.planned && planned.size === item.preview.column_questions && decisions.length === 1 &&
+            verifiedSummary(row) && questions.some(cell => cell.position === row.position &&
+              cell.column === row.column && cell.member_path === row.scope.member_path && cell.header_row === row.scope.header_row) &&
+            questions.every(cell => cell.position === row.position || cell.reason === 'field_rule_only')) {
+          // The attempt can be committed just before the queue releases its
+          // slot. A pending reply neither authorizes a write nor cancels it.
+          watch.awaitingSummary = true;
+          if (!pending && response.pending === 0 && questions.some(cell =>
+            cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
+          else if (!pending) item.autoHeld = false;
+        } else if (suggested || watch.awaitingSummary) item.autoHeld = item.autoSubmit = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
         update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions, columnsPending: pending, columnError: '' });
-        if (item.autoSubmit) void drain();
+        if (item.autoSubmit || watch.summary) void drain();
         if (!pending && !waitingForPlan) return;
       }
     } catch (failure) {
@@ -253,7 +273,8 @@ export function createImportWorkflow(options) {
     }
   }
   async function drain() {
-    const awaitingSubmit = item => item.autoSubmit && item.phase === 'ready' && !item.dirty;
+    const awaitingSubmit = item => item.phase === 'ready' && !item.dirty &&
+      (item.autoSubmit || (item.autoHeld && columnWatches.get(item)?.summary));
     if (!alive() || running || withdrawing || stopped || items.some(item => active(item) || item.phase === 'unknown')
       || !items.some(item => item.phase === 'queued' || awaitingSubmit(item))) return;
     running = true;
@@ -262,6 +283,14 @@ export function createImportWorkflow(options) {
         if (items.some(item => active(item) || item.phase === 'unknown')) break;
         const item = items.find(row => row.phase === 'queued') ?? items.find(awaitingSubmit);
         if (!item) break;
+        const summary = item.autoHeld && columnWatches.get(item)?.summary;
+        if (summary) {
+          // Never turn a mapping decision into consent to commit or to
+          // replace a batch. A fresh revision goes back to the ready screen.
+          item.autoHeld = false;
+          await refreshPreview(item, [{ receipt_id: summary, confirmed_by_user: false }]);
+          continue;
+        }
         if (item.autoSubmit) {
           item.autoSubmit = false;
           await followImport(item, ++item.request, true);
@@ -327,6 +356,10 @@ export function createImportWorkflow(options) {
   async function repreview(id, choices) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || item.phase === 'unknown' || item.phase === 'done') return;
+    await refreshPreview(item, choices);
+    await drain();
+  }
+  async function refreshPreview(item, choices) {
     const token = ++item.request;
     const revision = item.phase === 'ready' ? item.preview?.ready_evidence?.revision
       ?? (item.resume?.replaces_source_id ? item.resume.request?.ready_revision : undefined) : undefined;
@@ -344,7 +377,6 @@ export function createImportWorkflow(options) {
       const value = await options.client.repreview(item.importId, body, lifetime.signal);
       if (current(item, token)) accept(item, value);
     } catch (failure) { if (current(item, token)) update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message }); }
-    await drain();
   }
   async function confirmColumns(id, receipts) {
     const item = items.find(row => row.id === id);
@@ -530,12 +562,13 @@ export function createImportWorkflow(options) {
     checkColumns(id, checked) {
       const item = items.find(row => row.id === id);
       if (!alive() || !item || item.dirty || !['ready', 'done'].includes(item.phase) || running || withdrawing) return;
+      item.autoHeld = item.autoSubmit = false;
       update(item, { checkedColumns: checked });
     },
     async rejectColumn(id, receipt) {
       const item = items.find(row => row.id === id);
       const frozen = item?.columnDecisions?.find(row => row.position === receipt && row.status === 'frozen');
-      if (item?.phase !== 'ready' || item.dirty || frozen?.proof.kind !== 'three_vote_agreement') return;
+      if (item?.phase !== 'ready' || item.dirty || (frozen?.proof.kind !== 'three_vote_agreement' && !verifiedSummary(frozen))) return;
       await repreview(id, [{ receipt_id: receipt, rejected_by_user: true }]);
     },
     async askColumn(id, position) {

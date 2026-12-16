@@ -868,8 +868,8 @@ class ColumnDecisionChoice(ContractModel):
     "auto" enters without it; `rejected_by_user` withdraws such a choice
     instead (it is then only suggested again)."""
     receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
-    confirmed_by_user: bool = False
-    rejected_by_user: bool = False
+    confirmed_by_user: bool = Field(default=False, strict=True)
+    rejected_by_user: bool = Field(default=False, strict=True)
 
 
 class RepreviewRequest(ContractModel):

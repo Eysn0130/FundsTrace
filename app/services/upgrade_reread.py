@@ -93,13 +93,15 @@ from .cases import ServiceError
 #      heading on ordinary statements, preserving earlier source readings.
 #  19  posting-identity-v8: F75 duplicates keep the supported posting's
 #      facts and record the newly read fields separately on their source.
-REREAD_GENERATION = 19
+#  20  posting-identity-v9: compare alternative summary readings and
+#      recover a retained transaction code omitted by earlier versions.
+REREAD_GENERATION = 20
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {19: "c221ec6a20c4c6d03d00d9f3ce6d40a3"}
+READINGS_PINNED = {20: "bb80060577e0e16ebf3f3a561b43f270"}
 
 
 def readings_digest():

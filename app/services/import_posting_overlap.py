@@ -591,7 +591,8 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v5"
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v8: register F75 support with the old flow's adopted facts. A longer
 # export may repeat the new observation after its older support is gone.
-POSTING_IDENTITY_VERSION = 8
+# v9: Check optional summary readings and the issuer’s 交易唯一编码.
+POSTING_IDENTITY_VERSION = 9
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -670,6 +671,8 @@ DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # 商家订单号 end with 订单号).
 _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
                             r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号|退款单号|退款编号|退款批次号|业务单号)$")
+# Only this whole heading names a posting. A branch or request can also have a 唯一编码.
+_TRANSACTION_CODE = "交易唯一编码"
 # The role of an issued number (F47, coordinator ruling 2026-12-04): the
 # record's own number (every heading not named below), a parent number (the
 # order a refund returns, 原订单号 ...) or a related number (the record of
@@ -789,6 +792,25 @@ def _unnamed_texts(cells):
     return tuple(text for _, text in cells if text)
 
 
+@lru_cache(maxsize=512)
+def optional_summary_heading(heading):
+    """An optional description, never the normal rule's summary heading."""
+    name = table._norm(heading)
+    return (table.summary_heading(name) and name not in table._ALIASES.get("summary", ())
+            and name not in table._CONTRACT_ALIASES.get("summary", ())
+            and name not in table._FINANCIAL_ALIASES.get("summary", ())
+            and table._READING_FIELDS.get(name) != "summary"
+            and name != table.table_structure_reading.SUMMARY_DESCRIPTION)
+
+
+@lru_cache(maxsize=512)
+def _unused_summary_column(headings, mapped):
+    """Resolve a renamed description only when one physical column can supply it."""
+    columns = [i for i, name in enumerate(headings)
+               if i not in mapped and table._MODEL_CONFIRM_HEADINGS["summary"].fullmatch(table._norm(name))]
+    return columns[0] if len(columns) == 1 and table.summary_heading(headings[columns[0]]) else None
+
+
 def _unnamed_differences(left, right):
     """``[("无列名", column)]`` of the unnamed cells of one region that differ."""
     found = dict(left)
@@ -799,6 +821,8 @@ def _unnamed_differences(left, right):
 
 @lru_cache(maxsize=4096)
 def _issued(name):
+    if name == _TRANSACTION_CODE:
+        return True
     return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
 
 
@@ -2439,6 +2463,48 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     roles=defaultdict(lambda: defaultdict(set))
     for column in plan.get("mapping_evidence",()):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
+    # A package carries the source mapping, but no session or model receipt.
+    # It can identify an alternative reading, never authorize a duplicate.
+    previous_summaries, before_code = {}, set()
+    if previous:
+        for source in db.q_raw("""
+                select source_id, mapping_json, readings_json from import_sources
+                where case_id=? and source_id in (select unnest(?::varchar[]))""", [case, sorted(previous)]):
+            mapping = json.loads(source["mapping_json"] or "{}")
+            if (heading := mapping.get("summary")) and optional_summary_heading(heading):
+                previous_summaries[source["source_id"]] = table._norm(heading)
+            if (posting_identity_version(source["readings_json"]) < 9
+                    and _TRANSACTION_CODE not in map(table._norm, mapping.values())):
+                before_code.add(source["source_id"])
+    chosen_summaries = {(e["member_path"], e["header_row"]): table._norm(e["column"])
+                        for e in plan.get("mapping_evidence", ()) if e["field"] == "summary"
+                        and e["basis"] in ("model_agreed", "manual_override") and optional_summary_heading(e["column"])}
+
+    def omitted_summary(item, member, original, prior, src, old_member, old_number):
+        """Only one mapping adopted the value of the other file's sole description."""
+        if bool(item.get("summary")) == bool(prior.get("summary")):
+            return False
+        if prior.get("summary"):
+            heading = previous_summaries.get(src)
+            unused, text = original, prior["summary"]
+        else:
+            heading = original and chosen_summaries.get((member, original[0]))
+            unused, text = old.get(src, {}).get((old_member, old_number)), item["summary"]
+        # Compare the mapped number separately, as the B1 number vector
+        # does. One stated and one missing is possible, never a replay.
+        if (not heading or any((item.get(k) or "") != (prior.get(k) or "") for k in ("self_account", "self_name"))
+                or (stated_trade_no(item) and stated_trade_no(prior) and item["trade_no"] != prior["trade_no"])
+                or importer._posting_key({**item, "summary": prior.get("summary")}, default_currency="CNY")[1:]
+                != importer._posting_key(prior)[1:]):
+            return False
+        if not unused or unused[2] is None:
+            # When the earlier unassigned cell cannot be recovered, the
+            # newly selected summary cannot prove a second posting.
+            return True
+        headers, values = unused[2]
+        index = _unused_summary_column(headers, unused[10])
+        return index is not None and index < len(values) and _cell_literal(values[index]) == text
+
     # Every issued number and row ordinal read here, of this upload (source
     # ``None``) and of registered rows: the same-side analysis reads them
     # from the case instead of the originals (``app.same_side_pairs``).
@@ -2447,15 +2513,26 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         cells = _unmapped_cells(original, frozenset().union(*roles.get((path, original[0]), {}).values())) if original else None
         if cells is not None and (found := number_cells(cells)):
             read[number_key(None, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
-    for src, rows_read in old.items():
-        for (path, number), original in rows_read.items():
-            if (cells := _unmapped_cells(original, frozenset())) is not None and (found := number_cells(cells)):
-                read[number_key(src, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
-    plan[NUMBER_CELLS] = read
     # Number cells stored for registered rows (M5): an import reads them
     # instead of the originals, so a cleaned original or a package-restored
     # source compares as it did when it was imported.
     stored = _stored_numbers(case, [(entry[2], entry[3], entry[5]) for key in collisions for entry in history.get(key, ())])
+    for src, rows_read in old.items():
+        for (path, number), original in rows_read.items():
+            cells = _unmapped_cells(original, frozenset())
+            if src in before_code:
+                # A member marked complete before v9 may still state this
+                # number in its verified original, even beside unnamed text.
+                named = _named_cells(original, frozenset()) if cells is None else (cells, ())
+                if named and _TRANSACTION_CODE in named[0]:
+                    if cells is None:
+                        cells = {_TRANSACTION_CODE: named[0][_TRANSACTION_CODE]}
+                    key = src, path, number
+                    if key in stored and _TRANSACTION_CODE not in stored[key][1]:
+                        stored[key][1].update(_issued_numbers({_TRANSACTION_CODE: cells[_TRANSACTION_CODE]}))
+            if cells is not None and (found := number_cells(cells)):
+                read[number_key(src, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
+    plan[NUMBER_CELLS] = read
     # The registered flows of one kind are taken in the stable order of their
     # original rows (source digest and size, member path and digest, physical
     # row), never by flow ID, so the multiset alignment (D3) does not depend
@@ -2468,6 +2545,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
 
     held = set()
     historical = defaultdict(set)
+    summary_questions = set()
     # Some exact reuses are left to the writer, without a plan override.
     # They have already consumed a flow of this file's multiset too.
     implicit = {}
@@ -2608,6 +2686,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     any(peer_member != member and stated_trade_no(peer) == stated
                         and _text_only_difference(item, peer) for peer, peer_member, _, _ in foreign)
                     or any(stated_trade_no(entry[1]) == stated and _text_only_difference(item, entry[1])
+                           and not omitted_summary(item, member, _original, entry[1], entry[2], entry[3], entry[5])
                            for entry in history.get(key, ()))):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
@@ -3413,6 +3492,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                                      and item.get("summary") and not prior.get("summary")
                                      and own == (importer._posting_key({**prior, "summary": item["summary"]}),
                                                  prior.get("self_account") or "", prior.get("self_name") or ""))
+                # An adopted optional column and its unassigned original
+                # compete for the same slot, subject to every issued number
+                # and to the file's independent posting count below.
+                optional = stored_apart and omitted_summary(item, member, original, prior, src, old_member, old_number)
                 # An old blank and the same original's newly read value do
                 # not distinguish two postings. A duplicate can outlive the
                 # first batch. Its observation may veto a second booking,
@@ -3422,7 +3505,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                              and historical_additions(item, prior))
                 same_observation = (additions and observed == table.flow_digest(item)
                                     and observed != table.flow_digest(prior))
-                if extra_description or same_observation or (additions and src in earlier_readings):
+                if optional or extra_description or same_observation or (additions and src in earlier_readings):
                     # Compare every named number first. A different number
                     # overrides a shared one. Only this payment's own number
                     # can flag a repeat despite differences in unnamed cells.
@@ -3433,7 +3516,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                         historical_numbers = _issued_numbers(named[0]) if named is not None else {}
                     if _shared_relation(historical_numbers, previous_numbers) == "distinct":
                         continue
-                    if (extra_description or same_observation or other is None or other[2] is None
+                    if optional and (bool(stated_trade_no(item)) != bool(stated_trade_no(prior))
+                                     or numbers is not None and vector_relation(
+                                         historical_numbers, previous_numbers) == "possible"):
+                        # The optional label cannot turn a B1 pending pair
+                        # into a hold. Leave the writer's exact reuses alone.
+                        if not verified and (src, old_member, old_number) in pending_rows:
+                            summary_questions.add(pos)
+                        continue
+                    if (optional or extra_description or same_observation or other is None or other[2] is None
                             or any(key_role(name) == OWN and previous_numbers.get(name) == value
                                    for name, value in historical_numbers.items())
                             or trade_role(item.get("trade_no"), historical_numbers,
@@ -3560,7 +3651,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if (len(leaders) == 1 and not any(pos in separate for pos in postings[lone])
                         and (assigned[lone][0] == "new" and not reading[lone][2]
                              or assigned[lone][0] == "flow" and reading[lone][2] == 1)):
-                    if historical and assigned[lone][0] == "flow":
+                    if (historical or summary_questions) and assigned[lone][0] == "flow":
                         for pos in postings[lone]:
                             implicit[pos] = assigned[lone][1]
                     continue
@@ -3680,6 +3771,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(leader) or (
             first.get("_source_posting_record_key", first["_record_key"]), first.get("_occurrence_key"),
             first.get("_occurrence_scope"), leader)
+    for pos in sorted(summary_questions - held - copied_rows):
+        if pos in implicit or pos in linked or pos in plan.get("_card_existing_postings", {}):
+            continue
+        note = "两份原行的摘要采用范围不同，编号不足以确认同笔，本行按原行另行登记并待核。"
+        details = plan["records"][pos - 1]["details"]
+        if note not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + note).strip()
     for pos in sorted(copied_rows - held):
         details = plan["records"][pos - 1]["details"]
         if COPY_NOTE not in details.get("reason", ""):

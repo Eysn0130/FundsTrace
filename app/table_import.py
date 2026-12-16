@@ -7954,6 +7954,9 @@ def _unmistakable_header(row, profile, layouts):
 # then pass every guard a mapped column passes.
 MODEL_COLUMN_BASIS = "model_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
+# The write entry issues this only for a complete summary proof. A basis
+# string on its own cannot lift the ordinary confirmation requirement.
+AGREED_SUMMARY = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -8039,14 +8042,29 @@ _MODEL_OWN_HEADINGS = {
 }
 
 
+def summary_heading(heading):
+    """Only a description of this posting, never an arbitrary role ending in 备注."""
+    return bool(re.fullmatch(
+        r"(?:(?:本笔|本次)?(?:交易|业务|转账|汇款|支付|资金)?(?:摘要|附言|用途|附注|附记|事由|备注)"
+        r"(?:信息|内容|说明|栏)?|(?:本笔|本次)?交易(?:描述|内容|说明)|(?:transaction|trade|txn)(?:memo|narrative|description))",
+        _norm(heading)))
+
+
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("模型列用途超出本表区")
+        if basis is AGREED_SUMMARY:
+            if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
+                    or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
+                raise ModelColumnError("无法核证唯一的本笔交易摘要列")
+            basis = "model_agreed"
+        elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
+            raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and (
-                basis != "manual_override" or field not in _model_confirm_headings(_text(headers[index]), profile)
+                field not in _model_confirm_headings(_text(headers[index]), profile)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):

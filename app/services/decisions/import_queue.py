@@ -374,19 +374,27 @@ def plan(case_id, import_id, preview, *, layout=None):
     return asks, skipped
 
 
-def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
-    runtime = service._runtime
+def _question(target_column, columns, fields, header, sample):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
     if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
         columns = [item for item in columns if item.decided not in _IDENTITY_ROLES and not _private_identity(item.heading)]
-    asked = import_columns.column_material(target_column, columns, scope["fields"],
-                                           header_row=scope["header_row"], sample_rows=scope["sample_rows"])
+    return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample)
+
+
+def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
+    runtime = service._runtime
+    asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"])
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION,
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
                "review": review.binding(runtime(), measured=REVIEW_MEASURED)}
+
+    summary_gate = (import_agreement.summary_gate(runtime_revision(runtime()))
+                    if scope["fields"] == ("summary",) else None)
+    if summary_gate:
+        binding["summary_measurement"] = summary_gate["measurement_sha256"]
 
     if "direction" in scope["fields"]:
         binding["proof_version"] = import_proofs.PROOF_VERSION
@@ -396,6 +404,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     def evidence():
         if isinstance(asked, str):
             return asked
+        if summary_gate and import_agreement.summary_gate(runtime_revision(runtime())) != summary_gate:
+            return "stale"
         if not _live(case_id, import_id, revision):
             return "stale"
         if RULE_ONLY_FIELDS.intersection(scope["fields"]):
@@ -406,6 +416,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     # is in and before adoption: reading the whole region back can take as long
     # as the preview's parse and must not run under the database lock adoption holds.
     shapes = {}
+
+    def material(decision):
+        column = decision.payload["column"]
+        return {"header_sha256": _header_digest(headings), "heading_sha256": _heading_digest(headings[column]),
+                "material_sha256": decision.material_sha256,
+                "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])}}
 
     def active():
         # Recheck cancellation after waiting for the current preview revision.
@@ -516,6 +532,19 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             region = _whole_region(case_id, import_id, scope)
             shapes[column] = ("stale" if region is None else "too_few" if not region
                               else _field_shape(field, column, region, policy))
+            if (summary_gate and field == "summary" and shapes[column] == "fits"
+                    and decision.review is None and decision.review_gate is None and decision.gate.passed
+                    and decision.gate.choice == "summary" and decision.material_sha256 == asked.sha256
+                    and not import_agreement.withdrawn(_header_digest(headings), field, column)):
+                try:
+                    proof = import_proofs.summary(case_id, import_id, scope, column, material(decision))
+                except ServiceError:
+                    return "stale"
+                if proof:
+                    # Persist the successful first-pair check in the separate
+                    # attempt receipt in the very same transaction as staging.
+                    decision = replace(decision, counts={**decision.counts, "summary_verified_column": column},
+                                       payload={**decision.payload, "summary_proof": proof})
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
@@ -542,18 +571,14 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 return SHAPE_VETO
             if shape != "fits":
                 return SHAPE_UNTOLD
-        header = _header_digest(headings)
-        # A review vote never proves a column. No physical-column question has an
-        # independent admission calibration. Even whole-column proof here
-        # is supporting evidence for the person deciding in the preview.
+        # A review vote never proves a column. Only a separately measured
+        # agreement on a fully checked summary may enter the preview unaided.
         staged = {
             "kind": "column_use_decision", "version": 1,
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "field": field, "column": column,
-            # The historical confirmation key strips surrounding blanks. The packet keeps them.
-            "heading_sha256": _heading_digest(headings[column]),
-            "header_sha256": header,
+            **material(decision),
             "basis": "model_header_choice",
             "proof": decision.payload.get("proof", {"kind": "none"}),
             "admission": "confirm_required",
@@ -562,12 +587,16 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                        "confidence_bucket": _bucket(decision.first[tag].confidence)}
                       for tag in sorted(decision.first)],
             "review": None if decision.review is None else {"model": review.RECHECK, "choice": decision.review},
-            "material_sha256": decision.material_sha256,
-            "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])},
             "runtime_revision": runtime_revision(runtime()),
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
                      "material_version": import_columns.COLUMN_VERSION},
         }
+        if proof := decision.payload.get("summary_proof"):
+            staged["material_counts"].pop("summary_verified_column")
+            if (_current(case_id, import_id, revision) and analysis_snapshot.revision(int(case_id)) == analysis
+                    and not import_agreement.withdrawn(staged["header_sha256"], field, column)):
+                staged.update(proof={**proof, "binding_sha256": item.binding_sha256, "analysis_revision": analysis},
+                              admission="auto", agreement={"admitted": True, "reason": None}, gate=summary_gate)
         _stage(case_id, import_id, revision, position, staged)
         return None
 
@@ -1015,8 +1044,10 @@ def staged(case_id, import_id, revision):
                     [int(case_id), import_id, revision])
     from .. import import_column_decision, imports
 
-    request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
-    return ([{"position": row["position"], **import_agreement.current(json.loads(row["decision_json"])),
+    session = imports._session(case_id, import_id)
+    request = json.loads(session["request_json"] or "{}")
+    return ([{"position": row["position"], **import_agreement.current(json.loads(row["decision_json"]),
+                                                                    ready=session["stage"] == "ready"),
               "status": "suggested"} for row in rows]
             + import_column_decision.listed(request))
 

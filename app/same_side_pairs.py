@@ -54,7 +54,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v9"
+POLICY = "same-side-pending-v10"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -72,6 +72,7 @@ VERDICTS = ("same", "separate", "open")
 # the number cells, a placeholder as a blank: flows apart only by it group, a
 # blank or placeholder beside a stated number is "possible", two stated
 # numbers that differ are "distinct".
+# v10: one unused optional description cannot hide a B1 number question.
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
@@ -83,7 +84,47 @@ _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_
                 "trade_time_original", "trade_time_offset", "self_account", "self_name")
 
 
-def _candidates(case_id):
+def _optional_summary_groups(case_id, rows, special, scope):
+    """Only compare across an optional summary and an unassigned column.
+
+    Use the active source mappings, including after a package restore. A
+    source that already participates by its originals keeps its own rule.
+    No text is supplied to a flow, no number assumed, no decision made.
+    """
+    if not any(row["summary"] for row in rows) or all(row["summary"] for row in rows):
+        return []
+    grouped = defaultdict(dict)
+    for row in rows:
+        if row["id"] not in special:
+            key = (importer._posting_key({**row, "summary": ""}, default_currency="CNY")[1:],
+                   row["self_account"] or "", row["self_name"] or "")
+            grouped[key][row["id"]] = row["summary"] or ""
+    mixed = [g for g in grouped.values() if any(g.values()) and not all(g.values())]
+    if not mixed:
+        return []
+    selected, unassigned = defaultdict(set), defaultdict(set)
+    for row in db.q_raw("""
+            select distinct f.flow_id,f.source_id,json_extract_string(s.mapping_json,'$.summary') heading
+            from flow_sources f join import_source_operations o using(case_id,source_id)
+            join import_sources s using(case_id,source_id)
+            where f.case_id=? and o.active and f.flow_id in (select unnest(?::bigint[]))""",
+            [case_id, [fid for group in mixed for fid in group]]):
+        label = row["heading"]
+        if not label:
+            unassigned[row["flow_id"]].add(row["source_id"])
+        elif import_posting_overlap.optional_summary_heading(label):
+            selected[row["flow_id"]].add(row["source_id"])
+    extra = []
+    for group in mixed:
+        if (any(text and fid in selected for fid, text in group.items())
+                and any(not text and fid in unassigned for fid, text in group.items())):
+            extra.append([fid for fid, text in group.items() if fid in (selected if text else unassigned)])
+            for fid, text in group.items():
+                scope[fid] = text, frozenset((selected if text else unassigned).get(fid, ()))
+    return extra
+
+
+def _candidates(case_id, summary_scope=None):
     """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
     fields = ",".join("f." + name for name in _FACT_FIELDS)
     rows = db.q_raw(f"""with dup as materialized (
@@ -120,6 +161,8 @@ def _candidates(case_id):
     for row in special:
         coarse[row["utc"], row["moment"], row["amount"], row["currency"], row["payer"], row["payee"]].append(row)
     extra = [[row["id"] for row in members] for members in coarse.values() if any(row["special"] for row in members)]
+    if summary_scope is not None:
+        extra.extend(_optional_summary_groups(case_id, rows, {fid for ids in extra for fid in ids}, summary_scope))
     if not extra:
         return found
     joined = _Classes()
@@ -527,7 +570,8 @@ def _groups(case_id):
     side: a partial match is a pending pair (``links``), a full one a rule
     that counts the two as one payment (``rule``, applied by ``_resolve``).
     """
-    candidates = _candidates(case_id)
+    summary_scope = {}
+    candidates = _candidates(case_id, summary_scope)
     full, partial, link_rows = _links(case_id)
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
     for flow_id, found in link_rows.items():
@@ -539,7 +583,8 @@ def _groups(case_id):
         signature, by_signature = {}, defaultdict(list)
         for flow_id in ids:
             if rows.get(flow_id):
-                signature[flow_id] = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
+                readings = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
+                signature[flow_id] = summary_scope.get(flow_id), readings
                 by_signature[signature[flow_id]].append(flow_id)
         keys = list(by_signature)
         entries = [(index, _vector(row)) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
@@ -555,7 +600,19 @@ def _groups(case_id):
         for left, right in sorted(pairs):
             if left == right and len(by_signature[keys[left]]) < 2:
                 continue
-            found = _flow_relation(rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]])
+            first, second = rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]]
+            a, b = keys[left][0], keys[right][0]
+            if a and b and a[0] != b[0]:
+                # Never widen an ordinary comparison of different texts.
+                # The exception only exposes a question about stated numbers.
+                if (bool(a[0]) == bool(b[0]) or not any(
+                        x["source_id"] in a[1] and y["source_id"] in b[1]
+                        and x["issued"] is not None and y["issued"] is not None
+                        and vector_relation(_vector(x), _vector(y)) == "possible"
+                        and _row_relation(x, y) == "possible"
+                        for x in first for y in second)):
+                    continue
+            found = _flow_relation(first, second)
             if found in (None, "distinct"):
                 continue
             relation[keys[left], keys[right]] = relation[keys[right], keys[left]] = found
