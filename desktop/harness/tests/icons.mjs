@@ -677,7 +677,8 @@ try {
   await writeFile(gate2Open + '.release', '', {flag: 'wx'});
   const gate2Tool = await waitGate(msg2 + '.tool-result');
   assert.ok(blockedWorkIcons > 0, 'the independent D icon module was blocked');
-  await blocked.conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').first().waitFor({state:'visible'});
+  // Earlier turns of the reopened session keep their work rows folded; check this turn's own row.
+  await blocked.conv.locator('[data-tool="todo_write"] [data-ft-glyph="checklist"]').last().waitFor({state:'visible'});
   await writeFile(gate2Tool + '.release', '', {flag: 'wx'});
   await until(() => blocked.conv.evaluate(() => !document.querySelector('[data-chat-running]')), 'turn 2 ended', 25000);
 
