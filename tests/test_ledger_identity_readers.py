@@ -489,3 +489,25 @@ def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
     canvas = _canvas(client, cid)
     assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 12
     assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 12}]
+
+
+def test_taking_up_by_sources_derives_what_a_whole_case_rebuild_derives(client, make_case):
+    """The events and folds the take-up derives from the sources it touches are, row for row, those
+    a whole-case rebuild under the same identities derives."""
+    from app import event_resolution
+    cid = make_case("readers delta whole")
+    register(client, cid, _elsewhere())
+    _two_exports(client, cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    tables = {"resolved_events": "event_id", "event_members": "event_id,flow_id",
+              "event_observation_cache": "source_id,record_no", "same_side_folds": "flow_id",
+              "mirror_pairs": "flow_id", "ledger_leg_folds": "flow_id"}
+
+    def rows():
+        return {table: db.q_raw(f"select * exclude(case_id) from {table} where case_id=? order by {order}", [cid])
+                for table, order in tables.items()}
+    taken = rows()
+    assert taken["same_side_folds"]
+    with db.transaction():
+        event_resolution.rebuild(cid, ledgers_read=True, force_full=True)
+    assert rows() == taken and account_identity.unread(cid) is None
