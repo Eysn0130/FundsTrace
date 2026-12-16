@@ -23,6 +23,11 @@ DIRECTION_CONFLICT = "direction_balance_conflict"
 AUTO, CONFIRM = "auto", "confirm_required"
 NONE = "none"
 KINDS = frozenset({"balance_sign_agreement", "balance_group_chain", NONE})
+# Whole-column proofs that admit a model column use without the user
+# (`model_verified`). An allow-list: a proof kind not named here, including the
+# direction kinds above, leaves the choice a suggestion. Empty until a field's
+# whole-column proof and its held-out measurement are in.
+WHOLE_COLUMN_KINDS: frozenset = frozenset()
 REASONS = frozenset({"not_provable_field", "proof_not_available", DIRECTION_CONFLICT})
 _PROVABLE = frozenset({"direction", "self_account"})
 _BINDING = frozenset({"import_id", "revision", "member_path", "header_row", "readings"})
