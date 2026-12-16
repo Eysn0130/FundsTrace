@@ -3551,8 +3551,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
         # imports need the same bounded headroom until the receipt commits.
-        budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("import")
         from . import upgrade_reread
+        budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
+            "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
         with (budget as limit,
@@ -3877,6 +3878,13 @@ def _run(import_id, prepared=None, *, defer_events=False):
         with _unreported_lock:
             _unreported.pop(import_id, None)
         completing.close()
+        # Committed: the case's running background decision is cut and asked again (a no-op inside a re-read).
+        # A failure here is not the import's: it is recorded under its own name.
+        try:
+            from .decisions import queue as decision_queue
+            decision_queue.source_changed(session["case_id"])
+        except Exception as notifying:
+            diagnostics.record("import_decision_notice_failed", error=notifying, import_id=import_id)
     except Exception as error:
         # Only an upgrade re-read runs this job inside another transaction.
         # Let its owner roll back and record the reason before issuing more SQL.
@@ -4603,8 +4611,8 @@ def _withdrawal(case_id):
             yield _cid(case_id)
             return
         try:
-            limit = stack.enter_context(db.memory_headroom("import"))
             cid = _cid(case_id)
+            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:
             db._read_admission.release()
@@ -4623,8 +4631,12 @@ def withdraw_source(case_id, source_id, expected_batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
-        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
-                **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+        result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
+                  **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
+    return result
 
 
 def withdraw_batch(case_id, batch_id):
@@ -4635,6 +4647,9 @@ def withdraw_batch(case_id, batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 

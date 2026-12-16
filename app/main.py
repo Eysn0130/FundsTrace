@@ -68,13 +68,22 @@ async def application_lifespan(application):
     import threading
     from .services import tracing
 
+    from . import account_identity
+
     def refresh():
+        # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
+        try:
+            account_identity.ensure_all()
+        except Exception as error:
+            diagnostics.record("ledger_identity_failed", error=error)
         try:
             tracing.refresh_all()
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # The case being read for its ledger identities ends at its next step and stays unread.
+    account_identity.stop(10)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -3163,6 +3172,32 @@ def export_case(case_id: int):
 async def import_case(file: UploadFile = File(...)):
     """Validate a supported package, then atomically import new IDs and photos."""
     return await run_in_threadpool(import_package, file.file)
+
+
+@app.post("/api/cases/import-jobs", status_code=202)
+async def start_case_import(file: UploadFile = File(...)):
+    """Restore a package as /api/cases/import does, in the background (stage and elapsed time)."""
+    from .services import case_package_jobs
+    return await run_in_threadpool(case_package_jobs.start, file.file)
+
+
+@app.get("/api/cases/import-jobs")
+def case_import_jobs():
+    from .services import case_package_jobs
+    return case_package_jobs.status()
+
+
+@app.get("/api/cases/import-jobs/{job_id}")
+def case_import_job(job_id: str):
+    from .services import case_package_jobs
+    return case_package_jobs.status(job_id)
+
+
+@app.delete("/api/cases/import-jobs/{job_id}")
+def dismiss_case_import_job(job_id: str):
+    """The user has seen this finished restore's outcome: GET no longer reports it as last."""
+    from .services import case_package_jobs
+    return case_package_jobs.dismiss(job_id)
 
 
 # Windows MIME registrations can classify ES modules as non-executable content.

@@ -1194,6 +1194,15 @@ def _record_count(case_id):
     return db.q_raw("select count(*) n from import_records where case_id=?", [case_id])[0]["n"]
 
 
+# A write this large (5 KiB per journal row, as serial_write) asks the local
+# models to make way when it cannot borrow its full headroom.
+LARGE_WRITE_BYTES = 2 * 1024**3
+
+
+def large_write(case_id, *, incoming=0):
+    return (_record_count(case_id) + incoming) * 5120 >= LARGE_WRITE_BYTES
+
+
 def serial_write(case_id, limit, *, incoming=0):
     """Budget 5 KiB per journal row before allowing parallel import workers."""
     return (_record_count(case_id) + incoming) * 5120 >= limit
@@ -1319,7 +1328,7 @@ def reread_case(case_id):
         # Parallel Parquet writers each retain input buffers. At 480k
         # journal rows they exhausted 2 GiB even with 2048-row groups.
         # Budget 5 KiB per record for parallel work, or serialize the write.
-        with (db.memory_headroom("upgrade_reread") as limit, _rolled_back_cleanly(),
+        with (db.memory_headroom("upgrade_reread", relieve=True) as limit, _rolled_back_cleanly(),
               db.import_transaction(single_thread=(serial := low_memory or serial_write(case_id, limit)))):
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
@@ -1388,6 +1397,9 @@ def reread_case(case_id):
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
                  **({} if appending else {"code_identity": imports.code_identity()}))
         _drain_folders()
+        # Committed: the case's running background decision is cut and asked again.
+        from .decisions import queue as decision_queue
+        decision_queue.source_changed(case_id)
         return "current"
     except _Unchanged as unchanged:
         _discard(prepared, staging)
@@ -1779,7 +1791,7 @@ def _summary_text(summary):
 def revert(case_id):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
-    with db.memory_headroom("upgrade_reread_revert"), _rolled_back_cleanly(), db.import_transaction():
+    with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
         _require_case(case_id)
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:
@@ -1822,6 +1834,9 @@ def revert(case_id):
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,
              mapping_file=None)
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(case_id)
     _drain_folders()
     return status(case_id)
 

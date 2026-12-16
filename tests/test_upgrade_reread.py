@@ -2253,3 +2253,28 @@ def test_failed_serial_append_creates_no_mapping_in_the_retained_revision(
     assert facts(database, cid) == before
     assert set(folder.glob("mapping-*.parquet")) == mappings
     assert upgrade_reread._row(cid)["mapping_file"] == revision["mapping_file"]
+
+
+def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(client, old_case, monkeypatch):
+    from app import db
+    from app.services.decisions import queue as decision_queue
+
+    told = []
+
+    class Queue:
+        def source_changed(self, case_id):
+            told.append((int(case_id), getattr(db._transaction_state, "depth", 0)))
+
+    queue = Queue()
+    decision_queue._queues.add(queue)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert status(client, old_case)["state"] == "current"
+    # The imports the re-read runs inside its own transaction tell nothing; the committed re-read tells once.
+    assert told == [(old_case, 0)]
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 200
+    assert told == [(old_case, 0), (old_case, 0)]
+    # A revert that is refused tells nothing.
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 409
+    assert len(told) == 2
+    decision_queue._queues.discard(queue)

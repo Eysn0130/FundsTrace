@@ -1151,6 +1151,7 @@ class _Answered:
         return b"{}", b""
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS sandbox path; Windows runs in its container")
 def test_an_interrupted_review_ends_and_the_next_one_is_served(monkeypatch, tmp_path):
     class Interrupted(_Answered):
         returncode = -9
@@ -1170,6 +1171,7 @@ def test_an_interrupted_review_ends_and_the_next_one_is_served(monkeypatch, tmp_
     assert _mac_run(driver).returncode == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS sandbox path; Windows runs in its container")
 def test_an_interruption_while_the_review_prepares_ends_it_before_the_harness_starts(monkeypatch, tmp_path):
     def never(*args, **kwargs):
         pytest.fail("started the Harness after the review was interrupted")

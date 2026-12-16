@@ -2213,7 +2213,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .case-dialog #caseFeedback:empty { display: none; }
 .case-dialog #caseError { color: var(--state-danger); }
 .case-dialog[data-phase="done"] #caseFeedback { color: var(--state-success); }
-.case-dialog .case-busy { display: flex; align-items: center; gap: 8px; }
+.case-dialog .case-busy { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .case-dialog .case-busy .ui-icon { width: 16px; height: 16px; animation: export-spin 1s linear infinite; }
 .case-dialog .case-detail-footer { justify-content: flex-end; min-height: 80px; padding-top: 16px; padding-bottom: 18px; }
 .case-dialog #caseBack { min-width: 100px; }

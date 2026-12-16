@@ -74,7 +74,8 @@ import unicodedata
 from . import counterparty, db, mirror_relations, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v29"
+# v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
+POLICY = "ledger-mirror-pairs-v30"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -1991,17 +1992,21 @@ def _card_proofs(case_id, pairs):
     return {key: "、".join(sorted(values)) for key, values in proofs.items() if key not in contradicted}
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None):
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None, census=None, withheld=None, *, proof_order=None, balance_conflicts=None, waiting=None):
     """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
 
     With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
     why no proof held, for measuring the dots a reason costs. With ``census`` (a list), each folded pair
     adds (proof kind, payer, payee, group size, whether only the order counterpart may meet), for measuring
     what each proof carries (diagnostic, 2026-12-11). With ``withheld`` (a set), the class of every record a
-    window group leaves waiting is added: the three-day rule does not take it up (v21, M6)."""
+    window group leaves waiting is added: the three-day rule does not take it up (v21, M6). With ``waiting``
+    (a list), each such group also adds (reason, its records, the precision map), so a census can count the
+    complete assignments the clocks allow (diagnostic, 2026-12-16)."""
     def wait(reason, rows):
         if reasons is not None:
             reasons.append((reason, sorted(row["id"] for row in rows)))
+        if waiting is not None:
+            waiting.append((reason, list(rows), dated))
         if withheld is not None:
             withheld.update(row["cls"] for row in rows)
     classes = classes or _Classes(case_id)
@@ -3921,16 +3926,19 @@ def _card_bindings(case_id, cards):
     return bound
 
 
-def _same_answers(case_id):
+def _same_answers(case_id, *, people_only=False):
     """``{(payer, payee): decision_id}`` for the standing "same" facts that can apply now.
 
     A fact waits while either record is confirmed as an event or out of the
     two-ledger shape (_applies); what it reads then waits with it (review of
     b57bdd9). Whether the two records sit on one relation is what the
-    reading itself states, so that is not asked here."""
+    reading itself states, so that is not asked here. With ``people_only``,
+    only the answers no model gave."""
     facts, rows, decisions = _standing(case_id)
     same = {}
     for pair, (relation, decision_id) in facts.items():
+        if people_only and decisions.get(decision_id, {}).get("actor") == "model":
+            continue
         sides = decisions.get(decision_id, {}).get("sides", {})
         payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
@@ -4008,9 +4016,11 @@ def _judged_cards(case_id):
     written to the number names the owner of another own account; and the
     tables tie the number to no other account (F48). The alias has the
     answer as its basis and leaves with it. A masked or scientific-notation
-    number is never an alias."""
+    number is never an alias. A model's answer states no alias: it reads only
+    its own record's number (judged_readings) and never the card's other
+    records, nodes or rule keys (advisor ruling of 2026-12-16)."""
     from . import account_keys
-    same = _same_answers(case_id)
+    same = _same_answers(case_id, people_only=True)
     links = {pair: link for pair, link in _card_links(case_id, list(same)).items()
              if account_keys.partial_number(link[0]) is None}
     bound = _card_bindings(case_id, {card for card, _ in links.values()})
