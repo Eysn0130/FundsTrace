@@ -709,14 +709,26 @@ def information(case_id, ids):
     return result
 
 
-def _current_pair(case_id, record, records):
+def _pair_original(record, records):
+    """The original record a current cancellation pair names, or None."""
     if record["disposition"] != "cancelled" or record["reason_code"] != "matched_cancellation":
-        return False
+        return None
     details = json.loads(record["details_json"])
     number = record["record_no"] if details.get("cancellation_role") == "original" else int(details["paired_record_no"])
     original = next((item for item in records if item["source_id"] == record["source_id"] and item["record_no"] == number), None)
-    return bool(original and original["flow_id"] is not None and not db.q_raw(
-        "select 1 from source_effective_flows where case_id=? and id=?", [case_id, original["flow_id"]]))
+    return original if original and original["flow_id"] is not None else None
+
+
+def _effective_ids(case_id, ids):
+    """Which of these flows the effective view still counts, in one read."""
+    ids = sorted(set(ids))
+    return {row["id"] for row in db.q_raw("""select id from source_effective_flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
+
+
+def _current_pair(case_id, record, records):
+    original = _pair_original(record, records)
+    return bool(original and original["flow_id"] not in _effective_ids(case_id, [original["flow_id"]]))
 
 
 def decorate(case_id, rows):
@@ -800,8 +812,12 @@ def _summary_counts(case_id, ids):
                 for row in page:
                     original_records[row["source_id"], row["record_no"]].append(
                         {key: row[key] for key in ("source_id", "record_no", "flow_id")})
-    for _, zero, original, record in first.values():
-        paired = _current_pair(case_id, record, original_records[original]) if original is not None else False
+    # One read of the effective view for every pair, not one per pair.
+    named = {flow_id: _pair_original(record, original_records[original]) if original is not None else None
+             for flow_id, (_, _, original, record) in first.items()}
+    counted = _effective_ids(case_id, [item["flow_id"] for item in named.values() if item is not None])
+    for flow_id, (_, zero, _, _) in first.items():
+        paired = named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
         result["paired_count" if paired else "zero_count" if zero else "unknown_effect_count"] += 1
     result["count"] = len(first)
     return result, set(first)
