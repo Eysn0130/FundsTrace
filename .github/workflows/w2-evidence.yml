@@ -1,0 +1,113 @@
+# W2 evidence on disposable GitHub-hosted Windows machines (advisor ruling R5, 2026-12-16).
+# Rehearsal branch only: not for main. Everything that changes system settings (firewall
+# on / off / managed policy, audit and pktmon capture, WER for fail-fast cells, Defender
+# real-time, loopback exemption) runs here; the acceptance PC runs the kit in -Mode acceptance.
+# Synthetic inputs only.
+name: W2 evidence (disposable Windows)
+
+on:
+  push:
+    branches: [claude/project-thread-3e703u]
+    paths:
+      - w2kit/**
+      - .github/workflows/w2-evidence.yml
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: windows-candidate run id whose installer is tested
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # windows-candidate run of the installer under test (review files identical to the #289 head).
+  CANDIDATE_RUN: ${{ inputs.candidate_run || '49744562930' }}
+
+jobs:
+  evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out without line-ending conversion
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Build the bundle the acceptance PC also receives
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'bundle'
+          New-Item -ItemType Directory -Path $bundle | Out-Null
+          Invoke-WebRequest -Uri https://api.nuget.org/v3-flatcontainer/python/3.11.9/python.3.11.9.nupkg -OutFile (Join-Path $bundle 'python.3.11.9.nupkg')
+          $sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $bundle 'python.3.11.9.nupkg'))))
+          if ($sha512 -ne '41On79FZ75irnOEBGFSjDV13j1nZb8m7EbB87SmQs1XwMEhrBwf3mMc8RCAXOrERh2qW6tWYFxi2BMTN1xxVjQ==') { throw 'nuget package digest' }
+          python -m pip download --quiet --platform win_amd64 --python-version 3.11 --implementation cp --abi cp311 --only-binary=:all: --require-hashes -r requirements-dev.lock -d (Join-Path $env:RUNNER_TEMP 'wheels')
+          if ($LASTEXITCODE -ne 0) { throw 'wheels' }
+          Compress-Archive -Path (Join-Path $env:RUNNER_TEMP 'wheels') -DestinationPath (Join-Path $bundle 'wheels.zip')
+          git archive --format=zip -o (Join-Path $bundle 'repo.zip') HEAD app tests contracts resources static desktop scripts desktop_backend.py requirements-dev.lock pyproject.toml
+          # The fail-fast stand-in for item 9 (static CRT, kernel32 only).
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT w2kit\w2-failfast.c /Fe:w2kit\w2-failfast.exe /link /SUBSYSTEM:CONSOLE"
+          if (-not (Test-Path w2kit/w2-failfast.exe)) { throw 'fail-fast stand-in' }
+          Remove-Item w2kit/w2-failfast.obj -ErrorAction SilentlyContinue
+          Compress-Archive -Path w2kit/* -DestinationPath (Join-Path $bundle 'kit.zip')
+          "W2_BUNDLE=$bundle" >> $env:GITHUB_ENV
+          Get-ChildItem $bundle | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+      - name: Keep the bundle
+        if: matrix.os == 'windows-2022'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: w2-bundle
+          path: ${{ runner.temp }}/bundle
+          retention-days: 7
+      - name: Fetch the candidate installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'candidate'
+          gh run download $env:CANDIDATE_RUN -R $env:GITHUB_REPOSITORY -n "fundstrace-windows-x64-candidate-$env:CANDIDATE_RUN" -D $dir
+          if ($LASTEXITCODE -ne 0) { throw 'candidate download' }
+          $setup = Get-ChildItem -Recurse $dir -Filter 'FundsTrace-*.exe' | Sort-Object Length -Descending | Select-Object -First 1
+          "W2_SETUP=$($setup.FullName)" >> $env:GITHUB_ENV
+          "installer $($setup.Name) bytes=$($setup.Length) sha256=$((Get-FileHash -LiteralPath $setup.FullName).Hash)"
+      - name: Evidence run (firewall on / off / policy, capture, fail-fast, Defender, loopback, upgrade-free uninstall)
+        shell: powershell
+        run: |
+          Expand-Archive (Join-Path $env:W2_BUNDLE 'kit.zip') C:\ft-w2-kit
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\ft-w2-kit\bootstrap_w2.ps1 -Mode runner -Bundle $env:W2_BUNDLE -Installer $env:W2_SETUP -Work 'C:\ft-w2' -Uninstall -FailFast -DefenderPass -Clean
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap ended with $LASTEXITCODE" }
+      - name: Show the verdicts
+        if: always()
+        run: |
+          $run = Get-ChildItem C:\ft-w2\out -Directory | Sort-Object Name | Select-Object -Last 1
+          foreach ($f in 'summary.json', 'item7.json', 'fw-on\failfast.json', 'fw-on\images.json', 'uninstall.json', 'cleanup.json') {
+            $p = Join-Path $run.FullName $f
+            if (Test-Path $p) { "==== $f"; Get-Content -Raw $p }
+          }
+          foreach ($s in 'on', 'off', 'policy') {
+            $p = Join-Path $run.FullName "fw-$s\matrix.json"
+            if (Test-Path $p) { "==== fw-$s verdict"; (Get-Content -Raw $p | ConvertFrom-Json).verdict | ConvertTo-Json -Depth 4 }
+          }
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: w2-evidence-${{ matrix.os }}
+          path: |
+            C:\ft-w2\out
+            C:\ft-w2\bootstrap.transcript.txt
+          retention-days: 14
