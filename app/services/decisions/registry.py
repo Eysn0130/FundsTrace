@@ -25,6 +25,7 @@ _REASONS = {
     "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
+    "run_budget_exhausted",
 }
 # A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
