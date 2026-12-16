@@ -2297,6 +2297,7 @@ def _query_feedback_header(headers):
         # v6 (coordinator, 2026-12-16): a bank's query feedback without query
         # annotations is told by its branch and voucher fields beside a query
         # account; a payment platform's table names none of them.
+        counter_fields = len(_BANK_COUNTER_HEADINGS.intersection(names))
         bank = len(_BANK_OFFICE_HEADINGS.intersection(names))
         queried = _QUERY_OWNER_HEADINGS.keys() & set(names)
         unknown_account = any(_account_like(name) and not (
@@ -2304,7 +2305,7 @@ def _query_feedback_header(headers):
             or name in _QUERY_TEMPLATE_NAMES or name in _BANK_QUERY_COUNTER_HEADINGS
             or name in _BANK_OFFICE_HEADINGS or table_source_roles.query_condition(text))
             for text, name in zip(texts, names))
-        if (bank >= 3 and queried and not payment and not unknown_account
+        if (counter_fields >= 2 and bank >= 3 and queried and not payment and not unknown_account
                 and (_STRICT_COUNTER_ACCOUNT_HEADINGS | _BANK_QUERY_COUNTER_HEADINGS).intersection(names)):
             return True
     return (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
@@ -2312,10 +2313,12 @@ def _query_feedback_header(headers):
             and bool(_STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)))
 
 
-# v6: a bank's own branch, voucher and teller fields; a payment platform's table names none.
-_BANK_OFFICE_HEADINGS = frozenset(_norm(name) for name in (
-    "交易网点名称", "交易网点代码", "交易网点", "网点名称", "网点代码", "传票号", "凭证号", "凭证种类", "交易柜员号",
-    "柜员号", "日志号", "现金标志", "账号开户行", "交易对方账号开户行", "对方开户行", "序号"))
+# v6: fields only a bank's counter system writes (branch, journal, teller, cash flag); they
+# count towards telling a bank's query feedback. The other bank fields are only known columns.
+_BANK_COUNTER_HEADINGS = frozenset(_norm(name) for name in (
+    "交易网点名称", "交易网点代码", "交易网点", "网点名称", "网点代码", "传票号", "交易柜员号", "柜员号", "日志号", "现金标志"))
+_BANK_OFFICE_HEADINGS = _BANK_COUNTER_HEADINGS | frozenset(_norm(name) for name in (
+    "凭证号", "凭证种类", "账号开户行", "交易对方账号开户行", "对方开户行", "序号"))
 # v6: columns a bank's query feedback writes besides its template (branch, voucher, bank).
 _BANK_QUERY_KNOWN = _BANK_OFFICE_HEADINGS | frozenset(_norm(name) for name in ("银行", "银行名称", "客户名称"))
 # v6: a joined counterparty account/card heading of a bank query feedback.

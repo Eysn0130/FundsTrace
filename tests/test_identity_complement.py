@@ -989,3 +989,12 @@ def test_merchant_fields_without_branch_fields_keep_the_payment_guard(client, ma
     if view["table_summary"]["accepted"]:
         _job, flows, _stats = committed(client, make_case("again"), view)
     assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+
+
+
+def test_generic_bank_like_fields_alone_never_make_a_bank_query_feedback(client, make_case):
+    head = ["序号", "查询账号", "交易时间", "交易金额", "收付标志", "交易对方账号", "凭证号", "对方开户行", "商户名称"]
+    row = ["1", "SYN-QACCT", "2025-01-03 10:12:13", "100.10", "入", "SYN-PEER-1", "V1", "合成银行", ""]
+    view = preview(client, make_case(), lines(head, row))
+    assert view["mapping"].get("self_account") != "查询账号"
+    assert view["table_summary"]["accepted"] == 0
