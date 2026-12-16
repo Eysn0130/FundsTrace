@@ -2033,7 +2033,7 @@ function initGraph() {
       const view=state.graphView, p=state.presentation;
       if (view.index?.nodeIds?.size<8000 || !view.index || !m.label || view.exportDepth || graph!==state.graph) return false;
       if (kind==='node') return m.type==='circle' && Number.isFinite(m.size) && !m.data?.is_main && !m.data?.is_same_name
-        && !p.nodeStyles[m.id] && !p.nodeLabels[m.id] && !view.traceDotNodes?.has(m.id);
+        && !p.nodeStyles[m.id] && !p.nodeLabels[m.id] && !labelMarked(m.id);
       if (kind!=='edge' || m.type!=='quadratic' || m.curvePolicy!=='compact-arc' || m.style.endArrow!==false
         || m.controlPoints?.length!==1 || m.source===m.target || view.amountWidths || m.data?.kind==='source_ledger') return false;
       const k=edgeKey(m);
@@ -2108,6 +2108,15 @@ function initGraph() {
     const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
     if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
+  // The circled "!" after a number names the account's other cards on hover.
+  let cardTitle=false;
+  const cardHover=ev=>{
+    const others=CARD_MARK_SHAPES.includes(ev.target?.get?.('name'))?otherCards(ev.item?.getModel?.().data):[];
+    if(others.length){c.title=`其余卡号\n${others.join('\n')}`;cardTitle=true;}
+    else if(cardTitle){c.removeAttribute('title');cardTitle=false;}
+  };
+  graph.on('node:mousemove',cardHover);
+  graph.on('node:mouseleave',()=>{if(cardTitle){c.removeAttribute('title');cardTitle=false;}});
   graph.on('edge:click', ev => {
     if(layoutJob||state.graphLoading||state.graphView.edgeGesture?.moved||state.graphSelection?.status?.().dragging||window.FundsCanvasEditor?.history.status().busy)return;
     const source = ev.originalEvent || ev;
@@ -2314,7 +2323,7 @@ function moveHeldOverview(graph,edges) {
     || !graph.get('group').getMatrix()?.every((v,i)=>v===move.matrix[i])) return false;
   const node=move.groups.at(-1).get('item'), id=node.getModel().id;
   if (node!==state.graphSelection.pointerItem() || node.getModel().type!=='circle'
-    || view.traceDotNodes.has(id) || annotationShapes.has(id) || state.presentation.nodeLabels[id]) return false;
+    || labelMarked(id) || annotationShapes.has(id) || state.presentation.nodeLabels[id]) return false;
   for (const item of edges) {
     const m=item.getModel(),key=edgeKey(m);
     if (!move.groups.includes(item.getContainer()) || m.curvePolicy!=='compact-arc'
@@ -2882,7 +2891,7 @@ function refreshDraggedGraphGeometry(nodes, { restoreLabels = false, movingEdges
     const { id } = item.getModel();
     syncGraphNodeLabel(item, zoom);
     if (state.presentation.nodeLabels[id]?.underline) FundsGraphPresentation.decorateLabel?.(item,effectiveGraphLabelStyle('node',id));
-    if (view.traceDotNodes?.has(id)) syncTraceNodeDot(item);
+    if (labelMarked(id)) syncTraceNodeDot(item);
     const annotation = annotationShapes.get(id);
     if (annotation) indexNodeHit(item, annotation, 'annotation:', 4);
     if (collected) continue;
@@ -4006,7 +4015,7 @@ function syncGraphDisplayDecorations() {
     }
     next[kind]=ids;
   }
-  const dotted=view.traceDotNodes||new Set();
+  const dotted=new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[]]);
   for (const key of view.mirrorDotEdges?.keys() || []) {
     view.drawList = null;
     // Keep decisions readable over subsequently appended crossing paths.
@@ -4023,29 +4032,67 @@ function syncGraphDisplayDecorations() {
  * review at that anchor. Display only, like the edge dot: never in the label
  * text, saved canvas or image exports. A hidden label shows no dot. */
 const TRACE_NODE_DOT_SHAPES=['funds-trace-node-dot-target','funds-trace-node-dot'];
+/* A node has one label even when its account used several cards: the label shows
+ * the card of the latest transaction, and a small circled "!" after that number
+ * lists the others on hover (also in the node details). Display only, like the dots. */
+const CARD_MARK_SHAPES=['funds-card-mark-target','funds-card-mark','funds-card-mark-text'];
+function otherCards(node) {
+  if (!node || node.name_leaf) return [];
+  // Exclude the number the label shows (the same choice as nodeLabel).
+  const shown = String(node.display_account || node.account_number || node.account || '');
+  return [...new Set((node.cards || []).map(String).filter(card => card && card !== shown))];
+}
+function labelMarked(id) {
+  const view=state.graphView;
+  return !!(view.traceDotNodes?.has(id) || view.cardMarkNodes?.has(id));
+}
 function traceNodeDotLine(model) {
   return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
 }
-function syncTraceNodeDot(item) {
-  const model=item.getModel(), group=item.getContainer?.(), children=group?.get?.('children')||[];
-  const existing=TRACE_NODE_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
-  const remove=()=>{ state.graphView.hitIndex?.remove('node-dot:' + model.id); existing.forEach(shape=>shape?.remove?.(true)); };
-  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+// Marks sit after the right end of one label line, in order; each takes the next free x.
+function labelLineMarks(item) {
+  const model=item.getModel(), children=item.getContainer?.()?.get?.('children')||[];
   const text=children.find(shape=>shape.get('name')==='text-shape'), box=text?.getBBox?.();
-  if(row<0||!state.graphView.traceDotNodes?.has(model.id)||state.graphView.exportDepth||model.label===undefined||!text
-    ||text.get?.('visible')===false||!box||![box.minX,box.maxX,box.minY,box.maxY].every(Number.isFinite)) return remove();
-  const lines=String(text.attr('text')??model.label).split('\n'), index=lines.length-subtotals.length+row;
-  if(index<0||index>=lines.length) return remove();
-  const height=(box.maxY-box.minY)/lines.length;
-  const width=Math.max(0,graphTextSize(lines[index],effectiveGraphLabelStyle('node',model.id)).width-12);
-  const x=(box.minX+box.maxX)/2+width/2+5, y=box.minY+height*(index+.5);
-  const attrs=[{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
-  TRACE_NODE_DOT_SHAPES.forEach((name,i)=>{
+  if(state.graphView.exportDepth||model.label===undefined||!text||text.get?.('visible')===false
+    ||!box||![box.minX,box.maxX,box.minY,box.maxY].every(Number.isFinite)) return null;
+  const lines=String(text.attr('text')??model.label).split('\n'), height=(box.maxY-box.minY)/lines.length, next=new Map();
+  return {lines, place(index, width) {
+    if(index<0||index>=lines.length) return null;
+    if(!next.has(index)) {
+      const ink=Math.max(0,graphTextSize(lines[index],effectiveGraphLabelStyle('node',model.id)).width-12);
+      next.set(index,(box.minX+box.maxX)/2+ink/2+.5);
+    }
+    const x=next.get(index)+2+width/2;
+    next.set(index,x+width/2);
+    return {x, y:box.minY+height*(index+.5)};
+  }};
+}
+function syncLabelMark(item, names, prefix, spot, attrs, kinds) {
+  const group=item.getContainer?.(), children=group?.get?.('children')||[], id=item.getModel().id;
+  const existing=names.map(name=>children.find(shape=>shape.get('name')===name));
+  if(!spot) { state.graphView.hitIndex?.remove(prefix+id); existing.forEach(shape=>shape?.remove?.(true)); return; }
+  names.forEach((name,i)=>{
     if(existing[i]){existing[i].attr(attrs[i]);existing[i].show?.();}
-    else group?.addShape?.('circle',{name,capture:true,attrs:attrs[i]});
+    else group?.addShape?.(kinds[i],{name,capture:i===0,attrs:attrs[i]});
   });
-  const bounds = indexNodeHit(item,children.find(shape=>shape.get('name')===TRACE_NODE_DOT_SHAPES[0]),'node-dot:',3);
-  state.graphView.clipIndex?.include('node',model.id,bounds);
+  const bounds=indexNodeHit(item,(group?.get?.('children')||[]).find(shape=>shape.get('name')===names[0]),prefix,3);
+  state.graphView.clipIndex?.include('node',id,bounds);
+}
+function syncTraceNodeDot(item) {
+  const model=item.getModel(), view=state.graphView, marks=labelLineMarks(item);
+  const others=view.cardMarkNodes?.has(model.id)?otherCards(model.data):[];
+  const card=marks&&others.length?marks.place(1,12):null;
+  const ink=effectiveGraphLabelStyle('node',model.id).fill;
+  syncLabelMark(item,CARD_MARK_SHAPES,'node-card:',card,card&&[
+    {x:card.x,y:card.y,r:8,fill:'rgba(0,0,0,0)',cursor:'help'},
+    {x:card.x,y:card.y,r:5.5,fill:'rgba(0,0,0,0)',stroke:ink,lineWidth:1,cursor:'help'},
+    {x:card.x,y:card.y+.5,text:'!',fontSize:8,fontWeight:700,fontFamily:'Arial',fill:ink,textAlign:'center',textBaseline:'middle',cursor:'help'}],
+    ['circle','circle','text']);
+  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const dot=marks&&row>=0&&view.traceDotNodes?.has(model.id)?marks.place(marks.lines.length-subtotals.length+row,5):null;
+  syncLabelMark(item,TRACE_NODE_DOT_SHAPES,'node-dot:',dot,dot&&[
+    {x:dot.x,y:dot.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},
+    {x:dot.x,y:dot.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}],['circle','circle']);
 }
 
 // Commands retain their opening selection and reject callbacks from an old canvas.
@@ -4278,7 +4325,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
   const retained = canPreserveLive && oldNodes.length >= 8000 && view.clipIndex && !rebinding
     ? { hits:view.hitIndex, geometry:view.edgeLabelGeometry, dots:view.mirrorDotEdges,
         edgeItems:view.edgeItems, nodeItems:view.nodeItems, muted:view.mutedEdges,
-        clip:view.clipIndex, traceNodes:view.traceDotNodes } : null;
+        clip:view.clipIndex, traceNodes:new Set([...view.traceDotNodes||[],...view.cardMarkNodes||[]]) } : null;
   view.gpu?.finishFan?.(); view.fanPivot=null;
   view.movingArcs=null; view.arcPreview=false;
   view.edgeGesture=null; view.overviewMove=null; view.clipIndex=null; view.clipResult=null; view.drawList=null; view.nodeItems=new Map(); view.edgeItems=new Map();
@@ -4304,6 +4351,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
     directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  view.cardMarkNodes = new Set(g.nodes.filter(n => otherCards(n).length).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -4555,7 +4603,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
     if (append && retained && retained.hits) {
       view.hitIndex = retained.hits;
       view.edgeLabelGeometry = retained.geometry;
-      changed = {node:new Set([...retained.traceNodes || [],...view.traceDotNodes]),
+      changed = {node:new Set([...retained.traceNodes || [],...view.traceDotNodes,...view.cardMarkNodes]),
         edge:new Set([...retained.dots.keys(), ...view.mirrorDotEdges.keys()]), removedNodes:[], removedEdges:[]};
     }
     const currentNodes=retained?.nodeItems?.size===oldNodes.length ? retained.nodeItems
@@ -4573,7 +4621,7 @@ function renderGraph(rebinding = null, reconcileMembership = false, { restoringC
         currentEdges.delete(key);
       }
       for (const [id,item] of currentNodes) if (!view.index.nodeIds.has(id)) {
-        for (const prefix of ['body:', 'node-text:', 'node-dot:', 'annotation:']) view.hitIndex.remove(prefix+id);
+        for (const prefix of ['body:', 'node-text:', 'node-dot:', 'node-card:', 'annotation:']) view.hitIndex.remove(prefix+id);
         graph.removeItem(item,false);
         changed.removedNodes.push(id);
         currentNodes.delete(id);
