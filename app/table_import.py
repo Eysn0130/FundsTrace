@@ -5223,20 +5223,15 @@ def _identity_cite(item, **extra):
 _SCIENTIFIC = re.compile(r"[+-]?[0-9](?:\.[0-9]+)?[eE][+-]?[0-9]+")
 
 
-_IDENTITY_PLACEHOLDERS = frozenset({"n/a", "na", "null", "none", "nil", "无", "空", "暂无", "无账号", "无卡号"})
-
-
 def _identity_placeholder(value):
-    """Whether an identity cell writes only a placeholder ("-", "—", "/", 无, N/A ...) under v6.
+    """Whether an identity cell writes only a placeholder under v6 (counterparty.is_placeholder, F14).
 
-    A local equivalent of app.account_keys.placeholder (C line); import it
-    instead once that is on main. A placeholder states no number: the cell is
-    read as blank, never as an original number or a ledger key.
+    A placeholder ("-", "/", 无, N/A, zeros ...) states no number: it never keys
+    a row, and an endpoint whose account cell holds one is keyed by its card.
     """
-    if not table_structure_reading.own_identity_headings():
-        return False
-    norm = unicodedata.normalize("NFKC", "" if value is None else _text(value)).strip().casefold()
-    return bool(norm) and (norm in _IDENTITY_PLACEHOLDERS or not any(char.isalnum() for char in norm))
+    from . import counterparty
+    return table_structure_reading.own_identity_headings() and counterparty.is_placeholder(
+        unicodedata.normalize("NFKC", "" if value is None else _text(value)))
 
 
 def _literal_identity(text):
@@ -6656,6 +6651,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # other and same-role duplicate candidates must still agree.
         for account, card in (("self_account", "self_card"), ("counter_account", "counter_card")):
             account_value, card_value = identities[account]
+            if _identity_placeholder(account_value) and card_value and not _identity_placeholder(card_value):
+                # v6: a placeholder account cell yields to the card, as a blank one does.
+                account_value = ""
             if not account_value and card_value and not (coded_account and account == "self_account"):
                 fields[account] = card_value
                 card_fallbacks.add(account)
@@ -9482,9 +9480,12 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
         # the independently reported card, as a card-only table does. A
         # written, masked or competing account never yields to the card.
         card_key = primary == "卡号"
+        # v6: a placeholder account cell is not given (counterparty.is_placeholder).
+        if selected and all(_identity_placeholder(_value(row, item)) for item in selected) and usable.get("卡号"):
+            selected = []
         if (not selected and not card_key and table_structure_reading.own_identity_headings()
-                and all(_endpoint_state(_value(row, item)) == "未给" for role in roles if role != "卡号"
-                        for item in groups[role])
+                and all(_endpoint_state(_value(row, item)) == "未给" or _identity_placeholder(_value(row, item))
+                        for role in roles if role != "卡号" for item in groups[role])
                 and usable.get("卡号") and not disagreements.get("卡号")):
             selected, card_key = usable["卡号"], True
         if side == "counter":

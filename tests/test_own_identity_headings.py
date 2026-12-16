@@ -141,7 +141,9 @@ def test_a_short_or_lettered_value_still_keys_its_row(client, make_case):
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
 
 
-@pytest.mark.parametrize("value,reason", [("6222****1111", "own_identity_masked"), ("00000000", "own_identity_zero"),
+@pytest.mark.parametrize("value,reason", [("6222****1111", "own_identity_masked"),
+                                          # All zeros are a placeholder (counterparty.is_placeholder): no own number.
+                                          ("00000000", "missing_identity"),
                                           ("6.22E+18", "unsafe_account_number")])
 def test_a_masked_zero_or_scientific_value_leaves_its_row_waiting(client, make_case, value, reason):
     content = lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], [value, *ROWS[1]])
@@ -344,4 +346,19 @@ def test_a_placeholder_own_cell_leaves_the_owner_missing(client, make_case, mark
 def test_zeros_written_with_separators_are_all_zeros(client, make_case):
     content = lines(["账/卡号", *TAIL], [CARD, *ROWS[0]], ["0000-0000", *ROWS[1]])
     view = preview(client, make_case(), content)
-    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "own_identity_zero": 1}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "missing_identity": 1}
+
+
+@pytest.mark.parametrize("mark", ["-", "—", "/", "无", "N/A"])
+def test_a_placeholder_counterparty_account_yields_to_its_card(client, make_case, mark):
+    flows = _p1(client, make_case, mark)
+    assert flows["50.00"]["payee_account"] == CNT_CARD
+
+
+def test_a_placeholder_counterparty_account_yields_to_its_card_in_an_ordinary_table(client, make_case, database):
+    head = ["调单账号", "交易时间", "对方账号", "对方卡号", "对方户名", "收付标志", "交易金额", "币种", "余额"]
+    rows = [["SYN-ACCT-01", "2024-01-05 09:00:00", "-", CNT_CARD, "李四", "收", "100.00", "CNY", "1100.00"]]
+    case = make_case()
+    register(client, case, ("ordinary.csv", lines(head, *rows)))
+    [flow] = database.q("select payer_account from flows where case_id=?", [case])
+    assert flow["payer_account"] == CNT_CARD
