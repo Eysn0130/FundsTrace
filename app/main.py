@@ -68,13 +68,22 @@ async def application_lifespan(application):
     import threading
     from .services import tracing
 
+    from . import account_identity
+
     def refresh():
+        # Where the ledger identities are switched on, the cases not read yet are queued for their worker.
+        try:
+            account_identity.ensure_all()
+        except Exception as error:
+            diagnostics.record("ledger_identity_failed", error=error)
         try:
             tracing.refresh_all()
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error)
     threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
+    # The case being read for its ledger identities ends at its next step and stays unread.
+    account_identity.stop(10)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)

@@ -3,7 +3,7 @@ session and replayed with no model call. Synthetic originals only."""
 import json
 
 from app import db
-from app.services.decisions import import_queue
+from app.services.decisions import import_proofs, import_queue
 from test_automatic_table_import import preview
 from test_decisions_import_queue import DIRECTION, asked_column, attempts, by_field, models, staged, historical_identity_questions  # noqa: F401
 from test_folder_evidence import complete
@@ -75,8 +75,9 @@ def test_an_unproved_choice_enters_only_when_the_user_confirms_it(client, make_c
     assert (entry["basis"], entry["model_suggested"], entry["decided_by"]) == ("manual_override", True, "two_plus_one")
 
 
-def test_a_proved_choice_enters_as_model_verified(client, make_case, models):
+def test_a_proved_choice_enters_as_model_verified(client, make_case, models, monkeypatch):
     _, rule = models
+    monkeypatch.setattr(import_proofs, "WHOLE_COLUMN_KINDS", frozenset({"synthetic_whole_column"}))
     case = make_case()
     view, decision = ready(client, case, rule)
     prove(decision)

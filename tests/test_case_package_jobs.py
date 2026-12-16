@@ -137,3 +137,23 @@ def test_a_completion_naming_a_case_no_longer_present_is_not_reported_done(clien
                                                  "case_id": 987654, "name": "Synthetic", "flows": 0}))
     last = client.get("/api/cases/import-jobs").json()["last"]
     assert last["stage"] == "failed" and last["error"] == jobs.INTERRUPTED
+
+
+def test_a_committed_restore_is_not_done_while_it_is_still_active(client, database, make_case, monkeypatch):
+    package, _ = case_packages.export_package(make_case("Synthetic settling restore"))
+    settling, release = threading.Event(), threading.Event()
+    original = jobs._finish
+
+    def slow_finish(job, outcome):
+        settling.set()
+        release.wait(10)
+        original(job, outcome)
+
+    monkeypatch.setattr(jobs, "_finish", slow_finish)
+    job_id = client.post("/api/cases/import-jobs", files={"file": ("s.fundcase", package)}).json()["job_id"]
+    assert settling.wait(30)
+    listed = client.get("/api/cases/import-jobs").json()
+    assert listed["active"]["job_id"] == job_id and listed["active"]["stage"] != "done"
+    release.set()
+    assert _wait(client, job_id)["stage"] == "done"
+    assert client.get("/api/cases/import-jobs").json()["active"] is None

@@ -1,5 +1,6 @@
 """Local decisions on a live review card. Models select a claim; only the
-existing source verifiers may publish it. Never submit a user's judgment."""
+domain's check of the originals (`claims.Verified`) may publish it. Never
+submit a user's judgment."""
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -11,7 +12,7 @@ from ... import db, mirror_pairs
 from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import first_answers
-from . import evidence_pair, gates, investigate, queue, registry, review
+from . import claims, evidence_pair, gates, investigate, queue, registry, review
 from .evidence import Unavailable
 
 # A routing threshold alone never grants permission to publish. Entries are
@@ -33,6 +34,20 @@ def _offer(text, options):
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, calibration=None):
+    last = {}
+
+    def supported(choice):
+        """The domain's check of this conclusion. A bare status is the earlier form of a check."""
+        last["check"] = result = claims.checked(verify(choice))
+        return result.supported
+
+    def receipt(decision):
+        # Only a check that names its claim type has competition to count.
+        result = last.get("check")
+        if result is None or result.claim is None:
+            return decision
+        return replace(decision, counts={**decision.counts, **claims.counts(result)})
+
     first = first_answers(provider, text, question, options, active)
     if first is None:
         return "stale"
@@ -42,11 +57,11 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     if gate.passed:
         # Strong agreement never starts another model, including when the
         # independent original check contradicts the shared answer.
-        if gate.choice not in options or verify(gate.choice) != "supported":
-            return replace(decision, gate=gates.Gate(False, None, "proof_failed"))
+        if gate.choice not in options or not supported(gate.choice):
+            return receipt(replace(decision, gate=gates.Gate(False, None, "proof_failed")))
         if calibration is None:
-            return replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured"))
-        return decision
+            return receipt(replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured")))
+        return receipt(decision)
     decision = review.with_review(provider, decision, text, question, options, threshold=threshold,
                                   abstain=(_ABSTAIN,), measured=reviewed is not None, active=active)
     if not active():
@@ -56,10 +71,10 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         return decision
     if (vote.passed and vote.choice in options
             and gates.review_vote(first, vote.choice, threshold=reviewed, abstain=(_ABSTAIN,)).passed
-            and verify(vote.choice) == "supported"):
-        return decision
-    if vote.reason == "review_vote_unmeasured" and verify(decision.review) == "supported":
-        return decision
+            and supported(vote.choice)):
+        return receipt(decision)
+    if vote.reason == "review_vote_unmeasured" and supported(decision.review):
+        return receipt(decision)
     result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active,
                                require_confidence=True)
     if not active():
@@ -70,7 +85,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, result.reason)
     elif result.answer == _ABSTAIN:
         checked = gates.Gate(False, None, "review_abstained")
-    elif result.answer not in options or verify(result.answer) != "supported":
+    elif result.answer not in options or not supported(result.answer):
         checked = gates.Gate(False, None, "proof_failed")
     elif reviewed is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
@@ -78,8 +93,8 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "confidence_below_gate")
     else:
         checked = gates.Gate(True, result.answer, None)
-    return replace(decision, review=result.answer, review_gate=checked,
-                   counts={**decision.counts, **result.counts})
+    return receipt(replace(decision, review=result.answer, review_gate=checked,
+                           counts={**decision.counts, **result.counts}))
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
