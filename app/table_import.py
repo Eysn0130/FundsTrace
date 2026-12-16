@@ -1398,13 +1398,15 @@ _ALIASES["currency"].discard(_norm("钞汇标志"))
 # Further spellings read only under table_structure_reading (F21).
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
-# v6 (F78): an own role word, then an account or card word, and nothing else.
+# v6 (F78): an own role word, then an account or card number word, and nothing else.
+# "账户" is not one of them: 交易账户 or 客户账户 may name an account's type or
+# holder as well as its number, and no original seen writes the number so.
 # Query conditions keep F48; counterparty, payer and payee words are no own
 # role, so a heading naming either end never matches. A heading joining both
 # (账/卡号) is no own column here: account and card are registered apart.
 _OWN_IDENTITY_PATTERN = re.compile(
     r"(?:本方|本端|本人|主端|调单|已调单|交易|客户|公司)?"
-    r"(?P<id>[账帐](?:号|户)|卡号)")
+    r"(?P<id>[账帐]号|卡号)")
 
 
 def _own_identity_heading(base):
