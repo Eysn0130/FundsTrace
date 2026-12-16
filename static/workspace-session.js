@@ -55,7 +55,7 @@
       view.root = expiredScope ? null : nodes.has(saved.root) ? saved.root : null;
       view.direction = expiredScope ? 'both' : saved.direction; view.labelMode = saved.labelMode;
       state.forceFit = expiredScope; state.forceRebuild = true; state.justAdded = null;
-      renderGraph();
+      renderGraph(null, false, { restoringCanvas: true });
       // Invalidates the opening snapshot's delayed fit, while respecting chrome
       // resizing already accounted for by the shared camera controller.
       state.graphCamera?.cancelFocus?.('workspace-restore');

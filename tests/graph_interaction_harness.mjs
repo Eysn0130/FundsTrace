@@ -2933,6 +2933,116 @@ test('graph route contract: drag, fit, undo and redo retain the accepted automat
   assert.equal(f.plans,2);assert.ok(camera.every(Number.isFinite));
 });
 
+function savedCrossingScene() {
+  const f=contractScene({ids:'ABCD',pairs:['AD','AB','DC','CB','BC','AC','DB']});
+  f.state.positions={A:{x:291,y:55},B:{x:473,y:245},C:{x:270,y:428},D:{x:102,y:248}};
+  for(const node of f.state.lastGraph.nodes)node.name='合成 '+node.account;
+  for(const edge of f.state.lastGraph.edges)
+    edge.total=edge.amount_totals[0].amount=edge.source==='D'&&edge.target==='B'?'100.00':'1.00';
+  f.h.run('renderGraph();savePositions()');
+  const save=()=>f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
+  const open=snapshot=>{f.env.savedCrossing=snapshot;f.h.run('applyCanvasSnapshot(savedCrossing)')};
+  const overlaps=()=>{
+    const boxes=f.state.graph.getEdges().map(item=>item.getContainer().children.find(s=>s.name==='text-shape').getCanvasBBox());
+    return boxes.filter((a,i)=>boxes.slice(i+1).some(b=>a.minX<b.maxX&&b.minX<a.maxX&&a.minY<b.maxY&&b.minY<a.maxY)).length;
+  };
+  return {...f,save,open,overlaps};
+}
+
+test('graph route contract: reopening a saved crossing separates overlapping amounts on their own paths',async()=>{
+  const f=savedCrossingScene(),positions=f.coords(),facts=JSON.stringify(f.state.lastGraph);
+  assert.equal(f.overlaps(),2,'the original compact paths overlap at the crossing and on the reverse pair');
+  f.open(await f.save());
+  assert.equal(f.overlaps(),0);
+  assert.deepEqual(f.coords(),positions);assert.equal(JSON.stringify(f.state.lastGraph),facts);
+  f.anchored();
+  f.attachCamera(f.state.graph);
+  const container=f.h.element('#graphContainer'),routes=()=>plainGraph(f.state.graphView.autoRoutes),accepted=routes();
+  for(const [width,height] of [[727,591],[900,600],[1141,591]]){
+    container.clientWidth=width;container.clientHeight=height;
+    f.h.run('fitGraph()');
+    assert.equal(f.overlaps(),0);assert.deepEqual(routes(),accepted);
+  }
+  const repaired=await f.save();
+  assert.ok(repaired.edges.every(edge=>edge.labelManual===false&&edge.routeManual===false&&edge.labelRatio===null));
+  assert.equal(repaired.edges.find(edge=>edge.source==='D'&&edge.target==='B').label,'¥100.00\n1笔');
+  assert.equal(repaired.edges.find(edge=>edge.source==='A'&&edge.target==='C').label,'¥1.00\n1笔');
+  f.open(repaired);
+  assert.equal(f.overlaps(),0);assert.equal(f.state.graphView.routeQuality,undefined,'a clear snapshot needs no planning');
+  assert.equal(f.history.status().count,0);
+});
+
+test('graph route contract: restoring a session draft cannot bring back an overlapping saved crossing',async()=>{
+  const f=savedCrossingScene();
+  for(const name of ['workspace-drafts','workspace-session'])
+    f.h.run(readFileSync(new URL('../static/'+name+'.js',import.meta.url),'utf8'));
+  f.env.Event=class {constructor(type){this.type=type}};
+  for(const id of ['#flowTableDensity','#flowTableWrap'])f.h.element(id).dispatchEvent=()=>{};
+  const session=f.env.window.FundsWorkspaceSession;
+  f.state.canvasId=7;
+  assert.equal(f.overlaps(),2);
+  const saved=await f.save(),positions=f.coords();
+  const before=f.h.requests.length;
+  session.capture();
+  f.open(saved);
+  assert.equal(f.overlaps(),0);
+  assert.equal(session.restore(),true);
+  assert.equal(f.overlaps(),0);
+  assert.deepEqual(f.coords(),positions);
+  assert.equal(f.history.status().count,0);
+  assert.equal(f.h.requests.length,before);
+});
+
+test('graph route contract: opening a crossing leaves manual amount and bend geometry untouched',async()=>{
+  const f=savedCrossingScene();
+  f.state.edgeLabelPos['A=>C']=.49;
+  f.state.edgeBendPos['C=>B']=[{x:386,y:353}];
+  f.h.run('renderGraph();savePositions()');
+  const original=await f.save(),manual=edges=>plainGraph(edges.filter(e=>e.labelManual||e.routeManual));
+  assert.equal(manual(original.edges).length,2);assert.ok(f.overlaps()>0);
+  f.open(original);
+  const saved=await f.save();
+  assert.deepEqual(manual(saved.edges),manual(original.edges));
+  assert.equal(f.overlaps(),0,'automatic neighbors can still move around the fixed labels');
+});
+
+test('graph route contract: two fixed reverse lanes cannot prevent a separate repair',async()=>{
+  const f=savedCrossingScene();
+  f.state.edgeLabelPos['A=>C']=.49;
+  f.state.edgeBendPos={'B=>C':[{x:357,y:320}],'C=>B':[{x:386,y:353}]};
+  f.h.run('renderGraph();savePositions()');
+  const original=await f.save();
+  assert.equal(f.overlaps(),2);
+  f.open(original);
+  // Both directions were placed by hand. Keep them in place and resolve
+  // the independent A -> C / D -> B collision.
+  assert.equal(f.overlaps(),1);
+  assert.deepEqual(plainGraph(f.state.graphView.routeQuality.after.collisions.labelOverlap),
+    [{a:'edgeLabel:B=>C',b:'edgeLabel:C=>B'}]);
+  assert.deepEqual(plainGraph(f.state.edgeBendPos),{'B=>C':[{x:357,y:320}],'C=>B':[{x:386,y:353}]});
+  assert.deepEqual(plainGraph(f.state.edgeLabelPos),{'A=>C':.49});
+});
+
+test('graph route contract: a failed opening plan retains the original saved geometry',async()=>{
+  const f=savedCrossingScene(),original=await f.save();
+  f.env.FundsGraphRouting={...f.env.FundsGraphRouting,plan(){throw new Error('synthetic planner failure')}};
+  f.open(original);
+  assert.equal(f.state.graphView.routeQuality.reason,'route-error');
+  assert.deepEqual(plainGraph((await f.save()).edges),plainGraph(original.edges));
+  assert.equal(f.history.status().count,0);
+});
+
+test('graph route budget: a dense snapshot does not start a synchronous opening plan',async()=>{
+  const ids='ABCDEFGH',pairs=[...ids].flatMap(a=>[...ids].filter(b=>b!==a).map(b=>a+b));
+  const f=contractScene({ids,pairs});
+  f.env.denseSnapshot=await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');
+  const positions=f.coords();let measured=0;
+  const scene=f.env.graphRouteScene;
+  f.env.graphRouteScene=(...args)=>{measured++;return scene(...args)};
+  f.h.run('applyCanvasSnapshot(denseSnapshot)');
+  assert.equal(measured,0);assert.deepEqual(f.coords(),positions);
+});
+
 test('graph route contract: snapshot reopen retains auto controls without promoting them to manual geometry',async()=>{
   const f=actualRouteScene();await f.drain(f.h.run('relayout(false)'));
   const snapshot=await f.h.run('window.__collectSnapshot({scope:"all",embedPhotos:false})');

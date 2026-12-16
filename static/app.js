@@ -2515,10 +2515,13 @@ function graphEdgeType(edge) {
   const type = state.edgeTypes[edgeKey(edge)] || state.edgeType;
   return type === 'line' && state.edgeBendPos[edgeKey(edge)]?.length ? 'polyline' : type;
 }
+function graphWithinSmallGeometryBudget(full) {
+  return full.nodes.length <= 24 && full.edges.length <= 30;
+}
 function graphHasSimpleGeometry(positions) {
   if(typeof FundsGraphLabelGeometry==='undefined')return false;
   const graph=state.graph,full=state.lastGraph;
-  if(full.nodes.length>24||full.edges.length>30)return false;
+  if(!graphWithinSmallGeometryBudget(full))return false;
   // Test the complete tracked graph, so filtering cannot reroute a complex case.
   return FundsGraphLabelGeometry.isSimpleGraph({nodes:full.nodes.map(n=>{
     const p=positions?.get(n.account)||graph?.findById?.(n.account)?.getModel?.()||state.positions[n.account];
@@ -2631,6 +2634,25 @@ function graphRouteQualityImproves(before,after,changedKeys) {
   }
   return Number.isFinite(beforeLength)&&Number.isFinite(afterLength)
     &&beforeLength-afterLength>=Math.max(8,beforeLength*.03);
+}
+// Saved positions bypass the first layout. Revisit only overlapping automatic
+// labels, using the text boxes already measured for this render. A manual label
+// fixes its curve too, so the chosen point stays put.
+function improveOpeningLabelRoutes() {
+  const { lastGraph: full, graphView: view } = state;
+  if (!graphWithinSmallGeometryBudget(full) || view.visibleIds || graphViewIsFiltered()
+    || view.nodeItems.size !== full.nodes.length || view.edgeItems.size !== full.edges.length) return;
+  const labels = [...view.edgeLabelGeometry], eligibleKeys = new Set();
+  for (const [key, {bounds}] of labels) {
+    if (!bounds || !view.edgeItems.get(key).getModel().curvePolicy
+      || state.edgeLabelPos[key] != null || state.edgeSnapshotLabels[key]?.manual) continue;
+    if (labels.some(([other, {bounds:b}]) => key !== other && b && bounds.minX < b.maxX && b.minX < bounds.maxX
+      && bounds.minY < b.maxY && b.minY < bounds.maxY)) eligibleKeys.add(key);
+  }
+  if (!eligibleKeys.size) return;
+  // A planner failure must not turn a readable snapshot into a failed open.
+  try { improveGraphRoutes({ eligibleKeys }); }
+  catch (_) { view.routeQuality = { accepted: false, reason: 'route-error' }; }
 }
 function improveGraphRoutes({fit=false,eligibleKeys,proposal:preparedProposal}={}) {
   if(typeof FundsGraphRouting==='undefined'||typeof FundsGraphRouteQuality==='undefined')return;
@@ -3260,7 +3282,7 @@ function applyCanvasSnapshot(snap) {
   state.forceRebuild = true;
   state.forceFit = false;
   window.FundsCanvasEditor?.syncControls?.();
-  renderGraph();
+  renderGraph(null, false, { restoringCanvas: true });
   scheduleCanvasOpeningFit();
 }
 
@@ -4180,7 +4202,7 @@ function appendGraphItems(graph, nodes, edges, currentNodes, currentEdges, chang
   graph.data({ nodes: graph.getNodes().map(item => item.getModel()), edges: graph.getEdges().map(item => item.getModel()) });
 }
 
-function renderGraph(rebinding = null, reconcileMembership = false) {
+function renderGraph(rebinding = null, reconcileMembership = false, { restoringCanvas = false } = {}) {
   closeEdgeTraceDialog(false);
   clearGraphLocateFeedback();
   clearGraphHover();
@@ -4588,6 +4610,7 @@ function renderGraph(rebinding = null, reconcileMembership = false) {
     fitGraph(1.6, { labelsReady:true });
   }
   rebuildGraphViewport({ labelsReady: true, retained, changed });
+  if (restoringCanvas && hasSavedPositions) improveOpeningLabelRoutes();
   if (selectedEdgeKey && !selectedIds.size) {
     const item = view.edgeItems.get(selectedEdgeKey);
     if (item && !item.destroyed) selectItem(item);
