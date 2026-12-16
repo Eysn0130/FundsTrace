@@ -41,9 +41,25 @@ WAIT = 10 if sys.platform == "darwin" else 20
 
 
 @pytest.fixture(autouse=True)
-def windows_review_switched_on(monkeypatch):
+def windows_review_switched_on(monkeypatch, request):
     """The Windows container ships switched off. These checks are its evidence, so they switch it on."""
     monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    if "subset" in request.fixturenames:
+        # Report only the error symbol of an unclassified synthetic control.
+        # Leave real isolation verdicts and production receipts untouched.
+        classify = isolation._probe_outcome
+
+        def observe(probe, *, dns=False):
+            result = classify(probe, dns=dns)
+            if result == "error":
+                code = probe.get("code") if isinstance(probe, dict) else None
+                symbol = code if isinstance(code, str) and re.fullmatch(r"E[A-Z0-9_]{1,23}", code) else "unknown"
+                print("Unclassified isolation probe", "DNS" if dns else "TCP", symbol)
+            return result
+
+        monkeypatch.setattr(isolation, "_probe_outcome", observe)
+
+
 ONE_PAGE = gate.ONE_PAGE
 ROWS = ["timer", "llm", "session-projection", "session", "session-data-persisted", "system-prompt", "tools",
         "tool-registry-native", "agent", "agent-loop", "agent-default-model", "llm-pi-ai", "mcp-fundstrace",
@@ -421,6 +437,41 @@ def test_support_files_in_the_repository_are_the_registered_ones():
         assert sha256((PROFILE.parent / name).read_bytes()).hexdigest() == digest
 
 
+def test_relay_reports_probe_errors_and_rejects_an_unterminated_status_line():
+    """Run the actual relay with synthetic Node sockets. No listening, network or DNS access."""
+    stub = r"""
+        import { EventEmitter } from 'node:events';
+        import dns from 'node:dns';
+        import net from 'node:net';
+        process.env.FUNDS_TRACE_REVIEW_PIPE = '\\\\.\\pipe\\synthetic';
+        process.env.FUNDS_TRACE_REVIEW_PROBES = '[{"host":"127.0.0.1","port":1}]';
+        net.createServer = () => Object.assign(new EventEmitter(), {
+          listen(_options, ready) { ready(); },
+          address() { return {port: 2}; }
+        });
+        net.connect = ({path}) => {
+          const socket = Object.assign(new EventEmitter(), {destroy() {}, setTimeout() {}});
+          queueMicrotask(() => {
+            if (path) {
+              socket.emit('data', Buffer.from('HTTP/1.0 405'));
+              socket.emit('end');
+            } else {
+              socket.emit('error', {code: 'EMFILE'});
+            }
+          });
+          return socket;
+        };
+        dns.lookup = (_host, cb) => cb({code: 'EAI_SYSTEM'});
+        await import('./desktop/review-runtime/relay.mjs');
+    """
+    result = subprocess.run(["node", "--input-type=module", "-e", stub], cwd=ROOT, capture_output=True,
+                            text=True, timeout=10, check=True)
+    check = json.loads(next(line[6:] for line in result.stdout.splitlines() if line.startswith("CHECK ")))
+    assert check["probes"] == [{"host": "127.0.0.1", "port": 1, "outcome": "error", "code": "EMFILE"}]
+    assert check["dns"] == {"outcome": "error", "code": "EAI_SYSTEM"}
+    assert check["pipe"] == "incomplete"
+
+
 def test_windows_review_ships_switched_off():
     # Read from the source: the fixture above switches the loaded module on.
     assert re.findall(r"^WINDOWS_REVIEW = (\w+)$", Path(host.__file__).read_text(), re.M) == ["False"]
@@ -448,8 +499,9 @@ def test_windows_review_runs_in_a_container_that_reaches_only_its_pipe(subset):
     # No listener of this process was reached from inside, and each address was tried.
     assert facts["canary_hits"] == 0 and len(facts["probes"]) == 4
     assert set(facts["probes"]) <= {"refused", "timeout"}
-    assert facts["dns"] != "resolved"
-    assert facts["pipe_check"].startswith("HTTP/1.") and facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
+    assert facts["dns"] in ("refused", "timeout")
+    assert facts["pipe_check"] in ("HTTP/1.0 405", "HTTP/1.1 405")
+    assert facts["pipe_clients"] >= 2 and facts["pipe_dropped"] == 0
     assert facts["links"] == 0 and facts["timed_out"] is False
     assert facts["crash_reports_excluded"] is True
     # Inside the container the native path answer is refused; the support module answered instead.
@@ -516,7 +568,7 @@ def test_self_check_stops_a_container_that_was_let_out_to_loopback(subset):
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_isolation_unavailable")
     # The model never saw the prompt, and the host says why it stopped.
-    assert list(done.seen) == []
+    assert list(done.seen) == [] and done.seen.tokenized == []
     facts = done.host.facts
     assert facts["stopped"] == "container_check", facts
     # The self-check reached a listener of this process: that is what stopped the review.
@@ -741,15 +793,13 @@ def test_expiry_during_launch_reaps_without_transmitting(monkeypatch, tmp_path):
     assert driver._running is None
 
 
-@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch",
-                                  "local_dumps_configured", "local_dumps_unknown",
-                                  "probe_missing", "probe_duplicate", "probe_port", "probe_extra"])
-def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_path, stop):
-    """A bad probe or a grant lost after preparation stops the Harness before it receives the task."""
+@pytest.fixture
+def windows_container(monkeypatch, tmp_path):
+    """Exercise the actual host and container with no Windows calls or process starts."""
     driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
     container = driver._container = isolation.Container()
     container._prepared = ((str(tmp_path), str(tmp_path / "node")), {})
-    clock, active, ended = [1.0], [True], []
+    clock, ended = [1.0], []
     monkeypatch.setattr(host, "monotonic", lambda: clock[0])
     monkeypatch.setattr(isolation, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
@@ -765,6 +815,19 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
         name="synthetic", stop=Event(), close=lambda: None))
     monkeypatch.setattr(isolation, "_job", lambda *args: 7)
     monkeypatch.setattr(isolation, "environment", lambda folder, extra: extra)
+    return driver, targets, clock, kernel, ended
+
+
+@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch",
+                                  "local_dumps_configured", "local_dumps_unknown",
+                                  "probe_missing", "probe_duplicate", "probe_port", "probe_extra",
+                                  "probe_error", "probe_missing_code", "probe_dns_error", "probe_dns_missing_code",
+                                  "probe_dns_not_found", "probe_dns_temporary", "probe_dns_resolved",
+                                  "probe_bad_timeout", "probe_pipe_status", "probe_pipe_suffix"])
+def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, windows_container, stop):
+    """A bad probe or a grant lost after preparation stops the Harness before it receives the task."""
+    driver, targets, clock, kernel, ended = windows_container
+    container, active = driver._container, [True]
 
     launch = isolation._Process
     if stop == "during_launch":
@@ -790,7 +853,9 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
                 return launch(*args, **kwargs)
             pytest.fail("started the Harness with a lapsed grant")
         assert "FUNDS_TRACE_REVIEW_PROBES=" + json.dumps(targets) + "\0" in args[2].raw.decode("utf-16-le")
-        probes = [{**target, "outcome": "refused"} for target in targets]
+        probes = [{**target, "outcome": "error", "code": "EACCES"} for target in targets]
+        dns = {"outcome": "error", "code": "EACCES"}
+        pipe = "HTTP/1.0 405"
         if stop == "probe_missing":
             probes.pop()
         elif stop == "probe_duplicate":
@@ -799,8 +864,28 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
             probes[1]["port"] += 1
         elif stop == "probe_extra":
             probes.append(probes[0])
+        elif stop == "probe_error":
+            probes[0]["code"] = "EMFILE"
+        elif stop == "probe_missing_code":
+            probes[0].pop("code")
+        elif stop == "probe_dns_error":
+            dns["code"] = "EAI_SYSTEM"
+        elif stop == "probe_dns_missing_code":
+            dns.pop("code")
+        elif stop == "probe_dns_not_found":
+            dns["code"] = "ENOTFOUND"
+        elif stop == "probe_dns_temporary":
+            dns["code"] = "EAI_AGAIN"
+        elif stop == "probe_dns_resolved":
+            dns = {"outcome": "resolved"}
+        elif stop == "probe_bad_timeout":
+            probes[1].update(outcome="timeout", code="ENOBUFS")
+        elif stop == "probe_pipe_status":
+            pipe = "HTTP/1.0 4050"
+        elif stop == "probe_pipe_suffix":
+            pipe = "HTTP/1.1 405Bad"
         answers = {"READY": '{"port":12345}',
-                   "CHECK": json.dumps({"probes": probes, "pipe": "HTTP/1.0 405", "dns": "refused"})}
+                   "CHECK": json.dumps({"probes": probes, "pipe": pipe, "dns": dns})}
         return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
 
     def finish_check():
@@ -841,3 +926,54 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, tmp_
     if stop == "during_launch":
         assert 8 in ended
     assert 7 in ended and container._running is driver._running is None
+
+
+@pytest.mark.parametrize("stop", ["canary", "policy", "estimate", "tokens", "policy_after_tokens", "launch"])
+def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_counting(
+        monkeypatch, windows_container, stop):
+    driver, targets, _clock, _kernel, ended = windows_container
+    events = []
+
+    def process(*args, **kwargs):
+        if not kwargs.get("prefixes"):
+            events.append("launch")
+            raise isolation.Unavailable("synthetic_stop")
+        events.append("relay")
+        probes = [{**target, "outcome": "error", "code": code}
+                  for target, code in zip(targets, ["EACCES", "EPERM", "ECONNREFUSED", "ETIMEDOUT"], strict=True)]
+        if stop == "canary":
+            probes[0].update(outcome="connected", code=None)
+        answers = {"READY": '{"port":12345}', "CHECK": json.dumps({
+            "probes": probes, "pipe": "HTTP/1.1 405 Method Not Allowed", "dns": {"outcome": "timeout"}})}
+        return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
+
+    def check_policy():
+        events.append("policy")
+        if stop == "policy" or stop == "policy_after_tokens" and "tokens" in events:
+            raise isolation.Unavailable("local_dumps_configured")
+
+    monkeypatch.setattr(isolation, "_Process", process)
+    monkeypatch.setattr(isolation, "_check_local_dumps", check_policy)
+    with gate._model([], tokens_per_character=400 if stop == "tokens" else 0.5) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, driver, wire.CHAT)
+        request = provider._request
+
+        def observe(tag, route, payload, **options):
+            assert route == "/tokenize"
+            events.append("tokens")
+            return request(tag, route, payload, **options)
+
+        monkeypatch.setattr(provider, "_request", observe)
+        prompt = "x" * 14000 if stop == "estimate" else gate.PROMPT
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(prompt, {}, None, lambda: None, None)
+    assert events == {
+        "canary": ["relay"], "policy": ["relay", "policy"], "estimate": [],
+        "tokens": ["relay", "policy", "tokens"],
+        "policy_after_tokens": ["relay", "policy", "tokens", "policy"],
+        "launch": ["relay", "policy", "tokens", "policy", "launch"],
+    }[stop]
+    assert seen.tokenized == ([gate.PROMPT] if "tokens" in events else []) and not seen
+    assert provider.official_review_receipt is None
+    assert provider.last_review_stage == ("prompt_over_budget" if stop in {"tokens", "estimate"} else host.UNAVAILABLE)
+    assert ended == ([] if stop == "estimate" else [7])

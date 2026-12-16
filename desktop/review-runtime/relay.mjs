@@ -10,7 +10,8 @@
 // FUNDS_TRACE_REVIEW_PROBES must stay unreachable, and one request through the
 // pipe must come back. The host starts the Harness only after reading both lines:
 //   READY {"port":N}
-//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405","dns":"refused"}
+//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405","dns":{"outcome":"error","code":"EACCES"}}
+// Only the host classifies errors. A local resource failure proves no isolation.
 import dns from 'node:dns';
 import net from 'node:net';
 
@@ -30,7 +31,7 @@ function probe({ host, port }) {
     };
     socket.setTimeout(LIMIT_MS, () => done('timeout'));
     socket.once('connect', () => done('connected'));
-    socket.once('error', (error) => done('refused', error.code ?? null));
+    socket.once('error', (error) => done('error', error.code ?? null));
   });
 }
 
@@ -49,17 +50,17 @@ function throughPipe() {
       head += chunk.toString('latin1');
       if (head.includes('\r\n')) done(head.slice(0, head.indexOf('\r\n')).slice(0, 32));
     });
-    socket.once('end', () => done(head.slice(0, 32)));
+    socket.once('end', () => done('incomplete'));
   });
 }
 
 // Name resolution needs the network too; inside the container it must fail.
 function resolve() {
   return new Promise((done) => {
-    const timer = setTimeout(() => done('timeout'), LIMIT_MS * 3);
+    const timer = setTimeout(() => done({ outcome: 'timeout' }), LIMIT_MS * 3);
     dns.lookup('example.com', (error) => {
       clearTimeout(timer);
-      done(error ? 'refused' : 'resolved');
+      done(error ? { outcome: 'error', code: error.code ?? null } : { outcome: 'resolved' });
     });
   });
 }

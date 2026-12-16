@@ -46,7 +46,7 @@ PROFILE_FILES = {
 # review container, outside the Harness packages: the way out to the gate and the
 # path answer the container token is refused.
 SUPPORT_FILES = {
-    "relay.mjs": "9cf02b678a7b9fc0e63a7dca3009996ededb474475a0fbaa9effe7c7bc8c4307",
+    "relay.mjs": "92d2c3773ad3b891465e9482a79b7e44f5ff6c00e8e5c5c617a4d4af4ad9795c",
     "realpath.mjs": "3dbbae2fb8f60ccdd18a0bc16b608fde7c2a8206d6c3d0d6f606f7c39d4dd0cb",
 }
 # Every package a review run loads, and the packages whose manifests lead the

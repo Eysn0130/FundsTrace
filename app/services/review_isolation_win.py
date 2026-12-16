@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
@@ -852,6 +853,23 @@ def exclude_from_crash_reports(executable):
     return add(NODE_NAME, 0) == 0
 
 
+def _probe_outcome(probe, *, dns=False):
+    """Only an explicit denial or timeout counts as a negative control."""
+    if not isinstance(probe, dict):
+        return "error"
+    outcome, code = probe.get("outcome"), probe.get("code")
+    if code is None and outcome in ("timeout", "resolved" if dns else "connected"):
+        return outcome
+    if outcome == "error":
+        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion.
+        if code in ("EACCES", "EPERM") or (not dns and code == "ECONNREFUSED"):
+            return "refused"
+        if code == "ETIMEDOUT":
+            return "timeout"
+    # A missing code, a local failure (e.g. EMFILE) or an unknown result proves nothing.
+    return "error"
+
+
 class Container:
     """One review inside the container. `cancel` may come from any thread."""
 
@@ -896,7 +914,8 @@ class Container:
             if self._running is not None:
                 self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
-    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None):
+    def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None,
+            check_prompt=None):
         """Run `harness` (a command line) with `payload` on stdin; its model and tool are behind `gate_port`.
 
         `relay` is the command line of the in-container relay. `folder` is this
@@ -907,7 +926,8 @@ class Container:
         """
         facts = {"isolation": "windows-appcontainer"}
         try:
-            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request)
+            return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline,
+                             before_request, check_prompt)
         except Unavailable as stopped:
             raise Unavailable(stopped.reason, {**facts, **stopped.facts}) from None
         except (OSError, TypeError, ValueError, KeyError) as error:
@@ -921,7 +941,8 @@ class Container:
         with self._guard:
             return self._cancelled
 
-    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request):
+    def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request,
+             check_prompt):
         w = _api()
         started = time.monotonic()
         sid, expected = container_sid(self.name)
@@ -964,10 +985,10 @@ class Container:
                 port = json.loads(side.line("READY", limit) or "null")["port"]
                 check = json.loads(side.line("CHECK", limit) or "null")
                 tested = [{"host": probe["host"], "port": probe["port"]} for probe in check["probes"]]
-                outcomes = [probe["outcome"] for probe in check["probes"]]
-                answer, resolved = check["pipe"], check["dns"]
-                if (not isinstance(answer, str) or not all(isinstance(item, str) for item in (*outcomes, resolved))
-                        or any(type(probe["port"]) is not int for probe in tested)):
+                outcomes = [_probe_outcome(probe) for probe in check["probes"]]
+                resolved = _probe_outcome(check["dns"], dns=True)
+                status = re.fullmatch(r"(HTTP/1\.[01] 405)(?: [^\r\n]*)?", check["pipe"])
+                if any(type(probe["port"]) is not int for probe in tested):
                     raise TypeError
             except (TypeError, KeyError, ValueError):
                 # A review cancelled or out of time while the relay checked is not an isolation fault.
@@ -977,12 +998,11 @@ class Container:
                     raise Unavailable("deadline") from None
                 raise Unavailable("container_relay") from None
             facts.update(probes=outcomes, dns=resolved, canary_hits=canaries.hits - canaries.control,
-                         pipe_check=answer[:16])
+                         pipe_check=status[1] if status else "invalid")
             if (type(port) is not int or not 1 <= port <= 65535 or len(tested) != 4 or tested != targets
                     or resolved not in ("refused", "timeout")
                     or any(outcome not in ("refused", "timeout") for outcome in outcomes)
-                    or facts["canary_hits"] != 0
-                    or not answer.startswith(("HTTP/1.0 405", "HTTP/1.1 405"))):
+                    or facts["canary_hits"] != 0 or not status):
                 raise Unavailable("container_check")
             # The installation may have been prepared long before this review.
             _check_local_dumps()
@@ -999,6 +1019,12 @@ class Container:
                 return max(1, int(remaining * 1000))
 
             remaining_ms = check_grant()
+            if check_prompt is not None:
+                # Loading the model and counting the prompt spend the original
+                # grant. Recheck policy and freshness before starting the Harness.
+                check_prompt()
+                _check_local_dumps()
+                remaining_ms = check_grant()
             if "FUNDS_TRACE_REVIEW_MS" in base:
                 base["FUNDS_TRACE_REVIEW_MS"] = str(min(remaining_ms, int(base["FUNDS_TRACE_REVIEW_MS"])))
             facts["step"] = "harness"
