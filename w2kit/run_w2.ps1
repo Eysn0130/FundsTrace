@@ -358,6 +358,13 @@ if ($FailFast) {
             # c) an ordinary crash (access violation) inside the container: the Job ends it without WER?
             $Summary['av-cells'] = Invoke-AsNormalUser 'av-cells' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
                 '--out', $Out, '--label', 'av-cells', '--phases', 'avcells') @{ W2_SKIP_DUMPS_CHECK = '1' }
+            # d) the review's own dumps left by the cells above go when the next review is prepared
+            $DumpDir = Join-Path $env:LOCALAPPDATA 'CrashDumps'
+            $Summary.review_dumps_before_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter 'fundstrace-review-node.exe.*.dmp' -File -ErrorAction SilentlyContinue).Count
+            $Summary['dumps-cleared'] = Invoke-AsNormalUser 'dumps-cleared' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'dumps-cleared', '--phases', 'facts')
+            $Summary.review_dumps_after_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter 'fundstrace-review-node.exe.*.dmp' -File -ErrorAction SilentlyContinue).Count
+            $Summary.other_dumps_after_prepare = @(Get-ChildItem -LiteralPath $DumpDir -Filter '*.dmp' -File -ErrorAction SilentlyContinue).Count
         } finally {
             Remove-Item -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps' -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }

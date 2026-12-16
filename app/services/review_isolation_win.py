@@ -867,6 +867,39 @@ def _check_local_dumps():
     return "local_folder"
 
 
+def clear_review_dumps():
+    """Delete crash dumps of the review's Node from WER's default per-user folder.
+
+    Before each review: a fail-fast crash of an earlier review may have left one there
+    (see _check_local_dumps). Only files named after the review's Node, only in
+    %LOCALAPPDATA%\\CrashDumps; a file that cannot be removed is counted, not raised.
+    Returns (removed, left).
+    """
+    local = os.environ.get("LOCALAPPDATA")
+    if not local or not os.path.isabs(local):
+        return 0, 0
+    folder = Path(local) / "CrashDumps"
+    removed = left = 0
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return 0, 0
+    prefix = NODE_NAME.lower() + "."
+    for entry in entries:
+        name = entry.name.lower()
+        if not (name.startswith(prefix) and name.endswith(".dmp")):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                left += 1
+                continue
+            entry.unlink()
+            removed += 1
+        except OSError:
+            left += 1
+    return removed, left
+
+
 def _on_fixed_local_drive(folder):
     """True only for an absolute drive-letter path on a fixed local disk (DRIVE_FIXED)."""
     if len(folder) < 3 or not folder[0].isalpha() or folder[1:3] not in (":\\", ":/"):
@@ -931,7 +964,8 @@ class Container:
         """
         self._prepared = None
         local_dumps = _check_local_dumps()
-        facts = {"local_dumps": local_dumps}
+        removed, left = clear_review_dumps()
+        facts = {"local_dumps": local_dumps, "dumps_removed": removed, "dumps_left": left}
         started = time.monotonic()
         try:
             sid, expected = container_sid(self.name)

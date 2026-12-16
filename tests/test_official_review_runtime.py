@@ -764,6 +764,22 @@ def test_local_dumps_stop_the_review_only_when_a_dump_could_leave_the_computer(m
         assert isolation._check_local_dumps() == outcome
 
 
+def test_review_dumps_are_cleared_from_the_default_folder_only(monkeypatch, tmp_path):
+    """Only the review Node's own dumps in %LOCALAPPDATA%\\CrashDumps go; anything else stays."""
+    folder = tmp_path / "CrashDumps"
+    folder.mkdir()
+    ours = [folder / f"{isolation.NODE_NAME}.{pid}.dmp" for pid in (12, 345)]
+    others = [folder / "node.exe.12.dmp", folder / f"{isolation.NODE_NAME}.12.txt", folder / "explorer.exe.7.dmp"]
+    for path in ours + others:
+        path.write_bytes(b"SYN")
+    (folder / f"{isolation.NODE_NAME}.9.dmp").mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert isolation.clear_review_dumps() == (2, 1)
+    assert not any(path.exists() for path in ours) and all(path.exists() for path in others)
+    monkeypatch.setenv("LOCALAPPDATA", "relative")
+    assert isolation.clear_review_dumps() == (0, 0)
+
+
 def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):
     container = isolation.Container()
     container._prepared = (("old",), {})
