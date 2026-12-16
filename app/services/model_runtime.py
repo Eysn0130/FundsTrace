@@ -69,11 +69,13 @@ def _server_parameters(context):
     # --device none: with --op-offload on by default, a usable GPU would still
     # take host operations even with no layers on it. CPU only.
     # Nothing is left to the server's own choice. --no-cache-prompt does not switch off the host-memory
-    # prompt cache (--cache-ram, 8192 MiB by default for a model that is not a first-answer model) nor the
-    # context checkpoints kept for it (--ctx-checkpoints, 32 a slot by default): both are set to none, since
-    # no request here reuses a prompt. --fit would adjust unset arguments to the memory it finds: off.
+    # prompt cache (--cache-ram, 8192 MiB by default for a model that is not a first-answer model): it is
+    # set to none, since no request here reuses a prompt. --fit would adjust unset arguments to the memory
+    # it finds: off. --ctx-checkpoints is written out at the server's default and must stay there: with 0
+    # the review model answers some prompts differently (measured on b12548, scripts/model_cache_probe.py),
+    # and every measurement of this model was taken at 32.
     return ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
-            "--no-cache-prompt", "--cache-ram", "0", "--ctx-checkpoints", "0", "--fit", "off",
+            "--no-cache-prompt", "--cache-ram", "0", "--ctx-checkpoints", "32", "--fit", "off",
             "--ctx-size", str(context), "--gpu-layers", "0", "--device", "none", "--log-disable")
 
 

@@ -3,7 +3,9 @@
 Starts the given server on one weight file twice, with the arguments named "before" and "after", sends the
 same synthetic prompts to each (temperature 0, a fixed seed, no prompt reuse asked, as the product sends
 them), and reports for each run the process memory after every answer and the SHA-256 of every answer.
-Equal digests and a lower, flat memory curve are the evidence for the "after" arguments.
+Equal digests and a lower, flat memory curve are the evidence for the "after" arguments. `--variant`
+adds further argument sets to compare with "before" (for example --variant "--ctx-checkpoints 0", which
+changes answers and is therefore not used).
 
 Synthetic prompts only. Nothing is written but this report on standard output.
 
@@ -21,7 +23,7 @@ import sys
 import time
 
 BEFORE = ("--no-cache-prompt",)
-AFTER = ("--no-cache-prompt", "--cache-ram", "0", "--ctx-checkpoints", "0", "--fit", "off")
+AFTER = ("--no-cache-prompt", "--cache-ram", "0", "--ctx-checkpoints", "32", "--fit", "off")
 SEED = 20261122
 
 
@@ -103,20 +105,24 @@ def main():
     parser.add_argument("--answer", type=int, default=48, help="most tokens of an answer")
     parser.add_argument("--context", type=int, default=32768)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--variant", action="append", default=[],
+                        help='further arguments to add to "before" and compare, for example "--ctx-checkpoints 0"')
     args = parser.parse_args()
     report = {}
-    for name, extra in (("before", BEFORE), ("after", AFTER)):
+    variants = [("before", BEFORE), ("after", AFTER)] + [(text, (*BEFORE, *text.split())) for text in args.variant]
+    for name, extra in variants:
         memory, digests, seconds = _run(args, extra, args.prompts)
         report[name] = {"arguments": list(extra), "memory_mib_after_load": memory[0], "memory_mib_after_each": memory[1:],
                         "memory_mib_growth": memory[-1] - memory[0], "memory_mib_peak": max(memory),
                         "seconds_each": seconds, "answers_sha256": digests}
     same = report["before"]["answers_sha256"] == report["after"]["answers_sha256"]
-    summary = {"prompts": args.prompts, "answers_identical": same,
-               "answers_differing": sum(a != b for a, b in zip(report["before"]["answers_sha256"], report["after"]["answers_sha256"])),
+    differing = {name: sum(a != b for a, b in zip(report["before"]["answers_sha256"], run["answers_sha256"]))
+                 for name, run in report.items() if name != "before"}
+    summary = {"prompts": args.prompts, "answers_identical": same, "answers_differing": differing,
                "growth_mib": {name: run["memory_mib_growth"] for name, run in report.items()},
                "peak_mib": {name: run["memory_mib_peak"] for name, run in report.items()}}
     json.dump({"summary": summary, "runs": report}, sys.stdout, indent=1)
-    sys.stdout.write("\\n")
+    sys.stdout.write("\n")
     return 0 if same else 1
 
 
