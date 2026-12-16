@@ -17,6 +17,14 @@ This proof needs one closed ledger and reads the clocks as they run:
 - C: the payee books a transfer no earlier than the payer books it, less SKEW (30 seconds). It applies
   only to records of one time basis that both write the second.
 
+An axiom about the world may exclude a candidate only where its own failure would show as a
+contradiction. A fact of the originals (amount, ends as written, the horizon) excludes anywhere. So C
+removes an assignment only when both ledgers are closed around the group with equal counts: then every
+record has its counterpart in the group, and clocks that broke C would leave no assignment at all. With
+one ledger closed, a receipt booked "before" its payment stays a candidate. And where a pair already
+established between these two ledgers shows a receipt well before its payment, the originals have
+refuted C for them: it excludes nothing there.
+
 Then every record of the other side Y has its counterpart among X's records
 of the group. Those of X are all there are: within SCAN no other record of
 X could be the counterpart of one of them. Where only one assignment gives
@@ -101,6 +109,34 @@ def _competitors(case_id, own, peer, sample, low, high, names):
     return found
 
 
+def _order_refuted(case_id, payer_account, payee_account, group_ids, skew):
+    """Whether a pair already established between these two ledgers books its receipt before its payment
+    by more than the skew. Such a pair stands on a number, a closure or the user's word, not on C; it
+    shows that these two ledgers' time columns do not run as C assumes."""
+    rows = db.q_raw("""select a.trade_time paid, a.trade_time_utc paid_utc, b.trade_time received, b.trade_time_utc received_utc
+        from mirror_pairs m join effective_flows a on a.case_id=m.case_id and a.id=m.flow_id
+        join effective_flows b on b.case_id=m.case_id and b.id=m.peer_id
+        where m.case_id=? and m.flow_id<>m.peer_id and a.self_account=? and b.self_account=?
+          and a.payer_account=? and a.payee_account=? and b.payer_account=? and b.payee_account=?
+          and a.id not in (select unnest(?::bigint[])) and b.id not in (select unnest(?::bigint[]))""",
+                    [case_id, payer_account, payee_account, payer_account, payee_account, payer_account, payee_account,
+                     list(group_ids), list(group_ids)])
+    for row in rows:
+        utc = row["paid_utc"] is not None and row["received_utc"] is not None
+        if (row["paid_utc"] is None) != (row["received_utc"] is None):
+            continue
+        paid, received = (row["paid_utc"], row["received_utc"]) if utc else (row["paid"], row["received"])
+        if paid is None or received is None:
+            continue
+        # A whole second (or day) of doubt on each side: only a receipt surely earlier counts.
+        if received + mirror_pairs.DAY < paid - skew:
+            return True
+        if (paid.time() != paid.time().min and received.time() != received.time().min
+                and received + timedelta(seconds=1) < paid - skew):
+            return True
+    return False
+
+
 def _unique(small, large, allowed):
     """The only assignment giving each `small` record a distinct `large` one, or None."""
     graph = {a["id"]: {b["id"] for b in large if allowed(a, b)} for a in small}
@@ -153,7 +189,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, list(ids)])
              for name in row.values() if name}
     sides = (("payee", payees, payers, payee_account, payer_account), ("payer", payers, payees, payer_account, payee_account))
-    closed, exceeded = None, False
+    alone, exceeded = {}, False
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
@@ -175,22 +211,37 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
         if beyond or len(other_rows) > len(own_rows):
             exceeded = exceeded or len(other_rows) + len(beyond) > len(own_rows)
             continue
-        closed = name, own_rows, other_rows
-        break
-    if closed is None:
+        alone[name] = own_rows, other_rows
+    if not alone:
         return _refused("count_exceeds_closed_side" if exceeded else "no_closed_side_alone", numbers)
-    name, own_rows, other_rows = closed
+    name = "payee" if "payee" in alone else "payer"
+    own_rows, other_rows = alone[name]
+    # C excludes only where breaking it would show: both ledgers closed, alone and equal in count,
+    # and no established pair of these two ledgers already books a receipt well before its payment.
+    both = len(alone) == 2 and len(payers) == len(payees)
+    ordered = both and not _order_refuted(case_id, payer_account, payee_account, ids, skew)
+    numbers["both_closed"] = int(both)
+
+    def within(payer, payee):
+        # W3': no later than the horizon after the payment. A fact of the two clocks, usable anywhere.
+        return reach[payee["id"]][0] <= mirror_pairs._clamped(reach[payer["id"]][1], horizon)
+
+    def forward(payer, payee):
+        # C: the receipt's latest possible instant is not before the payment's earliest, less the skew.
+        return reach[payee["id"]][1] >= mirror_pairs._clamped(reach[payer["id"]][0], -skew)
 
     def allowed(payer, payee):
-        # C: the receipt's latest possible instant is not before the payment's earliest, less the skew.
-        # No upper bound beyond the horizon: W3' allows a later booking than the rules' tolerance.
-        # Only the clocks decide what is possible: not before the payment less the skew (C), and no
-        # later than the horizon after it (W3'). The same serial on both records changes nothing here.
-        return (reach[payee["id"]][1] >= mirror_pairs._clamped(reach[payer["id"]][0], -skew)
-                and reach[payee["id"]][0] <= mirror_pairs._clamped(reach[payer["id"]][1], horizon))
+        # Only the clocks decide what is possible. The same serial on both records changes nothing here.
+        return within(payer, payee) and (not ordered or forward(payer, payee))
 
     small_is_payer = other_rows is payers
-    matched, why = _unique(other_rows, own_rows, (lambda a, b: allowed(a, b)) if small_is_payer else (lambda a, b: allowed(b, a)))
+    oriented = lambda test: (lambda a, b: test(a, b)) if small_is_payer else (lambda a, b: test(b, a))
+    matched, why = _unique(other_rows, own_rows, oriented(allowed))
+    if matched is None and why == "assignment_open" and not ordered:
+        # Say when the order of the clocks would have settled it, had it been usable here.
+        settled, _ = _unique(other_rows, own_rows, oriented(lambda p, q: within(p, q) and forward(p, q)))
+        if settled is not None:
+            why = "clock_order_refuted" if both else "clock_order_needs_both_closed"
     scope = sha256(json.dumps([POLICY, case_id, sorted(ids), name, str(low), str(high), str(horizon), str(scan), str(skew)],
                               sort_keys=True).encode()).hexdigest()
     numbers["proved_count"] = len(own_rows)

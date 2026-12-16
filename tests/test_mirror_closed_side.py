@@ -41,15 +41,26 @@ def _cell(number, transfers, *, hide=(), extra=(), ends=True, days=7):
 
 
 BURST = [(i * 45, i * 45 + 3) for i in range(11)]
+OPEN_PAYER = [("A", "Z", "借", "5.00", 20, True)]   # a hidden row: the payer's ledger does not close
 CELLS = {
-    # Eleven equal payments 45 seconds apart, each received three seconds later; the payer's ledger does not close.
-    "burst": _cell(1, BURST, extra=[("A", "Z", "借", "5.00", 20, True)]),
-    "single": _cell(2, [(0, 2)], extra=[("A", "Z", "借", "5.00", 20, True)]),
-    "two": _cell(3, [(0, 3), (60, 64)], extra=[("A", "Z", "借", "5.00", 20, True)]),
+    # Eleven equal payments 45 seconds apart, each received three seconds later; both ledgers close.
+    "burst": _cell(1, BURST),
+    # The same run with the payer's ledger open: the count is proved, the order of the clocks is not usable.
+    "burst_payer_open": _cell(17, BURST, extra=OPEN_PAYER),
+    "single": _cell(2, [(0, 2)], extra=OPEN_PAYER),
+    "two": _cell(3, [(0, 3), (60, 64)]),
+    "two_payer_open": _cell(18, [(0, 3), (60, 64)], extra=OPEN_PAYER),
     # The only receipt is booked fifty seconds before the only payment.
-    "early_receipt": _cell(4, [(50, 0)], extra=[("A", "Z", "借", "5.00", 20, True)]),
+    "early_receipt": _cell(4, [(50, 0)]),
+    # The same with the payer's ledger open: the clocks exclude nothing, the closed ledger proves the pair.
+    "early_receipt_payer_open": _cell(19, [(50, 0)], extra=OPEN_PAYER),
+    # Both ledgers close, the clocks run erratically: one receipt fifty seconds late, the other 45 early.
+    "erratic_clocks": _cell(20, [(0, 50), (40, -5)]),
+    # Two separated transfers, and a third of another amount whose receipt is booked a minute early
+    # under one shared serial: these two ledgers' clocks do not run as C assumes.
+    "order_refuted": _cell(21, [(0, 3), (60, 64)]),
     # The second payment leaves before the first arrives: either order of receipts is possible.
-    "overlap": _cell(5, [(0, 3), (1, 4)], extra=[("A", "Z", "借", "5.00", 20, True)]),
+    "overlap": _cell(5, [(0, 3), (1, 4)]),
     # The closed ledger books another equal receipt two days later with no counterparty written.
     "blank_rival": _cell(6, [(0, 2)], extra=[("A", "Z", "借", "5.00", 20, True), ("B", None, "贷", "300.00", 2 * 86400, False)]),
     # The same, but that receipt names another account in full: it is someone else's payment.
@@ -65,7 +76,7 @@ CELLS = {
     # The payee's ledger closes and holds two receipts; the payer's shows one payment.
     "fewer_payments": _cell(12, [(0, 3), (60, 63)], hide={("payer", 1)}),
     # Each receipt's summary names the other payment's serial: a text may mislead, it never chooses.
-    "names_other": _cell(14, [(0, 3), (60, 64)], extra=[("A", "Z", "借", "5.00", 20, True)]),
+    "names_other": _cell(14, [(0, 3), (60, 64)]),
     # The same serial, amount and ends on both records, booked thirty days apart: too far to be one transfer.
     "same_serial_far": _cell(15, [(0, 30 * 86400)], days=40, extra=[("A", "Z", "借", "5.00", 20, True)]),
     # A pair three seconds apart, and the payer's serial written again on a receipt thirty days later.
@@ -81,6 +92,15 @@ _payers = {row.transfer: row for row in CELLS["names_other"].rows if row.side ==
 for _index, _row in _payees.items():
     _row.summary = f"本次付款行交易流水号 {_payers[1 - _index].serial}"
 
+
+_refuting = CELLS["order_refuted"]
+for _account, _peer, _sign, _seconds in ((_refuting.account("A"), _refuting.account("B"), "借", 600),
+                                         (_refuting.account("B"), _refuting.account("A"), "贷", 540)):
+    _refuting.rows.append(world.Row(_account, _peer, _sign, Decimal("77.00"), "CNY", START + timedelta(seconds=_seconds),
+                                    f"SYN-{_refuting.number:05d}-SHARED", "转账"))
+world._balances(_refuting)
+for _row in _refuting.rows:
+    _row.shown = world._stamp(_row.instant, "sec", "bare")
 
 for _name in ("same_serial_far", "serial_again"):
     # One serial on every record of the relation in these two worlds.
@@ -133,11 +153,42 @@ def proved(client, database, make_case):
     return run
 
 
-def test_a_run_of_equal_payments_pairs_in_order_from_one_closed_ledger(proved):
+def test_a_run_of_equal_payments_pairs_in_order_when_both_ledgers_close(proved):
     outcome, pairs = proved("burst")
-    assert outcome.proved and outcome.closed_side == "payee"
+    assert outcome.proved and outcome.numbers["both_closed"] == 1
     assert pairs == [(index, index) for index in range(11)]
     assert outcome.numbers["proved_count"] == 11 and outcome.numbers["payee_rivals"] == 0
+
+
+def test_with_one_ledger_open_the_count_is_proved_and_the_order_of_the_clocks_excludes_nothing(proved):
+    outcome, pairs = proved("burst_payer_open")
+    # Eleven transfers, by the closed ledger; which is which waits, with its own reason.
+    assert not outcome.proved and pairs == [] and outcome.reason == "clock_order_needs_both_closed"
+    assert outcome.closed_side == "payee" and outcome.numbers["proved_count"] == 11 and outcome.numbers["both_closed"] == 0
+    assert proved("two_payer_open")[0].reason == "clock_order_needs_both_closed"
+    # One payment and one receipt need no order: the closed ledger proves the pair, early receipt or not.
+    outcome, pairs = proved("early_receipt_payer_open")
+    assert outcome.proved and pairs == [(0, 0)]
+
+
+def test_an_established_pair_with_an_early_receipt_refutes_the_order_for_these_two_ledgers(proved, database):
+    # The rules folded the 77.00 transfer by its shared serial, though its receipt is booked a minute early.
+    assert database.q("""select 1 from mirror_pairs m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+                         where m.flow_id<>m.peer_id and f.amount=77 and f.self_account=?""",
+                      [CELLS["order_refuted"].account("A")])
+    outcome, pairs = proved("order_refuted")
+    assert not outcome.proved and outcome.reason == "clock_order_refuted" and outcome.numbers["both_closed"] == 1
+    # Without such a pair the same two transfers are proved.
+    assert proved("two")[0].proved
+
+
+def test_known_limit_erratic_clocks_between_two_closed_ledgers_can_swap_two_equal_transfers(proved):
+    """The remaining risk of C, recorded as it is: the count, the amounts and the ends are right, the two
+    receipts are exchanged. It needs one receipt booked early by more than the skew and another late enough
+    to take its place, between the same two accounts, for the same amount."""
+    outcome, pairs = proved("erratic_clocks")
+    # In booking order the receipts are (second transfer's, first transfer's): the truth is [(0, 1), (1, 0)].
+    assert outcome.proved and pairs == [(0, 0), (1, 1)] and outcome.numbers["proved_count"] == 2
 
 
 @pytest.mark.parametrize("name,pairs", [("single", [(0, 0)]), ("two", [(0, 0), (1, 1)]), ("named_other", [(0, 0)])])
@@ -147,7 +198,7 @@ def test_separated_transfers_are_proved_pair_by_pair(proved, name, pairs):
 
 
 @pytest.mark.parametrize("name,reason", [
-    ("early_receipt", "no_assignment"),         # money is not received before it is paid
+    ("early_receipt", "no_assignment"),         # both ledgers close: money is not received before it is paid
     ("overlap", "assignment_open"),            # two assignments obey the clocks
     # Bookings 121 seconds apart: the closure check itself finds no possible booking within the tolerance.
     ("late_twice", "no_closed_side_alone"),
@@ -167,11 +218,11 @@ def test_what_one_closed_ledger_cannot_settle_stays_open(proved, name, reason):
     assert not outcome.proved and found == [] and outcome.reason == reason
 
 
-def test_the_open_ledger_may_hold_fewer_records_when_the_clocks_leave_one_assignment(proved):
+def test_fewer_records_on_the_open_ledger_wait_for_the_order_of_the_clocks(proved):
     outcome, pairs = proved("fewer_receipts")
-    # The closed payer ledger shows two payments. The only receipt shown precedes the second payment.
-    assert outcome.proved and outcome.closed_side == "payer" and pairs == [(0, 0)]
-    assert outcome.numbers["proved_count"] == 2
+    # The closed payer ledger shows two payments; the one receipt shown could be either's by the horizon alone.
+    assert not outcome.proved and outcome.reason == "clock_order_needs_both_closed"
+    assert outcome.closed_side == "payer" and outcome.numbers["proved_count"] == 2
 
 
 def test_a_wider_skew_only_refuses_more(proved):

@@ -78,8 +78,10 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     print(seed, dict(sorted(stats.items())))
     # The proof does not stand idle: some groups of the grid are proved.
     assert stats["right:in_axiom"] > 0
-    # Inside the axioms, and where only W3 is broken, nothing is paired wrongly. A wrong pair in a cell
-    # that breaks W5, W2 or C is reported by its axiom for review; none is known.
-    outside_c = [item for item in wrong if "C" in item["outside"].split("+")]
-    print("wrong where C is broken:", len(outside_c), [item["values"]["omit"] for item in outside_c])
-    assert [item for item in wrong if item not in outside_c] == [], (dict(stats), wrong[:5])
+    # Nothing is paired wrongly, inside the axioms or outside them. Where receipts are booked 45 seconds
+    # before their payments (C broken), the order of the clocks excludes a candidate only when both ledgers
+    # close with equal counts, and then leaves no assignment at all. The one known residue needs clocks that
+    # run early for one transfer and late for another between two closed ledgers; the generator's cells give
+    # every transfer of a cell the same delay, so it is held by its own test in test_mirror_closed_side.
+    print("wrong where C is broken:", sum(1 for item in wrong if "C" in item["outside"].split("+")))
+    assert wrong == [], (dict(stats), wrong[:5])
