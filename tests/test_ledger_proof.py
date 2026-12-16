@@ -19,10 +19,11 @@ def _read(cid):
     found = ledger_proof.readings(cid, {flow_id for flow_id, _ in shown})
     assert {key: reading.ledger for key, reading in found.items()} == shown
     # The relation a query groups by gives the same two ledgers a record.
-    for row in db.q_raw(f"select * from ({ledger_proof.FLOW_LEDGERS}) where case_id=?", [cid]):
+    for row in db.q_raw(ledger_proof.flow_ledgers(cid)):
         for role in ("payer", "payee", "self"):
-            assert (row[f"{role}_ledger"] or "", row[f"{role}_premise_ledger"]) == (
-                found[(row["id"], role)].ledger, found[(row["id"], role)].premise_ledger)
+            assert (row["case_id"], row[f"{role}_ledger"] or "", row[f"{role}_premise_ledger"], row[f"{role}_open"]) == (
+                cid, found[(row["id"], role)].ledger, found[(row["id"], role)].premise_ledger,
+                found[(row["id"], role)].open)
     return found
 
 
@@ -75,6 +76,18 @@ def test_a_card_written_beside_its_account_is_that_ledger_by_the_rows(client, ma
     assert step.where == tuple((row["source_id"], row["source_row"]) for row in db.q_raw(
         "select source_id,source_row from flow_sources where case_id=? and flow_id=?", [cid, received.flow_id]))
     assert ledger_proof.compare(paid, received)[:3] == ("same", "same_row", True)
+    # Another case, where the card stands beside two accounts, leaves this case's reading as it is.
+    other = make_case("Synthetic proof same row, another case")
+    register(client, other, PAYER)
+    register(client, other, _payee(cards=(CARD, CARD)))
+    assert _payment(_read(cid), CARD) == (paid, received)
+    assert {row["case_id"] for row in db.q_raw(ledger_proof.flow_ledgers(other))} == {other}
+    # An answer that put the card beside another account would leave the canvas the card as a node of its
+    # own. The rows still write it beside this account alone: a rule reads it there.
+    db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,'synthetic')", [cid, CARD, ZHANG])
+    paid, received = _payment(_read(cid), CARD)
+    assert (paid.ledger, paid.premise_ledger, paid.open) == (CARD, LI, "card_serves_ledgers")
+    assert ledger_proof.compare(paid, received)[:3] == ("unknown", "card_serves_ledgers", False)
 
 
 def test_a_card_an_answer_alone_makes_the_accounts_is_no_premise(client, make_case):
@@ -115,6 +128,12 @@ def test_a_card_an_answer_alone_makes_the_accounts_is_no_premise(client, make_ca
     answered, other, received = read()
     assert ledger_proof.compare(other, received)[:3] == ("same", "model_same", False)
     assert ledger_proof.compare(answered, received).steps[0].source == "model"
+    # With no answer on record for what the case reads, the reading is not put down to the user.
+    db.x("delete from mirror_decisions where case_id=?", [cid])
+    answered, other, received = read()
+    verdict = ledger_proof.compare(other, received)
+    assert verdict[:3] == ("same", "unexplained", False) and verdict.steps == (ledger_proof.Basis("unexplained", "unknown", (), 0),)
+    assert ledger_proof.compare(answered, received).steps[0][:2] == ("answer_read", "unknown")
 
 
 def test_a_card_two_accounts_share_names_neither_until_the_row_is_placed(client, make_case):
@@ -126,6 +145,8 @@ def test_a_card_two_accounts_share_names_neither_until_the_row_is_placed(client,
     track_all(client, cid)
     paid, received = _payment(_read(cid), CARD)
     assert (paid.ledger, paid.open) == (CARD, "card_serves_ledgers")
+    # Nor is it a ledger of its own that a rule could group two such payments by.
+    assert paid.premise_ledger not in (CARD, LI, received.premise_ledger)
     assert ledger_proof.compare(paid, received)[:3] == ("unknown", "card_serves_ledgers", False)
     # The rows that write the account beside the card are that account's.
     assert (received.ledger, received.open) == (LI, None)
