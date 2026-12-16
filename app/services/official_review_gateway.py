@@ -11,7 +11,7 @@ import secrets
 from time import monotonic
 from threading import Lock, Thread, Timer
 
-from . import desktop_model_trial as models, official_review_wire as wire
+from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
 from .cases import ServiceError
 
 
@@ -93,6 +93,7 @@ class _ReviewExchange:
         self.pages = tuple(offers)
         self.read = read
         self.before_request = before_request
+        self.check_delivery = None
         self.binding = binding
         self.tool_budget = tool_budget
         # The direct path's answer schema. It constrains only a request that offers no tool.
@@ -149,6 +150,10 @@ class _ReviewExchange:
         if self.closed:
             raise ValueError("Review is closed")
         self.before_request()
+        if self.check_delivery is not None:
+            # The container's live policy applies to both model requests after
+            # connect() and results about to go back to the Harness.
+            self.check_delivery()
         if self.closed:
             raise ValueError("Review is closed")
 
@@ -710,7 +715,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                             status, data = 400, _VERSION_REJECTED
                             session.failed = True
                         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
-                                HTTPException, ServiceError, models.ProviderError):
+                                HTTPException, ServiceError, models.ProviderError, isolation.Unavailable):
                             session.failed = True
                 try:
                     self.send_response(status)
@@ -738,7 +743,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 except ValueError:
                     raise models.ProviderError("official review unavailable") from None
 
-                def check_prompt():
+                def check_prompt(check_delivery=None):
+                    session.check_delivery = check_delivery
                     try:
                         session.measure(content)
                     except ValueError:

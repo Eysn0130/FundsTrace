@@ -812,13 +812,13 @@ def windows_container(monkeypatch, tmp_path):
     monkeypatch.setattr(isolation, "_Canaries", lambda: SimpleNamespace(
         targets=targets[:3], outside=targets[3], hits=3, control=3, close=lambda: None))
     monkeypatch.setattr(isolation, "_PipeRelay", lambda *args: SimpleNamespace(
-        name="synthetic", stop=Event(), close=lambda: None))
+        name="synthetic", stop=Event(), close=lambda: None, relayed=0, dropped=0))
     monkeypatch.setattr(isolation, "_job", lambda *args: 7)
     monkeypatch.setattr(isolation, "environment", lambda folder, extra: extra)
     return driver, targets, clock, kernel, ended
 
 
-@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch",
+@pytest.mark.parametrize("stop", ["deadline", "revoked", "cancelled", "during_launch", "policy_during_launch",
                                   "local_dumps_configured", "local_dumps_unknown",
                                   "probe_missing", "probe_duplicate", "probe_port", "probe_extra",
                                   "probe_error", "probe_missing_code", "probe_dns_error", "probe_dns_missing_code",
@@ -830,13 +830,18 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
     container, active = driver._container, [True]
 
     launch = isolation._Process
-    if stop == "during_launch":
+    during_launch = stop in {"during_launch", "policy_during_launch"}
+    spawned = False
+    if during_launch:
         def spawn(*args):
-            clock[0] = 4.0
+            nonlocal spawned
+            spawned = True
+            if stop == "during_launch":
+                clock[0] = 4.0
             return SimpleNamespace(hProcess=8, hThread=9, dwProcessId=10)
 
         kernel.AssignProcessToJobObject = lambda *args: True
-        kernel.ResumeThread = lambda *args: pytest.fail("resumed an expired review")
+        kernel.ResumeThread = lambda *args: pytest.fail("resumed a refused review")
         kernel.TerminateProcess = lambda process, code: ended.append(process)
         pipes = SimpleNamespace(CreatePipe=lambda *args: (10, 11), CloseHandle=lambda handle: None)
         monkeypatch.setattr(isolation, "_winapi", pipes, raising=False)
@@ -847,7 +852,7 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
 
     def process(*args, **kwargs):
         if not kwargs.get("prefixes"):
-            if stop == "during_launch":
+            if during_launch:
                 # The relay took one second of the original two-second grant.
                 assert "FUNDS_TRACE_REVIEW_MS=1000\0" in args[2].raw.decode("utf-16-le")
                 return launch(*args, **kwargs)
@@ -889,13 +894,15 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
         return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
 
     def finish_check():
+        if stop == "policy_during_launch" and spawned:
+            raise isolation.Unavailable("local_dumps_configured")
         if stop.startswith("local_dumps_"):
             raise isolation.Unavailable(stop)
         if stop.startswith("probe_"):
             pytest.fail("accepted an incomplete or mismatched probe set")
         if stop == "deadline":
             clock[0] = 4.0
-        elif stop == "during_launch":
+        elif during_launch:
             clock[0] = 2.0
         elif stop == "cancelled":
             container.cancel()
@@ -913,6 +920,9 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
                    page_choices={}, before_request=fresh, deadline=3.0)
     if stop == "revoked":
         assert caught.value.args == ("synthetic source revoked",)
+    elif stop == "policy_during_launch":
+        assert caught.value.stage == host.UNAVAILABLE
+        assert driver.facts["stopped"] == "local_dumps_configured" and driver.facts["step"] == "harness"
     elif stop.startswith(("local_dumps_", "probe_")):
         assert caught.value.stage == "review_isolation_unavailable"
         assert driver.facts["stopped"] == (stop if stop.startswith("local_dumps_") else "container_check")
@@ -923,16 +933,26 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
     else:
         assert caught.value.stage == "review_interrupted"
         assert driver.facts["stopped"] == ("cancelled" if stop == "cancelled" else "deadline")
-    if stop == "during_launch":
+    if during_launch:
         assert 8 in ended
     assert 7 in ended and container._running is driver._running is None
 
 
+def _synthetic_relay(targets, *, canary=False):
+    probes = [{**target, "outcome": "error", "code": code}
+              for target, code in zip(targets, ["EACCES", "EPERM", "ECONNREFUSED", "ETIMEDOUT"], strict=True)]
+    if canary:
+        probes[0].update(outcome="connected", code=None)
+    answers = {"READY": '{"port":12345}', "CHECK": json.dumps({
+        "probes": probes, "pipe": "HTTP/1.1 405 Method Not Allowed", "dns": {"outcome": "timeout"}})}
+    return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
+
+
 @pytest.mark.parametrize("stop", ["canary", "policy", "estimate", "tokens", "policy_after_tokens", "launch",
-                                  "cancel_connect"])
+                                  "cancel_connect", "policy_connect", "denied_connect", "deadline_connect"])
 def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_counting(
         monkeypatch, windows_container, stop):
-    driver, targets, _clock, _kernel, ended = windows_container
+    driver, targets, clock, _kernel, ended = windows_container
     events = []
 
     def process(*args, **kwargs):
@@ -940,16 +960,17 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
             events.append("launch")
             raise isolation.Unavailable("synthetic_stop")
         events.append("relay")
-        probes = [{**target, "outcome": "error", "code": code}
-                  for target, code in zip(targets, ["EACCES", "EPERM", "ECONNREFUSED", "ETIMEDOUT"], strict=True)]
-        if stop == "canary":
-            probes[0].update(outcome="connected", code=None)
-        answers = {"READY": '{"port":12345}', "CHECK": json.dumps({
-            "probes": probes, "pipe": "HTTP/1.1 405 Method Not Allowed", "dns": {"outcome": "timeout"}})}
-        return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
+        return _synthetic_relay(targets, canary=stop == "canary")
 
     def check_policy():
         events.append("policy")
+        if "connected" in events:
+            if stop == "deadline_connect":
+                clock[0] += wire.THINKING_SECONDS
+            if stop == "denied_connect":
+                raise isolation.Unavailable("local_dumps_unknown")
+            if stop == "policy_connect":
+                raise isolation.Unavailable("local_dumps_configured")
         if stop == "policy" or stop == "policy_after_tokens" and "tokens" in events:
             raise isolation.Unavailable("local_dumps_configured")
 
@@ -960,8 +981,9 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
         class CountingConnection(models.HTTPConnection):
             def connect(self):
                 super().connect()
-                if stop == "cancel_connect":
+                if stop.endswith("_connect"):
                     events.append("connected")
+                if stop == "cancel_connect":
                     driver.cancel()
 
             def request(self, method, route, **options):
@@ -975,10 +997,13 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
             provider.review_counterparty(prompt, {}, None, lambda: None, None)
     assert events == {
         "canary": ["relay"], "policy": ["relay", "policy"], "estimate": [],
-        "tokens": ["relay", "policy", "tokens"],
-        "policy_after_tokens": ["relay", "policy", "tokens", "policy"],
-        "launch": ["relay", "policy", "tokens", "policy", "launch"],
+        "tokens": ["relay", "policy", "policy", "tokens"],
+        "policy_after_tokens": ["relay", "policy", "policy", "tokens", "policy"],
+        "launch": ["relay", "policy", "policy", "tokens", "policy", "launch"],
         "cancel_connect": ["relay", "policy", "connected"],
+        "policy_connect": ["relay", "policy", "connected", "policy"],
+        "denied_connect": ["relay", "policy", "connected", "policy"],
+        "deadline_connect": ["relay", "policy", "connected", "policy"],
     }[stop]
     assert seen.tokenized == ([gate.PROMPT] if "tokens" in events else []) and not seen
     assert provider.official_review_receipt is None
@@ -986,8 +1011,87 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
         assert provider.last_review_stage == "review_interrupted"
         assert ended == [7, 7] and driver._running is driver._container._running is None
         return
+    if stop == "deadline_connect":
+        assert provider.last_review_stage == "review_interrupted" and driver.facts["stopped"] == "deadline"
+        assert ended == [7] and driver._running is driver._container._running is None
+        return
     assert provider.last_review_stage == ("prompt_over_budget" if stop in {"tokens", "estimate"} else host.UNAVAILABLE)
+    if stop in {"policy_connect", "denied_connect"}:
+        assert driver.facts["stopped"] == ("local_dumps_unknown" if stop == "denied_connect" else "local_dumps_configured")
+        assert driver._running is driver._container._running is None
     assert ended == ([] if stop == "estimate" else [7])
+
+
+@pytest.mark.parametrize("stop", ["generation", "page_count", "page_delivery", "followup", "allowed"])
+def test_windows_policy_covers_model_turns_and_witness_delivery(monkeypatch, windows_container, stop):
+    from app.services import official_review_gateway as gateway
+
+    driver, targets, _clock, _kernel, ended = windows_container
+    run, source, replies, revoked = driver.run, gate.Source(), [], Event()
+
+    class GeneratingConnection(gateway.HTTPConnection):
+        def connect(self):
+            super().connect()
+            if stop == ("followup" if source.reads else "generation"):
+                revoked.set()
+
+    class CountingConnection(models.HTTPConnection):
+        def connect(self):
+            super().connect()
+            if source.reads and stop == "page_count":
+                revoked.set()
+
+        def getresponse(self):
+            response = super().getresponse()
+            if source.reads and stop == "page_delivery":
+                revoked.set()
+            return response
+
+    def policy():
+        if revoked.is_set():
+            raise isolation.Unavailable("local_dumps_unknown")
+
+    class Client(gate.Session):
+        def send(self, path, body=None, **options):
+            reply = super().send(path, body, **options)
+            if path == "/v1/chat/completions" or (body or {}).get("method") == "tools/call":
+                replies.append(reply[0])
+                if reply[0] != 200:
+                    assert reply == gate.REFUSED
+            return reply
+
+    def review(prompt, *, gate_port, client_key, **options):
+        def process(*args, **kwargs):
+            if kwargs.get("prefixes"):
+                return _synthetic_relay(targets)
+            kwargs["before_resume"]()
+            text = Client(gate_port, client_key).review()
+            return SimpleNamespace(output={"stdout": text.encode(), "stderr": b""},
+                                   wait=lambda seconds: 0, close=lambda: None)
+
+        monkeypatch.setattr(isolation, "_Process", process)
+        return run(prompt, gate_port=gate_port, client_key=client_key, **options)
+
+    monkeypatch.setattr(driver, "run", review)
+    monkeypatch.setattr(isolation, "_check_local_dumps", policy)
+    monkeypatch.setattr(models, "HTTPConnection", CountingConnection)
+    monkeypatch.setattr(gateway, "HTTPConnection", GeneratingConnection)
+    with gate._model([gate.asks("P1"), gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, driver, wire.CHAT)
+        inputs = gate.PROMPT, ONE_PAGE, source.read, lambda: None, gate.BINDING
+        if stop == "allowed":
+            assert provider.review_counterparty(*inputs) == gate.ANSWER
+            assert replies == [200, 200, 200] and provider.official_review_receipt["tool_count"] == 1
+        else:
+            with pytest.raises(models.ProviderError):
+                provider.review_counterparty(*inputs)
+            assert replies == ([409] if stop == "generation" else
+                               [200, 200, 409] if stop == "followup" else [200, 409])
+            assert provider.last_review_stage == host.UNAVAILABLE and provider.official_review_receipt is None
+            assert driver.facts["stopped"] == "local_dumps_unknown"
+    assert len(seen.tokenized) == (1 if stop in {"generation", "page_count"} else 2)
+    assert len(seen) == (0 if stop == "generation" else 2 if stop == "allowed" else 1)
+    assert ended == [7] and driver._running is driver._container._running is None
 
 
 def test_host_cancelled_while_connecting_for_generation_sends_no_prompt(monkeypatch, windows_container):

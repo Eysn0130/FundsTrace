@@ -1006,11 +1006,10 @@ class Container:
                 raise Unavailable("container_check")
             # The installation may have been prepared long before this review.
             _check_local_dumps()
+
             # The relay's probes and the last policy check spend the same grant
             # as the Harness. Recheck the source before the task can reach it.
-            def check_grant():
-                if before_request is not None:
-                    before_request()
+            def check_time():
                 if self._cancelled_now():
                     raise Unavailable("cancelled")
                 remaining = deadline - time.monotonic()
@@ -1018,19 +1017,39 @@ class Container:
                     raise Unavailable("deadline")
                 return max(1, int(remaining * 1000))
 
+            def check_grant():
+                if before_request is not None:
+                    before_request()
+                return check_time()
+
+            def check_delivery():
+                # A model load, connection or source check may have outlived
+                # the last policy read. Keep the reason with this review only.
+                try:
+                    _check_local_dumps()
+                    check_time()
+                except Unavailable as stopped:
+                    facts["stopped"] = stopped.reason
+                    raise
+
             remaining_ms = check_grant()
             if check_prompt is not None:
                 # Loading the model and counting the prompt spend the original
                 # grant. Recheck policy and freshness before starting the Harness.
-                check_prompt()
+                check_prompt(check_delivery)
                 _check_local_dumps()
                 remaining_ms = check_grant()
             if "FUNDS_TRACE_REVIEW_MS" in base:
                 base["FUNDS_TRACE_REVIEW_MS"] = str(min(remaining_ms, int(base["FUNDS_TRACE_REVIEW_MS"])))
+
+            def before_resume():
+                check_grant()
+                check_delivery()
+
             facts["step"] = "harness"
             main = _Process(harness, folder, _environment_block({**base, "FUNDS_TRACE_REVIEW_GATE": str(port),
                                                                  "FUNDS_TRACE_REVIEW_KEY": extra["FUNDS_TRACE_REVIEW_KEY"]}),
-                            sid, expected, job, payload, before_resume=check_grant)
+                            sid, expected, job, payload, before_resume=before_resume)
             processes.append(main)
             if self._cancelled_now():
                 raise Unavailable("cancelled")
@@ -1059,6 +1078,10 @@ class Container:
                          cancel_terminated=getattr(self, "cancel_terminated", None))
         if facts["canary_hits"] != 0:
             raise Unavailable("container_check")
+        # The gate refuses a later delivery on a request thread. Propagate
+        # its refusal on the owning thread even if the Harness exits normally.
+        if "stopped" in facts:
+            raise Unavailable(facts["stopped"])
         if self._cancelled_now():
             raise Unavailable("cancelled")
         stderr = bytes(main.output["stderr"])
