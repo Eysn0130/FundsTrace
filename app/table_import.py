@@ -2293,11 +2293,33 @@ def _query_feedback_header(headers):
         name in _IDENTITY_TIERS or name in _COUNTER_ACCOUNT_HEADINGS or name in _STRICT_COUNTER_ACCOUNT_HEADINGS
         or name in _QUERY_TEMPLATE_NAMES or table_source_roles.query_condition(text))
         for text, name in zip(texts, names))
+    if table_structure_reading.own_identity_headings():
+        # v6 (coordinator, 2026-12-16): a bank's query feedback without query
+        # annotations is told by its branch and voucher fields beside a query
+        # account; a payment platform's table names none of them.
+        bank = len(_BANK_OFFICE_HEADINGS.intersection(names))
+        queried = _QUERY_OWNER_HEADINGS.keys() & set(names)
+        unknown_account = any(_account_like(name) and not (
+            name in _IDENTITY_TIERS or name in _COUNTER_ACCOUNT_HEADINGS or name in _STRICT_COUNTER_ACCOUNT_HEADINGS
+            or name in _QUERY_TEMPLATE_NAMES or name in _BANK_QUERY_COUNTER_HEADINGS
+            or name in _BANK_OFFICE_HEADINGS or table_source_roles.query_condition(text))
+            for text, name in zip(texts, names))
+        if (bank >= 3 and queried and not payment and not unknown_account
+                and (_STRICT_COUNTER_ACCOUNT_HEADINGS | _BANK_QUERY_COUNTER_HEADINGS).intersection(names)):
+            return True
     return (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
             and bool(own) and not payment and not unknown_account
             and bool(_STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)))
 
 
+# v6: a bank's own branch, voucher and teller fields; a payment platform's table names none.
+_BANK_OFFICE_HEADINGS = frozenset(_norm(name) for name in (
+    "交易网点名称", "交易网点代码", "交易网点", "网点名称", "网点代码", "传票号", "凭证号", "凭证种类", "交易柜员号",
+    "柜员号", "日志号", "现金标志", "账号开户行", "交易对方账号开户行", "对方开户行", "序号"))
+# v6: columns a bank's query feedback writes besides its template (branch, voucher, bank).
+_BANK_QUERY_KNOWN = _BANK_OFFICE_HEADINGS | frozenset(_norm(name) for name in ("银行", "银行名称", "客户名称"))
+# v6: a joined counterparty account/card heading of a bank query feedback.
+_BANK_QUERY_COUNTER_HEADINGS = frozenset(_norm(name) for name in ("对方账号卡号", "对方账卡号", "交易对方账号卡号"))
 _NOT_ACCOUNT_WORDS = ("流水", "凭证", "传票", "日志", "柜员", "网点", "证件", "订单", "商户单")
 
 
@@ -2407,7 +2429,9 @@ def _same_class_roles(names, found, *, family=False):
     # The relaxation is confined to the registered query-feedback families
     # (review of f5ba202a, Z-2): an ordinary table keeps the full guard.
     counterparty = family and bool(found.get("counter_account") or found.get("counter_card")
-                                   or _COUNTER_ACCOUNT_HEADINGS.intersection(names))
+                                   or _COUNTER_ACCOUNT_HEADINGS.intersection(names)
+                                   or table_structure_reading.own_identity_headings()
+                                   and _BANK_QUERY_COUNTER_HEADINGS.intersection(names))
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
             not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
         return False
@@ -2458,6 +2482,7 @@ def _same_class_roles(names, found, *, family=False):
     merchant_columns = tuple(index for index, name in enumerate(names) if counterparty and (
         "商户" in name or "终端" in name
         or name and index not in mapped and index not in present and name not in _QUERY_TEMPLATE_NAMES
+        and not (table_structure_reading.own_identity_headings() and name in _BANK_QUERY_KNOWN)
         and not name.startswith("unnamed") and not table_source_roles.query_condition(name)))
     if merchant and 1 not in tiers:
         # Only tiers 2 and 3: the former reading decides (B2).

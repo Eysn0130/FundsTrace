@@ -106,7 +106,9 @@ from .cases import ServiceError
 #      card (P1); blank own cells the balance chain carries filled (S8); each
 #      row's identity cells registered (import_identity_cells); one plainly
 #      labelled account and one plainly labelled card stated in full above
-#      the header are the owner's account and its card (H1).
+#      the header are the owner's account and its card (H1); a bank's query
+#      feedback without query annotations is told by its branch and voucher
+#      fields beside a query account and read by the same-class reading.
 REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
