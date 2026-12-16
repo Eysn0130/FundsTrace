@@ -1362,7 +1362,7 @@ def reread_case(case_id):
                 _follow(case_id)
                 summary = _diff()
                 if not _changed(summary):
-                    raise _Unchanged(_labels())
+                    raise _Unchanged(_labels(), _identity_cells_read())
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
@@ -1398,7 +1398,8 @@ def reread_case(case_id):
             # Nothing persisted changes: the generation is recorded, any earlier revision stays as it was.
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
-            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else ())
+            _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (),
+                       unchanged.args[1] if len(unchanged.args) > 1 else ())
             if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
                 _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
             else:
@@ -1480,7 +1481,22 @@ def _combined(earlier, later):
     return combined
 
 
-def _mark_read(case_id, originals, labels):
+_IDENTITY_COLUMNS = ("record_no", "side", "account_column", "account_value", "card_column", "card_value",
+                     "joined_column", "joined_value", "joined_shape", "key_from", "others_json")
+
+
+def _identity_cells_read():
+    """The identity cells the re-read wrote for each replaced source, by the replaced source.
+
+    Read before the write rolls back: a source read alike keeps its records,
+    numbered as before, and takes these cells in place (_mark_read)."""
+    columns = ",".join(f"c.{column}" for column in _IDENTITY_COLUMNS)
+    return [(row["old_source"], *(row[column] for column in _IDENTITY_COLUMNS)) for row in db.q_raw(f"""
+        select p.old_source,{columns} from reread_sources p join import_identity_cells c on c.source_id=p.new_source
+        where p.replaced and c.case_id=p.case_id""")]
+
+
+def _mark_read(case_id, originals, labels, cells=()):
     """Inside a transaction: these registrations read as this generation reads them.
 
     Written after the compared write rolled back, in a transaction of its own (DuckDB has no
@@ -1488,6 +1504,14 @@ def _mark_read(case_id, originals, labels):
     recorded only on a registration still active; at worst a registration withdrawn meanwhile
     keeps its old label, with no effect on the case's facts."""
     from . import imports
+    # The identity cells of a source read alike, written in place: its records stand as they were.
+    for source_id in sorted({cell[0] for cell in cells}):
+        if db.q_raw("""select 1 from import_source_operations where case_id=? and source_id=? and active""",
+                    [case_id, source_id]):
+            db.x("delete from import_identity_cells where case_id=? and source_id=?", [case_id, source_id])
+            rows = [[case_id, *cell] for cell in cells if cell[0] == source_id]
+            db.insert_dataframe("import_identity_cells", imports.importer.pd.DataFrame(rows, columns=imports.IDENTITY_COLUMNS),
+                                imports.IDENTITY_COLUMNS)
     for source_id, reading in labels:
         db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
                 from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",
