@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
+from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status, write_resources
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -127,6 +127,10 @@ MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
 MAX_PACKAGE_MEMBERS = 10_000
 MAX_PACKAGE_ROWS = 10_000_000
+# Rows per Parquet group, written and checked: a default group of wide
+# journal strings can exceed a database budget that may not spill. Members
+# are zstd-compressed: a large case's journals exceed the member limit as snappy.
+PACKAGE_ROW_GROUP = 2048
 
 
 def photo_name(value):
@@ -176,7 +180,8 @@ def _unverified_history(con, case_id, sources):
 
 def export_package(case_id):
     # The lock spans every table and photo read, so writers cannot split the snapshot.
-    with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.transaction() as con:
+    # One thread: several threads' vectors of a large case's journals exceed the budget.
+    with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.single_thread_transaction() as con:
         def relation(query, *, params):
             # An execute() result (e.g. the previous Parquet row count)
             # must be exhausted before switching to DuckDB 2's relation API.
@@ -323,12 +328,12 @@ def export_package(case_id):
                 if table in TRACE_PKG_COLS:
                     columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
                     relation("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
-                            params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path))
+                            params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "mirror_decisions":
                     relation("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
-                            params=[decisions, case_id, decisions]).write_parquet(str(path))
+                            params=[decisions, case_id, decisions]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "mirror_decision_members":
                     # A carried decision keeps its members that are records of
                     # this case now: the record it was given on, or the one
@@ -339,13 +344,13 @@ def export_package(case_id):
                     relation("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
                             unnest(?::varchar[]) side, unnest(?::varchar[]) source_id, unnest(?::bigint[]) source_row,
                             unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""",
-                            params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path))
+                            params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "same_side_decisions":
                     relation("""select decision_id, seq, verdict, actor, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
                             coalesce(scope, 'pair') as scope
                         from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
-                            params=[same_side, case_id, same_side]).write_parquet(str(path))
+                            params=[same_side, case_id, same_side]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "same_side_decision_members":
                     # The flow each side named is kept for the record only, and
                     # only while it is a flow of this case.
@@ -353,19 +358,19 @@ def export_package(case_id):
                             m.source_row, case when f.id is null then 0 else m.flow_id end flow_id
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
-                            params=[case_id, same_side]).write_parquet(str(path))
+                            params=[case_id, same_side]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table == "import_records" and revised_records:
                     relation(f"""select {cols.replace('details_json', 'coalesce(p.corrected,r.details_json) as details_json')}
                         from import_records r left join (select unnest(?::varchar[]) sid,
                              unnest(?::bigint[]) n, unnest(?::varchar[]) corrected) p
                           on p.sid=r.source_id and p.n=r.record_no where r.case_id=?""",
-                        params=[*map(list, zip(*revised_records)), case_id]).write_parquet(str(path))
+                        params=[*map(list, zip(*revised_records)), case_id]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 elif table in ("source_number_cells", "source_number_unnamed_cells"):
                     relation(f"select {cols} from source_number_cells where case_id = ? and "
                             + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),
-                            params=[case_id]).write_parquet(str(path))
+                            params=[case_id]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 else:
-                    relation(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
+                    relation(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                 rows += _parquet_row_count(con, path)
                 _require_export_budget(rows <= MAX_PACKAGE_ROWS, "Parquet 总行数超出处理范围")
                 write_member(path, path.name)
@@ -1123,6 +1128,29 @@ def _verify_package_reference_fields(details, flow, source_id, known_columns, me
         _invalid("同一原表的编号用途指向不同物理列")
 
 
+# Journal rows read and sorted together when checking records in order.
+ORDER_WINDOW = 16384
+
+
+def _ordered_records(check, query):
+    """Batches of the rows of ``query`` (import_records as r) in (source, record) order.
+
+    Sorting whole journal rows at once needs memory for all their details,
+    which a large case's journals exceed and the validation budget cannot
+    spill. Sort only the keys, then read and sort one window of rows at a time.
+    """
+    bounds = check.execute("""select source_id,record_no from (
+            select r.source_id,r.record_no,row_number() over (partition by r.source_id order by r.record_no) n
+            from import_records r join import_sources s on s.source_id=r.source_id where s.row_kind='table_record')
+        where (n-1) % ? = 0 order by source_id,record_no""", [ORDER_WINDOW]).fetchall()
+    for index, (source_id, low) in enumerate(bounds):
+        following = bounds[index + 1] if index + 1 < len(bounds) else None
+        high = following[1] if following and following[0] == source_id else None
+        yield check.execute(query + " and r.source_id=? and r.record_no>=?"
+                            + (" and r.record_no<?" if high is not None else "") + " order by r.record_no",
+                            [source_id, low] + ([high] if high is not None else [])).fetchall()
+
+
 def _table_journals(check, paths):
     """Validate automatic-table journals independently of bank-feedback rules."""
     tables = check.execute("select source_id,parser_version,imported_at,sha256 from import_sources where row_kind='table_record'").fetchall()
@@ -1321,13 +1349,12 @@ def _table_journals(check, paths):
 
     flow_fields = tuple(field.strip() for field in ZONED_FLOW_COLS.split(",")
                         if field.strip() not in ("id", "batch_id"))
-    cursor = check.execute("""select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
+    batches = _ordered_records(check, """select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,
             r.disposition,r.reason_code,r.details_json,f.disposition,f.flow_id,"""
             + ",".join(f"v.{field}" for field in flow_fields) + """
         from import_records r join import_sources s on s.source_id=r.source_id
         left join flow_sources f on f.source_id=r.source_id and f.source_row=r.record_no
-        left join flows v on v.id=f.flow_id where s.row_kind='table_record'
-        order by r.source_id,r.record_no""")
+        left join flows v on v.id=f.flow_id where s.row_kind='table_record'""")
     sequences, counts, evidence_records, known_facts, current_facts = {}, {}, {}, {}, {}
     header_regions, previous_source_rows, sheet_names = {}, {}, {}
     deposit_positions, deposit_terms = {}, {}
@@ -1336,7 +1363,7 @@ def _table_journals(check, paths):
     field_description_members, wrong_field_notes = set(), []
     accepted = ("imported", "duplicate")
     dispositions = (*accepted, "unresolved", "non_monetary", "non_transaction", "auxiliary", "removed")
-    while rows := cursor.fetchmany(1024):
+    for rows in batches:
         for values in rows:
             (source_id, number, path, source_row, key, disposition, reason,
              details_json, linked_disposition, flow_id, *facts) = values
@@ -2242,10 +2269,16 @@ def _table_cancellation_flow(details, flow, policy):
     # A negative the amount-sign reading booked (its signed cell retained) is
     # observed as written; the flow carries the direction that reading gave.
     signed_read = details["cancellation_movement"] == "negative" and "source_signed_amount" in details
+    # The importer digests the source cell as written. A placeholder such as
+    # "-" reads as no number (trade_no_basis "none"), so the flow cannot show
+    # the digested text; such a row may carry it only while its flow has no
+    # number and it pairs nothing.
+    unbound_placeholder = (details.get("trade_no_basis") == "none" and "cancellation_role" not in details
+                           and not (flow.get("trade_no") or "") and details["cancellation_reference_sha256"] != "")
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
             or details["cancellation_scope_sha256"] not in actual_scopes
-            or details["cancellation_reference_sha256"] != primary_reference):
+            or details["cancellation_reference_sha256"] != primary_reference and not unbound_placeholder):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
         return
@@ -2269,6 +2302,19 @@ def _table_cancellation_flow(details, flow, policy):
             or details["cancellation_own_account_sha256"] != account_hash
             or details["cancellation_own_name_sha256"] != policy.hash_value(own_name)):
         _invalid("自动表格成对效果排除与保留流水事实不一致")
+
+
+def _validation_memory():
+    """The validation database's buffer budget, in bytes.
+
+    At least 256 MiB; more while the machine has it to spare, as a long write
+    may borrow (db.memory_headroom): a large case's journals need about 1 GiB
+    and cannot spill. At most 2 GiB, the interactive budget of the case database.
+    """
+    available = write_resources.available_bytes() or 0
+    spare = max(0, min(available // 2, available - 1024**3))
+    step = 256 * 1024**2
+    return max(step, min(2 * 1024**3, spare // step * step))
 
 
 def _validate_package(content, directory):
@@ -2354,7 +2400,7 @@ def _validate_package(content, directory):
         _invalid(f"ZIP 或元数据损坏（{type(exc).__name__}）")
 
     try:
-        with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB", "temp_directory": ""}) as check:
+        with duckdb.connect(config={"threads": 1, "memory_limit": f"{_validation_memory()}B", "temp_directory": ""}) as check:
             rows = sum(_parquet_row_count(check, path) for path in paths.values())
             if rows > MAX_PACKAGE_ROWS:
                 _invalid("Parquet 总行数超出处理范围")
@@ -2388,7 +2434,7 @@ def _validate_package(content, directory):
                         check.complete()
                     member = check.sql(f"select {casts} from read_parquet(?)", params=[str(path)])
                     # A default row group of wide journal strings can exceed the whole budget.
-                    member.write_parquet(str(normalized), row_group_size=2048)
+                    member.write_parquet(str(normalized), row_group_size=PACKAGE_ROW_GROUP, compression="zstd")
                     check.read_parquet(str(normalized)).create_view(table)
                     paths[table] = normalized
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
@@ -2785,7 +2831,10 @@ def _import_package(content):
             destination = None
             moved = False
             try:
-                with db.transaction() as con:
+                # Restoring a case rebuilds its whole ledger in this transaction,
+                # as an import's final rebuild does: the same bounded headroom,
+                # one worker, and the import join order for rows without statistics.
+                with db.memory_headroom("case_package_import"), db.import_transaction(single_thread=True) as con:
                     existing = {r["name"] for r in db.q("select name from cases")}
                     final_name, suffix = name, 1
                     while final_name in existing:

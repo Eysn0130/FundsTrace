@@ -7,12 +7,13 @@ from hashlib import file_digest
 import csv
 import io
 import json
+import unicodedata
 from uuid import uuid4
 import zipfile
 
 from fastapi import HTTPException
 
-from .. import analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
+from .. import account_keys, analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
 from .. import table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
@@ -1681,7 +1682,12 @@ def _counterparty_region(locator, evidence):
     return [entry for entry in region if entry["field"] in {"counter_account", "counter_card"}]
 
 
+_JOINT_HEADINGS = frozenset(table_import._norm(value) for value in (
+    "交易对手账卡号", "交易对方账卡号", "交易对方帐卡号", "对手账卡号", "对方账卡号", "对方帐卡号", "对手帐卡号"))
+
+
 def _counterparty_heading_kind(entry):
+    """"account", "card", "joint" (one column writing either, 账卡号) or None."""
     heading = table_import._norm(entry["column"])
     if entry["basis"] == "verified_region_header" and entry.get("source_role") == "counter_account":
         return "account"
@@ -1690,7 +1696,19 @@ def _counterparty_heading_kind(entry):
             return "card"
         if entry["field"] == "counter_account" and identity_field(heading) == "counter_account":
             return "account"
+        if entry["field"] == "counter_account" and heading in _JOINT_HEADINGS:
+            return "joint"
     return None
+
+
+def _cell_kind(heading, value):
+    """The kind a counterparty cell states. The column decides; only a joint column (账卡号) is read by the
+    written number's shape: a card, else an account, unless the value is unusable (account_keys)."""
+    if heading != "joint":
+        return heading
+    if account_keys.unusable_identifier(value):
+        return None
+    return "card" if account_keys.identifier_shape(value) == "card" else "account"
 
 
 def _original_display(locator):
@@ -1882,7 +1900,37 @@ def _counterparty_column_kind(entry, raw_rows, header_row, cell):
             index == cell["column"] and role == "counter_account" for index, _, _, role, _ in proof["columns"]
         ):
             return None
-    return kind
+    return _cell_kind(kind, table_import._text(cell["value"]))
+
+
+def _identifier_match(value, identifier):
+    """How a counterparty cell of the original reads against the identifier registered from that row.
+
+    "same": the identifier as written, or the same number spelled with
+    spaces, hyphens, an apostrophe or a ="..." wrapper split at the same
+    places (account_keys, F15); a non-numeric identifier only by its text
+    once the wrapper and apostrophe are removed. "other": two identifiers
+    written out in full that differ, which the original refutes. "unknown":
+    a masked, all-zero or scientific-notation value, one number key split
+    at other places, numbers differing only in leading zeros (a display
+    format may have written them), or identifiers differing only in letter
+    case or in signs that are no letter or digit. Unknown neither supports
+    nor refutes."""
+    if value == identifier:
+        return "same"
+    if not (table_import._literal_identity(value) and table_import._literal_identity(identifier)):
+        return "unknown"
+    left, right = account_keys.spelling_key(value), account_keys.spelling_key(identifier)
+    if left is not None and right is not None:
+        if left != right:
+            return "unknown" if left.isdigit() and right.isdigit() and left.lstrip("0") == right.lstrip("0") else "other"
+        places = account_keys._splits(value), account_keys._splits(identifier)
+        return "same" if places[0] == places[1] or not all(places) else "unknown"
+    plain = account_keys._unwrapped(value), account_keys._unwrapped(identifier)
+    if plain[0] == plain[1]:
+        return "same"
+    bare = ["".join(character for character in text if character.isalnum()).casefold() for text in plain]
+    return "unknown" if bare[0] == bare[1] else "other"
 
 
 def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, citation):
@@ -1910,14 +1958,18 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
         columns[kind] = (column, table_import._text(cell["value"]))
     # In the admitted source row, an explicit account takes precedence. A
     # card can supply the endpoint only when the explicit account is blank.
-    for kind in ("account", "card"):
-        column, value = columns.get(kind, (None, ""))
-        if value:
-            if value != identifier:
-                return "insufficient", "counterparty_role_unproven"
-            if (candidate, citation["column"]) != (kind, column):
-                return "refuted", "counterparty_column_mismatch"
-            return "supported", "registered_counterparty_column"
+    # Either filled cell of the row that states the registered identifier
+    # supports it; only when every filled cell writes another identifier in
+    # full does the original refute the record.
+    found = [(kind, column, _identifier_match(value, identifier))
+             for kind in ("account", "card") for column, value in [columns.get(kind, (None, ""))] if value]
+    same = next(((kind, column) for kind, column, match in found if match == "same"), None)
+    if same:
+        if (candidate, citation["column"]) != same:
+            return "refuted", "counterparty_column_mismatch"
+        return "supported", "registered_counterparty_column"
+    if found and all(match == "other" for *_, match in found):
+        return "refuted", "counterparty_value_mismatch"
     return "insufficient", "counterparty_role_unproven"
 
 
@@ -2233,18 +2285,21 @@ def _member_verdicts(case_id, source_id, entries, revision, anchors, shared, *, 
             citation = {**{key: locator[key] for key in ("source_id", "sha256", "parser_version", "member_path", "source_row")},
                         "header_row": header_row, "column": column}
             value = table_import._text(line[column]["value"]) if column in line else ""
-            if not value:
-                result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
-            elif value == row.get("raw_" + side + "_account"):
+            match = _identifier_match(value, row.get("raw_" + side + "_account") or "") if value else None
+            if match == "same":
                 result.update([receipt(row, locator, "supported", "registered_counterparty_column", "account", citation)])
+            elif match == "other":
+                result.update([receipt(row, locator, "refuted", "counterparty_value_mismatch", "account", citation)])
             else:
-                result.update([receipt(row, locator, "refuted", "counterparty_column_mismatch", "account", citation)])
+                result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
             continue
         filled = {}
         for entry in region:
             column = int(entry["column_index"])
             heading = _counterparty_heading_kind(entry)
-            if heading and heading not in filled and column in line and table_import._text(line[column]["value"]):
+            text = table_import._text(line[column]["value"]) if column in line else ""
+            heading = _cell_kind(heading, text) if text else None
+            if heading and heading not in filled:
                 filled[heading] = column
         candidate = next((heading for heading in ("account", "card") if heading in filled), None)
         if candidate is None:
