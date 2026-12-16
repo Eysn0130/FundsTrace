@@ -97,13 +97,16 @@ from .cases import ServiceError
 #      recover a retained transaction code omitted by earlier versions.
 #  21  same-ledger-repeat-v3: compact transaction clocks matching the
 #      stored instant can prove seconds in a ledger balance check.
-REREAD_GENERATION = 21
+#  22  table-structure-reading-v6 (F78): further exact own-account and
+#      own-card headings, and a query account beside a query card, read as
+#      the own instruments (user ruling of 2026-12-16).
+REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {21: "f875fa4deb852e0493330912557021d5"}
+READINGS_PINNED = {22: "29403f9d43338cdc311d80a74d0c7f8b"}
 
 
 def readings_digest():
