@@ -145,6 +145,10 @@ class Copies(NamedTuple):
     # Counts only, for calibration: legs numbered alike and twins, what a serial differs in, what the
     # longest closed stretch shows of the bar, and legs that differ between the exports in one thing.
     detail: str = ""
+    # Where the same: the legs ``(left, right, aside)`` that are one posting though the exports do not
+    # write them alike (two numbers, something left out on one side, dates a day apart). ``aside`` is the
+    # side whose time the one chain was not read by, or None where both write one time.
+    paired: tuple = ()
 
 
 def _before(leg):
@@ -347,17 +351,18 @@ def copies(left, right, *, bar=BAR):
     # Equal legs under two numbers, each the only leg of its number: one posting cannot be told from
     # the other by anything but the number, and one ledger holds no two postings of one instant and
     # amount that leave one balance. They are compared as legs without a number.
-    unnumbered, twins = {}, []
+    unnumbered, twins, as_one = {}, [], []
     for leg in only[1]:
         if leg in alone[1]:
             unnumbered.setdefault(leg._replace(serial=None), []).append(leg)
     for leg in list(only[0]):
         if leg in alone[0] and (theirs := unnumbered.get(leg._replace(serial=None))):
             only[0].remove(leg)
-            only[1].remove(theirs.pop())
+            only[1].remove(other := theirs.pop())
             twins.append(leg._replace(serial=None))
+            as_one.append((leg, other, None))
     # Postings the two exports write two ways, paired one to one on the movement and the day.
-    slots, written = {}, []
+    slots, written, rewritten = {}, [], []
     for leg in only[1]:
         slots.setdefault((leg.clock[1].date(), leg.direction, leg.amount, leg.balance), []).append(leg)
     for leg in list(only[0]):
@@ -367,6 +372,7 @@ def copies(left, right, *, bar=BAR):
             only[0].remove(leg)
             only[1].remove(other)
             written.append(_fuller(leg, other))
+            rewritten.append((leg, other, int((leg.clock[2], not leg.to_second) <= (other.clock[2], not other.to_second))))
     # Postings the two exports date a day apart, all else equal: the leg as each export dates it.
     undated, shifted = {}, []
     for leg in only[1]:
@@ -379,7 +385,7 @@ def copies(left, right, *, bar=BAR):
             only[1].remove(other)
             shifted.append((leg, other))
 
-    def verdict(status, reason=None, legs=None, placed=()):
+    def verdict(status, reason=None, legs=None, placed=(), dated=None):
         detail = f"numbered={numbered} twins={len(twins)} two_ways={len(written)} shifted={len(shifted)}"
         if differing:
             fields = Counter(name for pair in differing for name, one, other in zip(Leg._fields, *pair) if one != other)
@@ -395,7 +401,11 @@ def copies(left, right, *, bar=BAR):
                 for name in Leg._fields[:-1] if only[0] and only[1]}
         if any(near.values()):
             detail += " near " + " ".join(f"{name}={count}" for name, count in near.items() if count)
-        return Copies(status, reason, shared, len(only[0]), len(only[1]), detail)
+        # A posting written two ways is one in every reading; one dated a day apart is one where the
+        # chain is read under the dates of the side ``dated``, and two postings where it stands twice.
+        return Copies(status, reason, shared, len(only[0]), len(only[1]), detail,
+                      (*as_one, *rewritten, *(() if dated is None else ((*pair, 1 - dated) for pair in shifted))
+                       ) if status == "same" else ())
 
     def short(legs, placed):
         """What a stretch lacks of the bar, or None: on its legs to the second, or with the placed ones
@@ -427,7 +437,7 @@ def copies(left, right, *, bar=BAR):
         rest + [(leg, 1) for leg in written] + [(pair[side], 1) for pair in shifted]
         for side in ((0, 1) if shifted else (0,)) if written or shifted]
 
-    def stretch(union, order):
+    def stretch(union, order, dated):
         """The verdict on the longest closed stretch of one reading, or on one that meets the bar."""
         # A leg not written to the second has one place in its day where no other leg of that day starts
         # from the balance it starts from or leaves the balance it leaves: the links around it fix it.
@@ -444,7 +454,8 @@ def copies(left, right, *, bar=BAR):
         stretches.sort(key=len, reverse=True)
         reasons = [short(legs, placed) for legs in stretches]
         met = reasons.index(None) if None in reasons else 0
-        return verdict("open" if reasons[met] else "same", reasons[met], stretches[met], placed & set(stretches[met]))
+        return verdict("open" if reasons[met] else "same", reasons[met], stretches[met], placed & set(stretches[met]),
+                       dated=dated)
 
     found = None
     for position, union in enumerate(readings):
@@ -454,7 +465,7 @@ def copies(left, right, *, bar=BAR):
             return found or verdict("open", "copy_order_unsettled")
         if order is None:
             continue
-        latest = stretch(union, order)
+        latest = stretch(union, order, position - 1 if position else None)
         # The dates of either export may be the ones the balances follow: the reading that meets the bar.
         if not position or latest.status == "same":
             return latest
@@ -603,12 +614,14 @@ def _coinciding(case_id):
 
 
 def _joined(case_id):
-    """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)})``: the keys two exports
-    prove one ledger, and every coinciding pair with ``same`` or the reason no rule joins it."""
+    """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
+    the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
+    joins it, and the records of joined keys that are one posting the exports do not write alike, with
+    the one of the two whose time the ledger is not read by (or None)."""
     from . import db
     pairs = _coinciding(case_id)
     if not pairs:
-        return {}, {}
+        return {}, {}, []
     parent = {}
 
     def find(key):
@@ -650,9 +663,9 @@ def _joined(case_id):
         for other, *leg in zip(row["others"], row["stamps"], row["amounts"], row["balances"]):
             named.setdefault(other, []).append(tuple(leg))
         posted.setdefault(row["serial"], []).append(named)
-    found, held = {}, {}
+    found, held, links = {}, {}, []
 
-    def settle(legs, names, unread, compared):
+    def settle(legs, names, unread, compared, flows):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
         slots = {key: {(leg.clock, leg.amount, leg.balance, leg.direction) for leg in found} for key, found in legs.items()}
 
@@ -664,7 +677,7 @@ def _joined(case_id):
                 return "members_transact"
             return None
 
-        verdicts = {}
+        verdicts, paired = {}, {}
         for left, right in compared:
             _step()
             verdict = copies(legs.get(left, ()), legs.get(right, ()))
@@ -677,6 +690,7 @@ def _joined(case_id):
             verdicts[(left, right)] = (reason, verdict.shared or pairs[(left, right)], verdict.detail)
             if reason is None:
                 classed[find_class(left)] = find_class(right)
+                paired[(left, right)] = verdict.paired
         classes = {}
         for key in legs:
             classes.setdefault(find_class(key), set()).add(key)
@@ -698,6 +712,16 @@ def _joined(case_id):
             made_up = {member for member in members if member.startswith("fte_")}
             ledger = min(members - cards - made_up or members - made_up or members)
             records = sum(verdicts[pair][1] for pair in inside)
+            for pair in inside:
+                # Equal legs of one key are taken in the order of their records.
+                turn = Counter()
+                for *both, aside in paired[pair]:
+                    link = []
+                    for side, leg in enumerate(both):
+                        stated = flows[pair[side]][leg]
+                        link.append(stated[turn[side, leg] % len(stated)])
+                        turn[side, leg] += 1
+                    links.append((*link, None if aside is None else link[aside]))
             for member in members - {ledger}:
                 found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
                                          "金额、余额、对方逐笔相同（写了流水号的流水号也相同），其余各行接得上同一条余额链（规则）")
@@ -718,14 +742,15 @@ def _joined(case_id):
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
             where o.trade_time is not null order by c.part""",
                      [case_id, keys, [parts[find(key)] for key in keys]]) as rows:
-        part, legs, names, unread = None, {}, {}, {}
+        part, legs, names, unread, flows = None, {}, {}, {}, {}
         for row in rows:
             if row["part"] != part:
                 if legs:
-                    settle(legs, names, unread, compared[part])
-                part, legs, names, unread = row["part"], {}, {}, {}
+                    settle(legs, names, unread, compared[part], flows)
+                part, legs, names, unread, flows = row["part"], {}, {}, {}, {}
             if row["dir"]:
-                legs.setdefault(row["k"], []).append(_leg(row))
+                legs.setdefault(row["k"], []).append(leg := _leg(row))
+                flows.setdefault(row["k"], {}).setdefault(leg, []).append(row["id"])
             else:
                 # Both ends under the own key: the direction is not written, and the row is left out
                 # of the comparison as a row the export lacks.
@@ -735,24 +760,31 @@ def _joined(case_id):
             if row["own_name"]:
                 names.setdefault(row["k"], set()).add(row["own_name"])
         if legs:
-            settle(legs, names, unread, compared[part])
-    return found, held
+            settle(legs, names, unread, compared[part], flows)
+    return found, held, links
 
 
-def _leg_folds(case_id, joined):
+def _leg_folds(case_id, joined, links=()):
     """``{flow: (leg, held)}``: records of one ledger that state one leg more than once.
 
     One serial, instant, direction, amount, currency and balance on one
     ledger is one leg where the balance is a running one: it holds no second
-    posting. ``joined`` maps the keys read as one ledger. Only groups whose
+    posting. ``joined`` maps the keys read as one ledger. ``links`` are the
+    records two exports of a joined ledger do not write alike and that
+    ``copies`` took as one posting to close the one chain: each counts once
+    with whatever its records repeat, and the record whose time the chain
+    was not read by is left out of the ledger's run below. Otherwise only
+    groups whose
     records differ in the own key as written (two exports of the ledger) or
     in the counterparty as written (one export naming the card, the other
     the account) are read here; rows equal in both stay with the import's
     own reading of repeats. A group counts once (``held`` None) only where
     the originals show one posting:
 
-    - no table states it twice: an export that holds two such rows shows two
-      postings, as under one batch number (``leg_repeats_in_source``);
+    - no table states it twice under one own number: an export that holds
+      two such rows shows two postings, as under one batch number
+      (``leg_repeats_in_source``). Rows of one table under two own numbers
+      that are one ledger are that ledger exported into the table twice;
     - the ledger runs through it once: a record of the latest earlier
       instant, or of the same one, left the balance this leg starts from; at
       the ledger's first instant, a record of the next one starts from the
@@ -775,7 +807,7 @@ def _leg_folds(case_id, joined):
         group by h having count(*)>1
             and (min(hash(raw_k))<>max(hash(raw_k)) or min(hash(counter))<>max(hash(counter)))""", scope)
     if not repeated:
-        return {}
+        return _linked({}, links)
     groups = []
 
     def close(instants, stated):
@@ -788,12 +820,13 @@ def _leg_folds(case_id, joined):
             ordered = ordered or sorted(instants)
             at = bisect_left(ordered, stamp)
             before, after = ordered[at - 1] if at else None, ordered[at + 1] if at + 1 < len(ordered) else None
-            groups.append((sorted(flow_id for flow_id, *_ in records), before is None,
+            groups.append(({flow_id: key for flow_id, key, _ in records}, before is None,
                            any(balance - direction * amount in instants[instant][0]
                                for instant in (before, stamp) if instant is not None),
                            any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None)))
 
-    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,case when hit then id end id,
+    aside = {aside for *_, aside in links if aside is not None}
+    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,
             case when hit then serial end serial,case when hit then trade_time_utc end utc,
             case when hit then raw_k end raw_k,case when hit then counter end counter
         from (select *,({_COUNTED}) and hash({posting}) in (select unnest(?::ubigint[])) hit from ({own})
@@ -806,17 +839,18 @@ def _leg_folds(case_id, joined):
             if (row["k"], row["currency"]) != book:
                 close(instants, stated)
                 book, instants, stated = (row["k"], row["currency"]), {}, {}
-            ends, starts = instants.setdefault(row["trade_time"], (set(), set()))
-            ends.add(row["balance"])
-            if row["dir"] is not None and row["balance"] is not None:
-                starts.add(row["balance"] - row["dir"] * row["amount"])
+            if row["id"] not in aside:
+                ends, starts = instants.setdefault(row["trade_time"], (set(), set()))
+                ends.add(row["balance"])
+                if row["dir"] is not None and row["balance"] is not None:
+                    starts.add(row["balance"] - row["dir"] * row["amount"])
             if row["hit"]:
                 stated.setdefault((row["serial"], row["trade_time"], row["utc"], row["amount"], row["balance"],
                                    row["dir"]), []).append((row["id"], row["raw_k"], row["counter"]))
         close(instants, stated)
     del repeated
     tables = {}
-    flows = [flow_id for records, *_ in groups for flow_id in records]
+    flows = sorted(flow_id for records, *_ in groups for flow_id in records)
     for start in range(0, len(flows), 16384):
         for row in db.q_raw("""select fs.flow_id,fs.source_id,r.member_path from flow_sources fs
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
@@ -825,11 +859,31 @@ def _leg_folds(case_id, joined):
             tables.setdefault(row["flow_id"], []).append((row["source_id"], row["member_path"]))
     found = {}
     for records, opening, continues, continued in groups:
-        stated = Counter(table for flow_id in records for table in tables.get(flow_id, ()))
+        stated = Counter((table, key) for flow_id, key in records.items() for table in tables.get(flow_id, ()))
         held = ("leg_repeats_in_source" if max(stated.values(), default=2) > 1 else
                 None if continues or opening and continued else "leg_no_prior_balance")
-        found.update({flow_id: (records[0], held) for flow_id in records})
-    return found
+        found.update({flow_id: (min(records), held) for flow_id in records})
+    return _linked(found, links)
+
+
+def _linked(found, links):
+    """``found`` with the groups that ``links`` join made one, each named by its first record."""
+    if not links:
+        return found
+    parent = {}
+
+    def find(key):
+        while parent.setdefault(key, key) != key:
+            parent[key] = key = parent[parent[key]]
+        return key
+
+    for one, other, *_ in (*((flow_id, leg) for flow_id, (leg, _) in found.items()), *links):
+        parent[find(one)] = find(other)
+    groups = {}
+    for flow_id in sorted(parent):
+        groups.setdefault(find(flow_id), []).append(flow_id)
+    return {flow_id: (records[0], next((found[one][1] for one in records if one in found and found[one][1]), None))
+            for records in groups.values() for flow_id in records}
 
 
 def _store(case_id, table, columns, after):
@@ -853,7 +907,7 @@ def _store(case_id, table, columns, after):
 def refresh(case_id):
     """Store the case's ledger identities, open pairs and repeated legs; True when any changed."""
     from . import db
-    found, held = _joined(case_id)
+    found, held, links = _joined(case_id)
     changed = _store(case_id, "ledger_identities", (("member", "varchar"), ("ledger", "varchar"), ("basis", "varchar")), found)
     changed |= _store(case_id, "ledger_identity_pairs", (
         ("left_key", "varchar"), ("right_key", "varchar"), ("verdict", "varchar"), ("shared", "bigint"),
@@ -861,7 +915,7 @@ def refresh(case_id):
     _step()
     # Two exports repeat a leg only once they are one ledger: the repeated legs are read under the identities.
     changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar")),
-                      _leg_folds(case_id, found))
+                      _leg_folds(case_id, found, links))
     db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
          "on conflict(case_id) do update set policy=excluded.policy", [case_id, POLICY])
     return changed
