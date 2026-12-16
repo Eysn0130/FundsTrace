@@ -30,8 +30,8 @@
       $('caseDetailHelp').textContent = ({
         new: '创建独立案件，现有案件的数据和画布继续保留。',
         import: '案件包会导入为新案件；同名案件自动编号。',
-        export: '导出整个案件的已保存数据与命名画布。原始上传文件不包含在案件包内。',
-        delete: `将永久删除「${summary.name}」及其全部数据，无法恢复。`,
+        export: '导出整个案件的已保存数据与命名画布。原始上传文件和知识库不包含在案件包内。',
+        delete: `将删除「${summary.name}」。案件数据删除后无法恢复；本案知识库、Agent 对话和产出文件会移入回收站，可从回收站找回。`,
       })[view] || '';
       $('caseNameGroup').hidden = view !== 'new' || phase === 'done';
       $('caseFileGroup').hidden = view !== 'import' || phase === 'done';

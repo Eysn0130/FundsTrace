@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -64,10 +64,54 @@ function previewFrame(win) {
     frame.url.startsWith(agentGateway.origin + '/__agent/') && frame.url.includes('#ft-preview=') &&
     !frame.isDestroyed() && frame.name === 'fundstrace-case-preview');
 }
+// The workbench document itself, loaded through the Agent gateway: its knowledge page saves an open draft before the
+// document goes away. Without the panel (--no-agent) a window closes as before.
+function workbenchPage(win) {
+  const contents = shells.get(win)?.contents;
+  return Boolean(agentGateway && contents && !contents.isDestroyed() && pageAllowed(contents.getURL(), agentGateway.origin));
+}
+// Each entry is a whole library folder that the data service has already moved out of knowledge/cases.
+let knowledgeDataDir, removedKnowledgeWatch, trashingKnowledge = Promise.resolve();
+function trashRemovedKnowledge(folder) {
+  trashingKnowledge = trashingKnowledge.then(async () => {
+    const names = await fs.readdir(folder).catch(() => []);
+    for (const name of names) await shell.trashItem(path.join(folder, name)).catch(() => {});
+  });
+  return trashingKnowledge;
+}
+function watchRemovedKnowledge(dataDir) {
+  const folder = path.join(dataDir, 'knowledge', 'removed');
+  try {
+    mkdirSync(folder, { recursive: true });
+    removedKnowledgeWatch ??= require('node:fs').watch(folder, () => void trashRemovedKnowledge(folder)).unref();
+  } catch {}
+  return trashRemovedKnowledge(folder).catch(() => {});
+}
+// true when nothing is left unsaved. A draft the page could not save ('held') is the user's choice. A page that does
+// not answer within KNOWLEDGE_DRAFT_WAIT_MS (hung, or busy in a long script) counts as having no draft, so closing,
+// quitting, reloading and the update restart never wait on the knowledge page.
+const KNOWLEDGE_DRAFT_WAIT_MS = 2500;
+let knowledgeInstalled = false;
+async function knowledgeDraftReleased(win) {
+  if (!workbenchPage(win)) return true;
+  const contents = shells.get(win).contents;
+  let timer;
+  const silent = new Promise(resolve => { timer = setTimeout(() => resolve(true), KNOWLEDGE_DRAFT_WAIT_MS); });
+  const result = await Promise.race([contents.executeJavaScript('window.FundsKnowledgeSaveDraft?.() ?? true')
+    .catch(() => contents.isDestroyed() || !workbenchPage(win)), silent]).finally(() => clearTimeout(timer));
+  if (result !== 'held') return result === true;
+  if (win.isDestroyed()) return true;
+  const choice = await dialog.showMessageBox(win, { type: 'warning', title: '知识库', message: '有一份知识库草稿尚未保存',
+    detail: '取消后可回到原处继续处理。放弃修改后，未写入的内容将无法恢复。', buttons: ['取消', '放弃修改'],
+    defaultId: 0, cancelId: 0, noLink: true });
+  return choice.response === 1;
+}
+// An open Agent file (frame) first, then the knowledge draft; one check per window at a time.
 function confirmFiles(win,frame) {
   if (!checkingFiles.has(win)) {
-    const pending = frame.executeJavaScript('window.FundsConfirmFileClose?.() ?? true')
-      .catch(() => frame.isDestroyed() || !previewFrame(win))
+    const files = frame ? frame.executeJavaScript('window.FundsConfirmFileClose?.() ?? true')
+      .catch(() => frame.isDestroyed() || !previewFrame(win)) : Promise.resolve(true);
+    const pending = files.then(ok => ok && knowledgeDraftReleased(win))
       .finally(() => checkingFiles.delete(win));
     checkingFiles.set(win,pending);
   }
@@ -80,7 +124,7 @@ async function confirmAllFileWindows() {
   try {
     for (const win of windows) {
       const frame = previewFrame(win);
-      if (frame && !await confirmFiles(win,frame)) return false;
+      if ((frame || workbenchPage(win)) && !await confirmFiles(win,frame)) return false;
     }
     // Another window could have selected an earlier revision while the
     // user was deciding in the last window. Never discard it on this quit.
@@ -127,7 +171,7 @@ else {
     if (shutdownComplete) return;
     event.preventDefault();
     if (quitting || checkingQuit) return;
-    if (!quitApproved && [...windows].some(previewFrame)) {
+    if (!quitApproved && [...windows].some(win => previewFrame(win) || workbenchPage(win))) {
       void confirmAllFileWindows().then(ok => { if (ok) { quitApproved = true; app.quit(); } });
       return;
     }
@@ -248,7 +292,7 @@ else {
       async function reloadWorkspace(win) {
         if (checkingFiles.has(win) || checkingQuit || quitting) return;
         const frame = previewFrame(win);
-        if (frame && !await confirmFiles(win,frame)) return;
+        if ((frame || workbenchPage(win)) && !await confirmFiles(win,frame)) return;
         if (!win.isDestroyed() && !quitting) windowContents(win)?.reload();
       }
       const menuTemplate = win => [
@@ -370,7 +414,7 @@ else {
         let approved = false;
         const closeWindow = event => {
           const frame = !quitting && !approved && previewFrame(win);
-          if (frame) {
+          if (frame || !quitting && !approved && workbenchPage(win)) {
             event.preventDefault();
             if (!checkingFiles.has(win) && !checkingQuit) void confirmFiles(win,frame).then(ok => {
               if (ok && !checkingQuit && !win.isDestroyed()) { approved=true;win.close(); }
@@ -552,6 +596,8 @@ else {
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
           localModels: { directory: modelDirectory, totalMemory: os.totalmem() } });
+        knowledgeInstalled = Boolean(config.knowledge?.knowledgeEngine);
+        knowledgeDataDir = dataDir;
         backend = startBackend(config, { onExit: () => void fail('FundsTrace 数据服务已停止。请关闭后重新打开应用；未完成的任务会在下次启动时识别。'),
           onStarting: () => startup.stage('database') });
         startup.stage('backend');
@@ -561,6 +607,10 @@ else {
       ({ origin, token } = await backend.ready);
       if (quitting || primary.isDestroyed()) return;
       startupTime('backend-ready');
+      // The data service moves a deleted case's knowledge library to knowledge/removed (at the deletion, and any left
+      // over at its start); Main sends each to the Recycle Bin as it appears, as it does with Agent conversations.
+      // Nothing while the knowledge base is closed: no folder, no watch.
+      if (KNOWLEDGE_ENTRY && knowledgeDataDir) watchRemovedKnowledge(knowledgeDataDir);
       startup.stage('workbench');
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
       if (agentWorkbench) {
@@ -607,7 +657,15 @@ else {
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
           hostsReady.then(() => { hostsPrepared = true; broadcastRuntimeState(); }, error => { const unpacked = runtimes.state()?.harness?.state; if (unpacked === 'ready') hostsFailure = 'harness_start_failed'; else if (unpacked !== 'failed') hostsFailure = 'unpack_failed'; console.error('[agent-workbench] Harness unavailable:', error?.message); broadcastRuntimeState(); });
-          const startHost = async options => (await hostsReady)(options);
+          // A case Host also offers 知识库查证 when this installation has the knowledge engine. Nothing is asked at the
+          // Host start: each question asks the data service, with Main's own token, whether the case's library is bound.
+          const { homeRoute } = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture
+            ? await import(pathToFileURL(path.join(paths.adapterRoot, 'knowledge', 'home-bridge.mjs')).href) : {};
+          const startHost = async options => {
+            const start = await hostsReady;
+            const kb = homeRoute?.(options, dataPort, HEADER, token, agentGateway?.origin);
+            return start({ ...options, kb });
+          };
           startHost.purge = async cases => (await hostsReady).purge?.(cases);
           agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, uiRoot:paths.uiRoot,
             async confirmVersion(id, file, backup, closing, editing) {
