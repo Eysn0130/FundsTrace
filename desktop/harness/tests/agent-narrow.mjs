@@ -57,6 +57,20 @@ try {
   await size(1024, 676);
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'agentPreviewReopen', 'focus from the Agent goes to its tab');
   await size(1440, 808);
+    // Opening or closing the query pane never folds or reopens the Agent, at a width where the pane
+  // decides whether it fits beside (about 910 wide, as 1366 at 150%).
+  await size(910, 640);
+  const toggle = async () => { await page.locator('#btnSidebarToggle').click(); await delay(500); await settled(); };
+  const pane = () => page.evaluate(() => document.getElementById('btnSidebarToggle').getAttribute('aria-expanded'));
+  if (await pane() === 'true') await toggle();
+  if ((await state()).hidden) { await page.locator('#agentPreviewReopen').click(); await settled(); }
+  const open = await state();
+  assert.equal(open.hidden, false);
+  assert.equal(open.overlay, false, 'the pane closed: it fits beside');
+  await toggle(); assert.equal(await pane(), 'true');
+  assert.deepEqual(await state(), { overlay: true, hidden: false, tab: false }, 'opening the pane leaves the Agent open, now floating');
+  await toggle(); assert.deepEqual(await state(), { overlay: false, hidden: false, tab: false }, 'closing it docks it again');
+  await size(1440, 808);
     // Folded by the user at a wide width: narrowing and widening leave it folded.
   await page.frameLocator('#agentPreviewDock > iframe:not([hidden])').locator('#fold').click(); await settled();
   await size(1024, 676); await size(1440, 808);

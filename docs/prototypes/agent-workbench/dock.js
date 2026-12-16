@@ -157,7 +157,7 @@
       edge.dataset.limit = width === lower ? 'min' : width === upper ? 'max' : '';
       shown = width;
     }
-    function measure() {
+    function measure(reason) {
       const inset = parseFloat(getComputedStyle(shell).getPropertyValue('--app-page-inset')) || 0;
       const available = Math.max(0, shell.clientWidth - rail.offsetWidth - 2 * inset);
       const sideQuery = !workspace.classList.contains('sidebar-collapsed') && workspace.dataset.workspaceView !== 'split';
@@ -170,7 +170,8 @@
       if (layout === 'split' && overlay) preferred.overlay = shown;
       const crossed = nextLayout !== layout;
       layout = nextLayout;
-      if (crossed) queueMicrotask(() => layoutChanged?.(overlay));
+      // Only startup and window size changes fold or reopen it, never opening or closing the query pane.
+      if (crossed && reason !== 'pane') queueMicrotask(() => layoutChanged?.(overlay));
       shell.toggleAttribute('data-agent-overlay', overlay);
       upper = maxWidth;
       lower = Math.min(minimum, upper);
@@ -274,7 +275,7 @@
     const observer = new ResizeObserver(measure);
     observer.observe(shell);
     observer.observe(rail);
-    new MutationObserver(measure).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
+    new MutationObserver(() => measure('pane')).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
     measure();
     let transition = 0;
     return hidden => {
