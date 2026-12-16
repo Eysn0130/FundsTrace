@@ -242,7 +242,8 @@ def test_complete_graph_stream_keeps_every_field_and_negotiates_deltas(
 
 def test_one_sided_members_keep_every_read_complete(client, database, make_case, monkeypatch):
     # A partial projection skips terminal subtotals. That is only sound while
-    # a frame with a tracked one-sided record never offers a membership delta.
+    # a frame with a tracked one-sided record never offers a membership delta,
+    # and a frame without one never admits a one-sided record as a delta.
     monkeypatch.setattr(graph_transfer, "_MIN_NODES", 1)
     monkeypatch.setattr(graph_transfer, "_frames", graph_transfer.OrderedDict())
     case = make_case("Incremental synthetic terminals")
@@ -261,7 +262,8 @@ def test_one_sided_members_keep_every_read_complete(client, database, make_case,
     monkeypatch.setattr(funds, "graph_summaries", inspect)
     before, base = [], None
     for desired, partial in [(list(range(1, 19)) + [25], False), (list(range(1, 20)) + [25], False),
-                             (list(range(1, 20)), False), (list(range(1, 19)), True)]:
+                             (list(range(1, 20)), False), (list(range(1, 19)), True),
+                             (list(range(1, 19)) + [25], False)]:
         assert client.put("/api/track/state", json={"case_id": case, "expected_ids": before,
                                                     "desired_ids": desired}).status_code == 200
         before = desired
