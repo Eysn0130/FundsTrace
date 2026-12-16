@@ -335,7 +335,29 @@ if ($FailFast) {
                 $Summary[$Cell.label] = Invoke-AsNormalUser $Cell.label @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
                     '--out', $Out, '--label', $Cell.label, '--phases', 'ffoutside')
             }
+            # Ways for the review itself to leave no dump, with dumps on for every program (empty key, WER on).
+            Set-ItemProperty -LiteralPath $Policy -Name Disabled -Value 0 -Type DWord
+            & gpupdate.exe /target:computer /force | Out-Null
+            if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }
+            New-Item -Path $Dumps -Force | Out-Null
+            $UserDumps = 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\fundstrace-review-node.exe'
+            # a) a per-user LocalDumps entry for the review's Node with DumpCount 0 (no administrator needed)
+            New-Item -Path $UserDumps -Force | Out-Null
+            Set-ItemProperty -LiteralPath $UserDumps -Name DumpCount -Value 0 -Type DWord
+            $Summary['ff-hkcu-dumpcount0'] = Invoke-AsNormalUser 'ff-hkcu-dumpcount0' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'ff-hkcu-dumpcount0', '--phases', 'ffoutside') @{ W2_FF_REVIEW_ONLY = '1' }
+            Remove-Item -LiteralPath (Split-Path -Parent $UserDumps) -Recurse -Force
+            # b) the same entry machine-wide (an installer with administrator rights could write it)
+            New-Item -Path (Join-Path $Dumps 'fundstrace-review-node.exe') -Force | Out-Null
+            Set-ItemProperty -LiteralPath (Join-Path $Dumps 'fundstrace-review-node.exe') -Name DumpCount -Value 0 -Type DWord
+            $Summary['ff-hklm-app-dumpcount0'] = Invoke-AsNormalUser 'ff-hklm-app-dumpcount0' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'ff-hklm-app-dumpcount0', '--phases', 'ffoutside') @{ W2_FF_REVIEW_ONLY = '1' }
+            Remove-Item -LiteralPath (Join-Path $Dumps 'fundstrace-review-node.exe') -Recurse -Force
+            # c) an ordinary crash (access violation) inside the container: the Job ends it without WER?
+            $Summary['av-cells'] = Invoke-AsNormalUser 'av-cells' @((Join-Path $Kit 'w2_run.py'), '--repo', $Repo, '--resources', $Resources,
+                '--out', $Out, '--label', 'av-cells', '--phases', 'avcells') @{ W2_SKIP_DUMPS_CHECK = '1' }
         } finally {
+            Remove-Item -LiteralPath 'HKCU:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps' -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $Dumps) { Remove-Item -LiteralPath $Dumps -Recurse -Force }
             if ($null -eq $PolicyBefore) { Remove-ItemProperty -LiteralPath $Policy -Name Disabled -ErrorAction SilentlyContinue }
             else { Set-ItemProperty -LiteralPath $Policy -Name Disabled -Value $PolicyBefore -Type DWord }

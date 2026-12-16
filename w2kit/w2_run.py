@@ -182,6 +182,10 @@ class Setup:
         from app.services import official_review_runtime as runtime
         from app.services import review_isolation_win as isolation
         self.host, self.runtime, self.isolation = host, runtime, isolation
+        if os.environ.get("W2_SKIP_DUMPS_CHECK") == "1":
+            # Diagnosis only, never the product: let the review start where LocalDumps exists, to see
+            # whether the container's own settings keep a crash from being dumped.
+            isolation._check_local_dumps = lambda: None
         if os.environ.get("W2_RELAX_DNS") == "1":
             # Diagnosis only, never the product: let the relay's DNS self-check pass on ENOTFOUND so the
             # matrix can show whether that code is a denial on this Windows. Recorded in every verdict file.
@@ -811,6 +815,36 @@ def stage_copy(source, target):
     return {"files": len(list(target.rglob("*"))), "identical": same}
 
 
+def phase_avcells(s):
+    """An ordinary crash (access violation): outside any Job (control) and inside the product container."""
+    source = KIT / "w2-av.exe"
+    report = {"wer_policy": wer_policy(), "dumps_check_skipped": os.environ.get("W2_SKIP_DUMPS_CHECK") == "1"}
+    base = s.work_root / "av"
+    base.mkdir()
+    target = base / "w2avprobe.exe"
+    shutil.copyfile(source, target)
+    before = wer_reports()
+    done = subprocess.run([str(target)], capture_output=True, timeout=120)
+    report["outside"] = {"exit_hex": hex(done.returncode & 0xFFFFFFFF),
+                         "new_reports": _new_reports_named(before, ["w2avprobe"], seconds=40)}
+    folder = s.folder("av-inside")
+    inside = folder / s.isolation.NODE_NAME
+    shutil.copyfile(source, inside)
+    before = wer_reports()
+    with ClosedGate() as gate:
+        try:
+            result = s.run_contained(folder, [str(inside)], 60, gate)
+            report["inside"] = {"exit_hex": hex(result.returncode & 0xFFFFFFFF) if result.returncode is not None else None}
+        except s.isolation.Unavailable as stopped:
+            report["inside"] = {"stopped": stopped.reason}
+    report["inside"]["new_reports"] = _new_reports_named(before, [s.isolation.NODE_NAME[:15]], seconds=40)
+    report["verdict"] = {"control_dumped": bool(report["outside"]["new_reports"]),
+                         "inside_dumped": bool(report["inside"]["new_reports"]),
+                         "inside_ran": "stopped" not in report["inside"]}
+    write(s.out / "avcells.json", report)
+    return report
+
+
 def outside_failfast(out, label):
     """Fail-fast cells outside any container, without the product: does this WER/LocalDumps state write anything?"""
     source = KIT / FAILFAST_NAME
@@ -825,7 +859,9 @@ def outside_failfast(out, label):
     except OSError:
         report["local_dumps_subkeys"] = None
     try:
-        for cell, name in (("neutral", "w2ffprobe.exe"), ("review_name", NODE_NAME)):
+        cells = (("review_name", NODE_NAME),) if os.environ.get("W2_FF_REVIEW_ONLY") == "1" else (
+            ("neutral", "w2ffprobe.exe"), ("review_name", NODE_NAME))
+        for cell, name in cells:
             folder = base / cell
             folder.mkdir()
             target = folder / name
@@ -877,7 +913,8 @@ def main():
     summary = {"label": args.label, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                "self_check_relaxed": "dns ENOTFOUND" if os.environ.get("W2_RELAX_DNS") == "1" else None}
     phases = {"facts": phase_facts, "matrix": phase_matrix, "failure": phase_failure, "crash": phase_crash,
-              "tree": phase_tree, "failfast": phase_failfast, "images": phase_harness_images}
+              "tree": phase_tree, "failfast": phase_failfast, "images": phase_harness_images,
+              "avcells": phase_avcells}
     try:
         for name in args.phases.split(","):
             try:

@@ -63,6 +63,9 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /O2 /MT w2kit\w2-failfast.c /Fe:w2kit\w2-failfast.exe /link /SUBSYSTEM:CONSOLE"
           if (-not (Test-Path w2kit/w2-failfast.exe)) { throw 'fail-fast stand-in' }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /Od /MT w2kit\w2-av.c /Fe:w2kit\w2-av.exe /link /SUBSYSTEM:CONSOLE"
+          if (-not (Test-Path w2kit/w2-av.exe)) { throw 'access-violation stand-in' }
+          Remove-Item w2kit/w2-av.obj -ErrorAction SilentlyContinue
           Remove-Item w2kit/w2-failfast.obj -ErrorAction SilentlyContinue
           Compress-Archive -Path w2kit/* -DestinationPath (Join-Path $bundle 'kit.zip')
           "W2_BUNDLE=$bundle" >> $env:GITHUB_ENV
