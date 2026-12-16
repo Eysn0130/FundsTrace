@@ -603,6 +603,10 @@ class TableImportError(ValueError):
     """Only safe, constant diagnostics; never interpolate source cells."""
 
 
+class _CSVRecordSyntaxError(TableImportError):
+    """The strict CSV reader could not establish valid records."""
+
+
 class _CSVWidthMismatch(TableImportError):
     """At least one complete delimited reading failed the rectangular check."""
 
@@ -3614,7 +3618,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None, 
     if ambiguous:
         raise TableImportError("CSV分隔符存在歧义，无法安全识别")
     if choice is None:
-        error = _CSVWidthMismatch if damaged_physical else TableImportError
+        error = _CSVWidthMismatch if damaged_physical else _CSVRecordSyntaxError
         raise error("CSV引号或记录结构损坏，文件未接纳")
     if trimmed_cells is not None:
         trimmed_cells.update(chosen_trimmed)
@@ -3784,6 +3788,60 @@ def _declared_csv_delimiter(text, headers):
     return delimiter
 
 
+def _literal_call_text(cell):
+    """A complete qualified call in a text cell. Do not resolve names or evaluate it."""
+    name, opening, arguments = cell.partition("(")
+    namespace, _, function = name.partition(".")
+    if (not opening or not namespace.startswith("_") or not namespace.isidentifier()
+            or not function.isidentifier() or not arguments.endswith(")")):
+        return False
+    depth, quoted = 1, False
+    for char in arguments[:-1]:
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char == "(":
+            depth += 1
+        elif not quoted and char == ")":
+            depth -= 1
+            if not depth:
+                return False
+    return depth == 1 and not quoted
+
+
+def _literal_tab_sheet(raw):
+    """Preserve repeated text in unnamed TAB slots, with no field attribution."""
+    from . import import_originals, source_column_use
+
+    if len(raw) > MAX_CSV_TAIL_SOURCE_BYTES or b'"' not in raw or b"\t" not in raw:
+        return None
+    text, encoding = _csv_text(raw)
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t", quoting=csv.QUOTE_NONE)
+    try:
+        rows = _collect_rows(islice(reader, MAX_CSV_TAIL_SOURCE_ROWS + 1))
+    except csv.Error:
+        return None
+    if not 4 <= len(rows) <= MAX_CSV_TAIL_SOURCE_ROWS or not import_originals.fits_physical_review(rows):
+        return None
+    head, *body = rows
+    if (any(char in cell for cell in head for char in ',;|"')
+            or not 0 < len(body[-1]) < len(head) or any(len(row) != len(head) for row in body[:-1])):
+        return None
+    # No quote starts a field, spans a physical line or belongs to a named
+    # column. The frozen TAB reader therefore returns exactly these cells.
+    literals = {i: cell for i, cell in enumerate(body[0]) if '"' in cell}
+    if (not literals or any(head[i].strip() or not _literal_call_text(cell) for i, cell in literals.items())
+            or any({i: cell for i, cell in enumerate(row) if '"' in cell} != literals for row in body[1:])):
+        return None
+    with table_structure_reading.reading(False):
+        if not source_column_use.head_is_proved(head):
+            return None
+        _, aligned = source_column_use._transaction_region(head, body)
+    if aligned != set(range(2, len(rows))):
+        return None
+    return {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(),
+            "size": len(raw), "encoding": encoding, "delimiter": "\t"}
+
+
 def _physical_csv_sheet(raw, *, declared_codes=False):
     """Read one delimited table without assigning shortened rows to the header."""
     from . import feedback_import
@@ -3809,7 +3867,7 @@ def _physical_csv_sheet(raw, *, declared_codes=False):
         feedback_import._validate_csv_quotes(text, delimiter)
         rows = _collect_rows(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True))
     except (csv.Error, feedback_import.FeedbackImportError):
-        raise TableImportError("CSV引号或记录结构损坏，文件未接纳") from None
+        raise _CSVRecordSyntaxError("CSV引号或记录结构损坏，文件未接纳") from None
     if not any(len(row) != len(rows[0]) and any(cell.strip() for cell in row) for row in rows[1:]):
         return None
     return {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(),
@@ -10062,7 +10120,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         elif profile == CSV_ALIGNED_DIRECTION_SOURCE_PROFILE:
             [sheet] = _csv(raw, suffix, VOUCHER_REFERENCE_PROFILE)
         else:
-            sheet = _physical_csv_sheet(raw, declared_codes=profile == CSV_DECLARED_DIRECTION_ROWS_PROFILE)
+            try:
+                sheet = _physical_csv_sheet(raw, declared_codes=profile == CSV_DECLARED_DIRECTION_ROWS_PROFILE)
+            except _CSVRecordSyntaxError:
+                if profile != CSV_PHYSICAL_SOURCE_PROFILE or (sheet := _literal_tab_sheet(raw)) is None:
+                    raise
         if sheet is None:
             raise TableImportError("原件与已登记的物理原格范围不符")
         return _csv_source_only_plan(sheet, profile=profile, column_edits=source_column_edits)
@@ -10137,6 +10199,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         mark_errors = scan_tiers or profile in TRIAL_XLSX_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES | {PAYMENT_SOURCE_PROFILE}
         try:
             sheets = _excel(raw, suffix, mark_errors=mark_errors) if suffix in {".xlsx", ".xls"} else _csv(raw, suffix, profile)
+        except _CSVRecordSyntaxError:
+            if (physical_source and ordinary_source_posting and posting_selection is None and not source_column_edits
+                    and (sheet := _literal_tab_sheet(raw)) is not None):
+                return _csv_source_only_plan(sheet, profile=CSV_PHYSICAL_SOURCE_PROFILE)
+            raise
         except _CSVWidthMismatch as error:
             recognized = isinstance(error, _RecognizedCSVWidthMismatch)
             if (recognized and auto_event_profile and not trial_csv and not archive_member and profile == VOUCHER_REFERENCE_PROFILE
