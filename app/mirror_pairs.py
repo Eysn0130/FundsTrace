@@ -190,6 +190,12 @@ def _serial(value):
     return text
 
 
+def _own_number(row):
+    """The record's serial cell, or None when its own ledger writes that number on another posting of the
+    same side (``number_reused``, v31): such a number is no serial in this case."""
+    return None if row.get("number_reused") else row.get("trade_no")
+
+
 def _evident_serial(value):
     """_serial, unless a short all-digit one (a per-row counter): no evidence about a pair."""
     serial = _serial(value)
@@ -213,7 +219,7 @@ class _Serials:
         self.rows = {}
         for row in rows if rows is not None else _rule_candidates(case_id):
             self.rows[row["id"]] = row
-            if (serial := _serial(row.get("trade_no"))) is not None:
+            if (serial := _serial(_own_number(row))) is not None:
                 self.by_key[_rule_key(row), serial].append(row)
         self.notes = {}
         # Records stating only their date (_precision): each spans its day in a 120-second window.
@@ -224,7 +230,7 @@ class _Serials:
         return _meets(rule, row, other, self.dated)
 
     def _same(self, row, other_side, rule):
-        serial = _serial(row.get("trade_no"))
+        serial = _serial(_own_number(row))
         # A short all-digit serial (a per-row counter) is no evidence against a pair.
         if serial is None or serial.isdigit() and len(serial) < 6:
             return None
@@ -494,7 +500,7 @@ def _order_numbers(rows):
     rows = [row for row in rows if row.get("self_account")]
     for row in rows:
         side = "付款" if row["self_account"] == row["payer_account"] else "收款"
-        if (serial := _evident_serial(row.get("trade_no"))) is not None:
+        if (serial := _evident_serial(_own_number(row))) is not None:
             own[(row["payer_account"], row["payee_account"], side)].add(serial)
     named = defaultdict(set)
     for row in rows:
@@ -512,7 +518,7 @@ def _order_numbers(rows):
             found.setdefault(row["id"], {})[("named_serial", side)] = tokens
     for row in rows:
         side = "付款" if row["self_account"] == row["payer_account"] else "收款"
-        serial = _evident_serial(row.get("trade_no"))
+        serial = _evident_serial(_own_number(row))
         if serial is not None and named.get((row["payer_account"], row["payee_account"], side)):
             found.setdefault(row["id"], {}).setdefault(("named_serial", side), set()).add(serial)
     # The ordinals of a record that names a number (item 4).
@@ -1291,6 +1297,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None, withheld=N
     rows = [row for row in classes.distinct(_candidates(case_id), _rule_key) if row["cls"] not in held]
     if not rows:
         return []
+    _mark_reused(rows, classes.reused_numbers)
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
@@ -1589,7 +1596,7 @@ def _silent(payer, payee):
 
 def _plain_serial(row):
     """The record's own serial as written, when it can name a transfer (verbatim; no folding)."""
-    text = (row.get("trade_no") or "").strip()
+    text = (_own_number(row) or "").strip()
     if not text or len(set(text)) == 1 or counterparty.is_placeholder(unicodedata.normalize("NFKC", text)) or text.isdigit() and len(text) < 6:
         return None
     return text
@@ -2040,7 +2047,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     rows = [row for row in classes.distinct(_world(case_id, classes.books, paired), key) if row["cls"] not in held]
     if not rows:
         return []
-    _mark_reused(rows, classes.reused_numbers)
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
@@ -2125,9 +2131,6 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                                 ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
-                # A serial its ledger writes on another posting names no transfer, and its record may be
-                # any one's counterpart: the window waits (v31; the unnumbered proofs are not tried).
-                ("number_reused", lambda row: row.get("number_reused")),
                                 ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
                 if any(hit(row) for row in every):
                     break
@@ -2210,7 +2213,11 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             for payer, payee in chosen:
                 if _shares(references, payer["id"], payee["id"]):
                     continue
-                if classes.serial_reused(payer, payee):
+                # A serial its ledger writes on another posting (v31) is no proof and removes no competitor:
+                # the pair stands as an unnumbered one would, on closure or an independent witness.
+                if payer["id"] in classes.reused_numbers or payee["id"] in classes.reused_numbers:
+                    weak_numbers[payer["id"]] = "number_reused"
+                elif classes.serial_reused(payer, payee):
                     weak_numbers[payer["id"]] = "serial_column_reused"
                 elif any(row["id"] in dated or row["id"] in dated.minute for row in (payer, payee)):
                     weak_numbers[payer["id"]] = "coarse_ledger_clocks"
@@ -2220,7 +2227,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
                     isolated.append((payer, payee))
             if census is not None:
                 for payer, payee in chosen:
-                    if weak_numbers.get(payer["id"]) in {"coarse_ledger_clocks", "serial_column_reused"}:
+                    if weak_numbers.get(payer["id"]) in {"coarse_ledger_clocks", "serial_column_reused", "number_reused"}:
                         if isolated_window:
                             census.append(("same_day" if ids.intersection(dated) else "order_one",
                                            payer, payee, 1, True))
@@ -2281,7 +2288,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
         from . import bank_posting_pairs
         supported = bank_posting_pairs.balance_correspondences(case_id, [
             (a["id"], b["id"]) for a, b in isolated
-            if weak_numbers[a["id"]] == "serial_column_reused"
+            if weak_numbers[a["id"]] in {"serial_column_reused", "number_reused"}
             and a["id"] not in dated and b["id"] not in dated
             and a["id"] not in dated.minute and b["id"] not in dated.minute
             and _clock(a) == _clock(b)])
@@ -3291,7 +3298,7 @@ def _note_serials(case_id, groups, serials):
 def named_three_day_pair(case_id, ids):
     """Read the independent three-day witnesses for a closure check, without assuming any fold."""
     classes = _Classes(case_id)
-    serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
+    serials = _Serials(case_id, _mark_reused(_rule_candidates(case_id, classes.books), classes.reused_numbers))
     named = _pending(case_id, set(), set(), classes=classes, serials=serials, names_only=True)
     return frozenset(ids) in named
 
@@ -3395,7 +3402,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
         if (names_another(payer, payee) or names_another(payee, payer)
                 or points_elsewhere(payer, payee) or points_elsewhere(payee, payer)):
             return False
-        serial = None if payer.get("number_reused") or payee.get("number_reused") else _plain_serial(payer)
+        serial = _plain_serial(payer)
         return (serial is not None and serial == _plain_serial(payee) and once(payer, "serial", serial)
                 and once(payee, "serial", serial)
                 or _shares(references, payer["id"], payee["id"]))
@@ -3682,8 +3689,9 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
     """The records whose serial their own ledger writes, on the same side, on another posting (v31).
 
     A serial names one posting of its ledger. Written on two postings of one own account and side that
-    differ in time, amount, counterpart or balance, anywhere in the case at any time, it names neither, so
-    no rule folds a record writing it by any proof: its window waits (``number_reused``). Copies of one
+    differ in time, amount, counterpart or balance, anywhere in the case at any time, it names neither:
+    every record writing it reads as unnumbered, so it proves no pair and excludes none, and the other
+    proofs go on as for any unnumbered record. Copies of one
     posting (every known fact alike; a fact one copy leaves blank differs from nothing) are no reuse, nor
     are records of one same-side payment (``rep``). With ``flow_ids``, only the numbers these write."""
     rep = rep or (lambda flow_id: flow_id)
@@ -3713,7 +3721,7 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
 
 
 def _mark_reused(rows, reused):
-    """Mark the records whose serial is reused (``reused_numbers``)."""
+    """Mark the records whose serial is reused (``reused_numbers``): they read as unnumbered (_own_number)."""
     for row in rows:
         if row["id"] in reused:
             row["number_reused"] = True
@@ -3839,7 +3847,7 @@ class _Classes:
         return reused_numbers(self.case_id, self.books, self.rep)
 
     def serial_reused(self, payer, payee):
-        return payer["id"] in self.reused_serial_rows or payee["id"] in self.reused_serial_rows
+        return any(row["id"] in self.reused_serial_rows or row["id"] in self.reused_numbers for row in (payer, payee))
 
     @property
     def books(self):
@@ -4188,7 +4196,7 @@ def rebuild(case_id):
     balance_conflicts = set()
     found = proved(case_id, frozenset(held), frozenset(apart), classes, withheld=withheld,
                    proof_order=short_order, balance_conflicts=balance_conflicts)
-    serials = _Serials(case_id, _rule_candidates(case_id, classes.books))
+    serials = _Serials(case_id, _mark_reused(_rule_candidates(case_id, classes.books), classes.reused_numbers))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held | classes.retired, set(), frozenset(apart), classes, serials, withheld,
                              proof_order=long_order)
@@ -4723,8 +4731,12 @@ def rule_pairs(case_id, flow_ids):
           and p.rule in ('120s','same_day','three_day')""", [case_id, named])
     from . import event_resolution
     result = {}
-    references = event_resolution.declared_references(
-        case_id, sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})) if found else {}
+    members = sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})
+    references = event_resolution.declared_references(case_id, members) if found else {}
+    # A reused serial (v31) is none: the pair is never stated as numbered alike.
+    reused = reused_numbers(case_id, flow_ids=members) if found else frozenset()
+    for row in found:
+        row["number_reused"] = row["flow_id"] in reused or row["peer_id"] in reused
     timed = [row for row in found if row["rule"] != "three_day" and _plain_serial(row)
              and _plain_serial(row) == (row["peer_trade_no"] or "").strip()]
     serial_pairs = {tuple(sorted((row["flow_id"], row["peer_id"]))) for row in timed}
@@ -4773,6 +4785,7 @@ def rule_groups(case_id, flow_ids):
     if not found:
         return []
     rows = _member_rows(case_id, {row[key] for row in found for key in ("kept_id", "peer_id")})
+    _mark_reused(rows.values(), reused_numbers(case_id, flow_ids=set(rows)))
     result = []
     for pair in found:
         members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]
