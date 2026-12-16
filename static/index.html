@@ -6,10 +6,10 @@
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
-<link rel="stylesheet" href="/static/style.css?v=hover-9">
+<link rel="stylesheet" href="/static/style.css?v=hover-9-canvas-panes-3">
 <link rel="stylesheet" href="/static/desktop-updates.css">
 <link rel="stylesheet" href="/static/desktop-models.css">
-<link rel="stylesheet" href="/static/navigation.css">
+<link rel="stylesheet" href="/static/navigation.css?v=canvas-panes-1">
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/conversation-settings.css">
 <link rel="stylesheet" href="/static/entity-picker.css">
@@ -78,95 +78,82 @@
         <button type="button" role="tab" id="ribbonTab-view" aria-controls="ribbonPanel-view" aria-selected="false" tabindex="-1" data-ribbon-tab="view">视图</button>
       </div>
   <div class="case-box"><label for="caseSelect">当前案件</label><select id="caseSelect" aria-label="当前案件"></select><label for="canvasSel">当前画布</label><select id="canvasSel" aria-label="当前画布"><option value="0">默认画布</option></select></div>
-  <div class="ribbon-quick" role="group" aria-label="保存与历史">
+  <output id="ribbonSelectionStatus" aria-live="polite"></output>
+  <div class="ribbon-quick" role="toolbar" focusgroup="toolbar wrap" aria-controls="workspace" aria-label="画布与历史">
   <button type="button" class="btn ribbon-action" id="btnCanvasSave" aria-label="保存画布" title="保存完整画布及显示设置"><img class="ui-icon" src="/static/ui-icons/device-floppy.svg" alt=""><span>保存</span></button>
   <button type="button" class="btn ribbon-action" id="btnUndo" aria-label="撤销" title="暂无可撤销的画布编辑" disabled><img class="ui-icon" src="/static/ui-icons/arrow-back-up.svg" alt=""><span>撤销</span></button>
   <button type="button" class="btn ribbon-action" id="btnRedo" aria-label="重做" title="暂无可重做的画布编辑" disabled><img class="ui-icon" src="/static/ui-icons/arrow-forward-up.svg" alt=""><span>重做</span></button></div>
       <button type="button" class="btn workspace-view-trigger" id="btnWorkspaceView" data-toolbar-menu="workspaceViewMenu" aria-controls="workspaceViewMenu" aria-expanded="false" aria-haspopup="menu" title="切换工作区视图"><span>工作区视图</span><span id="workspaceViewCurrent">标准</span><img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></button>
-      <output id="ribbonSelectionStatus" aria-live="polite">未选择节点</output>
       <button type="button" class="btn small ribbon-inspect" data-ribbon-command="inspectSelection" aria-controls="drawer" title="查看所选对象详情 · Enter" disabled><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查看详情</span></button>
       <button type="button" class="btn ribbon-collapse-button" data-ribbon-collapse="true" aria-expanded="true"><span id="ribbonCollapseLabel">收起功能区</span><img class="ui-icon" src="/static/ui-icons/chevron-up.svg" alt=""></button>
     </div>
     <div id="ribbonPanels">
       <div class="ribbon-panel" id="ribbonPanel-common" role="tabpanel" aria-labelledby="ribbonTab-common">
-        <div class="ribbon-group" role="group" aria-label="画布文件">
+        <div class="ribbon-group" role="group" aria-label="画布">
           <div class="ribbon-group-body">
             <button type="button" class="btn ribbon-action" id="btnCanvasNew" ><img class="ui-icon" src="/static/ui-icons/file-plus.svg" alt=""><span>新建画布</span></button>
             <button type="button" class="btn ribbon-action" id="btnCanvasClone" ><img class="ui-icon" src="/static/ui-icons/copy.svg" alt=""><span>另存为</span></button>
-            <button type="button" class="btn ribbon-action" id="btnCanvasRemove" title="删除当前画布（默认画布不可删除）"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt=""><span>删除画布</span></button>
             <button type="button" class="btn ribbon-action" id="btnCanvasActions" data-toolbar-menu="canvasActions" aria-controls="canvasActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/settings.svg" alt=""><span>画布管理<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
           </div>
-          <span class="ribbon-group-label">画布文件</span></div>
-        <div class="ribbon-group" role="group" aria-label="选择与查找">
-          <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="selectAll" ><img class="ui-icon" src="/static/ui-icons/selection.svg" alt=""><span>选择全部</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="clearSelection" ><img class="ui-icon" src="/static/ui-icons/selection-clear.svg" alt=""><span>取消选择</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="invertSelection" ><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>反选</span></button>
-            <button type="button" class="btn ribbon-action" id="btnAnnotation" data-ribbon-command="annotateSelection" title="给所选账户添加自定义文字（贴着节点，可选在图形正上方或文字下方）"><img class="ui-icon" src="/static/ui-icons/pencil.svg" alt=""><span>添加标注</span></button>
-            <div class="ribbon-slot" data-ribbon-slot="find"></div>
-          </div>
-          <span class="ribbon-group-label">选择与查找</span></div>
-        <div class="ribbon-group" role="group" aria-label="数据与账户">
+          <span class="ribbon-group-label">画布</span></div>
+        <div class="ribbon-group" role="group" aria-label="流水">
           <div class="ribbon-group-body">
             <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnImport" ><img class="ui-icon" src="/static/ui-icons/upload.svg" alt=""><span>导入流水</span></button>
             <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnFlowOverview" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>流水全览</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="accountDetails" ><img class="ui-icon" src="/static/ui-icons/user-search.svg" alt=""><span>账户资料</span></button>
+            <div class="ribbon-slot" data-ribbon-slot="find"></div>
+          </div>
+          <span class="ribbon-group-label">流水</span></div>
+        <div class="ribbon-group" role="group" aria-label="选中对象">
+          <div class="ribbon-group-body">
+            <button type="button" class="btn ribbon-action" id="btnSelectionActions" data-toolbar-menu="selectionActions" aria-controls="selectionActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/selection.svg" alt=""><span>选择<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
+            <button type="button" class="btn ribbon-action" id="btnAnnotation" data-ribbon-command="annotateSelection" title="在所选账户上方或文字下方添加标注"><img class="ui-icon" src="/static/ui-icons/pencil.svg" alt=""><span>添加标注</span></button>
+            <button type="button" class="btn ribbon-action" id="btnGroupActions" data-toolbar-menu="groupActions" aria-controls="groupActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/group.svg" alt=""><span>分组<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
+            <button type="button" class="btn ribbon-action ribbon-selected-flows" data-ribbon-command="viewFlows" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查看流水</span></button>
+          </div>
+          <span class="ribbon-group-label">选中对象</span></div>
+        <div class="ribbon-group" role="group" aria-label="账户与数据">
+          <div class="ribbon-group-body">
+            <div class="ribbon-slot" data-ribbon-slot="main"></div>
             <button type="button" class="btn ribbon-action" id="btnDataActions" data-toolbar-menu="dataActions" aria-controls="dataActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/settings.svg" alt=""><span>数据工具<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
           </div>
-          <span class="ribbon-group-label">数据与账户</span></div>
-        <div class="ribbon-group" role="group" aria-label="节点组织">
-          <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="createGroup"><img class="ui-icon" src="/static/ui-icons/group.svg" alt=""><span>新建分组</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="addToGroup"><img class="ui-icon" src="/static/ui-icons/link.svg" alt=""><span>加入分组</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="manageGroups"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt=""><span>分组管理</span></button>
-          </div>
-          <span class="ribbon-group-label">节点组织</span></div>
-        <div class="ribbon-group" role="group" aria-label="输出与管理">
+          <span class="ribbon-group-label">账户与数据</span></div>
+        <div class="ribbon-group" role="group" aria-label="输出">
           <div class="ribbon-group-body">
             <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnExportActions" ><img class="ui-icon" src="/static/ui-icons/file-export.svg" alt=""><span>导出</span></button>
-            <div class="ribbon-slot" data-ribbon-slot="main"></div>
-            <button type="button" class="btn ribbon-action" id="btnClearGraph" title="仅清空当前画布的上图流水，其他画布不受影响"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt=""><span>清空当前画布</span></button>
           </div>
-          <span class="ribbon-group-label">输出与管理</span></div>
+          <span class="ribbon-group-label">输出</span></div>
       </div>
       <div class="ribbon-panel" id="ribbonPanel-trace" role="tabpanel" aria-labelledby="ribbonTab-trace" hidden>
-        <div class="ribbon-group" role="group" aria-label="图内条件 · 当前画布显示">
+        <div class="ribbon-group" role="group" aria-label="图内筛选">
           <div class="ribbon-group-body">
             <div class="ribbon-slot" data-ribbon-slot="relations"></div>
           </div>
-          <span class="ribbon-group-label">图内条件 · 当前画布显示</span></div>
-        <div class="ribbon-group" role="group" aria-label="查看邻域">
+          <span class="ribbon-group-label">图内筛选</span></div>
+        <div class="ribbon-group" role="group" aria-label="邻域与流水">
           <div class="ribbon-group-body">
             <div class="ribbon-slot" data-ribbon-slot="neighborhood"></div>
-          </div>
-          <span class="ribbon-group-label">查看邻域</span></div>
-        <div class="ribbon-group" role="group" aria-label="关系核查">
-          <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="viewFlows" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查流水</span></button>
+            <button type="button" class="btn ribbon-action" data-ribbon-command="viewFlows" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查看流水</span></button>
             <button type="button" class="btn ribbon-action" data-ribbon-command="focusSelection" ><img class="ui-icon" src="/static/ui-icons/target.svg" alt=""><span>聚焦选中</span></button>
           </div>
-          <span class="ribbon-group-label">关系核查</span></div>
-        <div class="ribbon-group" role="group" aria-label="全案算法 · 独立分析页">
+          <span class="ribbon-group-label">邻域与流水</span></div>
+        <div class="ribbon-group" role="group" aria-label="当前画布">
           <div class="ribbon-group-body">
-            <a class="btn ribbon-action" data-analysis-algorithm="paths" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/link.svg" alt=""><span>关联路径 ↗</span></a>
-            <a class="btn ribbon-action" data-analysis-algorithm="cycles" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/network.svg" alt=""><span>环路检测 ↗</span></a>
-            <a class="btn ribbon-action" data-analysis-algorithm="fast_flows" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>快进快出 ↗</span></a>
-            <a class="btn ribbon-action" data-analysis-algorithm="outliers" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/chart.svg" alt=""><span>离群画像 ↗</span></a>
-          </div>
-          <span class="ribbon-group-label">全案算法 · 独立分析页</span></div>
-        <div class="ribbon-group" role="group" aria-label="时序探索">
-          <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="findGraphPaths"><img class="ui-icon" src="/static/ui-icons/route.svg" alt=""><span>图内找路径</span></button>
+            <button type="button" class="btn ribbon-action" data-ribbon-command="findGraphPaths"><img class="ui-icon" src="/static/ui-icons/route.svg" alt=""><span>图内路径</span></button>
             <button type="button" class="btn ribbon-action" data-ribbon-command="timePlayback"><img class="ui-icon" src="/static/ui-icons/play.svg" alt=""><span>时间播放</span></button>
           </div>
-          <span class="ribbon-group-label">时序探索</span></div>
+          <span class="ribbon-group-label">当前画布</span></div>
+        <div class="ribbon-group" role="group" aria-label="全部导入流水">
+          <div class="ribbon-group-body">
+            <button type="button" class="btn ribbon-action" id="btnCaseAlgorithms" aria-description="使用全案导入流水，选择方法后手动运行" data-toolbar-menu="caseAlgorithms" aria-controls="caseAlgorithms" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/chart.svg" alt=""><span>全案分析<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
+          </div>
+          <span class="ribbon-group-label">全部导入流水</span></div>
       </div>
       <div class="ribbon-panel" id="ribbonPanel-style" role="tabpanel" aria-labelledby="ribbonTab-style" hidden>
-        <div class="ribbon-group" role="group" aria-label="文字 · 所选对象">
+        <div class="ribbon-group" role="group" aria-label="文字">
           <div class="ribbon-group-body">
             <div class="ribbon-slot" data-ribbon-slot="text"></div>
           </div>
-          <span class="ribbon-group-label">文字 · 所选对象</span></div>
+          <span class="ribbon-group-label">文字</span></div>
         <div class="ribbon-group" role="group" aria-label="节点外观">
           <div class="ribbon-group-body">
             <button type="button" class="btn ribbon-action" data-ribbon-command="emphasize" ><img class="ui-icon" src="/static/ui-icons/star.svg" alt=""><span>重点展示</span></button>
@@ -185,25 +172,18 @@
             <div class="ribbon-slot" data-ribbon-slot="edge"></div>
           </div>
           <span class="ribbon-group-label">关系线</span></div>
-        <div class="ribbon-group" role="group" aria-label="排列">
+        <div class="ribbon-group" role="group" aria-label="排列与固定">
           <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="alignLeft" ><img class="ui-icon" src="/static/ui-icons/align-left.svg" alt=""><span>左对齐</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="alignTop" ><img class="ui-icon" src="/static/ui-icons/align-top.svg" alt=""><span>顶对齐</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="distributeHorizontal" ><img class="ui-icon" src="/static/ui-icons/layout-distribute-horizontal.svg" alt=""><span>水平分布</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="distributeVertical" ><img class="ui-icon" src="/static/ui-icons/distribute-vertical.svg" alt=""><span>垂直分布</span></button>
-            <div class="ribbon-small-stack">
-              <button type="button" class="btn ribbon-action" data-ribbon-command="fixLayout"><img class="ui-icon" src="/static/ui-icons/lock.svg" alt=""><span>布局时固定</span></button>
-              <button type="button" class="btn ribbon-action" data-ribbon-command="unfixLayout"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""><span>解除固定</span></button>
-            </div>
+            <button type="button" class="btn ribbon-action" id="btnArrangeActions" data-toolbar-menu="arrangementActions" aria-controls="arrangementActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/align-left.svg" alt=""><span>排列<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
           </div>
-          <span class="ribbon-group-label">排列</span></div>
+          <span class="ribbon-group-label">排列与固定</span></div>
         <div class="ribbon-group" role="group" aria-label="样式预设">
           <div class="ribbon-group-body">
             <div class="ribbon-small-stack">
               <button type="button" class="btn ribbon-action" data-ribbon-command="presetDefault"><img class="ui-icon" src="/static/ui-icons/settings.svg" alt=""><span>默认</span></button>
               <button type="button" class="btn ribbon-action" data-ribbon-command="presetReport"><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>汇报阅读</span></button>
             </div>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="styleReset" ><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""><span>恢复样式</span></button>
+            <button type="button" class="btn ribbon-action" data-ribbon-command="styleReset" title="重置整张画布的样式并移除自定义标注，可撤销" ><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""><span>重置样式</span></button>
           </div>
           <span class="ribbon-group-label">样式预设</span></div>
       </div>
@@ -211,40 +191,36 @@
         <div class="ribbon-group" role="group" aria-label="布局">
           <div class="ribbon-group-body">
             <div class="ribbon-slot" data-ribbon-slot="layout"></div>
+            <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnArrangeLabels" title="按文字间距重新整理节点位置，可撤销"><img class="ui-icon" src="/static/ui-icons/layout-distribute-horizontal.svg" alt=""><span>整理布局</span></button>
           </div>
           <span class="ribbon-group-label">布局</span></div>
-        <div class="ribbon-group" role="group" aria-label="缩放与定位">
+        <div class="ribbon-group" role="group" aria-label="取景">
           <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="fitSelection" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>适应选择</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="zoomOut" ><img class="ui-icon" src="/static/ui-icons/zoom-out.svg" alt=""><span>缩小</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="zoomReset" ><img class="ui-icon" src="/static/ui-icons/zoom-reset.svg" alt=""><span>100%</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="zoomIn" ><img class="ui-icon" src="/static/ui-icons/zoom-in.svg" alt=""><span>放大</span></button>
+            <button type="button" class="btn ribbon-action" id="btnZoomActions" data-toolbar-menu="zoomActions" aria-controls="zoomActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/zoom-in.svg" alt=""><span>缩放<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
           </div>
-          <span class="ribbon-group-label">缩放与定位</span></div>
+          <span class="ribbon-group-label">取景</span></div>
         <div class="ribbon-group" role="group" aria-label="标注与资料">
           <div class="ribbon-group-body">
             <div class="ribbon-slot" data-ribbon-slot="labels"></div>
           </div>
           <span class="ribbon-group-label">标注与资料</span></div>
-        <div class="ribbon-group" role="group" aria-label="可见范围">
+        <div class="ribbon-group" role="group" aria-label="显示范围">
           <div class="ribbon-group-body">
-            <button type="button" class="btn ribbon-action" data-ribbon-command="hideSelection" ><img class="ui-icon" src="/static/ui-icons/eye-off.svg" alt=""><span>隐藏选中</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="showOnlySelection" ><img class="ui-icon" src="/static/ui-icons/eye.svg" alt=""><span>只看选中</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="restoreHidden" ><img class="ui-icon" src="/static/ui-icons/eye-restore.svg" alt=""><span>恢复隐藏</span></button>
-          </div>
-          <span class="ribbon-group-label">可见范围</span></div>
-        <div class="ribbon-group" role="group" aria-label="工作区">
-          <div class="ribbon-group-body">
+            <button type="button" class="btn ribbon-action" id="btnVisibilityActions" data-toolbar-menu="visibilityActions" aria-controls="visibilityActions" aria-expanded="false" aria-haspopup="menu"><img class="ui-icon" src="/static/ui-icons/eye.svg" alt=""><span>可见范围<img class="ui-icon toolbar-menu-chevron" src="/static/ui-icons/chevron-down.svg" alt=""></span></button>
             <button type="button" class="btn ribbon-action" data-ribbon-command="toggleLegend" aria-pressed="true"><img class="ui-icon" src="/static/ui-icons/legend.svg" alt=""><span>图例</span></button>
             <button type="button" class="btn ribbon-action" id="btnMinimap" aria-pressed="true"><img class="ui-icon" src="/static/ui-icons/map.svg" alt=""><span>缩略图</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="toggleSidebar" aria-pressed="true"><img class="ui-icon" src="/static/ui-icons/search.svg" alt=""><span>查询区</span></button>
-            <button type="button" class="btn ribbon-action" data-ribbon-command="focusCanvas" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>专业视图</span></button>
+          </div>
+          <span class="ribbon-group-label">显示范围</span></div>
+        <div class="ribbon-group" role="group" aria-label="工作区">
+          <div class="ribbon-group-body">
+            <button type="button" class="btn ribbon-action" data-ribbon-command="focusCanvas" aria-pressed="false" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>专业视图</span></button>
           </div>
           <span class="ribbon-group-label">工作区</span></div>
       </div>
     </div>
     <div id="ribbonCompact" aria-label="常用快捷工具带" hidden>
       <button type="button" class="btn small ribbon-inspect" data-ribbon-command="inspectSelection" aria-controls="drawer" title="查看所选对象详情 · Enter" disabled><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查看详情</span></button>
+      <div class="ribbon-slot" data-ribbon-slot="find"></div>
       <div class="ribbon-slot" data-ribbon-slot="layout"></div>
       <div class="ribbon-divider"></div>
       <div class="ribbon-slot" data-ribbon-slot="labels"></div>
@@ -252,11 +228,11 @@
       <div class="ribbon-slot" data-ribbon-slot="relations"></div>
       <div class="ribbon-divider"></div>
       <div class="ribbon-slot" data-ribbon-slot="neighborhood"></div>
-      <button type="button" class="btn ribbon-action" data-ribbon-command="viewFlows" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查流水</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-command="viewFlows" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>查看流水</span></button>
       <div class="ribbon-divider"></div>
       <div class="ribbon-slot" data-ribbon-slot="text"></div>
       <div class="ribbon-slot" data-ribbon-slot="edge"></div>
-      <button type="button" class="btn ribbon-action" id="btnRibbonMore" data-ribbon-popover="ribbonMore" aria-controls="ribbonMore" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt=""><span>更多</span></button>
+      <button type="button" class="btn ribbon-action" id="btnRibbonMore" data-ribbon-popover="ribbonMore" aria-controls="ribbonMore" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""><span>更多</span></button>
       <button type="button" class="btn ribbon-expand-button" data-ribbon-collapse="false"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt="">展开功能区<img class="ui-icon" src="/static/ui-icons/chevron-down.svg" alt=""></button>
     </div>
     <input id="ribbonScroll" type="range" min="0" max="0" value="0" aria-label="命令栏水平位置" hidden>
@@ -286,7 +262,10 @@
           <p id="relationFilterBusy" class="relation-filter-feedback" role="status" hidden></p><output id="relationFilterStatus" role="status" aria-live="polite"></output>
           <footer class="relation-filter-footer"><button type="button" class="btn small" id="btnRelationClear" disabled><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt="">清除关系筛选</button><span>单币种金额；范围相交的关系保留待核</span><button type="button" class="btn small primary" id="btnRelationApply" disabled>应用筛选</button></footer>
         </section>
-        <label class="ribbon-field ribbon-width-currency" for="widthCurrency">币种<select id="widthCurrency" aria-label="线宽映射币种"><option>CNY</option><option>USD</option><option>EUR</option><option>HKD</option><option>JPY</option><option>GBP</option></select></label><label class="el-ck ribbon-switch" title="按指定币种的确定金额映射线宽；未确定金额不编码，不合并币种"><input type="checkbox" id="amountWidthCk"><span>金额→线宽</span></label>
+        <button type="button" class="btn ribbon-action" id="btnWidthActions" data-ribbon-popover="ribbonWidthOptions" aria-controls="ribbonWidthOptions" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>线宽</span></button>
+        <div id="ribbonWidthOptions" class="ribbon-popover ribbon-adaptive-popover" role="dialog" aria-label="金额映射线宽">
+          <label class="ribbon-field ribbon-width-currency" for="widthCurrency">币种<select id="widthCurrency" aria-label="线宽映射币种"><option>CNY</option><option>USD</option><option>EUR</option><option>HKD</option><option>JPY</option><option>GBP</option></select></label><label class="el-ck ribbon-switch" title="按指定币种的确定金额映射线宽；未确定金额不编码，不合并币种"><input type="checkbox" id="amountWidthCk"><span>金额线宽</span></label>
+        </div>
         <button type="button" class="btn ribbon-action" data-ribbon-command="timeWindow"><img class="ui-icon" src="/static/ui-icons/calendar.svg" alt=""><span>时间窗口</span></button>
       </div>
       <div id="ribbonNeighborhood" class="ribbon-bundle" data-ribbon-bundle="neighborhood" data-ribbon-home="trace">
@@ -303,13 +282,13 @@
           </div>
           <footer class="neighborhood-footer"><output id="neighborStatus" role="status" aria-live="polite">输入完整账号，或搜索卡号、账号、户名</output><button type="button" class="btn primary" id="btnNeighborhood" disabled>查看邻域</button></footer>
         </section>
-        <button type="button" class="btn ribbon-action" id="btnGraphOverview" disabled><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>返回全图</span></button>
+        <button type="button" class="btn ribbon-action" id="btnGraphOverview" title="清除图内显示限制，返回完整追踪图" disabled><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>返回全图</span></button>
       </div>
       <div id="ribbonTextStyle" class="ribbon-bundle" data-ribbon-bundle="text" data-ribbon-home="style">
         <button type="button" class="btn ribbon-action" id="btnTextStyle" data-ribbon-popover="textStylePopover" aria-controls="textStylePopover" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/font-text.svg" alt=""><span>文字</span></button>
         <div id="textStylePopover" class="ribbon-popover ribbon-adaptive-popover" role="dialog" aria-label="所选对象文字样式">
           <div class="ribbon-stack">
-            <div class="ribbon-inline"><select id="labelFontFamily" aria-label="字体" data-ribbon-command="labelFontFamily"><option value="Microsoft YaHei">微软雅黑</option><option value="PingFang SC">苹方</option><option value="SimSun">宋体</option><option value="SimHei">黑体</option><option value="Arial">Arial</option><option value="system-ui">系统字体</option><option value="sans-serif">无衬线</option></select><select id="labelFontSize" aria-label="字号" data-ribbon-command="labelFontSize"><option value="8">8</option><option value="10">10</option><option value="11">11</option><option value="12" selected>12</option><option value="14">14</option><option value="16">16</option><option value="18">18</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></div>
+            <div class="ribbon-inline"><select id="labelFontFamily" aria-label="字体" data-ribbon-command="labelFontFamily"><option value="Microsoft YaHei">微软雅黑</option><option value="PingFang SC">苹方</option><option value="SimSun">宋体</option><option value="SimHei">黑体</option><option value="Arial">Arial</option><option value="system-ui">系统字体</option><option value="sans-serif">无衬线</option></select><select id="labelFontSize" aria-label="字号" data-ribbon-command="labelFontSize"><option value="8">8</option><option value="10">10</option><option value="11">11</option><option value="12">12</option><option value="13" selected>13</option><option value="14">14</option><option value="16">16</option><option value="18">18</option><option value="20">20</option><option value="24">24</option><option value="28">28</option><option value="32">32</option></select></div>
             <div class="ribbon-inline">
               <button type="button" class="btn ribbon-type-button" id="labelBold" data-ribbon-command="labelBold" aria-pressed="false" aria-label="粗体"><b>B</b></button>
               <button type="button" class="btn ribbon-type-button" id="labelItalic" data-ribbon-command="labelItalic" aria-pressed="false" aria-label="斜体"><i>I</i></button>
@@ -338,19 +317,23 @@
     </div>
     <div id="ribbonMore" class="ribbon-popover" role="dialog" aria-label="更多画布操作" hidden>
       <button type="button" class="btn ribbon-action" id="btnArrangeLabels"><img class="ui-icon" src="/static/ui-icons/layout-distribute-horizontal.svg" alt=""><span>按文字整理布局</span></button>
-      <button type="button" class="btn ribbon-action" data-ribbon-command="selectAll" ><img class="ui-icon" src="/static/ui-icons/selection.svg" alt=""><span>选择全部</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-command="selectAll" ><img class="ui-icon" src="/static/ui-icons/selection.svg" alt=""><span>全选节点</span></button>
       <button type="button" class="btn ribbon-action" data-ribbon-command="clearSelection" ><img class="ui-icon" src="/static/ui-icons/selection-clear.svg" alt=""><span>取消选择</span></button>
       <button type="button" class="btn ribbon-action" data-ribbon-command="invertSelection" ><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>反选</span></button>
       <button type="button" class="btn ribbon-action" data-ribbon-command="accountDetails" ><img class="ui-icon" src="/static/ui-icons/user-search.svg" alt=""><span>账户资料</span></button>
-      <button type="button" class="btn ribbon-action" data-ribbon-command="fitSelection" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>适应选择</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-command="fitSelection" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>适应选中</span></button>
       <button type="button" class="btn ribbon-action" data-ribbon-command="restoreHidden" ><img class="ui-icon" src="/static/ui-icons/eye-restore.svg" alt=""><span>恢复隐藏</span></button>
-      <button type="button" class="btn ribbon-action" data-ribbon-command="toggleSidebar" ><img class="ui-icon" src="/static/ui-icons/search.svg" alt=""><span>查询区</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-command="toggleSidebar" aria-pressed="true"><img class="ui-icon" src="/static/ui-icons/layout-sidebar-left-collapse.svg" alt=""><span>流水区</span></button>
       <button type="button" class="btn ribbon-action" data-ribbon-command="toggleLegend" ><img class="ui-icon" src="/static/ui-icons/legend.svg" alt=""><span>图例</span></button>
-      <button type="button" class="btn small" data-ribbon-expand-tab="common">画布、查找与主账号工具</button>
+      <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnImport" ><img class="ui-icon" src="/static/ui-icons/upload.svg" alt=""><span>导入流水</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnFlowOverview" ><img class="ui-icon" src="/static/ui-icons/list.svg" alt=""><span>流水全览</span></button>
+      <button type="button" class="btn ribbon-action" data-ribbon-proxy="btnExportActions" ><img class="ui-icon" src="/static/ui-icons/file-export.svg" alt=""><span>导出</span></button>
+      <button type="button" class="btn small" data-ribbon-expand-tab="common">展开常用工具</button>
     </div>
   </div>
   <button class="workspace-collapse" id="btnToolbarToggle" type="button" aria-label="收起顶部工具带" aria-expanded="true" aria-controls="graphToolbar" title="收起顶部工具带"><img class="ui-icon" src="/static/ui-icons/chevron-up.svg" alt=""></button>
 </section>
+<div id="ribbonHint" role="tooltip" popover="hint" hidden></div>
 <div id="workspaceViewMenu" class="toolbar-menu workspace-view-menu" role="menu" aria-label="工作区视图" hidden inert>
   <button type="button" id="workspaceViewStandard" class="toolbar-menu-item workspace-view-option" role="menuitemradio" aria-checked="true" tabindex="-1" data-workspace-view="standard"><span class="workspace-view-copy"><strong>标准</strong><span>展开功能区和左侧查询，画布在右</span></span><img class="ui-icon workspace-view-check" src="/static/ui-icons/check.svg" alt=""></button>
   <button type="button" id="workspaceViewFocus" class="toolbar-menu-item workspace-view-option" role="menuitemradio" aria-checked="false" tabindex="-1" data-workspace-view="focus"><span class="workspace-view-copy"><strong>专业</strong><span>收起查询和功能区，扩大画布</span></span><img class="ui-icon workspace-view-check" src="/static/ui-icons/check.svg" alt=""></button>
@@ -358,36 +341,44 @@
 </div>
 <main id="workspace" data-workspace-view="standard">
   <div id="workspaceSidebarEdge" class="sidebar-edge">
-    <div id="workspaceSidebarResize" role="separator" aria-label="调整查询区宽度" aria-orientation="vertical" aria-valuemin="360" aria-valuemax="760" aria-valuenow="560" tabindex="0"></div>
+    <div id="workspaceSidebarResize" role="separator" aria-label="调整查询区宽度" aria-controls="left" aria-orientation="vertical" aria-valuemin="300" aria-valuemax="760" aria-valuenow="400" aria-description="方向键调整，Shift 加大步长，Home 和 End 到达两端。拖过最小尺寸后继续拖动可收起，Esc 取消。" tabindex="0"></div>
     <button class="workspace-collapse" id="btnSidebarToggle" type="button" aria-label="收起查询区" aria-expanded="true" aria-controls="left" title="收起查询区"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button>
   </div>
-  <aside id="left">
-    <div class="tabs">
-      <button class="tab active" type="button" data-tab="search">流水查询</button>
-      <button class="tab" type="button" data-tab="batches">导入批次</button>
+  <aside id="left" aria-label="画布流水">
+    <div class="sidebar-content">
+    <div class="sidebar-head">
+      <div class="tabs" role="tablist" aria-label="流水与导入">
+        <button class="tab active" id="tab-search-button" type="button" role="tab" aria-selected="true" aria-controls="tab-search" data-tab="search">流水查询</button>
+        <button class="tab" id="tab-batches-button" type="button" role="tab" aria-selected="false" aria-controls="tab-batches" tabindex="-1" data-tab="batches">导入批次</button>
+      </div>
+      <button class="btn small query-toggle" id="btnQueryToggle" type="button" aria-expanded="true" aria-controls="queryFields" title="收起筛选条件">筛选<span id="queryState"></span><img class="ui-icon disclosure-arrow" src="/static/ui-icons/chevron-down.svg" alt=""></button>
     </div>
-    <div id="tab-search" class="tab-body">
-      <div class="query-disclosure-head">
-        <button class="btn small query-toggle" id="btnQueryToggle" type="button" aria-expanded="true" aria-controls="queryFields"><img class="ui-icon" src="/static/ui-icons/chevron-up.svg" alt=""><span>筛选</span></button>
-        <span class="stats query-stat-line" id="statLine" hidden></span>
-        <p class="workflow-status" id="importCoverageNote" role="note" hidden></p>
-      </div>
-      <div class="query-disclosure" id="queryFields"><div class="query-controls">
-      <div class="form-grid query-fields">
-        <label class="query-field query-primary" for="fAccount">账户<input id="fAccount" placeholder="户名、账号或证件"></label>
-        <label class="query-field query-primary" for="fName">户名包含<input id="fName" placeholder="付款或收款户名"></label>
-        <label class="query-field query-primary" for="fCounter">交易对手<input id="fCounter" placeholder="对手户名 / 账号"></label>
-        <label class="query-field query-keyword" for="fKw">关键词<input id="fKw" placeholder="摘要 / 流水号"></label>
-        <div class="query-field query-amount"><label for="fMin">金额区间</label><div class="range"><input id="fMin" type="number" aria-label="最小金额" placeholder="最小"><span>—</span><input id="fMax" type="number" aria-label="最大金额" placeholder="最大"></div></div>
-      </div>
-      <div class="query-footer">
-        <div class="query-time"><label for="fFrom" title="按每笔来源壁钟日期筛选；未给无区时间补充时区">来源日期</label><div class="range date-range"><input id="fFrom" type="date" aria-label="开始日期"><span>—</span><input id="fTo" type="date" aria-label="结束日期"></div></div>
-      <div class="query-actions">
-        <label class="el-ck" title="只显示当前画布已上图的流水"><input type="checkbox" id="fTracked">仅已上图</label>
-        <button class="btn small" id="btnReset">重置</button><button class="btn small primary icon-button" id="btnSearch" aria-label="查询流水并定位匹配账户"><img class="ui-icon" src="/static/ui-icons/search.svg" alt=""></button>
-      </div>
-      </div>
-      </div></div>
+    <div id="tab-search" class="tab-body" role="tabpanel" aria-labelledby="tab-search-button">
+      <span class="stats query-stat-line" id="statLine" hidden></span>
+      <p class="workflow-status" id="importCoverageNote" role="note" hidden></p>
+      <search class="sidebar-disclosure" id="queryFields" aria-label="流水筛选">
+        <div class="query-controls">
+          <div class="query-fields">
+            <div class="query-field"><label for="fAccount">账户</label><input id="fAccount" placeholder="户名/账号/证件" spellcheck="false"></div>
+            <div class="query-field"><label for="fName">户名</label><input id="fName" placeholder="付款或收款方" autocomplete="off" spellcheck="false"></div>
+            <div class="query-field"><label for="fCounter">对手</label><input id="fCounter" placeholder="户名或账号" spellcheck="false"></div>
+            <div class="query-field"><label for="fKw">关键词</label><input id="fKw" placeholder="摘要/流水号" autocomplete="off" spellcheck="false"></div>
+            <div class="query-field query-amount">
+              <label for="fMin">金额</label>
+              <div class="range"><input id="fMin" type="number" step="any" aria-label="最小金额" placeholder="最低金额"><span>至</span><input id="fMax" type="number" step="any" aria-label="最大金额" placeholder="最高金额"></div>
+            </div>
+            <div class="query-field query-time">
+              <label for="fFrom" title="按每笔交易的来源日期筛选，不换算时区"><span>来源</span>日期</label>
+              <div class="range date-range"><input id="fFrom" type="date" aria-label="开始日期"><span>至</span><input id="fTo" type="date" aria-label="结束日期"></div>
+            </div>
+          </div>
+          <div class="query-actions">
+            <label class="el-ck" for="fTracked" title="只显示当前画布已上图的流水"><input type="checkbox" id="fTracked">仅已上图</label>
+            <button class="btn small" type="button" id="btnReset" title="清除筛选并重新查询，保留已选锚点">重置</button>
+            <button class="btn small primary" type="button" id="btnSearch" aria-label="查询流水并定位匹配账户">查询</button>
+          </div>
+        </div>
+      </search>
       <details id="trialLedgerLookup" hidden>
         <summary>按卡号或户名查账簿</summary>
         <search>
@@ -402,37 +393,60 @@
         <p id="trialLedgerStatus" role="status"></p>
         <div id="trialLedgerResults"></div>
       </details>
-      <div id="bulkTrackBar">
-        <div class="bulk-selection"><label class="el-ck" title="只勾选当前已显示的流水，不包含尚未载入的结果；滚出显示范围的已选锚点保留"><input type="checkbox" id="flowCkAll">当前显示锚点</label><span class="muted" id="flowCkCount">已选锚点 0 条记录</span></div>
-        <div class="bulk-options">
-          <label for="bulkDir">方向</label><select id="bulkDir" title="去向：以收款方为主账号追踪后续转出；来源：以付款方为主账号追踪此前转入">
-            <option value="target">去向·收款方</option><option value="source">来源·付款方</option>
-          </select>
-          <label for="bulkX">最近</label><input id="bulkX" type="number" min="1" max="50" value="5" aria-label="追踪笔数"><span title="含本笔交易">笔</span>
-          <button class="btn small primary" id="btnBulkTrack" title="勾选流水后一键追踪来源或去向，笔数包含当前交易">追踪上图</button>
+      <div class="flow-table-tools" role="group" aria-label="流水表格工具">
+        <div class="flow-selection-tools">
+          <label class="el-ck" for="flowCkAll" title="只勾选当前已载入的流水。新载入的流水不自动勾选，之前选中的锚点会保留"><input type="checkbox" id="flowCkAll">全选已载入</label>
+          <button class="btn small" id="btnBulkToggle" type="button" aria-expanded="false" aria-controls="bulkTrackBar" title="设置批量追踪的方向和笔数">追踪<span id="bulkBadge" aria-hidden="true"></span><img class="ui-icon disclosure-arrow" src="/static/ui-icons/chevron-down.svg" alt=""></button>
+          <button class="btn small" id="btnClearFlowAnchors" type="button" aria-label="清空全部追踪锚点" title="清空全部追踪锚点，包括未在当前表格中显示的记录" disabled><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""></button>
         </div>
-      </div>
-      <div class="flow-table-tools" role="group" aria-label="流水表格显示">
-        <div class="result-info" id="resultInfo" hidden></div>
-        <label for="flowTableDensity">行距</label><select id="flowTableDensity"><option value="compact">紧凑</option><option value="comfortable">舒展</option></select>
-        <label for="flowTableWrap">文本</label><select id="flowTableWrap"><option value="two-line">两行概览</option><option value="wrap">完整换行</option><option value="single">完整单行</option></select>
-        <button class="btn small icon-button" id="btnFlowColumnsReset" type="button" aria-label="恢复自动列宽" title="清除当前视图的手动列宽，恢复自动宽度"><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""></button>
-        <button class="btn small icon-button" id="btnFlowOverview" type="button" aria-label="展开流水表" aria-haspopup="dialog" title="展开流水表 · 勾选即时上图"><img class="ui-icon" src="/static/ui-icons/arrows-maximize.svg" alt=""></button>
+        <button class="btn small" id="btnFlowDisplay" type="button" aria-expanded="false" aria-controls="flowDisplayOptions" title="行距、文本和列宽">
+          <span class="display-open">显示</span><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""><span class="display-back">返回</span>
+        </button>
+        <button class="btn small" id="btnFlowOverview" type="button" aria-label="展开流水表全览" aria-haspopup="dialog" title="流水全览 · 勾选即时上图"><img class="ui-icon" src="/static/ui-icons/arrows-maximize.svg" alt=""><span>全览</span></button>
+        <div class="sidebar-disclosure is-collapsed" id="flowDisplayOptions" inert aria-hidden="true">
+          <div class="flow-display-fields">
+            <label for="flowTableDensity">行距</label><select id="flowTableDensity"><option value="compact">紧凑</option><option value="comfortable">舒展</option></select>
+            <label for="flowTableWrap">文本</label><select id="flowTableWrap"><option value="two-line">两行概览</option><option value="wrap">完整换行</option><option value="single">完整单行</option></select>
+            <button class="btn small" id="btnFlowColumnsReset" type="button" aria-label="恢复自动列宽" title="清除当前视图的手动列宽，恢复自动宽度"><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""><span>恢复列宽</span></button>
+          </div>
+        </div>
+        <div class="result-info" id="resultInfo" role="status" hidden></div>
       </div>
       <div class="tbl-wrap flow-table-scroll" id="flowTableScroll" data-flow-density="compact" data-flow-wrap="two-line" tabindex="0" role="region" aria-label="流水查询结果表格">
         <table class="tbl" id="flowTable">
-          <thead><tr><th scope="col" aria-label="追踪锚点" id="flowSelectionHeader"><span class="sr-only">锚点</span></th><th scope="col">交易<br>时间</th><th scope="col">付款方</th><th scope="col">收款方</th><th scope="col">金额</th><th scope="col">摘要</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col" aria-label="追踪锚点" id="flowSelectionHeader">锚点</th><th scope="col">交易<br>时间</th><th scope="col">付款方</th><th scope="col">收款方</th><th scope="col">金额</th><th scope="col">摘要</th><th scope="col">操作</th></tr></thead>
           <tbody id="flowTbody"></tbody>
         </table>
       </div>
-      <div class="flow-horizontal-scroll" id="flowHorizontalScroll" role="group" aria-label="流水表格水平滚动"><button class="btn small" id="flowScrollLeft" type="button" aria-label="流水表格向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="flowHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="流水表格水平位置" aria-controls="flowTableScroll"><button class="btn small" id="flowScrollRight" type="button" aria-label="流水表格向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div>
+      <div class="flow-horizontal-scroll" id="flowHorizontalScroll" role="group" aria-label="流水表格水平滚动">
+        <button class="btn small" id="flowScrollLeft" type="button" aria-label="流水表格向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button>
+        <button class="btn small flow-jump" type="button" data-flow-column="1" title="定位到交易时间和收付双方">收付</button>
+        <input id="flowHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="流水表格水平位置" aria-controls="flowTableScroll">
+        <button class="btn small flow-jump" type="button" data-flow-column="4" title="定位到完整金额列">金额</button>
+        <button class="btn small flow-jump" type="button" data-flow-column="6" title="定位到上图、移出与前后流水">操作</button>
+        <button class="btn small" id="flowScrollRight" type="button" aria-label="流水表格向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button>
+      </div>
+      <div id="bulkTrackBar" class="sidebar-disclosure is-collapsed" inert aria-hidden="true">
+        <div class="bulk-controls">
+          <span id="flowCkCount" role="status">已选锚点 0 条记录</span>
+          <div class="bulk-options">
+            <label class="sr-only" for="bulkDir">追踪方向</label>
+            <select id="bulkDir" title="去向以收款方为主账号，来源以付款方为主账号">
+              <option value="target">去向·收款方</option><option value="source">来源·付款方</option>
+            </select>
+            <label for="bulkX">最近</label><input id="bulkX" type="number" min="1" max="50" required value="5" aria-label="追踪笔数" title="1 至 50 笔，含本笔交易"><span title="含本笔交易">笔</span>
+            <button class="btn small primary" type="button" id="btnBulkTrack" aria-describedby="flowCkCount" title="按所选方向追踪，笔数包含当前交易">追踪上图</button>
+          </div>
+        </div>
+      </div>
     </div>
-    <div id="tab-batches" class="tab-body" style="display:none">
-      <header class="batch-heading"><div><h2>导入批次</h2><span id="batchCount" class="muted"></span></div><button class="btn primary" id="btnBatchImport" type="button"><img class="ui-icon" src="/static/ui-icons/upload.svg" alt="">导入流水</button></header>
+    <div id="tab-batches" class="tab-body" role="tabpanel" aria-labelledby="tab-batches-button" style="display:none">
+      <header class="batch-heading"><span id="batchCount" class="muted"></span><button class="btn small primary" id="btnBatchImport" type="button"><img class="ui-icon" src="/static/ui-icons/upload.svg" alt="">导入流水</button></header>
       <div class="batch-feedback" id="batchFeedback" role="status" aria-live="polite" hidden><span id="batchMessage"></span><button class="btn small" id="batchRetry" type="button" hidden>重新读取</button></div>
       <div id="batchListScroll" class="batch-list-scroll" tabindex="0" role="region" aria-label="导入批次表格" hidden><table id="batchTable"><thead><tr><th scope="col">文件</th><th scope="col">导入</th><th scope="col">跳过</th><th scope="col">重复</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="batchList"></tbody></table></div>
       <div class="flow-horizontal-scroll batch-horizontal-scroll" id="batchHorizontalScroll" role="group" aria-label="批次表格水平滚动" hidden><button class="btn small" id="batchScrollLeft" type="button" aria-label="批次表格向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="batchHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="批次表格水平位置" aria-controls="batchListScroll"><button class="btn small" id="batchScrollRight" type="button" aria-label="批次表格向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div>
       <div class="batch-menu" id="batchMenu" role="menu" aria-label="批次操作" hidden><button id="batchDelete" type="button" role="menuitem"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt="">删除批次</button></div>
+    </div>
     </div>
   </aside>
 
@@ -492,7 +506,9 @@
 </div><iframe id="casesFrame" title="案件与导入" hidden></iframe><iframe id="analysisFrame" title="全案分析" hidden></iframe>
 <div id="pageOpening" role="status" hidden><div class="ft-loading-mark"><span>正在打开页面</span></div><span>页面响应较慢，可先返回主页</span></div>
 </div></div>
-<div hidden id="legacyActions">  <nav class="workspace-actions" aria-label="案件数据与分析">
+<div hidden id="legacyActions">
+  <button type="button" class="btn ribbon-action" id="btnCanvasRemove" title="删除当前画布（默认画布不可删除）"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt=""><span>删除画布</span></button>
+  <nav class="workspace-actions" aria-label="案件数据与分析">
     <button type="button" class="btn small primary" id="btnImport" aria-label="导入流水" title="导入流水"><img class="ui-icon" src="/static/ui-icons/upload.svg" alt=""><span class="header-action-label">导入流水</span></button>
     <button type="button" class="btn small" id="btnExportActions" aria-label="导出" title="导出当前画布或流水" data-action-dialog="exportActions" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/file-export.svg" alt=""><span class="header-action-label">导出</span></button>
     <a class="btn small analysis-link" id="analysisLink" aria-label="全案分析" href="/analysis" target="_blank" rel="noopener" title="全案原始流水的独立分析页，与当前图内筛选分开"><img class="ui-icon" src="/static/ui-icons/network.svg" alt=""><span class="header-action-label">全案分析 ↗</span></a>
@@ -539,6 +555,47 @@
   <footer class="case-dialog-footer case-home-footer" id="caseHomeFooter"><button class="btn case-delete-action" id="btnDelCase" type="button"><span class="case-delete-icon" aria-hidden="true"></span><span><span class="case-delete-title">删除当前案件</span><span class="case-delete-description">删除整个案件及全部数据。</span></span></button><button class="btn" id="caseCloseFooter" type="button">关闭</button></footer>
   <footer class="case-dialog-footer case-detail-footer" id="caseDetailFooter" hidden><button class="btn" id="caseBack" type="button">返回</button><button class="btn primary" id="caseSubmit" type="button"><span id="caseSubmitLabel">继续</span></button></footer>
 </dialog>
+<div id="selectionActions" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="选择与定位" hidden inert>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="selectAll" ><img class="ui-icon" src="/static/ui-icons/selection.svg" alt=""><span>全选节点</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="clearSelection" ><img class="ui-icon" src="/static/ui-icons/selection-clear.svg" alt=""><span>取消选择</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="invertSelection" ><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>反选节点</span></button>
+  <div class="toolbar-menu-separator" role="separator"></div>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="accountDetails" ><img class="ui-icon" src="/static/ui-icons/user-search.svg" alt=""><span>账户资料</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="fitSelection" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>适应选中</span></button>
+</div>
+<div id="groupActions" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="分组管理" hidden inert>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="createGroup"><img class="ui-icon" src="/static/ui-icons/group.svg" alt=""><span>新建分组</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="addToGroup"><img class="ui-icon" src="/static/ui-icons/link.svg" alt=""><span>加入分组</span></button>
+  <div class="toolbar-menu-separator" role="separator"></div>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="manageGroups"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt=""><span>分组管理</span></button>
+</div>
+<div id="caseAlgorithms" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="全部导入流水 · 选择分析方法" hidden inert>
+  <a class="toolbar-menu-item" role="menuitem" tabindex="-1" data-analysis-algorithm="paths" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/link.svg" alt=""><span>路径追踪</span></a>
+  <a class="toolbar-menu-item" role="menuitem" tabindex="-1" data-analysis-algorithm="cycles" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/network.svg" alt=""><span>环路检测</span></a>
+  <a class="toolbar-menu-item" role="menuitem" tabindex="-1" data-analysis-algorithm="fast_flows" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/swap.svg" alt=""><span>快进快出</span></a>
+  <a class="toolbar-menu-item" role="menuitem" tabindex="-1" data-analysis-algorithm="outliers" href="/analysis" target="_blank" rel="noopener"><img class="ui-icon" src="/static/ui-icons/chart.svg" alt=""><span>离群画像</span></a>
+</div>
+<div id="arrangementActions" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="节点排列" hidden inert>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="alignLeft" ><img class="ui-icon" src="/static/ui-icons/align-left.svg" alt=""><span>左对齐</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="alignTop" ><img class="ui-icon" src="/static/ui-icons/align-top.svg" alt=""><span>顶对齐</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="distributeHorizontal" ><img class="ui-icon" src="/static/ui-icons/layout-distribute-horizontal.svg" alt=""><span>水平分布</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="distributeVertical" ><img class="ui-icon" src="/static/ui-icons/distribute-vertical.svg" alt=""><span>垂直分布</span></button>
+  <div class="toolbar-menu-separator" role="separator"></div>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="fixLayout"><img class="ui-icon" src="/static/ui-icons/lock.svg" alt=""><span>布局时固定</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="unfixLayout"><img class="ui-icon" src="/static/ui-icons/x.svg" alt=""><span>解除固定</span></button>
+</div>
+<div id="visibilityActions" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="可见范围" hidden inert>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="hideSelection" ><img class="ui-icon" src="/static/ui-icons/eye-off.svg" alt=""><span>隐藏选中</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="showOnlySelection" ><img class="ui-icon" src="/static/ui-icons/eye.svg" alt=""><span>只看选中</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="restoreHidden" ><img class="ui-icon" src="/static/ui-icons/eye-restore.svg" alt=""><span>恢复隐藏</span></button>
+</div>
+<div id="zoomActions" class="toolbar-menu ribbon-command-menu" role="menu" aria-label="缩放与定位" hidden inert>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="zoomIn" ><img class="ui-icon" src="/static/ui-icons/zoom-in.svg" alt=""><span>放大</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="zoomOut" ><img class="ui-icon" src="/static/ui-icons/zoom-out.svg" alt=""><span>缩小</span></button>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="zoomReset" ><img class="ui-icon" src="/static/ui-icons/zoom-reset.svg" alt=""><span>实际大小 100%</span></button>
+  <div class="toolbar-menu-separator" role="separator"></div>
+  <button type="button" class="toolbar-menu-item" role="menuitem" tabindex="-1" data-ribbon-command="fitSelection" ><img class="ui-icon" src="/static/ui-icons/focus.svg" alt=""><span>适应选中</span></button>
+</div>
 <div id="dataActions" class="toolbar-menu" role="menu" aria-label="数据工具" hidden inert>
   <button class="toolbar-menu-item" id="btnImportIds" type="button" role="menuitem" tabindex="-1"><img class="ui-icon" src="/static/ui-icons/upload.svg" alt=""><span>导入账号身份证对照表…</span></button>
   <button class="toolbar-menu-item" id="btnIdTpl" type="button" role="menuitem" tabindex="-1"><img class="ui-icon" src="/static/ui-icons/download.svg" alt=""><span>下载对照表模板</span></button>
@@ -629,6 +686,7 @@
   <button type="button" class="toolbar-menu-item" id="btnCanvasRename" role="menuitem" tabindex="-1" aria-disabled="true"><img class="ui-icon" src="/static/ui-icons/pencil.svg" alt=""><span>重命名画布…</span></button>
   <button type="button" class="toolbar-menu-item" id="btnCanvasMenuClone" role="menuitem" tabindex="-1"><img class="ui-icon" src="/static/ui-icons/copy.svg" alt=""><span>另存为新画布…</span></button>
   <div class="toolbar-menu-separator" role="separator"></div>
+  <button type="button" class="toolbar-menu-item toolbar-menu-danger" role="menuitem" tabindex="-1" id="btnClearGraph" title="仅清空当前画布的上图流水，其他画布不受影响"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt=""><span>清空当前画布…</span></button>
   <button type="button" class="toolbar-menu-item toolbar-menu-danger" id="btnCanvasDel" role="menuitem" tabindex="-1" aria-disabled="true"><img class="ui-icon" src="/static/ui-icons/trash.svg" alt=""><span>删除画布…</span></button>
 </div>
 <dialog id="canvasActionForm" class="toolbar-form" aria-labelledby="canvasActionTitle" aria-busy="false">
@@ -782,14 +840,14 @@
 <script src="/static/graph-minimap.js?v=minimap-integrated-6"></script>
 <script src="/static/minimap-navigation.js?v=resident-8"></script>
 <script src="/static/graph-selection.js?v=scene-14"></script>
-<script src="/static/workspace-shell.js?v=workspace-camera-2"></script>
+<script src="/static/workspace-shell.js?v=canvas-panes-3"></script>
 <script src="/static/graph-relations.js?v=relation-filter-1"></script>
 <script src="/static/graph-presentation.js?v=canvas-investigation-1"></script>
 <script src="/static/graph-label-geometry.js?v=scene-13"></script>
 <script src="/static/table-scroll.js?v=1"></script>
 <script src="/static/graph-export-geometry.js?v=large-graph-3"></script>
 <script src="/static/case-workspace.js?v=case-management-1"></script>
-<script src="/static/toolbar-menu.js?v=relation-filter-1"></script>
+<script src="/static/toolbar-menu.js?v=tools300-relation-filter-1"></script>
 <script src="/static/relation-filter.js?v=resident-8"></script>
 <script src="/static/neighborhood.js?v=large-graph-3"></script>
 <script src="/static/entity-picker.js?v=1"></script>
@@ -800,24 +858,24 @@
 <script src="/static/data-tools.js?v=1"></script>
 <script src="/static/main-accounts.js?v=1"></script>
 <script src="/static/main-accounts-view.js?v=neighborhood-search-1"></script>
-<script src="/static/workspace-drafts.js"></script>
+<script src="/static/workspace-drafts.js?v=canvas-panes-1"></script>
 <script src="/static/principal-analysis.js?v=2"></script>
-<script src="/static/app.js?v=scene-14c"></script>
+<script src="/static/app.js?v=scene-14c-canvas-panes-3"></script>
 <script src="/static/canvas-history.js?v=scene-13"></script>
-<script src="/static/canvas-editor.js?v=scene-14"></script>
-<script src="/static/table-workspace.js?v=large-graph-3"></script>
-<script src="/static/workspace-session.js?v=group-move-1"></script>
+<script src="/static/canvas-editor.js?v=scene-14-canvas-panes-1"></script>
+<script src="/static/table-workspace.js?v=large-graph-3-canvas-panes-3"></script>
+<script src="/static/workspace-session.js?v=group-move-1-canvas-panes-1"></script>
 <script src="/static/account-workspace.js"></script>
 <script src="/static/feedback-dialogs.js"></script>
 <script src="/static/feedback-workspace.js"></script>
-<script src="/static/app-navigation.js"></script>
+<script src="/static/app-navigation.js?v=canvas-panes-1"></script>
 <script src="/static/ui-dialogs.js?v=export-workspace-1"></script>
 <script src="/static/unified-import.js"></script>
 <script src="/static/workflow-ui.js?v=multi-import-1"></script>
 <script src="/static/import-workflow.js"></script>
 <script src="/static/canvas-investigation.js?v=date-only-playback-6"></script>
-<script src="/static/ribbon-commands.js?v=large-graph-3"></script>
+<script src="/static/ribbon-commands.js?v=large-graph-3-tools-4"></script>
 <script src="/static/graph-radial-menu.js?v=interaction-4"></script>
-<script src="/static/ribbon.js?v=ribbon-scroll-1"></script>
+<script src="/static/ribbon.js?v=tools-300-1"></script>
 </body>
 </html>

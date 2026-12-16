@@ -4,6 +4,7 @@
   'use strict';
   let rows = [], request = 0, anchors = new Set(), applied = '', draft = false, inputRevision = 0;
   let open = false, mounted = false, binding = 0, membership = null, rendering = false, refreshBinding = null;
+  let hadAnchors = false, sidebarDisplayOpen = false;
   let scrolls = { sidebar: [0, 0], overview: [0, 0] }, slots = [];
   let workspaceView = 'standard';
   const entityPickers = [];
@@ -15,6 +16,7 @@
   let query = null, pendingQuery = null, retry = null, restoredInputs = false, restoredViewport = null, programmaticScroll = null;
   let columnGroup = null, tableMinWidth = '';
   let lastScrollTop = 0, geometryPending = 0;
+  let lastScrollLeft = 0;
   let activeRowId = null, resizingColumn = null;
   const fullValues = new WeakMap();
   let hideFlowValue = () => {};
@@ -33,8 +35,7 @@
     }
   } catch (_) { /* A damaged display preference does not affect query data. */ }
   const id = value => String(value);
-  const fields = [['fAccount', '账户'], ['fName', '户名'], ['fCounter', '对手'], ['fKw', '关键词'],
-    ['fMin', '最小金额'], ['fMax', '最大金额'], ['fFrom', '开始'], ['fTo', '结束']];
+  const fields = ['fAccount', 'fName', 'fCounter', 'fKw', 'fMin', 'fMax', 'fFrom', 'fTo'];
   const selectedRows = () => $$('#flowTbody .flow-ck');
   const member = () => membership?.snapshot() || { confirmedIds: [], desiredIds: [], pendingIds: [], failures: {}, available: false };
 
@@ -57,14 +58,50 @@
   function anchorStatus() {
     if (!mounted) return;
     const boxes = selectedRows(), count = boxes.filter(box => flowObservationIds(box).every(value => anchors.has(id(value)))).length;
+    const selected = anchors.size > 0;
     $('#flowCkCount').textContent = `已选锚点 ${anchors.size} 条记录`;
+    $('#bulkBadge').textContent = selected ? String(anchors.size) : '';
+    $('#btnBulkToggle').setAttribute('aria-label', selected ? `追踪，已选锚点 ${anchors.size} 条记录` : '批量追踪');
+    $('#btnBulkTrack').setAttribute('aria-disabled',String(!selected));
+    $('#btnBulkTrack').title = selected ? '按所选方向追踪，笔数包含当前交易' : '请先勾选要追踪的流水';
+    $('#btnClearFlowAnchors').disabled = !selected;
+    $('#flowCkAll').disabled = !boxes.length;
     $('#flowCkAll').checked = boxes.length > 0 && count === boxes.length;
     $('#flowCkAll').indeterminate = !$('#flowCkAll').checked && boxes.some(box => flowObservationIds(box).some(value => anchors.has(id(value))));
+    // Only the first and last check change the panel. A membership receipt,
+    // continuation or manual collapse must not move the next checkbox.
+    if (selected !== hadAnchors) setDisclosure('btnBulkToggle', 'bulkTrackBar', selected);
+    hadAnchors = selected;
   }
-  function summary() {
-    const values = fields.filter(([key]) => $('#' + key)?.value.trim()).map(([key, label]) => `${key === 'fAccount' && ($('#fAccount').dataset.exactValue || $('#fAccount').dataset.exactAccount) === $('#fAccount').value ? '账号（精确）' : label} ${$('#' + key).value.trim()}`);
-    if ($('#fTracked')?.checked) values.push('仅已上图');
-    return values.join(' · ') || '全部流水';
+  const filterKey = filters => Object.values(filters).some(Boolean) ? JSON.stringify(filters) : '';
+  const validResolution = value => !(value.filters.accountKey || value.filters.counterKey)
+    || value.resolution === (state.lastGraph?.resolution_revision ?? null);
+  function updateQueryState() {
+    draft = filterKey(readFlowFilters()) !== applied || fields.some(key => $('#' + key).validity?.badInput);
+    $('#queryState').textContent = draft ? '待查询' : applied ? '已应用' : '';
+  }
+  function submitFilters() {
+    // A partially typed native date/number has an empty .value: submitting
+    // that as an omitted boundary would silently broaden the search.
+    const invalid = ['fMin', 'fMax', 'fFrom', 'fTo'].map(key => $('#' + key)).find(field => field.validity?.badInput);
+    if (invalid) { invalid.focus(); invalid.reportValidity(); return false; }
+    const from = $('#fFrom').value, to = $('#fTo').value;
+    const lower = $('#fMin').value, upper = $('#fMax').value;
+    const decimal = /^[+-]?\d+(?:\.\d{1,2})?$/;
+    // The server owns parsing of noncanonical decimals (including exponents).
+    // Standard bounds can give immediate local feedback without float rounding.
+    if (decimal.test(lower) && decimal.test(upper) && FundsMoney.cents(lower) > FundsMoney.cents(upper)) {
+      return invalidBound($('#fMax'), '最高金额不能低于最低金额');
+    }
+    if (from && to && from > to) return invalidBound($('#fTo'), '结束日期不能早于开始日期');
+    return doSearch(1, { locate: true });
+  }
+  function invalidBound(field, message) {
+    field.focus();
+    field.setCustomValidity?.(message);
+    field.reportValidity?.();
+    field.setCustomValidity?.('');
+    return false;
   }
   const membershipLookups = new WeakMap();
   function membershipLookup(ids) {
@@ -143,6 +180,28 @@
     }
     updateMembership();
   }
+  // Only a constrained two-line preview needs middle ellipsis. Split the
+  // text without changing the displayed account or the full-value source.
+  function syncAccountTails(narrow, newRows = false) {
+    const viewport = $('#flowTableScroll');
+    if (!newRows && narrow === (viewport.dataset.narrowParties === 'true')) return;
+    viewport.dataset.narrowParties = String(narrow);
+    if (!narrow) {
+      for (const prefix of $$('#flowTbody .flow-account-prefix')) {
+        const account = prefix.parentElement;
+        account.replaceChildren(account.textContent);
+      }
+      return;
+    }
+    for (const account of $$('#flowTbody .mono')) {
+      const text = account.textContent;
+      if (text.length <= 4 || !/\d{4}$/.test(text)) continue;
+      const prefix = document.createElement('span');
+      prefix.className = 'flow-account-prefix';
+      prefix.textContent = text.slice(0, -4);
+      account.replaceChildren(prefix, text.slice(-4));
+    }
+  }
   const originalRender = renderFlows;
   renderFlows = function (values) {
     hideFlowValue();
@@ -156,6 +215,7 @@
     // unchecked. Read anchors only before replacement, then restore them below.
     rendering = true;
     try { originalRender(values); } finally { rendering = false; }
+    if (viewport.dataset.narrowParties === 'true') syncAccountTails(true, true);
     minimumWidths(query, true); decorate(); measureColumnContents(query, true);
     if (focus) {
       const row = $$('#flowTbody tr[data-id]').find(item => item.dataset.id === focus.id);
@@ -166,7 +226,8 @@
   };
   syncFlowCkCount = function () { rememberAnchors(); anchorStatus(); };
 
-  const currentQuery = value => value && query === value && value.sequence === request && value.binding === binding && isCurrentCase(value.context);
+  const currentQuery = value => value && query === value && value.sequence === request
+    && value.binding === binding && isCurrentCase(value.context) && validResolution(value);
   const pageNumbers = value => [...value.pages.keys()].sort((a, b) => a - b);
   function pageFor(rowId, value = query) {
     return value ? pageNumbers(value).find(page => value.pages.get(page).some(row => id(row.id) === rowId)) : null;
@@ -195,7 +256,36 @@
     else viewport.scrollTop = position.scrollTop || 0;
     programmaticScroll = [viewport.scrollLeft, viewport.scrollTop];
     lastScrollTop = viewport.scrollTop;
+    syncAmountEdges();
     syncFlowTableScroll();
+  }
+  // A partially visible decimal (especially behind the sticky checkbox)
+  // can read as a different amount. Only mark the text that actually crosses
+  // an edge. The original value, column minimum and copy source stay intact.
+  function syncAmountEdges() {
+    const viewport = $('#flowTableScroll'), table = $('#flowTable');
+    lastScrollLeft = viewport.scrollLeft;
+    const headers = table.querySelectorAll('thead th');
+    const amount = headers[4]?.getBoundingClientRect?.();
+    if (!amount?.width || !viewport.clientWidth) return;
+    const left = headers[0].getBoundingClientRect().right;
+    const right = viewport.getBoundingClientRect().left + viewport.clientLeft + viewport.clientWidth;
+    if (amount.left >= right || amount.right <= left || (amount.left >= left && amount.right <= right)) {
+      for (const label of table.querySelectorAll('[data-amount-edge]')) delete label.dataset.amountEdge;
+      return;
+    }
+    const labels = [...table.querySelectorAll('.flow-amount-value')];
+    const edges = labels.map(label => {
+      const box = label.getBoundingClientRect();
+      if (box.left < left && box.right > left) return 'left';
+      if (box.right > right && box.left < right) return 'right';
+      return '';
+    });
+    labels.forEach((label, index) => {
+      if (edges[index] === (label.dataset.amountEdge || '')) return;
+      if (edges[index]) label.dataset.amountEdge = edges[index];
+      else if (label.dataset.amountEdge) delete label.dataset.amountEdge;
+    });
   }
   function columnMode() {
     const viewport = $('#flowTableScroll');
@@ -203,7 +293,6 @@
       + (['single','two-line'].includes(viewport.dataset.flowWrap) ? viewport.dataset.flowWrap : 'wrap');
   }
   const columnProfile = () => `${open ? 'overview' : workspaceView === 'split' ? 'split' : 'sidebar'}:${columnMode()}`;
-  const columnCacheKey = () => ((workspaceView === 'split' && !open) || $('#flowTableScroll').dataset.flowWrap === 'two-line') ? columnProfile() : columnMode();
   function horizontalInsets(node, fallback = 10) {
     const style = node && window.getComputedStyle?.(node);
     return style ? Math.ceil(['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
@@ -258,7 +347,15 @@
     const balanced = desired.map(width => Math.max(width, Math.max(...desired) * .8));
     const needs = balanced.map((width, index) => width - minimums[flexible[index]]);
     const fixed = widths[0] + widths[1] + widths[4] + widths[6];
-    const target = Math.max($('#flowTableScroll').clientWidth, fixed + flexible.reduce((sum, index) => sum + minimums[index], 0));
+    const available = $('#flowTableScroll').clientWidth;
+    const target = Math.max(available, fixed + flexible.reduce((sum, index) => sum + minimums[index], 0));
+    if (!open && workspaceView !== 'split' && target > available) {
+      // Spend a narrow slot on the two parties symmetrically. Preserve every
+      // minimum (especially exact amounts), and scroll the remaining columns.
+      const partyWidth = Math.floor((available - widths[0] - widths[1]) / 2);
+      for (const i of [2, 3]) widths[i] = Math.max(minimums[i], Math.min(columnDefaults[i], partyWidth));
+      return widths;
+    }
     const extra = target - fixed - flexible.reduce((sum, index) => sum + minimums[index], 0);
     const demand = needs.reduce((sum, width) => sum + width, 0);
     flexible.forEach((column, index) => {
@@ -304,6 +401,12 @@
       const content = value?.contentWidths?.get($('#flowTableScroll').dataset.flowDensity);
       for (const index of [1, 4, 6]) if (content) result[index] = Math.max(result[index],
         index === 4 ? content[index] : Math.min(columnMaximums[index], content[index]));
+      // Only the standard two-line preview shares a tight viewport between
+      // the parties. Leave the full timestamp, amounts and actions intact.
+      if (!open && workspaceView !== 'split') {
+        const perParty = Math.floor(($('#flowTableScroll').clientWidth - result[0] - result[1]) / 2);
+        if (perParty >= 72) result[2] = result[3] = Math.min(result[2], perParty);
+      }
     }
     return result;
   }
@@ -345,17 +448,18 @@
   }
   function applyColumns(value) {
     const preferred = preferredColumns[columnProfile()];
-    let sizes = preferred || value?.widths.get(columnCacheKey());
+    let sizes = preferred || value?.widths.get(columnProfile());
     const cols = columns();
     clearColumns();
     const twoLine = $('#flowTableScroll').dataset.flowWrap === 'two-line';
+    if (!twoLine) syncAccountTails(false);
     if (twoLine) measureColumnContents(value);
-    if (twoLine
-      && (!sizes || !preferred && (open || workspaceView === 'split'))) sizes = columnDefaults;
-    const automatic = !preferred && twoLine && (open || workspaceView === 'split');
+    if (twoLine && !sizes) sizes = columnDefaults;
+    const automatic = !preferred && twoLine && $('#flowTableScroll').clientWidth > 0;
     if (automatic) sizes = automaticColumns(value);
     if (!sizes || !cols) return;
     const minimums = minimumWidths(value);
+    if (twoLine) syncAccountTails(minimums[2] < columnMinimums[2]);
     if (!automatic) sizes = preferred || twoLine ? boundedWidths(sizes, value)
       : sizes.map((width, index) => Math.max(width, minimums[index]));
     if ((open || workspaceView === 'split') && !preferred && !automatic) {
@@ -375,8 +479,8 @@
     if (headers.length !== 7) return;
     const measured = headers.map(node => node.getBoundingClientRect?.()?.width);
     if (!measured.every(width => Number.isFinite(width) && width > 0)) return;
-    const key = columnCacheKey(), previous = value.widths.get(key) || [];
-    // Fourteen bounded width profiles, seven numbers each; no evicted row or text.
+    const key = columnProfile(), previous = value.widths.get(key) || [];
+    // Three views × two densities × three text modes. Only seven numbers per profile.
     value.widths.set(key, measured.map((width, index) => Math.max(width, previous[index] || 0)));
   }
   function bindColumnResizing() {
@@ -482,8 +586,9 @@
       const ownDialog = cell.closest('.modal,dialog,[role="dialog"]');
       if (page?.inert || page?.classList.contains('page-inactive') || $$('.modal,dialog,[role="dialog"]').some(node =>
         node !== panel && node !== ownDialog && !node.hidden && (node.open || node.style.display !== 'none' && node.getClientRects?.().length))) return;
-      const pieces = [...cell.querySelectorAll('.party-name,.mono,.flow-date,.flow-clock,.flow-summary,.source-ledger-note')];
-      if (!pieces.some(node => node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight)) return;
+      const pieces = [...cell.querySelectorAll('.party-name,.mono,.flow-account-prefix,.flow-date,.flow-clock,.flow-summary,.source-ledger-note')];
+      if (!cell.querySelector('[data-amount-edge]') &&
+        !pieces.some(node => node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight)) return;
       const value = fullValues.get(cell); if (!value) return;
       owner = cell; serial++; text.textContent = value; copy.textContent = '复制完整值';
       panel.hidden = false; panel.showPopover?.(); cell.setAttribute('aria-describedby', panel.id);
@@ -563,9 +668,14 @@
     const restoring = restoredInputs;
     if (restoredViewport?.context && isCurrentCase(restoredViewport.context)) page = restoredViewport.page;
     page = Number.isSafeInteger(page) && page > 0 ? page : 1;
-    const parameters = prepared ? new URLSearchParams(prepared.parameters)
-      : options.refresh && previous && !restoring ? new URLSearchParams(previous.parameters) : searchParams(page);
-    const requestedSummary = prepared?.summary || (options.refresh && previous && !restoring ? previous.summary : summary());
+    // Keep the submitted display values as well as the exact keys. An identity
+    // change expires only the keys, never substituting the user's later edits.
+    const opening = window.FundsWorkspaceSession?.openingFilters?.(options.refresh || !!prepared);
+    const source = prepared || (options.refresh && !restoring && !opening ? previous : null);
+    const filters = !source ? opening || readFlowFilters() : validResolution(source) ? source.filters
+      : { ...source.filters, accountKey: null, counterKey: null };
+    const parameters = flowQueryParameters(page, filters);
+    if (source) parameters.set('size', source.parameters.get('size'));
     const position = prepared?.position || (restoredViewport?.context && isCurrentCase(restoredViewport.context) ? restoredViewport
       : options.refresh ? capturePosition() : { scrollLeft: $('#flowTableScroll').scrollLeft, scrollTop: 0 });
     restoredViewport = null; restoredInputs = false;
@@ -578,43 +688,45 @@
     try { if (options?.locate === true && Object.values(preview).some(Boolean)) previewBinding = locator?.capture?.(); } catch (_) { /* Preview availability cannot reject a transaction query. */ }
     if (!context.caseId) return false;
     const flight = { context, binding: generation, sequence, page, parameters: new URLSearchParams(parameters),
-      summary: requestedSummary, position };
+      filters, resolution: state.lastGraph?.resolution_revision ?? null, position };
+    const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
     pendingQuery = flight;
     if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
     try {
-      parameters.set('granularity', 'events');
       let result = checkedResult(await api('/api/flows?' + parameters), page), clampedReads = 0;
-      if (generation !== binding || sequence !== request || !isCurrentCase(context)) return false;
+      if (!live()) return false;
       // Deleting a batch may shrink a restored or refreshed deep position.
       // Re-read only the new last page, in this same query epoch and binding.
       while (result.page > Math.max(1, Math.ceil(result.total / result.size))) {
         if (++clampedReads > 2) throw new Error('流水范围持续变化，请重试查询');
         page = Math.max(1, Math.ceil(result.total / result.size)); parameters.set('page', String(page));
         result = checkedResult(await api('/api/flows?' + parameters), page);
-        if (generation !== binding || sequence !== request || !isCurrentCase(context)) return false;
+        if (!live()) return false;
       }
       rememberAnchors(); parameters.set('size', String(result.size));
-      query = { context, binding: generation, sequence, parameters, summary: requestedSummary,
+      query = { context, binding: generation, sequence, parameters, filters, resolution: flight.resolution,
         size: result.size, total: result.total, pages: new Map([[result.page, result.rows]]), loading: null, failedPage: null,
         widths: options.refresh && previous && !restoring ? previous.widths : new Map(),
         horizontal: options.refresh && previous && !restoring ? previous.horizontal : new Map() };
-      applied = requestedSummary; draft = summary() !== requestedSummary; publishWindow(query, position);
+      applied = filterKey(filters); updateQueryState(); publishWindow(query, position);
       if (previewBinding != null && result.total > 0 && revision === inputRevision && !draft) {
         try { await locator?.previewFields?.(preview, { binding: previewBinding }); } catch (_) { /* A camera preview cannot turn a successful query into a failure. */ }
       }
       return true;
     } catch (error) {
-      if (generation !== binding || sequence !== request || !isCurrentCase(context)) return false;
+      if (!live()) return false;
       // A failed new query keeps the old readable result, with a fresh epoch so
       // its retired scroll request can never append into that retained result.
       if (previous && isCurrentCase(previous.context)) query = { ...previous, sequence, loading: null, failedPage: null };
-      const saved = { parameters: new URLSearchParams(parameters), summary: requestedSummary, position };
-      draft = summary() !== (applied || '全部流水');
+      const saved = { ...flight, parameters: new URLSearchParams(parameters) };
+      updateQueryState();
       status(rows.length ? '查询失败 · 保留上次结果' : '查询失败 · 请重试', () => search(page, { ...options, locate: false }, saved));
       $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);
       return false;
     } finally {
-      if (pendingQuery === flight) pendingQuery = null;
+      // After a failed first read there is no result window to retain the submitted
+      // filters. Refresh and case capture must still use them, never the editable draft.
+      if (pendingQuery === flight && query && validResolution(flight)) pendingQuery = null;
       if (generation === binding && sequence === request && mounted) $('#flowTableScroll').setAttribute('aria-busy', 'false');
     }
   }
@@ -668,6 +780,7 @@
   }
   function scroll() {
     const viewport = $('#flowTableScroll');
+    if (viewport.scrollLeft !== lastScrollLeft) syncAmountEdges();
     const vertical = viewport.scrollTop !== lastScrollTop;
     lastScrollTop = viewport.scrollTop;
     if (programmaticScroll && viewport.scrollLeft === programmaticScroll[0] && viewport.scrollTop === programmaticScroll[1]) { programmaticScroll = null; return; }
@@ -683,13 +796,25 @@
     else if (viewport.scrollTop <= Math.min(160, height / 2)) void loadNeighbor(-1);
   }
 
-  function setQueryCollapsed(collapsed) {
-    const panel = $('#queryFields'), button = $('#btnQueryToggle');
-    if (collapsed && panel.contains(document.activeElement)) button.focus();
-    panel.classList.toggle('is-collapsed', collapsed); panel.inert = collapsed;
-    panel.setAttribute('aria-hidden', String(collapsed)); button.setAttribute('aria-expanded', String(!collapsed));
-    button.title = collapsed ? '展开筛选条件' : '收起筛选条件';
-    button.querySelector('img').src = `/static/ui-icons/chevron-${collapsed ? 'down' : 'up'}.svg`;
+  function setDisclosure(buttonId, panelId, expanded) {
+    const button = $('#' + buttonId), panel = $('#' + panelId);
+    if (!expanded && panel.contains(document.activeElement)) button.focus({preventScroll:true});
+    panel.classList.toggle('is-collapsed', !expanded); panel.inert = !expanded;
+    panel.setAttribute('aria-hidden', String(!expanded)); button.setAttribute('aria-expanded', String(expanded));
+    if (buttonId === 'btnQueryToggle') button.title = expanded ? '收起筛选条件' : '展开筛选条件';
+    if (buttonId === 'btnFlowDisplay') button.title = expanded ? '返回表格工具' : '行距、文本和列宽';
+  }
+  function bindDisclosure(buttonId, panelId) {
+    const button = $('#' + buttonId), panel = $('#' + panelId);
+    button.onclick = () => setDisclosure(buttonId, panelId, button.getAttribute('aria-expanded') !== 'true');
+    const close = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || open) return;
+      if (button.getAttribute('aria-expanded') !== 'true') return;
+      event.preventDefault(); event.stopPropagation();
+      setDisclosure(buttonId, panelId, false);
+    };
+    panel.addEventListener('keydown', close);
+    button.addEventListener('keydown', close);
   }
   window.addEventListener('fundstrace:workspace-resize', event => {
     const detail = event.detail || {};
@@ -716,7 +841,7 @@
     workspaceView = detail.view;
     // View preferences affect disclosure only; the original table retains its
     // query, anchors and scroll, and never enters overview's write-on-check mode.
-    setQueryCollapsed(queryViews.get(workspaceView) ?? false);
+    setDisclosure('btnQueryToggle', 'queryFields', !(queryViews.get(workspaceView) ?? false));
   });
   function setOpen(next, returnFocus = true) {
     next = Boolean(next); if (next === open || !mounted) return;
@@ -726,6 +851,8 @@
     modePositions[open ? 'overview' : 'sidebar'] = capturePosition();
     hideFlowValue(); resizingColumn = null; open = next;
     if (next) {
+      sidebarDisplayOpen = $('#btnFlowDisplay').getAttribute('aria-expanded') === 'true';
+      setDisclosure('btnFlowDisplay', 'flowDisplayOptions', true);
       slots = ['.flow-table-tools', '#flowTableScroll', '#flowHorizontalScroll'].flatMap(selector => {
         const node = document.querySelector('#tab-search ' + selector);
         if (!node) return [];
@@ -739,6 +866,7 @@
     } else {
       // Moving the exact nodes back preserves event listeners and avoids copied IDs.
       slots.forEach(([node, marker]) => { marker.replaceWith(node); }); slots = [];
+      setDisclosure('btnFlowDisplay', 'flowDisplayOptions', sidebarDisplayOpen);
       $('#flowSelectionHeader').textContent = '锚点'; $('#flowSelectionHeader').setAttribute('aria-label', '追踪锚点');
       $('#flowOverview').style.display = 'none';
       if (returnFocus && !$('#btnFlowOverview').closest('[inert]')) $('#btnFlowOverview').focus();
@@ -752,7 +880,7 @@
   function invalidate() {
     hideFlowValue(); activeRowId = null; resizingColumn = null;
     entityPickers.forEach(picker => picker.invalidate());
-    for (const key of ['fAccount', 'fCounter']) if ($('#' + key)?.dataset) delete $('#' + key).dataset.exactAccount;
+    for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);
     binding++; request++; rows = []; applied = ''; draft = false; query = null; pendingQuery = null; retry = null;
     clearColumns();
     restoredInputs = false; restoredViewport = null; programmaticScroll = null; geometryPending = 0;
@@ -763,6 +891,8 @@
     // Revoke both DOM and model together before the new binding can be used.
     renderFlows([]); anchors.clear();
     if (mounted) {
+      anchorStatus(); setDisclosure('btnBulkToggle', 'bulkTrackBar', false);
+      $('#queryState').textContent = '';
       $('#flowTableScroll').scrollLeft = 0; $('#flowTableScroll').scrollTop = 0;
       lastScrollTop = 0;
       $('#flowTableScroll').setAttribute('aria-busy', 'false');
@@ -781,19 +911,43 @@
     // Imports and identity edits also reload this graph without changing case.
     entityPickers.forEach(picker => picker.invalidate());
     const result = await originalLoadGraph.call(this, retry, context);
+    if (isCurrentCase(context)) {
+      for (const field of [$('#fAccount'), $('#fCounter')]) {
+        if (field.dataset.exactAccount && !exactFlowAccount(field)) {
+          bindFlowAccount(field, null); updateQueryState();
+        }
+      }
+    }
     if (refreshBinding?.generation === binding && isCurrentCase(context) &&
         isCurrentCase(refreshBinding.context) && !state.graphLoading) {
       // Only the first successful graph read after a binding switch refreshes
       // its empty table. Startup/case restoration own their final query after
       // restoring inputs; ordinary callers retain this binding refresh.
       refreshBinding = null;
-      if (tableQuery !== 'caller') await doSearch(1);
+      if (tableQuery !== 'caller') await doSearch(1, { refresh: true });
+    } else if (tableQuery !== 'caller' && isCurrentCase(context) && !state.graphLoading) {
+      const selected = pendingQuery || query;
+      if (selected && !validResolution(selected)) await search(state.search.page || 1, {refresh:true});
     }
     return result;
   };
 
   window.FundsTableDrafts = Object.freeze({
+    captureQueryIntent() {
+      const sequence = request, revision = inputRevision;
+      return () => sequence === request && revision === inputRevision;
+    },
     capture: () => { rememberAnchors(); return [...anchors]; },
+    captureSubmitted() {
+      const pending = pendingQuery?.sequence === request ? pendingQuery : null;
+      const source = pending || query;
+      if (!source || source.binding !== binding || !isCurrentCase(source.context)) return null;
+      const filters = { ...source.filters };
+      if (!validResolution(source)) filters.accountKey = filters.counterKey = null;
+      // A newly submitted search has no relationship to the visible rows of
+      // the old result. Keep its own starting position, never the old row ID.
+      return { filters, page: pending?.page ?? state.search.page, viewport: pending?.position ?? capturePosition() };
+    },
     selectedIds: () => { rememberAnchors(); return [...anchors]; },
     restore: ids => {
       anchors = new Set((ids || []).map(id)); inputRevision++; restoredInputs = true;
@@ -819,19 +973,34 @@
       delete preferredColumns[columnProfile()]; persistColumns(); applyColumns(query); restorePosition(position);
     };
     if (typeof ResizeObserver === 'function') {
-      let previousWidth = $('#flowTableScroll').clientWidth;
+      const viewport = $('#flowTableScroll');
+      let previousWidth = viewport.clientWidth, previousHeight = viewport.clientHeight;
       const observer = new ResizeObserver(() => {
-        const width = $('#flowTableScroll').clientWidth;
-        if (width > 0 && width !== previousWidth && (!previousWidth
-          || (open || workspaceView === 'split') && !preferredColumns[columnProfile()])) {
+        const width = viewport.clientWidth, height = viewport.clientHeight;
+        const expanded = open || workspaceView === 'split';
+        const reflow = expanded ? !preferredColumns[columnProfile()] : viewport.dataset.flowWrap === 'two-line';
+        if (width > 0 && width !== previousWidth && (!previousWidth || reflow)) {
           const position = capturePosition();
           hideFlowValue();
           if (!previousWidth) minimumWidths(query, true);
           applyColumns(query); restorePosition(position);
+        } else if (width !== previousWidth) syncAmountEdges();
+        // The first check opens the tracking row from below. Follow the
+        // receding edge only if it would cover a previously visible focus.
+        if (height > 0 && height < previousHeight && !open && viewport.contains(document.activeElement)) {
+          const row = document.activeElement.closest('tr[data-id]');
+          if (row) {
+            const top = viewport.getBoundingClientRect().top + (viewport.clientTop || 0);
+            const rect = row.getBoundingClientRect(), covered = rect.bottom - top - height;
+            if (covered > 0 && rect.top < top + previousHeight && rect.top >= visibleTop(viewport)) {
+              viewport.scrollTop += Math.min(covered, rect.top - visibleTop(viewport));
+              lastScrollTop = viewport.scrollTop;
+            }
+          }
         }
-        previousWidth = width;
+        previousWidth = width; previousHeight = height;
       });
-      observer.observe($('#flowTableScroll'));
+      observer.observe(viewport);
     }
     $('#flowTableScroll').addEventListener('scroll', scroll, { passive: true });
     $('#flowTableScroll').addEventListener('wheel', event => {
@@ -847,7 +1016,7 @@
     for (const selector of ['#flowTableDensity', '#flowTableWrap']) $(selector)?.addEventListener('change', () => {
       const position = capturePosition(), context = caseContext(), epoch = request, value = query, wasOpen = open, previousView = workspaceView;
       geometryPending++;
-      if (value) { rememberColumns(value); value.horizontal.set(columnCacheKey(), position.scrollLeft); }
+      if (value) { rememberColumns(value); value.horizontal.set(columnProfile(), position.scrollLeft); }
       // Remove the old mode's single-line constraints before the host applies
       // wrapping/density. Its geometry must never become the new mode's baseline.
       clearColumns();
@@ -856,11 +1025,38 @@
         geometryPending = Math.max(0, geometryPending - 1);
         if (epoch !== request || !isCurrentCase(context) || wasOpen !== open || previousView !== workspaceView) return;
         applyColumns(value); rememberColumns(value); applyColumns(value);
-        if (value?.horizontal.has(columnCacheKey())) position.scrollLeft = value.horizontal.get(columnCacheKey());
+        if (value?.horizontal.has(columnProfile())) position.scrollLeft = value.horizontal.get(columnProfile());
         restorePosition(position);
       });
     }, true);
-    $('#btnQueryToggle').onclick = () => setQueryCollapsed($('#btnQueryToggle').getAttribute('aria-expanded') === 'true');
+    bindDisclosure('btnQueryToggle', 'queryFields');
+    bindDisclosure('btnFlowDisplay', 'flowDisplayOptions');
+    bindDisclosure('btnBulkToggle', 'bulkTrackBar');
+    setDisclosure('btnBulkToggle', 'bulkTrackBar', false);
+    const returnToTableTools = event => {
+      if (!open && $('#btnFlowDisplay').getAttribute('aria-expanded') === 'true'
+        && !event.target.closest('.flow-table-tools')) setDisclosure('btnFlowDisplay', 'flowDisplayOptions', false);
+    };
+    document.body.addEventListener('pointerdown', returnToTableTools, true);
+    document.body.addEventListener('focusin', returnToTableTools);
+    $('#btnClearFlowAnchors').onclick = () => {
+      if (open) return;
+      $('#btnBulkToggle').focus({preventScroll:true});
+      anchors.clear(); updateMembership();
+    };
+    for (const button of $$('#flowHorizontalScroll .flow-jump')) button.onclick = () => {
+      const viewport = $('#flowTableScroll'), headers = $('#flowTable').querySelectorAll('thead th');
+      const index = Number(button.dataset.flowColumn);
+      const left = headers[0].getBoundingClientRect().right;
+      const right = viewport.getBoundingClientRect().left + viewport.clientLeft + viewport.clientWidth;
+      const showBoth = index === 1 && headers[3].getBoundingClientRect().right - headers[1].getBoundingClientRect().left > right - left;
+      const column = headers[showBoth ? 2 : index].getBoundingClientRect();
+      // An extra-wide manual money column is right aligned. Its left edge
+      // can otherwise lead to a viewport containing only blank cells.
+      viewport.scrollLeft += index === 4 && column.width > right - left ? column.right - right : column.left - left;
+      syncAmountEdges();
+      syncFlowTableScroll();
+    };
     $('#btnFlowOverview').onclick = () => setOpen(true);
     $('#btnCloseFlowOverview').onclick = () => setOpen(false);
     $('#btnOverviewUndo').onclick = () => $('#btnUndo').click();
@@ -869,25 +1065,28 @@
     $('#flowCkAll').onchange = event => {
       selectedRows().forEach(box => { box.checked = event.target.checked; box.indeterminate = false; }); rememberAnchors(); anchorStatus();
     };
-    $('#btnSearch').onclick = () => doSearch(1, { locate: true });
+    $('#btnSearch').onclick = submitFilters;
     $('#queryFields').addEventListener('input', event => {
-      if (['fAccount', 'fCounter'].includes(event.target?.id)) delete event.target.dataset.exactAccount;
-      inputRevision++; draft = summary() !== (applied || '全部流水');
+      if (['fAccount', 'fCounter'].includes(event.target?.id)) {
+        bindFlowAccount(event.target, null);
+      }
+      inputRevision++; updateQueryState();
     });
     $('#queryFields').addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.shiftKey && event.target.matches('input') && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); doSearch(1, { locate: true }); }
+      if (event.key === 'Enter' && !event.shiftKey && event.target.matches('input') && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submitFilters(); }
     });
     $('#btnReset').onclick = () => {
       entityPickers.forEach(picker => picker.invalidate());
-      for (const key of ['fAccount', 'fCounter']) delete $('#' + key).dataset.exactAccount;
-      fields.forEach(([key]) => { $('#' + key).value = ''; }); $('#fTracked').checked = false; doSearch(1);
+      for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);
+      fields.forEach(key => { $('#' + key).value = ''; }); $('#fTracked').checked = false;
+      inputRevision++; updateQueryState(); return doSearch(1);
     };
     if (window.FundsEntitySearch) for (const key of ['fAccount', 'fCounter']) {
       const field = $('#' + key);
       const picker = window.FundsEntitySearch.mount(field, { kind: 'account', source: 'flows', caseId: () => state.caseId,
         scope: () => state.caseId ? JSON.stringify([String(state.caseId), binding]) : null,
-        onSelect: item => { field.dataset.exactAccount = item.account; field.dataset.exactValue = item.value; },
-        onSubmit: () => { void doSearch(1, { locate: true }); } });
+        onSelect: item => { bindFlowAccount(field, item.account, item.value); updateQueryState(); },
+        onSubmit: submitFilters });
       if (picker) entityPickers.push(picker);
     }
     $('#flowTbody').addEventListener('click', event => {

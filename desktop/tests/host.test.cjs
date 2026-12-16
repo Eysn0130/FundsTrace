@@ -1252,6 +1252,53 @@ test('F10 retains the application menu and shared workspace navigation preserves
   assert.equal(harness.ipcMain.listenerCount('funds-trace:titlebar'),0);win.close();await harness.flush();
 });
 
+test('the first Agent composer respects a portaled menu, navigation and the first deliberate Agent press', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/live.js'), 'utf8');
+  const guard = source.slice(source.indexOf('let bindingFocus;'), source.indexOf('  const ready ='));
+  const owner = new EventTarget(), window = new EventTarget(), embedded = new EventTarget();
+  window.parent = { document: owner };
+  const root = { inert: false };
+  const frame = { contentWindow: embedded, contentDocument: { documentElement: root } };
+  owner.body = {}; owner.activeElement = owner.body;
+  let hover = '';
+  owner.querySelector = selectors => hover && selectors.includes(hover);
+  vm.runInNewContext(guard + '\nguardFocus();', { window, frame, AbortController });
+  assert.equal(root.inert, false);
+  hover = '#flowTableScroll:hover'; owner.dispatchEvent(new Event('pointerover'));
+  assert.equal(root.inert, true);
+  hover = '';
+  for (const selector of ['#editorToolbar','.toolbar-menu','#casesFrame','#analysisFrame','#agentPreviewSplitter']) {
+    embedded.dispatchEvent(new Event('pointerover'));
+    assert.equal(root.inert, false);
+    owner.activeElement = {closest: selectors => selectors.includes(selector)};
+    owner.dispatchEvent(new Event('focusin'));
+    assert.equal(root.inert, true, selector);
+  }
+  embedded.dispatchEvent(new Event('pointerdown'));
+  assert.equal(root.inert, false);
+  owner.dispatchEvent(new Event('focusin'));
+  assert.equal(root.inert, false, 'binding guard is retired after explicit interaction');
+});
+
+test('synthetic canvas undo can retire an already absent legacy edge preference', async () => {
+  const harness = mainHarness({ synthetic: true });
+  await harness.flush();
+  harness.ready.resolve({ origin, token: 'synthetic-undo' });
+  await harness.flush();
+  const sender = harness.state.windows[0].businessView.webContents;
+  const request = (operation, key, value) => {
+    const event = { sender, senderFrame: sender.mainFrame };
+    harness.ipcMain.emit('funds-trace:preferences', event, operation, key, value);
+    return event.returnValue;
+  };
+  assert.equal(request('remove', 'fund_edge_label'), true);
+  assert.equal(request('set', 'fund_edge_label', 'money'), true);
+  assert.equal(request('remove', 'fund_edge_label'), true);
+  assert.equal(request('get', 'fund_edge_label'), null);
+  assert.equal(request('remove', 'fund_window_state'), null);
+  harness.app.quit(); await harness.flush();
+});
+
 test('only successful appearance commits broadcast pure snapshots to owned windows and keep geometry private', async () => {
   const values=new Map(),harness=mainHarness({preferenceValues:values});await harness.flush();
   harness.ready.resolve({origin,token:'SYN_MAIN_ONLY_APPEARANCE_TOKEN'});await harness.flush();

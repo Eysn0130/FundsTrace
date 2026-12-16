@@ -151,3 +151,16 @@ test('table viewport retains only an exact row identifier and valid geometry', (
     assert.equal(store.get('A', '0').query.viewport, undefined);
   }
 });
+
+test('submitted ledger filters are copied independently without retaining rows or response facts', () => {
+  const store = create();
+  const submitted = { kw:'SYN-APPLIED', account:'000A', accountKey:'entity-key', min_amount:'9007199254740993.45',
+    tracked:true, rows:[{amount:'SYN-FACT'}], total:'SYN-FACT', viewport:{rowId:'SYN-FACT'}, bulkCount:'SYN-FACT' };
+  store.capture({caseId:'1',canvasId:'0'},{query:{kw:'not submitted',submitted}});
+  submitted.kw='changed';
+  const saved=store.get('1','0').query;
+  assert.equal(saved.kw,'not submitted'); assert.equal(saved.submitted.kw,'SYN-APPLIED');
+  assert.equal(saved.submitted.accountKey,'entity-key'); assert.equal(saved.submitted.min_amount,'9007199254740993.45');
+  assert.equal(saved.submitted.tracked,true);
+  assert.ok(!JSON.stringify(saved).includes('SYN-FACT'));
+});

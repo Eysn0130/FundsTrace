@@ -4,7 +4,7 @@
   'use strict';
   const channel = 'fundstrace:workspace', version = 1;
   const analysisFrame = document.querySelector('#analysisFrame');
-  let analysisLoaded = false, revision = 0;
+  let analysisLoaded = false, revision = 0, pendingAlgorithm = null;
   const frame = document.querySelector('#casesFrame'), graphPage = document.querySelector('#graphPage');
   let page = 'home', surface = 'cases', loaded = false, busyOwner = null, pendingImportOpen = null;
   const feedbackInstances = { workspace: null, analysis: null };
@@ -150,6 +150,14 @@
     ensureFrames();
     if (state.caseId && state.cases.length) post(context());
     if (analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,...context(),surface:'analysis',active:page==='analysis'},location.origin);
+    // Whether preloaded or opened cold, the frame receives exactly one
+    // shortcut after its binding. Never leave a handler on a future load.
+    if (pendingAlgorithm && (page !== 'analysis' || pendingAlgorithm.caseId !== String(state.caseId)
+      || pendingAlgorithm.generation !== state.caseGeneration || pendingAlgorithm.revision !== revision)) pendingAlgorithm = null;
+    if (pendingAlgorithm && analysisLoaded) {
+      analysisFrame.contentWindow?.postMessage({channel,version,...pendingAlgorithm},location.origin);
+      pendingAlgorithm = null;
+    }
     if (changed) { post({type:'cases-changed'}); if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'cases-changed'},location.origin); }
   }
   let homeRefresh;
@@ -210,7 +218,9 @@
     if (page === 'home') url.searchParams.delete('page'); else url.searchParams.set('page',page);
     history.replaceState(null,'',url);
     if (page === 'home') requestAnimationFrame(()=>{state.graphCamera?.resize?.();scheduleGraphViewport();scheduleGraphLabels();});
-    if (returning) homeRefresh=refreshAll({tableQuery}).catch(()=>toast('部分数据刷新失败，请稍后重试','err'));
+    if (returning) homeRefresh=refreshAll({tableQuery}).then(() => true, () => {
+      toast('部分数据刷新失败，请稍后重试','err'); return false;
+    });
     return true;
   }
   function valid(message) {
@@ -387,14 +397,19 @@
           if (!window.FundsDataToolsActions.open('import',document.querySelector('#navAccounts'))) throw new Error(accountReason(binding) || '身份证对照表导入暂不可用');
         } else if (payload.action==='download-template') await window.FundsDataToolsActions.downloadTemplate();
         else if (payload.action==='view-flows' && typeof payload.account==='string' && payload.account.trim()) {
+          const sourcePage=page, ownsQuery=window.FundsTableDrafts.captureQueryIntent();
           const value=await caseRequest('/api/account-registry/profile?'+new URLSearchParams({case_id:String(binding.caseId),account:payload.account}));
-          if (!isCurrentCase(binding,false) || value.case_id!==String(binding.caseId) || value.account!==payload.account) throw new Error('案件或账户已变化，请重新选择');
+          if (!isCurrentCase(binding) || page!==sourcePage || !ownsQuery()
+            || value.case_id!==String(binding.caseId) || value.account!==payload.account) throw new Error('案件或账户已变化，请重新选择');
           show('home',{tableQuery:'caller'});
-          for (const id of ['fAccount','fName','fCounter','fKw','fMin','fMax','fFrom','fTo']) document.querySelector('#'+id).value='';
-          document.querySelector('#fTracked').checked=false;
-          document.querySelector('#fAccount').value=payload.account;
-          document.querySelector('#fAccount').dataset.exactAccount=payload.account;
-          await doSearch(1);
+          // The graph may have changed while the registry was open. Bind the
+          // target once, after that read, unless the user has moved on.
+          const returning=homeRefresh;
+          if (!await returning || homeRefresh!==returning || page!=='home' || !isCurrentCase(binding) || !ownsQuery()) {
+            throw new Error('画布或查询条件已变化，请重新选择');
+          }
+          const display=String(value.display_account || value.account_number || payload.account).trim();
+          if (!await showAccountFlows(payload.account, display || payload.account)) throw new Error('目标账户的流水查询未完成');
         } else throw new Error('不支持此账户操作');
         sync();reply(true);
       } else {
@@ -437,10 +452,10 @@
     document.querySelector('#navAnalysis').onclick=()=>show('analysis');
     for(const link of document.querySelectorAll('#analysisLink,[data-analysis-algorithm]')) link.addEventListener('click',event=>{
       if(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault(); show('analysis');
+      event.preventDefault();
       const algorithm=link.dataset.analysisAlgorithm;
-      if(algorithm) analysisFrame.addEventListener('load',()=>analysisFrame.contentWindow?.postMessage({channel,version,type:'algorithm',algorithm},location.origin),{once:true});
-      if(algorithm && analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'algorithm',algorithm},location.origin);
+      pendingAlgorithm = algorithm && state.caseId ? {type:'algorithm',algorithm,caseId:String(state.caseId),generation:state.caseGeneration,revision} : null;
+      show('analysis');
     });
     document.querySelector('#navSettings').onclick=()=>window.FundsAppearance?.openSettings();
     if (window.FundsDesktopPreferences) document.querySelector('#browserCaption').hidden=true;
