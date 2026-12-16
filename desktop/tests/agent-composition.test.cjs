@@ -52,6 +52,55 @@ test('an unavailable local upgrade leaves the prior choice intact and surfaces a
   assert.equal(defaults.currentSelection(), selected);
 });
 
+test('a late local model preserves external choices, running work and the scope of the relay key', async () => {
+  const {apply} = await import('../harness/workbench/local-identity.mjs');
+  const provider = 'fundstrace-local', model = 'qwen35-9b', baseURL = 'http://127.0.0.1:45123/v1';
+  const fallback = {provider:'deepseek-official', model:'deepseek-flash'};
+  const saved = {provider, model:'qwen35-4b'};
+  const route = {provider, api:'openai-completions', models:[{id:model}], baseURL};
+  const offer = {type:'fundstrace-local-ready', route, key:'synthetic-only-key', implicit:true};
+  const handlers = {}, routes = [];
+  function agent(current, next=null, status='idle', origin) {
+    return {model:{current:()=>current, select:selection => { current=selection; }}, session:{header:{origin}, next}, status};
+  }
+  const blank = agent(fallback), recorded = agent(fallback, fallback), busy = agent(saved, saved, 'running');
+  const external = agent({...saved, provider:'other'}), subagent = agent(saved, saved, 'idle', 'subagent');
+  const services = {
+    llm:{listProviders:()=>[]}, piAiProviders:{register:(name, config)=>routes.push([name, config])},
+    agents:{list:()=>[blank, recorded, busy, external, subagent]},
+    sessionProjections:{snapshot:({next})=>({values:{modelSelection:{next}}})},
+  };
+  const ctx = {get:name=>services[name], on:(name, fn)=>{handlers[name]=fn;},
+    systemPrompt:{section(){},getSectionOrder:()=>10200}};
+  apply(ctx, {waiting:true});
+  try {
+    process.emit('message', {...offer, route:{...route, baseURL:'https://example.invalid/v1'}});
+    assert.deepEqual(routes, []);
+    process.emit('message', offer);
+    process.emit('message', offer);
+    assert.equal(routes.length, 1);
+    assert.equal(JSON.stringify(routes).includes(offer.key), false);
+    assert.deepEqual(blank.model.current(), {provider, model});
+    assert.deepEqual(recorded.model.current(), fallback);
+    assert.deepEqual(busy.model.current(), saved);
+    assert.deepEqual(subagent.model.current(), saved);
+    assert.equal(external.model.current().provider, 'other');
+    busy.status = 'idle';
+    handlers['agent/status']({agent:busy,status:'idle'});
+    assert.deepEqual(busy.model.current(), {provider, model});
+    handlers['app-boot/config-reload']();
+    const newlySelected = agent(fallback);
+    handlers['agent/created']({agent:newlySelected});
+    assert.deepEqual(newlySelected.model.current(), fallback);
+    const auth = patch => {
+      const headers=new Headers();
+      return handlers['llm-pi-ai/request-headers']({provider,model,baseURL,...patch},headers,()=>headers).get('authorization');
+    };
+    assert.equal(auth({}), 'Bearer ' + offer.key);
+    for (const patch of [{provider:'other'}, {model:'other'}, {baseURL:'http://127.0.0.1:45124/v1'}]) assert.equal(auth(patch), null);
+  } finally { handlers.dispose(); }
+});
+
 test('a checked patch is kept with the local model address marked, and filled with the address of the next start', async () => {
   const { patchTemplate, patchFromTemplate } = await load();
   const kept = patchTemplate(patch(40123), 'http://127.0.0.1:40123/v1');

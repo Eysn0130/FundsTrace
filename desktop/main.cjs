@@ -587,6 +587,11 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined;
           const runtimes = harnessRuntimes ??= harnessRuntime();
+          // Only a supported installed Windows backend can offer a relay,
+          // either now or when its weights finish downloading.
+          const relay = app.isPackaged && process.platform === 'win32' && !models.belowMemoryFloor(os.totalmem())
+            ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
+            : undefined;
           // A tree the unpacking has just checked (ready() says verified) is not read again: only its inventory and CLI.
           const hostsReady = runtimes.ready('harness').then(({runtimeDir, verified}) => prepareHosts({runtimeDir,
             verify: verified === 'quick' || verified === 'full' ? 'manifest' : 'quick',
@@ -597,7 +602,7 @@ else {
             ...caseOptions,
             // Installed app: the data service's foreground relay to the local model, asked at each Host start (its key
             // changes with each data-service start). Development: a llama server named by FT_AGENT_LOCAL_MODEL_PORT.
-            localModel: app.isPackaged ? () => require(path.join(paths.adapterRoot, 'agent-model.cjs')).agentModel(dataPort, token, HEADER)
+            localModel: app.isPackaged ? relay
               : localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-9b'} : undefined,
             fixture}));
           // An unpack failure reports its own reason; a tree that unpacked but cannot start reports harness_start_failed.
@@ -748,7 +753,7 @@ else {
         if (['check', 'download', 'install'].includes(action)) return updateService.action(action);
         return null;
       });
-      // Installed builds only: source/synthetic runs never fetch 6 GB of models.
+      // Installed builds only: source/synthetic runs never fetch model weights.
       let modelSession;
       modelService = models.modelService({
         enabled: app.isPackaged && !synthetic && !modelTrial,
@@ -761,6 +766,7 @@ else {
           return result.canceled ? [] : result.filePaths;
         },
         notify: value => {
+          if (value.phase === 'ready' && !quitting) void agentGateway?.modelsReady();
           for (const win of windows) {
             const contents = windowContents(win);
             if (!win.isDestroyed() && contents && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(models.CHANNEL, value);

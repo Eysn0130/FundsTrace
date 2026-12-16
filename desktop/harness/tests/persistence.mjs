@@ -137,6 +137,39 @@ try {
       else assert.equal(written, saved);
     } finally { await upgraded.stop(); }
   }
+  // Cold launch and a late relay honor both user layers, even with a cached composition.
+  for (const withProfile of [false, true]) {
+    const identity = withProfile ? 'both-layers' : 'home-layer';
+    const directory = homeFor(root, identity), home = path.join(directory, 'dsh');
+    const defaults = path.join(home, 'cordis.patch.yml');
+    const profile = path.join(home, 'profiles', 'web', 'cordis.patch.yml');
+    await mkdir(path.dirname(profile), {recursive:true});
+    const choice = model => '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: other-provider\n    model: '+model+'\n';
+    await writeFile(defaults, choice('explicit-home'));
+    if (withProfile) await writeFile(profile, choice('explicit-profile'));
+    for (let i = 0; i < 2; i++) {
+      const entry = await upgrade({caseId:'2', identity, signal:new AbortController().signal});
+      try {
+        const overlay = await readFile(path.join(directory, 'workbench.yml'), 'utf8');
+        assert.equal(overlay.includes('provider: fundstrace-local\n    model: qwen35-9b'), false);
+        assert.equal(await readFile(defaults, 'utf8'), choice('explicit-home'));
+        if (withProfile) assert.equal(await readFile(profile, 'utf8'), choice('explicit-profile'));
+      } finally { await entry.stop(); }
+    }
+  }
+  // The home layer overrides the profile. The profile editor cannot migrate a home-owned 4B default.
+  const legacyHome = homeFor(root, 'old-home-layer'), legacyFile = path.join(legacyHome, 'dsh', 'cordis.patch.yml');
+  const oldSelection = '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: fundstrace-local\n    model: qwen35-4b\n';
+  await mkdir(path.dirname(legacyFile), {recursive:true});
+  await writeFile(legacyFile, oldSelection);
+  for (let i = 0; i < 2; i++) {
+    const host = await upgrade({caseId:'2', identity:'old-home-layer', signal:new AbortController().signal});
+    try {
+      const overlay = await readFile(path.join(legacyHome, 'workbench.yml'), 'utf8');
+      assert.ok(overlay.includes('provider: fundstrace-local\n    model: qwen35-9b'));
+      assert.equal(await readFile(legacyFile, 'utf8'), oldSelection);
+    } finally { await host.stop(); }
+  }
   console.log('case homes: persist, drop keys on stop, go to the Recycle Bin only when confirmed deleted');
 } finally {
   await settings?.dispose().catch(() => {});

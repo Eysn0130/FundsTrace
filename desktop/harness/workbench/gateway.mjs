@@ -367,6 +367,15 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       } finally { warming = false; }
     },
     releaseWarm,
+    // A download may finish after prewarming or while the case is opening.
+    // Keep the live Host, bindings, pending edits and running turns intact.
+    modelsReady() {
+      return Promise.allSettled([...hosts.values()].filter(entry => entry.key.startsWith('case:') && !entry.stopping)
+        .map(async entry => {
+          const host = await entry.opening;
+          if (!entry.stopping && hosts.get(entry.key) === entry) await host.enableLocalModel?.();
+        }));
+    },
     // The tools binding: one Host per tools slot (the lowest free among open windows), on a workspace of no case,
     // reused until the window navigates away.
     async openTools(id) {

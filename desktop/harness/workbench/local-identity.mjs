@@ -21,13 +21,52 @@ export async function upgradeLocalDefault(ctx, model) {
   if (replacesLocalModel(defaults.currentSelection(), model)) throw failure;
 }
 
-export function apply(ctx, {model}) {
+export function apply(ctx, {model, waiting}) {
+  let implicit = false;
   // A recorded selection takes precedence over the profile default. Append the next choice
   // through Harness so prior requests and messages still name the model that produced them.
-  ctx.on('agent/created', ({agent}) => {
+  function select(agent) {
+    if (!model || waiting && (agent.status !== 'idle' || agent.session.header.origin)) return;
     const selected = agent.model.current();
     if (replacesLocalModel(selected, model)) agent.model.select({...selected, model});
-  });
+    // The pinned bundle's fallback is not an explicit choice. Never replace
+    // a recorded request, a pending selection, or a user's saved default.
+    else if (implicit && selected?.provider === 'deepseek-official' && selected.model === 'deepseek-flash'
+        && !selected.reasoningEffort && ctx.get('sessionProjections').snapshot(agent.session, ['modelSelection'])
+          .values.modelSelection?.next === null) agent.model.select({provider:localProvider, model});
+  }
+  ctx.on('agent/created', ({agent}) => select(agent));
+  if (waiting) {
+    const receive = message => {
+      if (model || message?.type !== 'fundstrace-local-ready') return;
+      const {route, key} = message;
+      if (route?.provider !== localProvider || route.models?.length !== 1 || route.models[0]?.id !== 'qwen35-9b'
+          || route.api !== 'openai-completions' || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(route.baseURL)
+          || typeof key !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(key)) return;
+      try {
+        if (ctx.get('llm').listProviders().some(p => p.id === localProvider)) return;
+        // Launch-time environment references are immutable. Keep the late key
+        // out of configuration and authorize only this exact local route.
+        const detach = ctx.on('llm-pi-ai/request-headers', (request, headers, next) => {
+          const outgoing = next();
+          if (request.provider === localProvider && request.model === model && request.baseURL === route.baseURL)
+            outgoing.set('Authorization', 'Bearer ' + key);
+          return outgoing;
+        }, {prepend:true});
+        const {displayName, api, baseURL, models, retryPolicy} = route;
+        try { ctx.get('piAiProviders').register(localProvider, {displayName, api, baseURL, models, retryPolicy}); }
+        catch (error) { detach(); throw error; }
+        model = models[0].id;
+        implicit = message.implicit === true;
+        // A later profile choice must not be treated as the startup fallback.
+        ctx.on('app-boot/config-reload', () => { implicit = false; });
+        ctx.on('agent/status', ({agent, status}) => { if (status === 'idle') select(agent); });
+        for (const agent of ctx.get('agents').list()) select(agent);
+      } catch { ctx.logger.warn('The local model could not be activated for this case.'); }
+    };
+    process.on('message', receive);
+    ctx.on('dispose', () => process.off('message', receive));
+  }
   ctx.systemPrompt.section({
     name: 'fundstrace:local-identity',
     order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),

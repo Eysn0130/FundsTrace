@@ -1,4 +1,5 @@
 // Synthetic completions only. Run with FT_HARNESS_NODE and FT_HARNESS_STAGE as for persistence.mjs.
+// --late opens the first historical Session before the new weight is available.
 import assert from 'node:assert/strict';
 import {mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
@@ -29,16 +30,23 @@ async function waitFor(file) {
 export const inject = ['appReady', 'sessionController', 'agents'];
 export function apply(ctx) {
   ctx.appReady.onReady(() => setImmediate(async () => {
-    const stage = process.env.FT_HARNESS_LOCAL_MODEL;
     const report = [];
     let failure;
     ctx.on('agent/error', ({error}) => { failure = error; });
     try {
-      const {run, sessions} = await waitFor('start.json');
+      const {run, sessions, late} = await waitFor('start.json');
+      const stage = late ? current : process.env.FT_HARNESS_LOCAL_MODEL;
       for (const [i, [agentPreset, sizes]] of (run === 'direct' ? [['standard', repeat(12, 3200)]] : histories).entries()) {
         const {sessionId} = sessions ? sessions[i] : await ctx.sessionController.create({cwd: process.cwd(), agentPreset});
         const {agent, error} = await ctx.sessionController.resolveAgent(sessionId);
         if (error) throw error;
+        if (late && i === 0) {
+          assert.equal(agent.model.current().model, older);
+          await writeFile('opened.tmp', JSON.stringify({pid:process.pid}));
+          await rename('opened.tmp', 'opened.json');
+          for (let n=0; n<100 && agent.model.current().model !== current; n++) await delay(50);
+        }
+        assert.equal(agent.model.current().model, stage);
         const events = () => agent.session.snapshotEvents();
         const answers = () => events().filter(e => e.type === 'assistant/message').length;
         const before = answers();
@@ -71,7 +79,8 @@ async function check() {
     req.setEncoding('utf8');
     for await (const text of req) raw += text;
     const body = JSON.parse(raw);
-    calls.push({model: body.model, max: body.max_tokens ?? body.max_completion_tokens,
+    calls.push({model: body.model, authorized: req.headers.authorization === 'Bearer synthetic-local',
+      max: body.max_tokens ?? body.max_completion_tokens,
       summary: raw.includes('CONTEXT CHECKPOINT COMPACTION')});
     const meta = {id: crypto.randomUUID(), object: 'chat.completion.chunk', model: body.model, created: 1};
     res.writeHead(200, {'Content-Type':'text/event-stream'});
@@ -83,8 +92,8 @@ async function check() {
     await new Promise((resolve, reject) => endpoint.on('error', reject).listen(0, '127.0.0.1', resolve));
     const port = endpoint.address().port;
     const runtimeDir = process.env.FT_HARNESS_STAGE, nodePath = process.env.FT_HARNESS_NODE;
-    let sessions, model = older;
-    const start = await prepareHosts({runtimeDir, nodePath, temporaryRoot: root, localModel: async () => ({
+    let sessions, model = older, unavailable = false;
+    const start = await prepareHosts({runtimeDir, nodePath, temporaryRoot: root, localModel: async () => unavailable ? null : ({
       baseUrl: 'http://127.0.0.1:' + port + '/v1', model, apiKey: 'synthetic-local'})});
     for (const run of ['old', 'upgrade', 'direct']) {
       const identity = run === 'direct' ? 'direct' : 'case';
@@ -94,17 +103,26 @@ async function check() {
       await writeFile(path.join(home, 'dsh', 'cordis.patch.yml'),
         '- insert:\n    - id: synthetic-session-driver\n      name: ' + JSON.stringify(fileURLToPath(import.meta.url)) + '\n');
       const launch = run === 'direct' ? await prepareHosts({runtimeDir, nodePath, temporaryRoot: root, localModel: {port, model}}) : start;
+      const late = run === 'upgrade' && process.argv.includes('--late');
+      unavailable = late;
       const host = await launch({caseId: '1', identity, signal: new AbortController().signal});
       try {
         calls.length = 0;
-        await writeFile(path.join(host.work, 'start.tmp'), JSON.stringify({run, sessions: run === 'upgrade' ? sessions : undefined}));
+        await writeFile(path.join(host.work, 'start.tmp'), JSON.stringify({run, late, sessions: run === 'upgrade' ? sessions : undefined}));
         await rename(path.join(host.work, 'start.tmp'), path.join(host.work, 'start.json'));
+        if (late) {
+          assert(!host.readback.modelProviders.includes('fundstrace-local'));
+          assert.equal((await waitFor(path.join(host.work, 'opened.json'))).pid, host.pid);
+          unavailable = false;
+          await host.enableLocalModel();
+        }
         const observed = await waitFor(path.join(host.work, 'result.json'));
         assert.ok(observed.every(item => item.sessionId), JSON.stringify(observed));
         assert.equal(observed.length, run === 'direct' ? 1 : histories.length);
         if (run === 'old') sessions = observed;
         if (run === 'upgrade') assert.deepEqual(observed, sessions);
         assert.ok(calls.length && calls.every(call => call.model === model && call.max > 1));
+        if (late) assert.ok(calls.every(call => call.authorized));
         if (run !== 'old') assert.ok(calls.some(call => call.summary && call.max === 4096));
         await rm(path.join(host.work, 'start.json'));
         await rm(path.join(host.work, 'result.json'));

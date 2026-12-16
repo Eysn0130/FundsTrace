@@ -86,6 +86,38 @@ test('windows on the same case share one Host; it stops with the last of them an
   }
 });
 
+test('late model availability reaches each current case once, keeping its work and tools alive', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = await backend({current:[{id:1,created_at:'a'}, {id:2,created_at:'b'}]});
+  const starting = Promise.withResolvers(), finish = Promise.withResolvers();
+  const started = [], stopped = [], enabled = [];
+  const startHost = async ({caseKey, role}) => {
+    started.push(caseKey);
+    if (caseKey === '2-b') { starting.resolve(); await finish.promise; }
+    return {port:1, peer:'test', stop:async () => stopped.push(caseKey),
+      enableLocalModel:() => enabled.push(role || caseKey)};
+  };
+  const gateway = await createGateway({backendOrigin:api.origin, bootstrap:'synthetic', startHost});
+  try {
+    await gateway.prewarm('1');
+    const original = await gateway.open(1, '1');
+    await gateway.open(2, '1');
+    const tools = await gateway.openTools(1);
+    const opening = gateway.open(3, '2');
+    await starting.promise;
+    const update = gateway.modelsReady();
+    gateway.close(3); // its pending start outlives the last owner
+    finish.resolve();
+    await assert.rejects(opening);
+    await update;
+    assert.deepEqual(enabled, ['1-a']);
+    assert.deepEqual(stopped, ['2-b']);
+    assert.equal(await gateway.openTools(1), tools);
+    assert(gateway.allowsSocket(1, gateway.origin.replace('http:', 'ws:') + original + 'api/remote.mux'));
+    assert.deepEqual(started, ['1-a','fundstrace-tools','2-b']);
+  } finally { finish.resolve(); await gateway.dispose(); await api.close(); }
+});
+
 test('switching to another case revokes the old binding at once, even if the new one fails; clean-up errors do not block', async () => {
   const { createGateway } = await import('../harness/workbench/gateway.mjs');
   const cases = { current: [{ id: 1, created_at: 'a' }, { id: 2, created_at: 'b' }] };
