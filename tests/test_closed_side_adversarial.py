@@ -18,12 +18,33 @@ from adversarial_run import _import, origins
 SEEDS = (7,)
 CELLS = int(os.environ.get("CLOSED_SIDE_CELLS", "1200"))
 HORIZON = timedelta(hours=12)
+# Axiom C: the payee books a transfer no earlier than the payer less thirty seconds. Ten seconds early is
+# inside it and must never be paired wrongly; forty-five seconds early breaks it and is reported apart.
+EARLY = {"early10": (-10, -10), "early45": (-45, -45)}
+
+
+def _early_cells(start):
+    off = {key: values[0] for key, values in world.DIMENSIONS.items()}
+    cells = []
+    for delay in EARLY:
+        for count in (1, 2, 3):
+            for spacing in ("apart", "close"):
+                for omit in ("none", "excerpt", "excerpt_swap", "chain_break", "edge_gap"):
+                    number = start + len(cells)
+                    cell = world.build(number, {**off, "delay": delay, "count": count, "spacing": spacing, "omit": omit},
+                                       random.Random(number))
+                    if delay == "early45":
+                        cell.outside.add("C")
+                    cells.append(cell)
+    return cells
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_case, seed):
+def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_case, seed, monkeypatch):
     from app import mirror_closed_side, mirror_pairs
+    monkeypatch.setattr(world, "NEAR_DELAYS", {**world.NEAR_DELAYS, **EARLY})
     cells = [world.build(number, values, random.Random(number)) for number, values in enumerate(world.grid(seed, CELLS))]
+    cells += _early_cells(len(cells))
     by_number = {cell.number: cell for cell in cells}
     stats, wrong = Counter(), []
     for balance in (True, False):
@@ -57,4 +78,8 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     print(seed, dict(sorted(stats.items())))
     # The proof does not stand idle: some groups of the grid are proved.
     assert stats["right:in_axiom"] > 0
-    assert wrong == [], (dict(stats), wrong[:5])
+    # Inside the axioms, and where only W3 is broken, nothing is paired wrongly. A wrong pair in a cell
+    # that breaks W5, W2 or C is reported by its axiom for review; none is known.
+    outside_c = [item for item in wrong if "C" in item["outside"].split("+")]
+    print("wrong where C is broken:", len(outside_c), [item["values"]["omit"] for item in outside_c])
+    assert [item for item in wrong if item not in outside_c] == [], (dict(stats), wrong[:5])
