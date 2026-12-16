@@ -7,10 +7,18 @@ Equal digests and a lower, flat memory curve are the evidence for the "after" ar
 adds further argument sets to compare with "before" (for example --variant "--ctx-checkpoints 0", which
 changes answers and is therefore not used).
 
+With --history the question is another one: does an answer depend on what the process answered before?
+The product loads a model on demand and unloads it when idle, so the same question is sometimes answered
+by a fresh process and sometimes after dozens of others. For each argument set every prompt is answered
+three ways (a fresh process for each prompt; one process, in order; one process, in reverse order) and the
+three answers are compared prompt by prompt. An argument set is fit for the product only if they agree.
+
 Synthetic prompts only. Nothing is written but this report on standard output.
 
     python scripts/model_cache_probe.py --server /path/llama-server --model /path/Qwen3.5-9B-Q4_K_M.gguf \\
         --prompts 40 --context 32768 --threads 4
+    python scripts/model_cache_probe.py --server ... --model ... --prompts 16 --rows 25 --answer 32 \\
+        --history --variant "--ctx-checkpoints 0"
 """
 import argparse
 from hashlib import sha256
@@ -56,6 +64,8 @@ def _prompt(index, size):
 
 
 def _run(args, extra, prompts):
+    """Answer prompts 0..prompts-1 in one process, or exactly the indexes of a sequence, in its order."""
+    order = list(range(prompts)) if isinstance(prompts, int) else list(prompts)
     port = _port()
     command = [args.server, "--model", args.model, "--alias", "probe", "--port", str(port), "--threads", str(args.threads),
                "--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1", *extra,
@@ -75,7 +85,7 @@ def _run(args, extra, prompts):
                 raise SystemExit("the server did not start with: " + " ".join(extra))
             time.sleep(0.5)
         memory, digests, seconds = [_memory(process.pid)], [], []
-        for index in range(prompts):
+        for index in order:
             body = {"model": "probe", "temperature": 0, "seed": SEED, "cache_prompt": False, "max_tokens": args.answer,
                     "chat_template_kwargs": {"enable_thinking": False},
                     "messages": [{"role": "user", "content": _prompt(index, args.rows)}]}
@@ -96,6 +106,21 @@ def _run(args, extra, prompts):
         process.wait(30)
 
 
+def _history(args, extra):
+    """The digests of each prompt's answer: from a fresh process, from one process in order, and in reverse."""
+    indexes = list(range(args.prompts))
+    fresh = [_run(args, extra, [index])[1][0] for index in indexes]
+    forward_memory, forward, _ = _run(args, extra, indexes)
+    _, backward, _ = _run(args, extra, indexes[::-1])
+    backward = backward[::-1]
+    differing = [index for index in indexes if len({fresh[index], forward[index], backward[index]}) != 1]
+    return {"arguments": list(extra), "independent_of_history": not differing, "prompts_differing": differing,
+            "fresh_vs_forward": sum(a != b for a, b in zip(fresh, forward)),
+            "fresh_vs_backward": sum(a != b for a, b in zip(fresh, backward)),
+            "forward_vs_backward": sum(a != b for a, b in zip(forward, backward)),
+            "memory_mib_forward": forward_memory, "answers_sha256_fresh": fresh}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True)
@@ -107,8 +132,22 @@ def main():
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--variant", action="append", default=[],
                         help='further arguments to add to "before" and compare, for example "--ctx-checkpoints 0"')
+    parser.add_argument("--history", action="store_true",
+                        help="check that each answer is the same from a fresh process, in order and in reverse order")
     args = parser.parse_args()
     report = {}
+    if args.history:
+        sets = [("after", AFTER)] + [(text, (*BEFORE, "--cache-ram", "0", "--fit", "off", *text.split())) for text in args.variant]
+        for name, extra in sets:
+            report[name] = _history(args, extra)
+        fresh = {name: run["answers_sha256_fresh"] for name, run in report.items()}
+        summary = {"prompts": args.prompts, "independent_of_history": {name: run["independent_of_history"] for name, run in report.items()},
+                   "prompts_differing": {name: run["prompts_differing"] for name, run in report.items()},
+                   "fresh_answers_differing_from_after": {name: sum(a != b for a, b in zip(fresh["after"], digests))
+                                                          for name, digests in fresh.items() if name != "after"}}
+        json.dump({"summary": summary, "runs": report}, sys.stdout, indent=1)
+        sys.stdout.write("\n")
+        return 0 if all(summary["independent_of_history"].values()) else 1
     variants = [("before", BEFORE), ("after", AFTER)] + [(text, (*BEFORE, *text.split())) for text in args.variant]
     for name, extra in variants:
         memory, digests, seconds = _run(args, extra, args.prompts)
