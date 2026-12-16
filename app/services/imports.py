@@ -1008,6 +1008,26 @@ def _reading_facts(row):
     return _key({**row, "currency": row.get("currency") or "CNY"})
 
 
+def _local_reading_sources(case_id, sources):
+    """A portable journal is not custody of the original (F75)."""
+    if not sources:
+        return {}
+    found = {}
+    for session in db.q_raw("""
+            select u.* from import_sessions u
+            join import_sources i on i.case_id=u.case_id and i.source_id=u.import_id
+                and i.sha256=u.sha256 and i.size_bytes=u.size_bytes and i.origin='upload'
+            join import_source_operations o on o.case_id=i.case_id and o.source_id=i.source_id and o.active
+            where u.case_id=? and u.stage='done' and u.source_state='retained'
+              and u.import_id in (select unnest(?::varchar[]))""", [case_id, sorted(sources)]):
+        try:
+            _source(session)
+        except ServiceError:
+            continue
+        found[session["import_id"]] = session
+    return found
+
+
 def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     """A row an earlier structure reading registered as other money is held (F75).
 
@@ -1026,6 +1046,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     ``excluded``: sources an upgrade re-read replaces (F44), never compared.
     """
     from app.table_cancellation_links import active_support_sql
+    from .import_posting_overlap import historical_additions, HISTORY_HOLD
     structure = table_structure_reading
     if not rows or not plan.get(structure.PLAN_FLAG):
         return
@@ -1034,7 +1055,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     wanted = ",".join("(?,?)" for _ in members)
     fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     cursor = db.con().execute(f"""
-        select r.member_path,r.source_row,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
+        select r.member_path,r.source_row,r.source_id,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
                {','.join('f.' + field for field in fields)}
         from import_records r
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
@@ -1058,13 +1079,18 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
         requested[record["member_path"], record["source_row"]] = row
     conflicting = store.mapping() if store is not None else set()
     links = {}
+    additions = store.mapping() if store is not None else {}
+    sources = set()
     descriptions = structure.description_regions(plan)
-    headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if descriptions else {}
+    excluded_regions = descriptions | {
+        (entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
+        if entry.get("basis") == "manual_override"}
+    headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if excluded_regions else {}
     named = {}
     summary_conflict = ("conflicting_field", "同一原行的摘要与已登记流水不同。请核对原件，本次未新增流水。")
     field_conflict = ("conflicting_field", "同一原行的规范字段与已登记流水不同。请核对原件，本次未新增流水。")
     while batch:
-        for path, position, recorded, flow_id, *facts in batch:
+        for path, position, source_id, recorded, flow_id, *facts in batch:
             row = requested.get((path, position))
             if row is None:
                 continue
@@ -1074,28 +1100,82 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
                 continue
             legacy = recorded in structure.POLICIES[:3]
             same_row = importer._row_key(stored) == importer._row_key(row, default_currency="CNY")
-            if same_row and (legacy or not recorded or all((row.get(field) or "") == (stored.get(field) or "")
-                                                          for field in ("self_account", "self_name"))):
+            if same_row and (not recorded or all((row.get(field) or "") == (stored.get(field) or "")
+                                                 for field in ("self_account", "self_name"))):
                 continue
             number = row["_source_row"]
             summary_changed = (row.get("summary") or "") != (stored.get("summary") or "")
             if legacy:
-                index = bisect_right(headers.get(path, ()), position) if summary_changed else 0
-                if not index or (path, headers[path][index - 1]) not in descriptions:
+                index = bisect_right(headers.get(path, ()), position)
+                region = (path, headers[path][index - 1]) if index else None
+                extra = historical_additions(row, stored)
+                if extra and links.get(number, flow_id) == flow_id and region not in excluded_regions:
                     links[number] = flow_id
+                    sources.add(source_id)
+                    copies = additions[number][0] if number in additions else {}
+                    copies[source_id] = recorded
+                    additions[number] = (copies, extra)
                     continue
+                if not (summary_changed and region in descriptions):
+                    plan.setdefault(HISTORY_HOLD, set()).add(number)
             conflicting.add(number)
             if recorded:
                 records[number - 1]["details"].pop("source_ledger_evidence", None)
                 named[number] = summary_conflict if summary_changed else field_conflict
         batch = cursor.fetchmany(1024)
     if links:
-        plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
+        local = _local_reading_sources(case_id, sources)
+        links = {position: flow for position, flow in links.items() if position not in conflicting}
+        for row in rows:
+            number = row["_source_row"]
+            if number in links:
+                copies, extra = additions[number]
+                source_id = min((src for src in copies if src in local),
+                                key=lambda src: (local[src]["created_at"], src), default=None)
+                record = records[number - 1]
+                if source_id is None or not _adopt_recorded_reading(record, row, copies[source_id], extra):
+                    record["details"].pop("source_ledger_evidence", None)
+                    conflicting.add(number)
+                    named[number] = field_conflict
+                    plan.setdefault(HISTORY_HOLD, set()).add(number)
+                    del links[number]
+        plan[READING_HISTORY_LINKS] = links
+        _note_history_admission(plan, links, "same_original_earlier_reading", rows)
     # An archive's held row carries the archive basis, as its other history
     # holds do; a package accepts the table basis on table sources only.
     basis = (table_import.ARCHIVE_HISTORY_CONFLICT_BASIS if plan["profile"] in table_archive.SUPPORTED_PROFILES
              else table_import.HISTORY_CONFLICT_BASIS)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=basis, reason=table_import.READING_HISTORY_REASON, named=named)
+
+
+def _adopt_recorded_reading(record, row, recorded, extra, *, policy=None):
+    """One physical posting, one adopted fact set. Keep the original cells
+    and the new reading's digest, without filling the older flow's blanks.
+    The normal writer and package checks then compare all adopted fields.
+    """
+    details = record["details"]
+    observed = table_import.flow_digest(row)
+    if details.get("flow_sha256") != observed:
+        raise import_validation.IntegrityError("historical observation changed")
+    basis = json.loads(details.get(table_structure_reading.DETAIL_FIELD) or "{}")
+    if policy:
+        # Exporting an old journal happens outside its frozen parse context.
+        basis.setdefault("policy", policy)
+    basis["duplicate_support"] = {"reading": recorded, "not_adopted": sorted(extra), "observed_sha256": observed}
+    note = table_structure_reading.detail(basis)
+    if len(note.encode("utf-8")) > 1024:
+        return False
+    if encoded := details.get("source_ledger_evidence"):
+        from app import source_ledger
+        ledger = source_ledger.validate(encoded)
+        if (ledger["kind"] != "financial" or table_import.flow_digest(ledger["row"]) != observed
+                or any(ledger["row"][field] != (row.get(field) or "") for field in ("self_account", "self_name"))):
+            raise import_validation.IntegrityError("historical source ledger changed")
+        ledger["row"].update(extra)
+        details["source_ledger_evidence"] = _json(ledger)
+    row.update(extra)
+    details.update(flow_sha256=table_import.flow_digest(row), table_structure_basis=note)
+    return True
 
 
 def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):
@@ -1373,7 +1453,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
             holds = fresh | set(retained_holds)
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
-                for number in holds:
+                for number in holds.difference(plan.get(READING_HISTORY_LINKS, ())):
                     plan["records"][number - 1]["details"].pop("source_ledger_evidence", None)
                 reason = ("有原币额、原交易时钟和收付两端相同的原行，原行同异待核。已保留原格。"
                           if plan["profile"] in table_import.CSV_DIRECT_ORIGINAL_PROFILES else
@@ -3567,28 +3647,24 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     (plan or table_plan)["records"] = journal_records
                     _close_staging(parsed)
             overlap_keys=(table_plan or {}).get("_card_posting_keys",{})
-            # A row an earlier structure reading registered as the same money
-            # is written as that flow's duplicate (F75), unless the overlap
-            # check placed it itself (importer.commit_rows reading_links).
+            # F75 supports the already registered observation. Its adopted
+            # facts go through the same full link validation as any replay.
             overlap_links=(table_plan or {}).get("_card_existing_postings",{})
             reading_links=(table_plan or {}).get(READING_HISTORY_LINKS,{})
-            if overlap_keys or overlap_links:
+            if overlap_keys or overlap_links or reading_links:
                 active_positions={row["_source_row"] for row in rows}
                 overlap_keys={n:k for n,k in overlap_keys.items() if n in active_positions and k[3] in active_positions}
                 overlap_links={n:v for n,v in overlap_links.items() if n in active_positions}
-            reading_money=None
-            if reading_links:
-                # Read before the writer: a staged plan's rows close with it.
-                reading_money={row["_source_row"]: importer.money_facts(row) for row in rows
-                               if row["_source_row"] in reading_links}
-                reading_links={n:v for n,v in reading_links.items() if n in reading_money}
+                reading_links={n:v for n,v in reading_links.items() if n in active_positions}
+                if any(overlap_links.get(n, fid) != fid for n, fid in reading_links.items()):
+                    raise ServiceError(409, "posting_link_stale", "同一原行的来源关联已变化，请重新预览")
+                overlap_links.update(reading_links)
             phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
                                            occurrence_digests=feedback_digests if plan is not None else table_digests,
                                            posting_keys=overlap_keys, posting_links=overlap_links,
-                                           reading_links=reading_links,
                                            trial_occurrence_links=(table_plan or {}).get("_trial_occurrence_links"),
                                            **({"verified_reference_rows": {
                                                record["record_no"]: record["details"][table_import.VERIFIED_REFERENCE_OCCURRENCE]
@@ -3627,10 +3703,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 from .import_posting_overlap import record_number_cells
                 record_number_cells(session["case_id"], import_id, table_plan)
                 # Positional, as every caller and wrapper of the read-back
-                # takes it; the money-only rows (F75) only when there are any.
+                # takes it; the F75 links only when there are any.
                 import_validation.verify_table_write(
                     session["case_id"], import_id, table_plan["profile"], manifest,
-                    *((reading_money,) if reading_money else ()))
+                    *((reading_links,) if reading_links else ()))
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?

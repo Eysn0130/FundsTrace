@@ -54,6 +54,31 @@ def _key(row):
             row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
 
 
+def historical_additions(row, stored):
+    """The only extra facts a v1-v3 physical replay may leave unadopted (F75).
+
+    The original account, reference, instant and its recorded clock spelling
+    must agree. A different value of a filled field is never an addition.
+    """
+    if (row.get("self_account") or "") != (stored.get("self_account") or ""):
+        return {}
+    extra = {field: "" for field in ("payer_name", "payee_name", "payer_bank", "payee_bank", "summary", "self_name")
+             if row.get(field) and not stored.get(field)}
+    if row.get("balance") is not None and stored.get("balance") is None:
+        extra["balance"] = None
+    if "self_name" in extra and not any(
+            row.get("self_account") and row["self_account"] == row.get(side + "_account")
+            and row["self_name"] == row.get(side + "_name") for side in ("payer", "payee")):
+        return {}
+    if not extra:
+        return {}
+    old = {**row, **extra}
+    if (importer._row_key(old, default_currency="CNY") != importer._row_key(stored)
+            or (old.get("self_name") or "") != (stored.get("self_name") or "")):
+        return {}
+    return extra
+
+
 def _joined_back(values, head, sheet, number, merged_column):
     """The cells of a misaligned middle line joined back as its import joined them, else None (F23, F74).
 
@@ -564,7 +589,9 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v5"
 # 空, null ...) states no number, as a blank cell does (``is_placeholder``):
 # no own number in one file, one kind of row across files.
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
-POSTING_IDENTITY_VERSION = 7
+# v8: register F75 support with the old flow's adopted facts. A longer
+# export may repeat the new observation after its older support is gone.
+POSTING_IDENTITY_VERSION = 8
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -608,6 +635,8 @@ PENDING_BASES = ("possible",)
 
 # The rows this binding's reading holds by itself (``imports._bind_table_plan``).
 FRESH_HOLD = "_posting_identity_fresh_holds"
+# v8 can withhold a former F75 support before held_rows sees the row.
+HISTORY_HOLD = "_posting_identity_history_holds"
 
 
 def needs_new_preview(request, plan):
@@ -624,6 +653,15 @@ def needs_new_preview(request, plan):
     """
     if not plan or request.get(POSTING_IDENTITY_KEY) == POSTING_IDENTITY_VERSION:
         return False
+    if rejected := plan.get(HISTORY_HOLD):
+        from .imports import _HISTORY_ADMISSION
+        spans = request.get(_HISTORY_ADMISSION, {}).get("spans", ())
+        starts = [first for first, _ in spans]
+        # A v7 alternate-column hold could be overridden by its F75 link.
+        # Only an actual history disposition, already rechecked by the
+        # caller, proves this record was left out of the original preview.
+        if any((i := bisect_right(starts, n)) == 0 or n > spans[i - 1][1] for n in rejected):
+            return True
     return set(plan.get(FRESH_HOLD, ())) != set(request.get(HOLD, ()))
 DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
@@ -689,6 +727,31 @@ def _heading_plan(headings, skip):
 
 def _cell_literal(literal):
     return literal.strip() if isinstance(literal, str) else "" if literal is None else str(literal)
+
+
+def _same_historical_cells(original, prior, mapped):
+    """Compare the original values after reordering columns or adding ancillary ones.
+
+    Only a reason to withhold a possible repeat. Keep nonblank unnamed and
+    repeated-heading cells in their own order. Row ordinals are file-local.
+    """
+    if not original or original[2] is None:
+        return False
+    if original[2] == prior[2]:
+        return True
+
+    def values(pair, earlier=None):
+        headings, cells = pair
+        named, ambiguous = _heading_plan(headings, frozenset())
+        return ({name: value for i, name in named if i < len(cells) and name not in _ROW_ORDINAL
+                 and (value := _cell_literal(cells[i]))
+                 and (earlier is None or name in earlier or i in mapped or _issued(name))},
+                tuple(value for i in ambiguous if i < len(cells) and (value := _cell_literal(cells[i]))))
+
+    if len(original) > 10:
+        mapped = mapped | original[10]
+    earlier = {name for _, name in _heading_plan(prior[2][0], frozenset())[0]}
+    return values(original[2], earlier) == values(prior[2])
 
 
 def _unmapped_cells(original, mapped):
@@ -1924,7 +1987,67 @@ def _forget_same_ledger_repeats(plan):
             details["reason"] = details["reason"].replace(text, "").strip()
 
 
-def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, *, evidence, container):
+def _historical_matching(reuses, candidates, order):
+    """Maximize explained postings of one file without losing a confirmed reuse.
+
+    Give each D3 posting its original flow first. An augmenting path from
+    a possible repeat can move a reuse only to another fully verified D3
+    alternative, and never leaves a previously matched posting unmatched.
+    """
+    from app.mirror_pairs import _kuhn
+    graph = {("flow", fid): [fid, *order(other)] for fid, other in reuses.items()}
+    confirmed = list(graph)
+    reserved = set(reuses)
+    for key, possible in candidates.items():
+        graph[key] = [*order(possible - reserved), *order(possible & reserved)]
+    return _kuhn([*confirmed, *sorted(candidates, key=lambda key: len(graph[key]))], graph)
+
+
+def _hold_historical_postings(candidates, records, posting, file_of, repeats, held,
+                              locked, existing, alternatives, order):
+    """A historical flow can explain one posting per physical file (D3).
+
+    Its several sources are not several payments. Conversely every reprint
+    of the posting it may explain must follow that posting, including I7.
+    """
+    groups = defaultdict(dict)
+    for pos in sorted(candidates):
+        if pos in held or pos in locked or pos in existing:
+            continue
+        key = posting(repeats[pos][0] if pos in repeats else pos)
+        if key[0] == "flow":
+            continue  # A confirmed match already accounts for this posting.
+        physical = file_of(records[pos].member)
+        positions, possible = groups[physical].setdefault(key, ([], set()))
+        positions.append(pos)
+        possible.update(candidates[pos])
+    reserved = defaultdict(lambda: defaultdict(list))
+    for pos, fid in {**existing, **locked}.items():
+        if pos in records and pos not in held and (physical := file_of(records[pos].member)) in groups:
+            reserved[physical][fid].append(pos)
+    for physical, pending in groups.items():
+        reuses = {}
+        for fid, positions in reserved[physical].items():
+            # A physical replay, a unique match, or a print without its own
+            # proof of interchangeability fixes the whole posting in place.
+            if any(pos in locked or pos not in alternatives for pos in positions):
+                reuses[fid] = set()
+                continue
+            other = set(alternatives[positions[0]])
+            for pos in positions[1:]:
+                other.intersection_update(alternatives[pos])
+            reuses[fid] = other - {fid} if fid in other else set()
+        possible = {key: targets for key, (_, targets) in pending.items()}
+        for key, selected in _historical_matching(reuses, possible, order).items():
+            if key[0] != "flow":
+                held.update(pending[key][0])
+            elif selected != key[1]:
+                for pos in reserved[physical][key[1]]:
+                    existing[pos] = selected
+
+
+def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, *, evidence, container,
+                         historical, implicit, alternatives, file_of, order):
     """Write rows the balance proves repeats of one posting of their own ledger as its duplicates (I7).
 
     Runs after ruling D3 has decided this upload's postings (aliases and links
@@ -1959,6 +2082,16 @@ def _same_ledger_repeats(plan, incoming, by_position, held, copies, actual, reco
     # raising here is a defect, never a silent "nothing folded" (review of
     # 01cc5d6f, M2).
     found, content, peers = _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual, records, posting)
+    if historical:
+        from .imports import READING_HISTORY_LINKS
+        locked = {**implicit, **linked, **plan.get(READING_HISTORY_LINKS, {})}
+        _hold_historical_postings(historical, records, posting, file_of, found, held,
+                                  locked, existing, alternatives, order)
+        if found:
+            # An unresolved posting breaks the chain. Only remaining
+            # postings can serve as witnesses for a booked repeat.
+            found, content, peers = _find_same_ledger_repeats(
+                plan, incoming, by_position, held, copies, actual, records, posting)
     if not found:
         return
     # A shared slot is only the multiset alignment between exports. A
@@ -2199,7 +2332,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
                json_extract_string(r.details_json,'$.occurrence_scope'),
                json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}'),v.link_disposition,
-               json_exists(r.details_json,'$.{same_ledger_repeat.DETAIL_FIELD}')
+               json_exists(r.details_json,'$.{same_ledger_repeat.DETAIL_FIELD}'),
+               coalesce(
+                   try(json_extract_string(json_extract_string(r.details_json,'$.table_structure_basis'),
+                                           '$.duplicate_support.observed_sha256')),
+                   json_extract_string(r.details_json,'$.flow_sha256'))
         from import_records r
         join selected v on r.case_id=v.case_id and r.source_id=v.source_id and r.record_no=v.source_row
         join import_sources s on s.case_id=v.case_id and s.source_id=v.source_id
@@ -2229,11 +2366,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
              filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher, link,
-             repeated) = values[len(fields):]
+             repeated, observed) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
             if link == "imported":
                 created[sha, number].add(fid)
+            # P5 can promote the surviving duplicate to imported. The
+            # observation still belongs to this physical row, not the role.
+            prior["_observed_sha256"] = observed
             if repeated:
                 repeat_flows.add(fid)
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
@@ -2272,13 +2412,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = set()
+    earlier_readings = set()
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
             where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case,src])
-        if not saved and not descriptions:
+        if not saved and profile not in table.READING_PROFILES:
             continue
         readings = _registered_readings(saved[0] if saved else {"import_id": src})
+        if profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in structure.POLICIES[:3]:
+            earlier_readings.add(src)
         if descriptions and profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in (
                 None, *structure.POLICIES[:4]):
             former_descriptions.add(src)
@@ -2324,6 +2467,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
         return sorted(fids, key=lambda fid: (fid not in stable, stable.get(fid, ()), fid))
 
     held = set()
+    historical = defaultdict(set)
+    # Some exact reuses are left to the writer, without a plan override.
+    # They have already consumed a flow of this file's multiset too.
+    implicit = {}
+    alternatives = {}
     # Rows held for a reason of their own (card sets deferred, a joined-back
     # text met again), never relabelled as unreadable.
     decided = set()
@@ -2867,6 +3015,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                         if index in fixed:
                             # The other records of the posting go where it is replayed.
                             for record in posting:
+                                if record[0] in again_here:
+                                    implicit[record[0]] = fixed[index]
                                 if record[0] not in replays and record[0] not in again_here:
                                     archive_join[record[0]] = fixed[index]
                             continue
@@ -2908,6 +3058,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                         for record in posting:
                             if slot[0] == "flow":
                                 archive_join[record[0]] = slot[1]
+                                if len(targets) > 1:
+                                    alternatives[record[0]] = targets
                             elif record[0] != slot[1]:
                                 archive_alias[record[0]] = item_of[slot[1]]
             # A row one with an earlier row of its member goes where that row
@@ -2930,6 +3082,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if theirs is not None:
                     # The first row replays its flow: the row one with it goes there too.
                     archive_join[pos] = theirs
+                    if twin in alternatives:
+                        alternatives[pos] = alternatives[twin]
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -3198,6 +3352,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             special_here = plan["profile"] in _BY_ORIGINALS
             own_all = (None if not original else _issued_numbers(
                 _unmapped_cells(original, frozenset() if special_here else mapped) or {}))
+            historical_numbers = None
             met_apart = False
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
@@ -3254,11 +3409,38 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 # summary. Treat the newly read text as an alternate reading,
                 # never proof of another payment. Exact member replays were
                 # checked by _bind_reading_history before this comparison.
-                if (src in former_descriptions and original and (member, original[0]) in descriptions
-                        and item.get("summary") and not prior.get("summary")
-                        and own == (importer._posting_key({**prior, "summary": item["summary"]}),
-                                    prior.get("self_account") or "", prior.get("self_name") or "")):
-                    alternate = True
+                extra_description = (src in former_descriptions and original and (member, original[0]) in descriptions
+                                     and item.get("summary") and not prior.get("summary")
+                                     and own == (importer._posting_key({**prior, "summary": item["summary"]}),
+                                                 prior.get("self_account") or "", prior.get("self_name") or ""))
+                # An old blank and the same original's newly read value do
+                # not distinguish two postings. A duplicate can outlive the
+                # first batch. Its observation may veto a second booking,
+                # never authorize a link, even after a package round trip.
+                observed = prior["_observed_sha256"]
+                additions = (stored_apart and (observed or src in earlier_readings)
+                             and historical_additions(item, prior))
+                same_observation = (additions and observed == table.flow_digest(item)
+                                    and observed != table.flow_digest(prior))
+                if extra_description or same_observation or (additions and src in earlier_readings):
+                    # Compare every named number first. A different number
+                    # overrides a shared one. Only this payment's own number
+                    # can flag a repeat despite differences in unnamed cells.
+                    numbers = registered_numbers((fid, prior, src, old_member, sha, old_number, alternate))
+                    previous_numbers = numbers[1] if numbers else {}
+                    if historical_numbers is None:
+                        named = _named_cells(original, frozenset() if special_here else mapped)
+                        historical_numbers = _issued_numbers(named[0]) if named is not None else {}
+                    if _shared_relation(historical_numbers, previous_numbers) == "distinct":
+                        continue
+                    if (extra_description or same_observation or other is None or other[2] is None
+                            or any(key_role(name) == OWN and previous_numbers.get(name) == value
+                                   for name, value in historical_numbers.items())
+                            or trade_role(item.get("trade_no"), historical_numbers,
+                                          _trade_heading(item, original, mapped)) == OWN
+                            or _same_historical_cells(original, other, mapped)):
+                        historical[pos].add(fid)
+                        continue
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
@@ -3378,6 +3560,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if (len(leaders) == 1 and not any(pos in separate for pos in postings[lone])
                         and (assigned[lone][0] == "new" and not reading[lone][2]
                              or assigned[lone][0] == "flow" and reading[lone][2] == 1)):
+                    if historical and assigned[lone][0] == "flow":
+                        for pos in postings[lone]:
+                            implicit[pos] = assigned[lone][1]
                     continue
                 for leader in leaders:
                     if leader in notes:
@@ -3393,6 +3578,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                                slot[1] if slot[0] == "flow" else None)
                         if fid is not None:
                             plan.setdefault("_card_existing_postings", {})[pos] = fid
+                            if reading[pos][0] is None and len(reading[pos][1]) > 1:
+                                alternatives[pos] = reading[pos][1]
                         # The writer keeps one flow per posting of these facts.
                         plan.setdefault("_card_posting_keys", {})[pos] = (DISTINCT_REFERENCE, token, None, pos)
         for pos in sorted(separate):
@@ -3477,7 +3664,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     # Rows of one own ledger at one moment the balance proves repeats of one
     # posting follow their kept row (I7), before copies follow theirs.
     _same_ledger_repeats(plan, incoming, by_position, held, all_copies, actual, collision_records,
-                         evidence=evidence, container=container)
+                         evidence=evidence, container=container, historical=historical, implicit=implicit,
+                         alternatives=alternatives, file_of=file_of, order=in_stable_order)
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
         if leader in held:

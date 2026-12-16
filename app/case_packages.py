@@ -170,6 +170,14 @@ def export_package(case_id):
                   and parser_version in ({cancellation_supported}) limit 1""", [case_id, *cancellation_profiles]).fetchone())
         has_table_records = bool(con.execute("""select 1 from import_sources where case_id=?
                   and row_kind='table_record' limit 1""", [case_id]).fetchone())
+        revised_records = []
+        if has_table_records:
+            from .services import legacy_posting_support
+            from .services.cases import ServiceError
+            try:
+                revised_records = legacy_posting_support.export_records(case_id)
+            except (ServiceError, ValueError, KeyError, TypeError) as exc:
+                raise HTTPException(409, "早期重复导入的来源与流水不一致，无法核实原件，请核对后再导出。") from exc
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
@@ -320,6 +328,12 @@ def export_package(case_id):
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, same_side]).write_parquet(str(path))
+                elif table == "import_records" and revised_records:
+                    relation(f"""select {cols.replace('details_json', 'coalesce(p.corrected,r.details_json) as details_json')}
+                        from import_records r left join (select unnest(?::varchar[]) sid,
+                             unnest(?::bigint[]) n, unnest(?::varchar[]) corrected) p
+                          on p.sid=r.source_id and p.n=r.record_no where r.case_id=?""",
+                        params=[*map(list, zip(*revised_records)), case_id]).write_parquet(str(path))
                 elif table in ("source_number_cells", "source_number_unnamed_cells"):
                     relation(f"select {cols} from source_number_cells where case_id = ? and "
                             + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),

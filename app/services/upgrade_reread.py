@@ -91,13 +91,15 @@ from .cases import ServiceError
 #      Editing another field no longer turns an inferred card into an account.
 #  18  table-structure-reading-v5: read the complete summary description
 #      heading on ordinary statements, preserving earlier source readings.
-REREAD_GENERATION = 18
+#  19  posting-identity-v8: F75 duplicates keep the supported posting's
+#      facts and record the newly read fields separately on their source.
+REREAD_GENERATION = 19
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {18: "ac59ac3b451d1873bc626976753f6043"}
+READINGS_PINNED = {19: "c221ec6a20c4c6d03d00d9f3ce6d40a3"}
 
 
 def readings_digest():

@@ -812,7 +812,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
-                                                  "posting-identity-v7+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v7+unmapped-source-reference-v5",
+                                                  "posting-identity-v8+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -967,15 +968,7 @@ def _flow_insert_values(row):
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
 
-def money_facts(row):
-    """A flow's money facts: time (with its clock basis), amount, currency and both accounts."""
-    utc = row.get("trade_time_utc")
-    return (utc is not None, _tkey(utc if utc is not None else row.get("trade_time")),
-            decimal.Decimal(str(row.get("amount") or 0)).quantize(_CENT), row.get("currency") or "CNY",
-            row.get("payer_account") or "", row.get("payee_account") or "")
-
-
-def _verify_posting_links(con, case_id, rows, posting_links, money_only=frozenset()):
+def _verify_posting_links(con, case_id, rows, posting_links):
     """Recheck, inside the write transaction, every link to an existing flow.
 
     A preview may name an observation that another carrier already supports.
@@ -1002,13 +995,6 @@ def _verify_posting_links(con, case_id, rows, posting_links, money_only=frozense
         if fid is None:
             continue
         prior = stored.get(int(fid))
-        if row.get("_source_row") in money_only:
-            # A row an earlier structure reading registered as this money,
-            # read now with other text or balance (F75): its money must agree.
-            if prior is None or not prior["supported"] or money_facts(row) != money_facts(prior):
-                from .services.cases import ServiceError
-                raise ServiceError(409, "posting_link_stale", "另一来源支撑的原观察已变化或已撤回，请重新预览后确认")
-            continue
         if (prior is None or not prior["supported"]
                 or _posting_key(row, default_currency="CNY") != _posting_key(prior)
                 or any((row.get(field) or "") != (prior.get(field) or "") for field in ("self_account", "self_name"))):
@@ -1060,7 +1046,7 @@ def _occurrence_history(con, case_id, fields, digests, *, trial_archive=False):
 
 def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, provenance=None,
                 standalone_csv_keys=None, *, refresh_source_index=True, trial_occurrence_links=None,
-                verified_reference_rows=(), posting_keys=None, posting_links=None, reading_links=None,
+                verified_reference_rows=(), posting_keys=None, posting_links=None,
                 occurrence_digests=None):
     """去重后分批入库（去重范围为当前案件内），progress_cb(done, total) 汇报进度。
     去重规则：所有导入列完全一致才判为重复——任一列（如余额、摘要、对手）不同均视为不同流水。"""
@@ -1071,10 +1057,6 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     # Keep canonical objects alive until the unchanged requested rebuild.
     posting_keys = posting_keys or {}
     posting_links = posting_links or {}
-    # Rows an earlier structure reading registered as the same money (F75):
-    # written as that flow's duplicates, checked by their money facts only.
-    money_only = frozenset(set(reading_links or ()) - set(posting_links))
-    posting_links = {**(reading_links or {}), **posting_links}
     validated_rows = None
     if (type(rows) is StagedSequence and type(provenance) is dict
             and type(standalone_csv_keys) is dict
@@ -1106,7 +1088,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             raise ImportError("证据来源不接受历史CSV替代身份")
         return _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source,
                                        refresh_source_index=refresh_source_index, trial_occurrence_links=trial_occurrence_links,
-                                       posting_keys=posting_keys, posting_links=posting_links, money_only=money_only,
+                                       posting_keys=posting_keys, posting_links=posting_links,
                                        occurrence_digests=occurrence_digests)
     if standalone_csv_keys is not None:
         if (source is None or source["row_kind"] != table_import.ROW_KIND
@@ -1120,7 +1102,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     with db.transaction() as con:
         if not db.q("select id from cases where id = ?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
-        _verify_posting_links(con, case_id, rows, posting_links, money_only)
+        _verify_posting_links(con, case_id, rows, posting_links)
         key_cols = ("trade_no, trade_time, payer_name, payer_account, payer_bank, "
                     "payee_name, payee_account, payee_bank, amount, balance, currency, summary, channel, trade_time_utc, trade_time_original, trade_time_offset")
         pdf_text = source is not None and source["parser_version"] == pdf_text_import.PROFILE
@@ -1536,7 +1518,7 @@ class _StagedIdentityIndex:
 
 
 def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source, *, refresh_source_index=True,
-                            trial_occurrence_links=None, posting_keys=None, posting_links=None, money_only=frozenset(),
+                            trial_occurrence_links=None, posting_keys=None, posting_links=None,
                             occurrence_digests=None):
     """Bounded writer, retaining one source/batch and the caller's transaction."""
     from . import evidence_resolution, analysis_snapshot, table_import
@@ -1554,7 +1536,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
     with db.transaction() as con:
         if not db.q("select id from cases where id=?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
-        _verify_posting_links(con, case_id, rows, posting_links, money_only)
+        _verify_posting_links(con, case_id, rows, posting_links)
         known = _StagedIdentityIndex(rows.store)
         trial_archive = source["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE
         ambiguous = None
