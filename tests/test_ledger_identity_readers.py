@@ -225,3 +225,22 @@ def test_the_records_behind_a_mark_are_listed_in_pairs(client, make_case):
     assert (one["self_account"], other["self_account"]) == (ACCOUNT, CARD)
     assert (one["amount"], one["balance"], one["trade_time"]) == (other["amount"], other["balance"], other["trade_time"])
     assert client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT}).json()["total"] == 0
+
+
+def test_identities_stored_but_not_taken_up_stand_for_no_reader(client, make_case):
+    """The identities are stored in one transaction and stand only once a second has derived the case
+    under them. Stored and waiting, or marked unread by a write in between, they count for nothing,
+    and the case is read again."""
+    cid = make_case("readers between")
+    _two_exports(client, cid)
+    joined = _canvas(client, cid), _totals(client, cid)
+    with db.transaction():
+        db.x("update ledger_identity_state set policy=? where case_id=?",
+             [account_identity.POLICY + account_identity._TAKING_UP, cid])
+    assert CARD in _canvas(client, cid)["nodes"]
+    with db.transaction():
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(120)
+    assert (_canvas(client, cid), _totals(client, cid)) == joined
+    assert db.q_raw("select policy from ledger_identity_state where case_id=?", [cid]) == [
+        {"policy": account_identity.POLICY}]

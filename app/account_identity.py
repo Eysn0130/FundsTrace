@@ -1058,7 +1058,8 @@ def refresh(case_id):
                                                     ("ledger", "varchar"), ("payer", "varchar"), ("payee", "varchar")),
                       _leg_folds(case_id, found, links))
     db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
-         "on conflict(case_id) do update set policy=excluded.policy", [case_id, _reading()])
+         "on conflict(case_id) do update set policy=excluded.policy",
+         [case_id, _reading() + (_TAKING_UP if mode() == "on" else "")])
     return changed
 
 
@@ -1074,6 +1075,8 @@ _worker = None  # guarded by _guard
 _cancel = threading.Event()
 # The policy stored for a case whose last read failed, before the reason.
 _UNREAD = "unread:"
+# After the policy of a case whose identities are stored and wait to be taken up by its readers.
+_TAKING_UP = "+taking-up"
 
 
 class _Cancelled(Exception):
@@ -1101,20 +1104,35 @@ def _step():
 
 
 def _read(case_id):
-    """Read one case in a transaction of its own, where it was last read under another policy or never."""
+    """Read one case where it was last read under another policy or never.
+
+    Two transactions: the first stores the identities, the second derives
+    the case again under them and only then lets them stand. A write of the
+    case between the two marks it unread (``read_later``): the second does
+    nothing and the case is read again. Until the second commits, readers
+    count each record as written.
+    """
     from . import db
     budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("ledger_identity")
-    with budget, db.import_transaction(single_thread=True):
-        _step()
-        if db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                where c.id=? and coalesce(s.policy,'')<>?""", [case_id, _reading()]):
+    with budget:
+        with db.import_transaction(single_thread=True):
+            _step()
+            if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
+                    where c.id=? and coalesce(s.policy,'')<>?""", [case_id, _reading()]):
+                return
             refresh(case_id)
-            if mode() == "on":
+        if mode() != "on":
+            return
+        with db.import_transaction(single_thread=True):
+            _step()
+            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
+                        [case_id, POLICY + _TAKING_UP]):
+                db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
                 _take_up(case_id)
 
 
 def _take_up(case_id):
-    """Have the case's readers count under the identities just read, in the transaction that stored them.
+    """Have the case's readers count under the identities just read, in the transaction that lets them stand.
 
     The write that changed the case derived its events and folds while no
     identity stood, each record as written. Where keys are now one ledger or
