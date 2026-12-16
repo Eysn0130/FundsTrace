@@ -3452,6 +3452,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                  [processed_total, _now(), import_id])
         if request.get(_RESUMED_AFTER_RESTART):
             _await_first_screen()
+        phase = completing.enter_context(import_progress.writing(session))
+        phase("等待写入")
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
         # No other write may run between the data commit and the completion
@@ -3491,6 +3493,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if profile in table_import.VERIFIED_REFERENCE_PROFILES and _reference_history_conflicts(
                     session, verified=_REFERENCE_COLUMNS_TRIAL in request):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
+            phase("核对历史流水")
             feedback_digests = _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
             from .import_posting_overlap import HOLD
             table_digests = _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()),
@@ -3579,6 +3582,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 reading_money={row["_source_row"]: importer.money_facts(row) for row in rows
                                if row["_source_row"] in reading_links}
                 reading_links={n:v for n,v in reading_links.items() if n in reading_money}
+            phase("写入流水")
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
@@ -3608,6 +3612,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt.update(summary_snapshot)
                 rows.clear()
                 (plan or table_plan).get("cancelled_rows", []).clear()
+            if plan is not None or table_plan is not None:
+                phase("核对原件")
             if plan is not None:
                 _write_feedback_journal(session["case_id"], import_id, plan)
                 if "feedback" not in receipt:
@@ -3685,12 +3691,14 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     journal_records = None
                 _close_staging(parsed)
             if not pdf_source_only:
+                phase("核对账户")
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 if defer_events:
                     from .. import account_keys
                     account_keys.refresh(session["case_id"])
                 else:
                     from .. import event_resolution
+                    phase("核对同笔")
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
@@ -3717,6 +3725,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 request.pop("_pdf_plan", None)
             if is_pdf or request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 db.x("update import_sessions set request_json=? where import_id=?", [_json(request), import_id])
+            phase("保存回执")
             # The durable receipt commits with the facts, but the job stays
             # active: DuckDB can show a large commit to other connections
             # while its commit-time checkpoint is still writing it, and an
@@ -3741,6 +3750,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 from . import tracing
                 with db.transaction():
                     # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
+                    phase("更新追踪")
                     withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
                     traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                    [item["account"] for item in receipt.get("main_detected", [])],
@@ -4378,7 +4388,7 @@ def _progress(case_id, import_id, surface):
         names = json.loads(session["request_json"] or "{}").get(_REPREVIEW_READINGS) or []
         error += "（涉及：" + "、".join(_READING_NAMES.get(name, name) for name in names) + "）" if names else ""
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
-              "message": error or _messages[stage],
+              "message": error or (stage == "importing" and import_progress.write_message(session)) or _messages[stage],
               "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),

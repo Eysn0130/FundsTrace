@@ -43,6 +43,7 @@ def test_progress_reads_committed_state_while_import_writer_is_blocked(client, m
             value = result.json()
             assert value['stage'] == 'importing' and value['done'] == 0 and value['result'] is None
             assert value.get('member_results', []) == []
+            assert value['message'] == '核对原件'
             wrong_route = f"/api/v1/cases/{other}/imports/{view['import_id']}" if surface == 'v1' else route
             wrong_params = {} if surface == 'v1' else {**params, 'case_id': other}
             assert pool.submit(client.get, wrong_route, params=wrong_params).result(timeout=1).status_code == 404
@@ -55,6 +56,21 @@ def test_progress_reads_committed_state_while_import_writer_is_blocked(client, m
             break
         time.sleep(.01)
     assert final['stage'] == 'done' and final['done'] > 0 and final['member_results']
+    assert final['message'] != '核对原件'
+
+
+def test_write_phase_is_private_to_one_attempt_and_drops_on_failure():
+    from app import import_progress
+    session = dict(case_id=1, import_id="a" * 32, owner_token="first", attempt=1, surface="v1")
+    with pytest.raises(ValueError, match="synthetic"):
+        with import_progress.writing(session) as phase:
+            phase("核对账户")
+            assert import_progress.write_message(session) == "核对账户"
+            for key, value in (("case_id", 2), ("import_id", "b" * 32), ("owner_token", "other"),
+                               ("attempt", 2), ("surface", "legacy")):
+                assert import_progress.write_message({**session, key: value}) is None
+            raise ValueError("synthetic")
+    assert import_progress.write_message(session) is None
 
 
 @pytest.mark.parametrize("endpoint", ["decisions/status", "column-decisions"])
