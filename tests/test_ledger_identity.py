@@ -1,10 +1,14 @@
 """Which identifiers a case reads as one ledger, and which records as one leg (E line, ledger-identity-v1).
 
 Every case is synthetic. Stored only: no reader of the case uses these tables yet, so the canvas and the
-totals still count as before, and the case is read after each write, in the background.
+totals still count as before. The reading is switched on here; where it is, a case is read after each
+write, in the background.
 """
 from datetime import datetime, timedelta
 from decimal import Decimal
+import threading
+
+import pytest
 
 from app import account_identity, db
 from test_cross_source_support import register, withdraw
@@ -34,9 +38,17 @@ def _book(name, column, own, rows, *, holder="李四", serial=True):
     return name, "\n".join([head, *lines, ""]).encode()
 
 
+@pytest.fixture(autouse=True)
+def switched_on():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "shadow")
+        yield
+
+
 def _read(cid):
-    # The read after the last write may still wait for its turn: do it here.
+    # The read after the last write may still wait for its turn.
     account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
     return (
         {row["member"]: row["ledger"] for row in db.q_raw(
             "select member,ledger from ledger_identities where case_id=?", [cid])},
@@ -101,17 +113,60 @@ def test_keys_that_pay_each_other_are_never_one_ledger(client, make_case):
     assert joined == {} and set(held.values()) == {"members_transact"} and legs["records"] == 0
 
 
-def test_a_number_that_pays_two_parties_on_the_payer_ledger_tells_no_leg(client, make_case):
-    """Advisor's veto: on the payer's own ledger one number pays two parties, so it is a batch number."""
-    cid = make_case("identity batch")
+def test_a_ledger_that_posts_once_to_each_key_keeps_them_apart(client, make_case):
+    """Two keys hold one leg alike, under one number. The payer's own ledger posts twice under that number,
+    once to each: two receipts on two ledgers. Paying one of them and a stranger tells nothing of the two."""
+    cid = make_case("identity posted twice")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
     stamp, _, _, amount, _, number = _busy()[0]
     batch = [(stamp, ACCOUNT, "借", amount, Decimal("900.00"), number),
              (stamp, THIRD, "借", amount, Decimal("900.00") - amount, number)]
+    stranger = register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
+    joined, held, _ = _read(cid)
+    assert len(joined) == 1 and held == {}
+    assert withdraw(client, cid, stranger) == 200
+    batch[1] = (stamp, CARD, *batch[1][2:])
     register(client, cid, _book("payer.csv", "本方账号", PAYER, batch, holder="张三"))
     joined, held, _ = _read(cid)
-    assert joined == {} and held[tuple(sorted((ACCOUNT, CARD)))] == "serial_not_unique"
+    assert joined == {} and held[tuple(sorted((ACCOUNT, CARD)))] == "counter_posts_twice"
+
+
+def _savings():
+    """The shape a real pair showed (counts only were reported): a ledger whose exports write most rows
+    to the day, post a transfer and its fee under one number, and date interest and its tax a day apart."""
+    rows, balance, day = [], Decimal(50000), datetime(2026, 1, 5)
+    for number in range(160):
+        day += timedelta(days=1)
+        movement = Decimal((-1) ** number * (211 + 17 * (number % 13)))
+        balance += movement
+        stamp = day if number % 2 else day + timedelta(hours=9 + number % 8, minutes=number % 50, seconds=3 + number % 50)
+        rows.append((stamp, COUNTERS[number % len(COUNTERS)], "贷" if movement > 0 else "借", abs(movement), balance,
+                     f"SYN-S-{number:03d}"))
+        if number % 10 in (3, 4):
+            balance -= Decimal("1.50")
+            rows.append((stamp, "", "借", Decimal("1.50"), balance, f"SYN-S-{number:03d}"))
+        if number % 40 == 19:
+            for side, amount, name in (("贷", Decimal("8.40"), "INT"), ("借", Decimal("1.68"), "TAX")):
+                balance += amount if side == "贷" else -amount
+                rows.append((day + timedelta(hours=23, minutes=58, seconds=10), "", side, amount, balance,
+                             f"SYN-{name}-{number:03d}"))
+    return rows
+
+
+def test_exports_that_date_interest_a_day_apart_and_repeat_numbers_are_one_ledger(client, make_case):
+    """A number the ledger itself writes on two postings is read as no number, and keeps no pair apart."""
+    cid = make_case("identity savings")
+    rows = _savings()
+    later = [(stamp + timedelta(days=1) if number[4:7] in ("INT", "TAX") else stamp, *rest, number)
+             for stamp, *rest, number in rows]
+    assert sum(one != other for one, other in zip(rows, later)) == 8
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, later))
+    joined, held, legs = _read(cid)
+    assert len(joined) == 1 and held == {}
+    [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
+    assert row["shared"] == len(rows) - 8 and "shifted=8" in row["detail"]
 
 
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
@@ -171,6 +226,49 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     assert len(_read(cid)[0]) == 1
 
 
+def test_the_identities_are_not_read_unless_switched_on(client, make_case, monkeypatch):
+    monkeypatch.delenv("FUND_LEDGER_IDENTITY")
+    cid = make_case("identity off")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert _read(cid) == ({}, {}, {"records": 0, "legs": 0, "held": 0})
+    assert not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    # A measurement reads one case at will.
+    account_identity._read(cid)
+    assert len(_read(cid)[0]) == 1
+
+
+def test_writes_of_a_waiting_case_are_read_once_and_a_stop_leaves_the_case_unread(client, make_case, monkeypatch):
+    cid = make_case("identity worker")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert len(_read(cid)[0]) == 1
+    reads, started, go = [], threading.Event(), threading.Event()
+    refresh = account_identity.refresh
+
+    def slow(case_id):
+        reads.append(case_id)
+        started.set()
+        assert go.wait(60)
+        account_identity._step()
+        return refresh(case_id)
+    monkeypatch.setattr(account_identity, "refresh", slow)
+    with db.transaction():
+        for _ in range(3):
+            account_identity.read_later(cid)
+    assert started.wait(60)
+    # Asked to stop while it reads: the case ends at its next step, unread.
+    stopper = threading.Thread(target=account_identity.stop, args=(60,))
+    stopper.start()
+    while not account_identity._cancel.is_set():
+        pass
+    go.set()
+    stopper.join(60)
+    assert reads == [cid] and account_identity.wait_idle(0)
+    assert not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    assert len(_read(cid)[0]) == 1 and reads == [cid, cid]
+
+
 def test_a_case_written_before_the_policy_is_read_after_start(client, make_case):
     cid = make_case("identity ensure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
@@ -179,5 +277,4 @@ def test_a_case_written_before_the_policy_is_read_after_start(client, make_case)
     with db.transaction():
         for table in ("ledger_identities", "ledger_identity_pairs", "ledger_leg_folds", "ledger_identity_state"):
             db.x(f"delete from {table} where case_id=?", [cid])
-    account_identity.ensure_all()
     assert _read(cid) == before and len(before[0]) == 1

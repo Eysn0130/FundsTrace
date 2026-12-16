@@ -356,6 +356,24 @@ def test_holder_names_are_apart_only_where_none_can_be_another():
     assert not apart({"李*"}, {"李四"}) and not apart({"李四", "王五"}, {"王五"})
     # A side that states no name keeps nothing apart.
     assert not apart({"李四"}, set()) and not apart({""}, {"王五"})
+    # A note one side alone writes is writing. Two notes that differ are two holders.
+    assert apart({"合成商贸（北京）"}, {"合成商贸（上海）"}) and not apart({"合成商贸（北京）"}, {"合成商贸(北京)"})
+    assert not apart({"合成商贸（北京）", "合成商贸"}, {"合成商贸（上海）"})
+
+
+def test_another_ledger_that_posts_to_each_key_keeps_them_apart():
+    apart = account_identity.posted_apart
+    first, second = (START, Decimal("12"), Decimal("988")), (START, Decimal("12"), Decimal("976"))
+    # Two postings, one to each key, where each key holds one leg: two ledgers.
+    assert apart([{X: [first], Y: [second]}], (X, 1), (Y, 1))
+    # One posting the payer's exports write to the account and to the card: one leg.
+    assert not apart([{X: [first], Y: [first]}], (X, 1), (Y, 1))
+    # Without a balance two records are two postings.
+    assert apart([{X: [first[:2] + (None,)], Y: [first[:2] + (None,)]}], (X, 1), (Y, 1))
+    # Each export holds both receipts: the payer wrote the account once and the card once.
+    assert not apart([{X: [first], Y: [second]}], (X, 2), (Y, 2))
+    # A posting to one key and to a stranger tells nothing of the two.
+    assert not apart([{X: [first], "6230000000000999": [second]}], (X, 1), (Y, 1))
 
 
 def test_a_transfer_between_two_ledgers_is_a_leg_only_one_of_them_holds():
@@ -370,9 +388,9 @@ def test_a_transfer_between_two_ledgers_is_a_leg_only_one_of_them_holds():
     assert apart([("6230000000000999", START, False, Decimal("12"), None, -1)], {Y: {leg}}, {}, X, Y)
 
 
-def _dated_apart(days, rows=(10, 30), **changes):
+def _dated_apart(days, rows=(10, 30), step=timedelta(days=3), **changes):
     """The busy ledger with two rows the second export dates ``days`` later, all else equal."""
-    full = _export(_busy(), step=timedelta(days=3))
+    full = _export(_busy(), step=step)
     return full, [leg._replace(clock=balance_chain.clock(leg.clock[1] + timedelta(days=days)), **changes)
                   if number in rows else leg for number, leg in enumerate(full)]
 
@@ -383,6 +401,10 @@ def test_a_posting_two_exports_date_a_day_apart_is_one_posting():
     verdict = account_identity.copies(*_dated_apart(1))
     assert verdict[:5] == ("same", None, 58, 0, 0) and "shifted=2" in verdict.detail
     assert _copies(*reversed(_dated_apart(1))) == ("same", None, 58, 0, 0)
+    # The next posting falls before the later date: the balances follow the dates of one export only,
+    # whichever of the two is read first.
+    full, later = _dated_apart(1, step=timedelta(hours=20))
+    assert _copies(full, later) == _copies(later, full) == ("same", None, 58, 0, 0)
 
 
 def test_two_days_apart_or_another_balance_are_two_legs():
