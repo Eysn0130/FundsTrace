@@ -979,7 +979,8 @@ def _with_ledger_legs(case_id, folds):
     """``folds`` with the records that state one leg of one ledger more than once (two exports of the
     ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
     record that states it most fully. A class that holds such a leg and records judged one here is one
-    class, kept under the leg's record."""
+    class, kept under the record kept here (the user's answer or the rule), so that what was judged
+    shows as before."""
     legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
         "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
         [case_id])]
@@ -997,7 +998,7 @@ def _with_ledger_legs(case_id, folds):
     for flow_id, kept in (*folds, *legs):
         parent[find(flow_id)] = find(kept)
     kept = {}
-    for flow_id, leg in (*legs, *folds):
+    for flow_id, leg in (*folds, *legs):
         kept.setdefault(find(flow_id), leg)
     return [(flow_id, kept[find(flow_id)]) for flow_id in sorted(parent)]
 

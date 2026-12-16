@@ -445,11 +445,15 @@ def test_two_ledgers_paid_alike_whose_debits_differ_are_not_joined():
     assert account_identity.copies(_export(rows), theirs)[0] == "open"
 
 
-def test_the_same_rows_without_serials_or_numbered_by_row_are_not_joined_without_the_bar():
+def test_the_same_rows_without_serials_or_with_short_integers_are_not_joined_without_the_bar():
     rows = _busy(12)
     assert _twice(rows, serial=None)[:2] == ("open", "copy_short_rows")
     assert _twice(rows, serial="{}")[:2] == ("open", "copy_short_rows")
     assert _twice(rows, serial="{:05d}")[:2] == ("open", "copy_short_rows")
+    # A filtered table numbers its rows with gaps: short integers are no issued serials either.
+    gaps = [leg._replace(serial=str(3 * number + 1)) for number, leg in enumerate(_export(rows))]
+    assert account_identity.copies(gaps, gaps)[:2] == ("open", "copy_short_rows")
+    assert _twice(rows, serial="{:08d}")[:2] == ("same", None)
 
 
 def test_two_issued_debits_or_a_row_apart_do_not_join_without_the_bar():

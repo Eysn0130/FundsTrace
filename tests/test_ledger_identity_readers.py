@@ -208,3 +208,20 @@ def test_the_export_counts_as_the_canvas(client, make_case):
     register(client, alone, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     _two_exports(client, cid)
     assert _exported(client, cid) == _exported(client, alone)
+
+
+def test_the_records_behind_a_mark_are_listed_in_pairs(client, make_case):
+    """Read only: the records two nodes state alike, a pair a leg, and the held repeats of a ledger."""
+    cid = make_case("readers repeats")
+    _two_exports(client, cid, _busy(30), serial=False)
+    _canvas(client, cid)
+    listed = client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT, "other": CARD,
+                                                              "limit": 10}).json()
+    assert listed["total"] == 30 and len(listed["pairs"]) == 10
+    mine, theirs = listed["pairs"][0]
+    rows = {row["id"]: row for row in db.q_raw("select id,self_account,amount,balance,trade_time from flows "
+                                               "where id in (?,?)", [int(mine[0]), int(theirs[0])])}
+    one, other = rows[int(mine[0])], rows[int(theirs[0])]
+    assert (one["self_account"], other["self_account"]) == (ACCOUNT, CARD)
+    assert (one["amount"], one["balance"], one["trade_time"]) == (other["amount"], other["balance"], other["trade_time"])
+    assert client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT}).json()["total"] == 0

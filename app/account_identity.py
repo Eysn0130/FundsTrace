@@ -70,6 +70,7 @@ TWIN_SHARE = Decimal("0.01")
 # serial the bank issued, each written once in its export and alike in both. Two accounts paid alike
 # by one payer differ in what they pay out; a batch number stands on many rows of its export.
 ISSUED_DEBITS = 3
+ISSUED_LENGTH = 8
 # The days by which two exports may date one posting apart (a value date and a booking date).
 DATE_SHIFT = 1
 # Choices tried beyond one per row when legs of one instant can be ordered in
@@ -246,14 +247,10 @@ def _serial(leg):
     return (leg.serial or "").strip()
 
 
-def _row_numbers(legs):
-    """Whether an export's serials count its rows (every one an integer, together a run with no
-    gap) rather than being numbers the bank issued."""
-    numbers = {_serial(leg) for leg in legs} - {""}
-    if not numbers or not all(number.isdigit() for number in numbers):
-        return False
-    values = sorted(int(number) for number in numbers)
-    return values[-1] - values[0] + 1 == len(values)
+def _issued(serial):
+    """Whether a serial reads as a number a bank issued: it holds a letter or at least eight
+    characters. A short integer may count the rows of a table, and a filtered table leaves gaps."""
+    return any(character.isalpha() for character in serial) or len(serial) >= ISSUED_LENGTH
 
 
 def _shown(legs):
@@ -346,8 +343,8 @@ def copies(left, right, *, bar=BAR):
     Without the bar (``ISSUED_DEBITS``): over the days both cover, both
     exports state the same rows and nothing else, balance included (no row
     without one, none written or dated two ways), and at least that many
-    debits carry a serial each export writes once and both alike, where
-    the serials are not row numbers (``_row_numbers``). The detail ends
+    debits carry a serial each export writes once and both alike, and
+    that reads as issued (``_issued``). The detail ends
     with ``bar=issued``.
 
     The caller still applies what no pair of exports can show: names,
@@ -362,7 +359,6 @@ def copies(left, right, *, bar=BAR):
         return Copies("open", "copy_clock_basis", 0, len(left), len(right))
     alone = [{leg for leg in side if _serial(leg) and written[_serial(leg)] == 1}
              for side in (left, right) for written in [Counter(map(_serial, side))]]
-    issued = all(not _row_numbers(side) for side in (left, right))
     ours = {_serial(leg): leg for leg in alone[0]}
     differing = [(ours[_serial(leg)], leg) for leg in alone[1] if _serial(leg) in ours
                  and ours[_serial(leg)] != leg and ours[_serial(leg)].direction == leg.direction
@@ -454,8 +450,9 @@ def copies(left, right, *, bar=BAR):
     if any(leg.balance is None for leg in (*left, *right)):
         return verdict("open", "copy_balance_missing")
     alike = [*held.elements(), *twins]
-    if issued and not (only[0] or only[1] or twins or written or shifted) and sum(
-            1 for leg in held if leg.direction < 0 and leg in alone[0] and leg in alone[1]) >= ISSUED_DEBITS:
+    if not (only[0] or only[1] or twins or written or shifted) and sum(
+            1 for leg in held if leg.direction < 0 and leg in alone[0] and leg in alone[1]
+            and _issued(_serial(leg))) >= ISSUED_DEBITS:
         joined = verdict("same", legs=alike, placed=set(alike))
         return joined._replace(detail=joined.detail + " bar=issued")
     if reason := short(alike, set(alike)):
@@ -1217,6 +1214,44 @@ def ensure_all():
             """select c.id from cases c left join ledger_identity_state s on s.case_id=c.id
                where coalesce(s.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
             [_reading()])])
+
+
+PAGE = 200
+
+
+def repeats(case_id, account, other=None, *, offset=0, limit=PAGE):
+    """The records behind a node's possible repeats, read only.
+
+    With ``other``: the records of the two nodes that state one leg alike
+    (``node_marks`` "accounts"), paired in the order of their records:
+    ``{"pairs": [[[ids of account], [ids of other]], ...], "total"}``, a pair
+    a leg. Without: the groups of the node's ledger that state one leg more
+    than once and are held (``legs``):
+    ``{"groups": [{"held", "ids"}], "total"}``. IDs are strings.
+    """
+    from . import db
+    if other is None:
+        rows = db.q_raw("""select leg,any_value(held) held,list(flow_id order by flow_id) ids,count(*) over () total
+            from standing_ledger_leg_folds where case_id=? and ledger=? and held is not null
+            group by leg order by leg limit ? offset ?""", [case_id, account, limit, offset])
+        return {"groups": [{"held": row["held"], "ids": [str(flow_id) for flow_id in row["ids"]]} for row in rows],
+                "total": rows[0]["total"] if rows else 0}
+    members = {row["member"]: row["ledger"] for row in db.q_raw(
+        "select member,ledger from standing_ledger_identities where case_id=? and ledger in (?,?)",
+        [case_id, account, other])}
+    sides = {account: {account} | {member for member, ledger in members.items() if ledger == account},
+             other: {other} | {member for member, ledger in members.items() if ledger == other}}
+    rows = db.q_raw(f"""with own as (select id,k,hash({_LEG}) h from ({_OWN}) where {_COUNTED}
+                and k in (select unnest(?::varchar[]))),
+            stated as (select h,list(id order by id) filter (where k in (select unnest(?::varchar[]))) mine,
+                    list(id order by id) filter (where k in (select unnest(?::varchar[]))) theirs
+                from own group by h)
+        select mine,theirs,count(*) over () total from stated where len(mine)>0 and len(theirs)>0
+        order by mine[1] limit ? offset ?""",
+                    [case_id, sorted(sides[account] | sides[other]), sorted(sides[account]), sorted(sides[other]),
+                     limit, offset])
+    return {"pairs": [[[str(flow_id) for flow_id in row["mine"]], [str(flow_id) for flow_id in row["theirs"]]]
+                      for row in rows], "total": rows[0]["total"] if rows else 0}
 
 
 def node_marks(case_id, accounts):
