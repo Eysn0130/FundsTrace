@@ -198,6 +198,24 @@ def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_
     assert len(joined) == 1 and held == {} and legs == {"records": 120, "legs": 60, "held": 0}
 
 
+def test_a_row_one_table_prints_twice_is_one_posting_where_the_ledger_runs_through_it_once(client, make_case):
+    """Each number's rows state one posting twice, the counterparty by two of its numbers. The
+    balance before it and the row after it show one posting. At the end of the ledger nothing follows to
+    show it: held."""
+    for position, legs in ((70, {"records": 282, "legs": 140, "held": 0}), (139, {"records": 282, "legs": 140, "held": 4})):
+        cid = make_case(f"identity printed twice {position}")
+        rows = _busy(140)
+        stamp, _, *rest = rows[position]
+        rows = rows[:position] + [(stamp, THIRD, *rest)] + rows[position:]
+        _, account = _book("acc.csv", "本方账号", ACCOUNT, rows)
+        _, card = _book("card.csv", "本方账号", CARD, rows)
+        register(client, cid, ("both.csv", account + card.split(b"\n", 1)[1]))
+        joined, held, found = _read(cid)
+        assert len(joined) == 1 and held == {} and found == legs
+        assert {row["held"] for row in db.q_raw("select held from ledger_leg_folds where case_id=? and held is not null",
+                                                [cid])} == ({"leg_repeats_in_source"} if legs["held"] else set())
+
+
 def test_one_leg_written_with_two_counterparty_numbers_is_one_leg(client, make_case):
     """P3 of the plan: one ledger exported twice, one export naming the counterparty's account and the
     other its card. A table that states the leg twice shows two postings instead."""

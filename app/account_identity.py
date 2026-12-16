@@ -776,23 +776,30 @@ def _leg_folds(case_id, joined, links=()):
     ``copies`` took as one posting to close the one chain: each counts once
     with whatever its records repeat, and the record whose time the chain
     was not read by is left out of the ledger's run below. Otherwise only
-    groups whose
-    records differ in the own key as written (two exports of the ledger) or
-    in the counterparty as written (one export naming the card, the other
-    the account) are read here; rows equal in both stay with the import's
-    own reading of repeats. A group counts once (``held`` None) only where
-    the originals show one posting:
+    groups whose records differ in the own key as written (two exports of
+    the ledger) or in the counterparty as written (one export naming the
+    card, the other the account) are read here; rows equal in both stay
+    with the import's own reading of repeats.
 
-    - no table states it twice under one own number: an export that holds
-      two such rows shows two postings, as under one batch number
-      (``leg_repeats_in_source``). Rows of one table under two own numbers
-      that are one ledger are that ledger exported into the table twice;
-    - the ledger runs through it once: a record of the latest earlier
-      instant, or of the same one, left the balance this leg starts from; at
-      the ledger's first instant, a record of the next one starts from the
-      balance it left (``leg_no_prior_balance``). A column that prints the
-      total after several postings of one instant, or that is no running
-      balance, fails that.
+    Records of one ledger that repeat a leg are counted twice unless they
+    are folded, so a group is kept apart (``held``) only for a reason, and a
+    held group is one the canvas marks as possibly counted twice:
+
+    - Two own numbers that the comparison of their exports proved one
+      ledger, each stating the leg once in each table: one posting. The
+      comparison took the legs both exports state once each and closed the
+      one chain with them; no further check is made.
+    - One own number of one table states it twice: one posting printed
+      twice where the ledger runs through it once on both sides (a record
+      of the latest earlier instant, or of the same one, left the balance it
+      starts from, and one of the next starts from the balance it left).
+      Otherwise two postings may stand there, as under one batch number
+      whose rows print the total (``leg_repeats_in_source``).
+    - One own number in two tables, the counterparty written two ways: one
+      posting where a record of the latest earlier instant, or of the same
+      one, left the balance this leg starts from, or, at the ledger's first
+      instant, a record of the next one starts from the balance it left
+      (``leg_no_prior_balance``).
 
     Two passes over the case's own records, each reading the view once. The
     first keeps a fixed-size state for each leg of the case and returns the
@@ -862,8 +869,12 @@ def _leg_folds(case_id, joined, links=()):
     found = {}
     for records, opening, continues, continued in groups:
         stated = Counter((table, key) for flow_id, key in records.items() for table in tables.get(flow_id, ()))
-        held = ("leg_repeats_in_source" if max(stated.values(), default=2) > 1 else
-                None if continues or opening and continued else "leg_no_prior_balance")
+        if max(stated.values(), default=2) > 1:
+            held = None if continues and continued else "leg_repeats_in_source"
+        elif len(set(records.values())) > 1:
+            held = None
+        else:
+            held = None if continues or opening and continued else "leg_no_prior_balance"
         found.update({flow_id: (min(records), held) for flow_id in records})
     return _linked(found, links)
 
