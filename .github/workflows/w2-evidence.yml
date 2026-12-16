@@ -23,8 +23,8 @@ permissions:
   actions: read
 
 env:
-  # windows-candidate run of the installer under test (main 6f5956a, first trunk candidate).
-  CANDIDATE_RUN: ${{ inputs.candidate_run || '49784000091' }}
+  # windows-candidate run of the installer under test (this branch with the LocalDumps and DNS self-check fixes).
+  CANDIDATE_RUN: ${{ inputs.candidate_run || '49799883194' }}
 
 jobs:
   evidence:
