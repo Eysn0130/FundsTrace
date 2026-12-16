@@ -288,7 +288,8 @@ def _input_rows(case_id):
             rows.close()
 
 
-def _inputs(case_id):
+def _inputs(case_id, *, role_pairs_only=False):
+    from . import table_import
     from .table_cancellation_links import ordinary_csv_member
     # Do not carry the full source-details payload through link joins/sorting.
     # Select the original source/member scope before extracting its contracts.
@@ -310,7 +311,10 @@ def _inputs(case_id):
                 labels[value] = value
         return value
 
-    references, unlocated, direct_members = set(), set(), set()
+    # Role resolution consumes only proved pairs. Reuse the reference index
+    # to record whether both directions are possible before reading live IDs.
+    references = {} if role_pairs_only else set()
+    unlocated, direct_members = set(), set()
     with _input_rows(case_id) as raw:
         for fetched in raw:
             contract = validate(fetched["pair_evidence"]) if fetched["pair_evidence"] is not None else None
@@ -328,7 +332,15 @@ def _inputs(case_id):
             bank = (contract["source_counterparty_bank"] if authority else shared_label(_identifier(
                 evidence["row"]["payee_bank" if evidence["direction"] == "out" else "payer_bank"])) if evidence else "")
             if authority and reference:
-                references.add(reference)
+                if not role_pairs_only:
+                    references.add(reference)
+                elif (fetched["parser_version"] in table_import.NATIVE31_PROFILES and bank.isascii() and bank.isdigit()
+                      and fetched["flow_id"] is not None and evidence and evidence["kind"] == "financial"):
+                    # Financial snapshots have exactly the two validated directions.
+                    # Share these tags even for a million distinct one-way references.
+                    direction = directions[evidence["direction"]]
+                    if references.setdefault(reference, direction) != direction:
+                        references[reference] = "both"
             if fetched["disposition"] == "unresolved" and evidence is None:
                 unlocated.add((fetched["source_id"], fetched["member_path"]))
             if evidence is not None:
@@ -417,7 +429,9 @@ def _inputs(case_id):
                 else:
                     positions.add(row["source_row"])
         row["authority"] = authority
-        if reference not in references:
+        # Keep the entire reference, including other banks, missing links
+        # and legacy competitors. Every balance book above stays complete.
+        if reference not in references or (role_pairs_only and references[reference] != "both"):
             continue
         row.update(reference=reference, bank=bank)
         candidates.append(row)
@@ -871,7 +885,13 @@ def source_role_pairs(case_id):
         limit 1""", [case_id, sorted(table_import.NATIVE31_PROFILES), case_id])
     if not present:
         return []
-    events, _, _ = project(case_id, source_roles=True)
+    # The general project() also returns one-sided memberships and observations.
+    candidates, books, unlocated = _inputs(case_id, role_pairs_only=True)
+    if not candidates:
+        return []
+    effective, current_rows = _projection_inputs(case_id, candidates, books)
+    events = _pair_projection(candidates, books, unlocated, effective, current_rows, set(), source_roles=True)[0]
+    del candidates, books, unlocated, effective, current_rows
     result = []
     for event in events:
         proof = json.loads(event["evidence_json"])

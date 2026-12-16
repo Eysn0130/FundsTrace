@@ -1164,6 +1164,7 @@ def test_source_roles_skip_projection_without_two_active_linked_postings(client,
         pytest.fail("No active pair of distinct linked postings can supply source roles")
 
     monkeypatch.setattr(pairs, "project", unexpected_projection)
+    monkeypatch.setattr(pairs, "_inputs", unexpected_projection)
     assert pairs.source_role_pairs(cid) == []
 
 
@@ -1193,6 +1194,7 @@ def test_source_roles_skip_two_linked_flows_without_two_current_own_accounts(cli
         pytest.fail("One current own account cannot supply reciprocal source roles")
 
     monkeypatch.setattr(pairs, "project", unexpected_projection)
+    monkeypatch.setattr(pairs, "_inputs", unexpected_projection)
     assert pairs.source_role_pairs(cid) == []
 
 
@@ -1238,6 +1240,48 @@ def test_selected_input_bags_match_legacy_for_balances_context_and_null_links(cl
     if result:
         assert result[0]["own_accounts"] == {"SYN-A", "SYN-B"}
         assert result[0]["bank_code"] == "123456"
+
+
+@pytest.mark.parametrize("scene", ["pair", "one-way", "other-bank", "no-bank", "competing-balance"])
+def test_role_lookup_skips_one_way_references_without_dropping_competitors(client, database, make_case, monkeypatch, scene):
+    cid = make_case("SYN selective role lookup")
+    rows = native_entries()
+    if scene == "one-way":
+        rows[3].update({"收付标志": "出", "交易余额": "1962.59"})
+    if scene == "other-bank":
+        rows.append(dict(rows[1], **{"对手开户银行": "654321", "交易时间": "2038-02-04 09:00:02", "交易余额": "925.18"}))
+    if scene == "competing-balance":
+        rows.append(dict(rows[0], **{"交易流水号": "SYN-PRIOR", "交易对手账卡号": "SYN-C", "交易余额": "999.00"}))
+    add_source(client, cid, encoded(rows))
+    if scene == "no-bank":
+        third = dict(rows[1], **{"对手开户银行": "", "交易时间": "2038-02-04 09:00:02", "交易余额": "925.18"})
+        add_source(client, cid, encoded([third]), "third.csv")
+
+    with project_map_reads(database, monkeypatch) as original:
+        expected = legacy_projection(database, cid, monkeypatch, source_roles=True)
+    assert len(expected[0]) == (1 if scene == "pair" else 0)
+    assert pairs.project(cid, source_roles=True)[:2] == expected[:2]
+    with project_map_reads(database, monkeypatch, reject_bulk=True) as selected:
+        roles = pairs.source_role_pairs(cid)
+    if scene == "pair":
+        event, = expected[0]
+        assert roles == [{"flow_ids": event["flow_ids"], "source_id": json.loads(event["evidence_json"])["source_id"],
+                          "member_path": "table.csv", "bank_code": "123456", "own_accounts": {"SYN-A", "SYN-B"}}]
+        # The two candidates reuse the ledger rows, including their proof payloads.
+        candidates, books, _ = pairs._inputs(cid, role_pairs_only=True)
+        ledger_rows = {id(row) for book in books.values() for row in book}
+        assert len(ledger_rows) == 4 and len(candidates) == 2
+        assert all(id(row) in ledger_rows for row in candidates)
+    else:
+        assert roles == []
+    # All same-reference support is still present. Both distinct references
+    # witnessing earlier balances stay in the books, outside the effective IDs.
+    if scene == "one-way":
+        assert selected["requested"] == []
+    else:
+        wanted = {row["flow_id"] for row in expected[2] if row["reference"] == "SYN-PAIR"}
+        assert len(wanted) == (3 if scene in {"other-bank", "no-bank"} else 2)
+        assert selected["requested"] == [original["requested"][1], ("effective", cid, wanted)]
 
 
 @pytest.mark.parametrize("old_competitor", [False, True], ids=["current-competitor", "old-ledger-competitor"])
