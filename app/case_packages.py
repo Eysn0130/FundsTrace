@@ -2277,7 +2277,7 @@ def _table_cancellation_flow(details, flow, policy):
     basis, stated = details.get("trade_no_basis"), flow.get("trade_no") or ""
     unbound_placeholder = ("cancellation_role" not in details and details["cancellation_reference_sha256"] != ""
                            and (basis == "none" and not stated
-                                or basis == "legacy_voucher_fallback"
+                                or basis == "legacy_voucher_fallback" and stated
                                 and details["cancellation_reference_sha256"] != policy.hash_value(stated)))
     if (details["cancellation_time"] != actual_time
             or details["cancellation_movement"] != "positive" and not signed_read
@@ -2814,8 +2814,9 @@ def _validate_package(content, directory):
 
 def import_package(content, progress=None):
     """Validate, then restore a package as one new case. ``progress(name)`` is told
-    when validation, the write and the ledger rebuild begin (case_package_jobs)."""
-    progress = progress or (lambda name: None)
+    when validation, the write and the ledger rebuild begin, and
+    ``progress("done", result)`` as soon as the case is committed (case_package_jobs)."""
+    progress = progress or (lambda name, result=None: None)
     with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
         progress("validating")
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))
@@ -2834,7 +2835,7 @@ def import_package(content, progress=None):
                 # Restoring a case rebuilds its whole ledger in this transaction,
                 # as an import's final rebuild does: the same bounded headroom,
                 # one worker, and the import join order for rows without statistics.
-                with db.memory_headroom("case_package_import"), db.import_transaction(single_thread=True) as con:
+                with db.memory_headroom("case_package_import", relieve=True), db.import_transaction(single_thread=True) as con:
                     existing = {r["name"] for r in db.q("select name from cases")}
                     final_name, suffix = name, 1
                     while final_name in existing:
@@ -3011,7 +3012,10 @@ def import_package(content, progress=None):
                         os.replace(staged, destination)
                         moved = True
                     count = con.execute("select count(*) from flows where case_id=?", [new_cid]).fetchone()[0]
-                return {"ok": True, "case_id": new_cid, "name": final_name, "flows": count}
+                result = {"ok": True, "case_id": new_cid, "name": final_name, "flows": count}
+                # Committed: told before the validation files (gigabytes for a large case) are removed.
+                progress("done", result)
+                return result
             except BaseException as error:
                 if moved:
                     os.replace(destination, staged)

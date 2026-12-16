@@ -200,7 +200,7 @@ def set_memory_relief(factory):
 
 
 @contextmanager
-def memory_headroom(reason: str):
+def memory_headroom(reason: str, *, relieve=False):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
@@ -234,9 +234,10 @@ def memory_headroom(reason: str):
             if growth and previous >= 1024**3:
                 used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
             target = headroom_bytes(previous, used=used, growth=growth)
-            # Short of the full loan: ask the local models to make way first,
-            # held until this write ends, then measure again.
-            if (_memory_relief is not None and previous >= 1024**3
+            # A large write (``relieve``) short of the full loan asks the local
+            # models to make way first, held until it ends, then measures again.
+            # Ordinary writes never do: the background review would reload.
+            if (relieve and _memory_relief is not None and previous >= 1024**3
                     and target < headroom_bytes(previous, used=previous, growth=HEADROOM_CAP)):
                 try:
                     released = relief.enter_context(_memory_relief())

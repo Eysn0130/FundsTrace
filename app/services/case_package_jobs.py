@@ -1,10 +1,12 @@
 """Restore a case package in the background and report its stage.
 
-One package restore runs at a time. The upload is copied to a private file
-before the request returns; validation, the single write transaction and the
-ledger rebuild are those of ``case_packages.import_package``. A restore the
-process did not finish (closed or crashed) rolled back whole: the next process
-reports it as failed and removes its file.
+One package restore runs at a time. The upload is copied to the job's own
+folder before the request returns; validation, the single write transaction
+and the ledger rebuild are those of ``case_packages.import_package``. The job
+file records the case as soon as it is committed. A restore an earlier process
+left is reported once by the next: done when its file names the committed
+case, otherwise unfinished (it rolled back unless it committed just before
+the process ended, so the user is asked to look at the case list first).
 """
 import json
 import os
@@ -13,14 +15,13 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
 
 from fastapi import HTTPException
 
 from .. import case_packages, db, diagnostics
 
 STAGES = ("queued", "validating", "writing", "rebuilding", "done", "failed")
-INTERRUPTED = "上次导入未完成（程序已关闭），未写入案件，请重新导入"
+INTERRUPTED = "上次导入未完成（程序已关闭）。请先在案件列表中查看是否已有该案件，没有再重新导入"
 FAILED = "案件包导入失败，未写入案件，请重试"
 
 _lock = threading.Lock()
@@ -29,12 +30,8 @@ _last = None
 _recovered = False
 
 
-def _folder():
+def _root():
     return db.DATA_DIR / "case-package-jobs"
-
-
-def _marker():
-    return _folder() / "active.json"
 
 
 def _public(job):
@@ -46,44 +43,69 @@ def _public(job):
             "error": job.get("error")}
 
 
+def _record(job):
+    """Persist the job's identity and, once committed, its case. Caller holds _lock."""
+    facts = {key: job.get(key) for key in ("job_id", "started", "stage", "case_id", "name", "flows")}
+    path = job["folder"] / "job.json"
+    path.with_suffix(".tmp").write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    os.replace(path.with_suffix(".tmp"), path)
+
+
 def _recover():
-    """Report a restore an earlier process left unfinished. Caller holds _lock."""
+    """Report the restore an earlier process left. Caller holds _lock."""
     global _recovered, _last
     if _recovered:
         return
     _recovered = True
-    marker = _marker()
-    try:
-        earlier = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        earlier = None
-    if isinstance(earlier, dict) and isinstance(earlier.get("job_id"), str):
-        started = earlier.get("started")
-        _last = {"job_id": earlier["job_id"], "stage": "failed", "error": INTERRUPTED,
-                 "started": started if isinstance(started, (int, float)) else time.time(), "ended": time.time()}
-    shutil.rmtree(_folder(), ignore_errors=True)
+    root = _root()
+    earlier = []
+    for folder in root.iterdir() if root.is_dir() else ():
+        try:
+            facts = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            facts = None
+        if isinstance(facts, dict) and isinstance(facts.get("job_id"), str):
+            earlier.append(facts)
+        shutil.rmtree(folder, ignore_errors=True)
+    if earlier:
+        facts = max(earlier, key=lambda item: item.get("started") or 0)
+        started = facts.get("started") if isinstance(facts.get("started"), (int, float)) else time.time()
+        job = {"job_id": facts["job_id"], "started": started, "ended": time.time()}
+        if facts.get("stage") == "done" and isinstance(facts.get("case_id"), int):
+            job.update(stage="done", case_id=facts["case_id"], name=facts.get("name"), flows=facts.get("flows"))
+        else:
+            job.update(stage="failed", error=INTERRUPTED)
+        _last = job
 
 
-def _stage(job, name):
+def _progress(job, name, result=None):
     with _lock:
         job["stage"] = name
+        if result is not None:
+            job.update(case_id=result["case_id"], name=result["name"], flows=result["flows"])
+            _record(job)
+
+
+def _finish(job, outcome):
+    """Settle the job and remove only its own folder, under the lock, before another may start."""
+    global _active, _last
+    with _lock:
+        job.update(outcome, ended=time.time())
+        shutil.rmtree(job["folder"], ignore_errors=True)
+        _active, _last = None, job
 
 
 def _run(job, path):
-    global _active, _last
     try:
         with path.open("rb") as content:
-            result = case_packages.import_package(content, progress=lambda name: _stage(job, name))
+            result = case_packages.import_package(content, progress=lambda name, result=None: _progress(job, name, result))
         outcome = {"stage": "done", "case_id": result["case_id"], "name": result["name"], "flows": result["flows"]}
     except HTTPException as error:
         outcome = {"stage": "failed", "error": str(error.detail)}
     except BaseException as error:  # noqa: BLE001 - reported to the caller as a failed restore
         diagnostics.record("case_package_job_failed", error=error, code="case_package_import")
         outcome = {"stage": "failed", "error": FAILED}
-    with _lock:
-        job.update(outcome, ended=time.time())
-        _active, _last = None, job
-    shutil.rmtree(_folder(), ignore_errors=True)
+    _finish(job, outcome)
 
 
 def start(upload):
@@ -93,13 +115,13 @@ def start(upload):
         _recover()
         if _active is not None:
             raise HTTPException(409, {"message": "已有案件包正在导入，请等待其完成", **_public(_active)})
-        folder = _folder()
-        folder.mkdir(parents=True, exist_ok=True)
         job = {"job_id": uuid.uuid4().hex, "stage": "queued", "started": time.time()}
+        job["folder"] = _root() / job["job_id"]
+        job["folder"].mkdir(parents=True)
+        _record(job)
         _active = job
     try:
-        handle, name = tempfile.mkstemp(prefix="upload-", suffix=".fundcase", dir=folder)
-        path = Path(name)
+        handle, name = tempfile.mkstemp(prefix="upload-", suffix=".fundcase", dir=job["folder"])
         with os.fdopen(handle, "wb") as target:
             copied = 0
             while chunk := upload.read(1024 * 1024):
@@ -107,14 +129,14 @@ def start(upload):
                 if copied > case_packages.MAX_PACKAGE_BYTES:
                     raise HTTPException(400, "案件包无效：压缩文件不能超过 512MiB")
                 target.write(chunk)
-        _marker().write_text(json.dumps({"job_id": job["job_id"], "started": job["started"]}), encoding="utf-8")
     except BaseException:
         with _lock:
+            shutil.rmtree(job["folder"], ignore_errors=True)
             _active = None
-        shutil.rmtree(_folder(), ignore_errors=True)
         raise
     accepted = _public(job)
-    threading.Thread(target=_run, args=(job, path), name="case-package-import", daemon=True).start()
+    threading.Thread(target=_run, args=(job, job["folder"] / os.path.basename(name)),
+                     name="case-package-import", daemon=True).start()
     return accepted
 
 

@@ -29,20 +29,20 @@ def test_a_package_restores_in_the_background_through_every_stage(client, databa
     cid = make_case("Synthetic background restore")
     package, _ = case_packages.export_package(cid)
     seen = []
-    original = jobs._stage
-    monkeypatch.setattr(jobs, "_stage", lambda job, name: (seen.append(name), original(job, name)))
+    original = jobs._progress
+    monkeypatch.setattr(jobs, "_progress", lambda job, name, result=None: (seen.append(name), original(job, name, result)))
     started = client.post("/api/cases/import-jobs", files={"file": ("synthetic.fundcase", package)})
     assert started.status_code == 202 and started.json()["stage"] == "queued"
     job = _wait(client, started.json()["job_id"])
     assert job["error"] is None, job["error"]
-    assert job["stage"] == "done" and seen == ["validating", "writing", "rebuilding"]
+    assert job["stage"] == "done" and seen == ["validating", "writing", "rebuilding", "done"]
     assert database.q_raw("select name from cases where id=?", [job["case_id"]]) == [{"name": job["name"]}]
     assert job["flows"] == 0
     listed = client.get("/api/cases/import-jobs").json()
     assert listed["active"] is None and listed["last"]["job_id"] == job["job_id"]
     assert client.delete(f"/api/cases/import-jobs/{job['job_id']}").json() == {"ok": True}
     assert client.get("/api/cases/import-jobs").json() == {"active": None, "last": None}
-    assert not (database.DATA_DIR / "case-package-jobs").exists()
+    assert not any((database.DATA_DIR / "case-package-jobs").iterdir())
 
 
 def test_an_invalid_package_fails_without_a_case_and_a_second_restore_waits(client, database, monkeypatch):
@@ -66,15 +66,46 @@ def test_an_invalid_package_fails_without_a_case_and_a_second_restore_waits(clie
 
 
 def test_a_restore_the_closed_process_left_is_reported_failed_once(client, database):
-    folder = database.DATA_DIR / "case-package-jobs"
-    folder.mkdir()
-    (folder / "active.json").write_text(json.dumps({"job_id": "earlier", "started": time.time() - 60}))
+    folder = database.DATA_DIR / "case-package-jobs" / "earlier"
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_text(json.dumps({"job_id": "earlier", "started": time.time() - 60, "stage": "writing"}))
     (folder / "upload-x.fundcase").write_bytes(b"partial")
     listed = client.get("/api/cases/import-jobs").json()
     assert listed["active"] is None
     assert listed["last"]["stage"] == "failed" and listed["last"]["error"] == jobs.INTERRUPTED
     assert listed["last"]["elapsed_seconds"] >= 60
-    assert not folder.exists()
+    assert not folder.parent.exists() or not any(folder.parent.iterdir())
     client.delete("/api/cases/import-jobs/earlier")
     assert client.get("/api/cases/import-jobs").json()["last"] is None
     assert client.get("/api/cases/import-jobs/unknown").status_code == 404
+
+
+def test_a_restore_committed_before_the_process_ended_is_reported_done(client, database, make_case):
+    cid = make_case("Synthetic committed restore")
+    folder = database.DATA_DIR / "case-package-jobs" / "committed"
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_text(json.dumps({"job_id": "committed", "started": time.time() - 5, "stage": "done",
+                                                 "case_id": cid, "name": "Synthetic committed restore", "flows": 0}))
+    last = client.get("/api/cases/import-jobs").json()["last"]
+    assert last["stage"] == "done" and last["case_id"] == cid and last["error"] is None
+    assert not folder.exists()
+
+
+def test_a_restore_started_as_the_previous_one_settles_completes(client, database, make_case, monkeypatch):
+    package, _ = case_packages.export_package(make_case("Synthetic back to back"))
+    original = jobs._finish
+    follow = []
+
+    def finish_then_start(job, outcome):
+        original(job, outcome)
+        if not follow:
+            follow.append(jobs.start(__import__("io").BytesIO(package)))
+
+    monkeypatch.setattr(jobs, "_finish", finish_then_start)
+    first = client.post("/api/cases/import-jobs", files={"file": ("a.fundcase", package)}).json()
+    assert _wait(client, first["job_id"])["stage"] == "done"
+    for _ in range(200):
+        if follow:
+            break
+        time.sleep(0.05)
+    assert _wait(client, follow[0]["job_id"])["stage"] == "done"

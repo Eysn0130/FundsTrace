@@ -425,6 +425,8 @@ def test_a_write_short_of_memory_asks_the_local_models_to_make_way(database, mon
 
     monkeypatch.setattr(db, "_memory_relief", hold)
     with db.memory_headroom("test") as limit:
+        assert events == [] and limit == GiB  # an ordinary write never asks
+    with db.memory_headroom("test", relieve=True) as limit:
         assert events == ["hold"]
         assert limit == (4 * GiB if released else GiB)
     assert events == ["hold", "release"]
@@ -439,5 +441,12 @@ def test_a_write_with_the_full_loan_leaves_the_local_models_alone(database, monk
         raise AssertionError("the models were asked to make way")
 
     monkeypatch.setattr(db, "_memory_relief", unexpected)
-    with db.memory_headroom("test") as limit:
+    with db.memory_headroom("test", relieve=True) as limit:
         assert limit == 4 * GiB
+
+
+def test_only_a_large_write_asks_the_models_to_make_way(database, make_case, monkeypatch):
+    cid = make_case("Synthetic write size")
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 400_000)
+    assert not upgrade_reread.large_write(cid)
+    assert upgrade_reread.large_write(cid, incoming=20_000)
