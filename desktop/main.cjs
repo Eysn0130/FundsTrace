@@ -92,7 +92,8 @@ async function confirmImport(win) {
   win.focus();
   if (!answering) {
     if (!restoring(win)) return true;
-    const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '仍然关闭'], defaultId: 0, cancelId: 0,
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', title: 'FundsTrace', noLink: true,
+      buttons: ['取消', '仍然关闭'], defaultId: 0, cancelId: 0,
       message: '案件包仍在导入', detail: '现在关闭会放弃本次导入，不会写入任何案件数据。下次需要重新导入。' });
     return response === 1;
   }
@@ -106,7 +107,7 @@ async function confirmAllFileWindows() {
     for (const win of windows) {
       const frame = previewFrame(win);
       if (frame && !await confirmFiles(win,frame)) return false;
-      if (!await confirmImport(win)) return false;
+      if (!fatalShown && !await confirmImport(win)) return false;
     }
     // Another window could have selected an earlier revision while the
     // user was deciding in the last window. Never discard it on this quit.
@@ -153,8 +154,8 @@ else {
     if (shutdownComplete) return;
     event.preventDefault();
     if (quitting || checkingQuit) return;
-    // After a fatal error (the data service is gone) nothing is asked: the app ends.
-    if (!quitApproved && !fatalShown && [...windows].some(win => previewFrame(win) || restoring(win))) {
+    // Unsaved files are always asked about. A running restore is not after a fatal error: the data service is gone.
+    if (!quitApproved && [...windows].some(win => previewFrame(win) || !fatalShown && restoring(win))) {
       void confirmAllFileWindows().then(ok => { if (ok) { quitApproved = true; app.quit(); } });
       return;
     }

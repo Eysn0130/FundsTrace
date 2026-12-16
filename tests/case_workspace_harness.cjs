@@ -318,6 +318,9 @@ test('after a reload an import still running is followed, and a finished one is 
   await flush();
   assert.deepEqual(h.calls.watch, [['job-3']]); assert.equal(h.element('railCaseImport').hidden, false);
   assert.equal(h.controller.status().view, 'import'); assert.equal(h.controller.importing(), true);
+  h.summary.name = '合成案件丙'; await h.element('railCaseImport').click(); await flush();
+  assert.match(h.element('caseContext').textContent, /合成案件丙/, 'a running import shows the current case in its heading');
+  await h.close();
   pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await following;
   assert.equal(h.element('railCaseImport').dataset.state, 'done');
   const later = harness(); later.current.caseId = 9;
@@ -342,6 +345,19 @@ function requests(responses) {
   vm.runInContext(code + ';globalThis.api={importCasePackage,watchCaseImport};', context);
   return { api: context.api, seen };
 }
+
+test('an unknown background outcome is announced as unknown and never cleared on the service', async () => {
+  const h = harness(); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
+  const pending = deferred(); let report;
+  h.io('import', (_file, progress) => { report = progress; return pending.promise; });
+  const submitting = h.submit(); await flush(); report({ job_id: 'job-u', stage: 'writing', elapsed_seconds: 3 }); await h.close();
+  pending.reject(Object.assign(new Error('导入结果暂时无法读取'), { status: undefined })); await submitting;
+  assert.equal(h.controller.status().phase, 'unknown');
+  assert.deepEqual(h.calls.notify, [['案件包导入结果待核对，可从左侧导航查看', 'warn']]);
+  assert.equal(h.element('railCaseImport').getAttribute('aria-label'), '案件包导入结果待核对，查看');
+  await h.element('railCaseImport').click(); await flush(); await h.close();
+  assert.equal(h.calls.dismiss.length, 0); assert.equal(h.element('railCaseImport').hidden, true);
+});
 
 test('the import request follows the service to done, a failure, a missing job or a silent service', async () => {
   const progress = [];

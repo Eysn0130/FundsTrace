@@ -334,3 +334,16 @@ test('after a fatal error the quit is not held by a running restore', async () =
   assert.throws(()=>app.emit('before-quit',{preventDefault(){}}),/stop here/);
   assert.deepEqual(checked,['shutdown']);
 });
+
+test('after a fatal error unsaved files are still asked about', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const before=source.slice(source.indexOf("  app.on('before-quit'"),source.indexOf("  app.on('window-all-closed'"));
+  const {EventEmitter} = require('node:events');
+  const app=new EventEmitter(),checked=[];
+  const ctx=vm.createContext({windows:new Set([{}]),app,console,updateTimer:null,clearInterval:()=>checked.push('shutdown'),
+    shutdownComplete:false,quitting:false,checkingQuit:false,quitApproved:false,fatalShown:true,previewFrame:()=>({}),restoring:()=>true,
+    confirmAllFileWindows:async()=>{checked.push('ask');return false;}});
+  vm.runInContext(before,ctx);
+  app.emit('before-quit',{preventDefault(){}}); await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(checked,['ask']);
+});

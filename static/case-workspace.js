@@ -54,12 +54,13 @@
       const label = outcome === 'done' ? '案件包已导入，查看结果' : phase === 'unknown' ? '案件包导入结果待核对，查看'
         : outcome ? '案件包导入未完成，查看原因' : running() ? '正在导入案件包，查看进度' : '';
       indicator.setAttribute('aria-label', label);
-      indicator.title = running() ? `正在导入案件包 · ${progressText()}` : label;
+      indicator.title = running() ? ['正在导入案件包', STAGES[pending.stage]].filter(Boolean).join(' · ') : label;
     }
     // An outcome counts as seen when the user leaves it: closing the dialog, 返回 or 打开案件.
     function seen() {
       if (!unseen) return;
-      const id = unseen; unseen = null; options.dismissImport?.(id); mark();
+      // An unknown outcome is only forgotten here: the service may still hold its real one.
+      const id = unseen; unseen = null; if (phase !== 'unknown') options.dismissImport?.(id); mark();
     }
     function refresh() {
       if (view === 'home' && !pending) capture();
@@ -133,6 +134,8 @@
       if (!pending && phase === 'done' && !result) home();
       // An import makes a new case: its view follows the current binding, whatever it was when the import began.
       if (!context || view === 'home' || view === 'import' && !pending) capture();
+      // A running import keeps its own binding; the heading still shows the current case.
+      else if (view === 'import') summary = { ...options.readSummary() };
       refresh();
       if (!dialog.open) dialog.showModal();
     }
@@ -228,8 +231,8 @@
         // A definite outcome of a background import is shown once: now if the dialog is open, else from the rail.
         if (job.view === 'import' && job.jobId && ['done', 'error', 'unknown'].includes(phase)) {
           unseen = job.jobId;
-          if (!dialog.open) options.notify?.(phase === 'done' ? '案件包已导入，可从左侧导航查看结果' : '案件包导入未完成，可从左侧导航查看原因',
-            phase === 'done' ? 'ok' : 'err');
+          if (!dialog.open) options.notify?.(...({ done: ['案件包已导入，可从左侧导航查看结果', 'ok'],
+            unknown: ['案件包导入结果待核对，可从左侧导航查看', 'warn'] })[phase] || ['案件包导入未完成，可从左侧导航查看原因', 'err']);
         }
         refresh();
       }
