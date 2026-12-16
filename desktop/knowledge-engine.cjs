@@ -58,7 +58,13 @@ function stage(from, expected, to, lockFile = LOCK) {
   checkLocked(expected, lockFile);
   verifyEngine(from, expected);
   fs.rmSync(to, { recursive: true, force: true });
-  fs.cpSync(from, to, { recursive: true, errorOnExist: true });
+  // File by file, not fs.cpSync: Node 22's native cpSync hands std::filesystem the UTF-8 path as a narrow string,
+  // which Windows reads in the ANSI code page, so a checkout under a Chinese folder got the copy in a garbled one.
+  for (const name of files(from)) {
+    const target = path.join(to, ...name.split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(from, ...name.split('/')), target, fs.constants.COPYFILE_EXCL);
+  }
   return verifyEngine(to, expected);
 }
 
