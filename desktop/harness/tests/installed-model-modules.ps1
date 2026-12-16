@@ -18,7 +18,8 @@ $servers = @(Get-Process -Name 'funds-trace-llama-server' -ErrorAction SilentlyC
 # list so an extra --alias or --model cannot override the observed pair.
 $launch = '^(?:"[^"]+"|[^\s"]+) --model ("[^"]+"|[^\s"]+) --alias ([a-z0-9-]+)' +
     ' --port [1-9]\d{0,4} --threads ([1-468]) --host 127\.0\.0\.1 --offline --no-webui --no-slots' +
-    ' --parallel 1 --no-cache-prompt --ctx-size (8192|32768) --gpu-layers 0 --device none --log-disable' +
+    ' --parallel 1 --no-cache-prompt --cache-ram 0 --ctx-checkpoints 0 --fit off' +
+    ' --ctx-size (8192|32768) --gpu-layers 0 --device none --log-disable' +
     '( --batch-size 8192 --ubatch-size 8192)?$'
 $observed = foreach ($server in $servers) {
     if ($server.Path -ne $exe) { throw 'Unexpected program location' }

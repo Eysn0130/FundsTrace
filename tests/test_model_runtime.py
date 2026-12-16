@@ -114,6 +114,10 @@ def test_parameter_table_is_pinned():
     value = lambda args, name: args[args.index(name) + 1]
     assert value(common, "--host") == "127.0.0.1" and value(common, "--parallel") == "1"
     assert "--no-cache-prompt" in common and "--no-webui" in common and "--no-slots" in common
+    # No prompt cache in host memory, no context checkpoints for one, and nothing fitted to the memory found:
+    # the server's defaults are 8192 MiB, 32 a slot and "on".
+    assert value(common, "--cache-ram") == "0" and value(common, "--ctx-checkpoints") == "0"
+    assert value(common, "--fit") == "off"
     assert "--offline" in common and value(common, "--gpu-layers") == "0"
     # Without it a usable GPU would still take host operations (--op-offload is on by default).
     assert value(common, "--device") == "none"
