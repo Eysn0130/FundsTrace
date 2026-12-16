@@ -768,12 +768,17 @@ alter table ledger_leg_folds add column if not exists ledger varchar;
 alter table ledger_leg_folds add column if not exists payer varchar;
 alter table ledger_leg_folds add column if not exists payee varchar;
 -- The identity policy each case was last read under (account_identity.ensure_all).
--- A write that changes the records of a case removes its row with the write, and
--- the identities stand for no reader until the case is read again
--- (standing_ledger_identities, standing_ledger_leg_folds).
+-- A write that changes records naming a joined number removes its row with the
+-- write, and the identities stand for no reader until the case is read again
+-- (standing_ledger_identities, standing_ledger_leg_folds), and print is the digest
+-- of those records that tells (account_identity._print). A write that touches
+-- none leaves them standing with recheck 'pending' until the read, or the
+-- reason ('memory', 'failed') that read did not complete.
 create table if not exists ledger_identity_state (
     case_id integer primary key, policy varchar not null
 );
+alter table ledger_identity_state add column if not exists print varchar;
+alter table ledger_identity_state add column if not exists recheck varchar;
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (

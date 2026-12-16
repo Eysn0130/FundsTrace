@@ -341,7 +341,9 @@ def test_writes_of_a_waiting_case_are_read_once_and_a_stop_leaves_the_case_unrea
     go.set()
     stopper.join(60)
     assert reads == [cid] and account_identity.wait_idle(0)
-    assert not db.q_raw("select 1 from ledger_identity_state where case_id=?", [cid])
+    # Nothing it names was touched: the identities stand on, the case waits to be checked.
+    assert account_identity.unread(cid) == "pending"
+    assert db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
     assert len(_read(cid)[0]) == 1 and reads == [cid, cid]
 
 

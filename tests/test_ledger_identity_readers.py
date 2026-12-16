@@ -79,14 +79,9 @@ def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, 
         assert canvas.pop("unread") == ("pending" if state == "waiting" else state) and expected[0].pop("unread") is None
         assert (canvas, _totals(client, cid)) == expected and CARD in canvas["nodes"]
         assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
-    # The next start reads a waiting or failed case; one short of memory waits for its next write.
+    # The next start reads it again, one that ran short of memory included.
     account_identity.ensure_all()
     assert account_identity.wait_idle(120)
-    if state == "memory":
-        assert account_identity.unread(cid) == "memory"
-        with db.transaction():
-            account_identity.read_later(cid)
-        assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)
     assert CARD not in canvas["nodes"] and canvas["unread"] is None
 
@@ -296,3 +291,66 @@ def test_a_restored_package_is_reported_done_once_its_ledgers_are_joined(client,
     new = int(job["case_id"])
     assert account_identity.unread(new) is None
     assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [new]) == [{"n": 60}]
+
+
+def _elsewhere(rows=None):
+    """A ledger of another holder that names none of the case's numbers."""
+    from test_ledger_identity import THIRD
+    return _book("third.csv", "本方账号", THIRD, [
+        (stamp, f"62179999000{number:05d}", side, amount, balance, f"SYN-T-{number:03d}")
+        for number, (stamp, _, side, amount, balance, _) in enumerate(rows or _busy(12))], holder="王五")
+
+
+@pytest.mark.parametrize("touches", [False, True])
+def test_a_write_that_touches_no_joined_number_leaves_the_identities_standing(client, make_case, monkeypatch,
+                                                                              touches):
+    """A write whose records name no number joined or counted as one leg leaves those standing until
+    its read, which finds them unchanged and derives nothing again. One that names a joined number,
+    here a further export of the ledger, counts each record as written until its read."""
+    cid = make_case(f"readers touches {touches}")
+    _two_exports(client, cid)
+    joined = _canvas(client, cid)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        register(client, cid, _book("acc2.csv", "本方账号", ACCOUNT, _busy(70)[60:]) if touches else _elsewhere())
+        assert account_identity.wait_idle(120)
+        canvas = _canvas(client, cid)
+        assert canvas["unread"] == "pending" and (CARD in canvas["nodes"]) == touches
+        assert bool(db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])) != touches
+    taken = []
+    take_up = account_identity._take_up
+    monkeypatch.setattr(account_identity, "_take_up", lambda case_id: (taken.append(case_id), take_up(case_id)))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas["unread"] is None and CARD not in canvas["nodes"] and taken == ([cid] if touches else [])
+    if not touches:
+        assert set(joined["nodes"]) < set(canvas["nodes"])
+
+
+def test_a_failed_read_after_an_untouched_write_leaves_the_identities_standing(client, make_case, monkeypatch):
+    """The read after a write that touched no joined number fails: the identities read before stand
+    on, and the case says why the records since are not joined."""
+    cid = make_case("readers untouched short")
+    _two_exports(client, cid)
+
+    tried = []
+
+    def short(case_id):
+        tried.append(case_id)
+        raise db.duckdb.OutOfMemoryException("synthetic")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_joined", short)
+        register(client, cid, _elsewhere())
+        assert account_identity.wait_idle(120)
+        canvas = _canvas(client, cid)
+        assert canvas["unread"] == "memory" and CARD not in canvas["nodes"]
+        # The next start tries it once more; short again, later starts leave it to the next write.
+        for _ in range(2):
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(120) and account_identity.unread(cid) == "memory"
+        assert tried == [cid, cid]
+    with db.transaction():
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    assert _canvas(client, cid)["nodes"] == canvas["nodes"]

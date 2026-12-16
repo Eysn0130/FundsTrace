@@ -1057,10 +1057,31 @@ def refresh(case_id):
     changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar"),
                                                     ("ledger", "varchar"), ("payer", "varchar"), ("payee", "varchar")),
                       _leg_folds(case_id, found, links))
-    db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
-         "on conflict(case_id) do update set policy=excluded.policy",
-         [case_id, _reading() + (_TAKING_UP if mode() == "on" else "")])
+    # Identities that stood through the write and read the same need not be taken up again.
+    standing = mode() == "on" and not changed and bool(db.q_raw(
+        "select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]))
+    db.x("insert into ledger_identity_state(case_id,policy,print,recheck) values (?,?,?,null) "
+         "on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=null",
+         [case_id, _reading() + ("" if standing or mode() != "on" else _TAKING_UP), _print(case_id)])
     return changed
+
+
+def _print(case_id):
+    """A digest of every record of the case that names a number already joined or counted as one leg,
+    in any role, under the number it is read as: a write that leaves it unchanged touched none of them
+    (``read_later``). Records added, removed or read under another number all change it."""
+    from . import db
+    rows = db.q_raw("""with marked as (
+            select member number from ledger_identities where case_id=?
+            union select ledger from ledger_identities where case_id=?
+            union select ledger from ledger_leg_folds where case_id=? and ledger is not null)
+        select count(*) records, sum(hash(f.id, f.trade_no, f.trade_time, f.payer_account, f.payee_account,
+                 f.self_account, f.amount, f.balance, f.currency, f.payer_name, f.payee_name, f.self_name)::hugeint) digest
+        from ledger_key_flows f
+        where f.case_id=? and (f.self_account in (select number from marked)
+          or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
+        [case_id, case_id, case_id, case_id])
+    return f"{rows[0]['records']}:{rows[0]['digest']}"
 
 
 # A case is read after each write that changes its records, in a transaction of its own: the
@@ -1071,12 +1092,18 @@ def refresh(case_id):
 # ``off`` reads nothing.
 _guard = threading.Lock()
 _pending = {}  # the cases that wait for the worker, in order; guarded by _guard
+_retried = set()  # cases a start tries again after a read that ran short of memory; guarded by _guard
+# Cases read since their last write, or since the start queued them: the writer and the worker both
+# come to read a written case, and whichever comes second does not try a read that failed again.
+_tried = set()  # guarded by _guard
 _worker = None  # guarded by _guard
 _cancel = threading.Event()
 # The policy stored for a case whose last read failed, before the reason.
 _UNREAD = "unread:"
 # After the policy of a case whose identities are stored and wait to be taken up by its readers.
 _TAKING_UP = "+taking-up"
+# After "memory" once a start has tried the case again and run short again: only a write tries it next.
+_AGAIN = "+again"
 
 
 class _Cancelled(Exception):
@@ -1113,13 +1140,20 @@ def _read(case_id):
     count each record as written.
     """
     from . import db
-    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom("ledger_identity")
+    from .services import upgrade_reread
+    # As much memory as the import that wrote the case: a large case has the local models make way.
+    budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
+        "ledger_identity", relieve=upgrade_reread.large_write(case_id))
     with budget:
         with db.import_transaction(single_thread=True):
             _step()
             if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                    where c.id=? and coalesce(s.policy,'')<>?""", [case_id, _reading()]):
+                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
                 return
+            with _guard:
+                if case_id in _tried:
+                    return
+                _tried.add(case_id)
             refresh(case_id)
         if mode() != "on":
             return
@@ -1155,13 +1189,20 @@ def _failed(case_id, error):
     nothing is joined (``unread``). Each record of the case counts as written."""
     from . import db, diagnostics
     short = isinstance(error, (MemoryError, db.duckdb.OutOfMemoryException))
+    with _guard:
+        again = case_id in _retried
+        _retried.discard(case_id)
     diagnostics.record("ledger_identity_failed", error=error, code="memory" if short else "failed")
     try:
         with db.transaction():
-            if db.q_raw("select 1 from cases where id=?", [case_id]):
-                db.x("insert into ledger_identity_state(case_id,policy) values (?,?) "
-                     "on conflict(case_id) do update set policy=excluded.policy",
-                     [case_id, _UNREAD + ("memory" if short else "failed")])
+            reason = ("memory" + (_AGAIN if again else "")) if short else "failed"
+            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
+                # Identities that stood through the write stand on; the records since are not joined.
+                db.x("update ledger_identity_state set recheck=? where case_id=?", [reason, case_id])
+            elif db.q_raw("select 1 from cases where id=?", [case_id]):
+                db.x("insert into ledger_identity_state(case_id,policy,recheck) values (?,?,null) "
+                     "on conflict(case_id) do update set policy=excluded.policy,recheck=null",
+                     [case_id, _UNREAD + reason])
     except Exception as marking:  # noqa: BLE001 - without the mark the case is unread all the same
         diagnostics.record("ledger_identity_mark_failed", error=marking)
 
@@ -1174,12 +1215,12 @@ def unread(case_id):
     from . import db
     if not enabled() or mode() == "shadow":
         return None
-    rows = db.q_raw("select policy from ledger_identity_state where case_id=?", [case_id])
+    rows = db.q_raw("select policy,recheck from ledger_identity_state where case_id=?", [case_id])
     policy = rows[0]["policy"] if rows else None
     if policy == POLICY:
-        return None
+        return rows[0]["recheck"] and rows[0]["recheck"].removesuffix(_AGAIN)
     if policy is not None and policy.startswith(_UNREAD):
-        return policy[len(_UNREAD):]
+        return policy[len(_UNREAD):].removesuffix(_AGAIN)
     return "pending" if db.q_raw("select 1 from flows where case_id=? limit 1", [case_id]) else None
 
 
@@ -1197,7 +1238,8 @@ def _work():
             # A write of the case holds the database until it has committed: the read starts after it.
             _read(case_id)
         except _Cancelled:
-            pass
+            with _guard:
+                _tried.discard(case_id)
         except Exception as error:  # noqa: BLE001 - the case stays unread; the next write or start tries again
             _failed(case_id, error)
 
@@ -1215,16 +1257,25 @@ def _queue(case_ids):
 def read_later(case_id):
     """Mark the case unread in the caller's transaction and read it once that has committed, in the background.
 
-    From here until it is read, no identity of the case stands: what the
-    write derives next counts each record as written, as does a reader that
-    comes before the read. Reading must never fail the write that changed
+    Where the write added, removed or re-read a record naming a number that
+    is joined or counted as one leg (``_print``), from here until the read no
+    identity of the case stands: what the write derives next counts each
+    record as written, as does a reader that comes before the read. Where it
+    touched none, those identities stand on and the read only checks them. Reading must never fail the write that changed
     the case: a failure here would roll the import back. A case that fails
     to read stays unread, with the failure recorded, and is tried again by
     the next write or start.
     """
     from . import db
-    db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    rows = db.q_raw("select print from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY])
+    if rows and rows[0]["print"] == _print(case_id):
+        # The write touched no number joined or counted as one leg: those stand until the read.
+        db.x("update ledger_identity_state set recheck='pending' where case_id=?", [case_id])
+    else:
+        db.x("delete from ledger_identity_state where case_id=?", [case_id])
     if enabled():
+        with _guard:
+            _tried.discard(case_id)
         _queue([case_id])
 
 
@@ -1232,16 +1283,23 @@ def ensure_all():
     """After start: queue each case not read under this policy.
 
     A case whose read failed counts each record as written, says why, and is
-    tried again at the next start; one that ran out of memory is tried again
-    by its next write instead, so that a machine short of memory does not
-    spend each start on a read that fails again."""
+    tried again at the next start. One that ran out of memory is tried at the
+    next start once (models load on demand, so a start is when most memory is
+    free); short again, only its next write tries it, so that a machine short
+    of memory does not spend each start on a read that fails again."""
     from . import db
     if enabled():
-        _queue([row["id"] for row in db.q_raw(
-            """select c.id from cases c left join ledger_identity_state s on s.case_id=c.id
-               where coalesce(s.policy,'')<>? and coalesce(s.policy,'')<>?
+        rows = db.q_raw(
+            """select c.id, s.policy=? or s.recheck='memory' short
+               from cases c left join ledger_identity_state s on s.case_id=c.id
+               where (coalesce(s.policy,'')<>? or coalesce(s.recheck,'')<>'')
+                 and coalesce(s.policy,'')<>? and coalesce(s.recheck,'')<>?
                  and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
-            [_reading(), _UNREAD + "memory"])])
+            [_UNREAD + "memory", _reading(), _UNREAD + "memory" + _AGAIN, "memory" + _AGAIN])
+        with _guard:
+            _retried.update(row["id"] for row in rows if row["short"])
+            _tried.difference_update(row["id"] for row in rows)
+        _queue([row["id"] for row in rows])
 
 
 PAGE = 200
