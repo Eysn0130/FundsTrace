@@ -54,8 +54,8 @@ class Tiers:
     def front_reason(self, kind="chat", role=model_runtime.RECHECK):
         return self.reasons.get((kind, role))
 
-    def on_front_yield(self, callback, kind="chat"):
-        self.yields.append(kind)
+    def on_front_yield(self, callback, kind="chat", role=model_runtime.RECHECK):
+        self.yields.append((kind, role))
 
     @contextmanager
     def _serve(self, what, kind):
@@ -101,8 +101,9 @@ def test_each_tier_has_its_own_forwarder_and_key(tiers):
     assert chat["available"] and batch["available"]
     assert chat["baseUrl"] != batch["baseUrl"] and chat["apiKey"] != batch["apiKey"]
     assert chat["embedding"] == batch["embedding"] == agent_model.EMBED_MODEL
-    # Each forwarder gives way at its own tier.
-    assert sorted(tiers.runtime.yields) == ["batch", "chat"]
+    # Each forwarder gives way at its own tier, for Qwen and for the embedding model separately.
+    assert sorted(tiers.runtime.yields) == sorted((kind, role) for kind in ("batch", "chat")
+                                                  for role in (model_runtime.RECHECK, model_runtime.EMBED))
     # The same tier is the same forwarder.
     assert agent_model.route(tiers.app, "batch") == batch
     with pytest.raises(ValueError):
