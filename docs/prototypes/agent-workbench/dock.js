@@ -168,10 +168,6 @@
       if (layout === 'split' && overlay) preferred.overlay = shown;
       layout = nextLayout;
       shell.toggleAttribute('data-agent-overlay', overlay);
-      // A floating Agent leaves the visible canvas toolbar uncovered (other pages have none: top stays 0).
-      const toolbar = overlay ? document.getElementById('editorToolbar')?.getBoundingClientRect() : null;
-      const top = toolbar?.height ? Math.max(0, Math.round(toolbar.bottom - shell.getBoundingClientRect().top)) : 0;
-      shell.style.setProperty('--agent-overlay-top', top + 'px');
       upper = maxWidth;
       lower = Math.min(minimum, upper);
       initialWidth = overlay ? 390 : Math.min(530, Math.round(shell.clientWidth * .3));
@@ -274,9 +270,6 @@
     const observer = new ResizeObserver(measure);
     observer.observe(shell);
     observer.observe(rail);
-    // The toolbar changes height with its tab and collapse state, and disappears with its page.
-    const toolbar = document.getElementById('editorToolbar');
-    if (toolbar) observer.observe(toolbar);
     new MutationObserver(measure).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
     measure();
     let transition = 0;

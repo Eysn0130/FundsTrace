@@ -316,6 +316,7 @@ test('the actual embedded matrix measures the iframe slot rather than equating c
     const start=fixture.source.indexOf('async function viewportMatrix('),end=fixture.source.indexOf('async function portClosed(',start);
     assert.ok(start>=0&&end>start);
     context.VIEWPORTS=[[960,500]];context.DEVICE_SCALES=[1.25];context.check=async(_name,action)=>action();
+    context.settleAgent=async()=>{};
     context.cdp.send=async(_method,metrics)=>{
       Object.assign(context,{innerWidth:metrics.width,innerHeight:metrics.height,devicePixelRatio:metrics.deviceScaleFactor});
       document.documentElement.scrollWidth=metrics.width;
@@ -798,4 +799,23 @@ for (const collapsed of [true, false]) test(`installed sidebar drag waits for a 
   assert.equal(clicks, Number(collapsed));
   obscured = true;
   await assert.rejects(context.revealSidebarForResize(), /PRESENTATION_SEPARATOR_REACHABLE/);
+});
+
+test('a floating Agent is folded with the product entry before checks under it, and reopened once it can dock', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const start=source.indexOf('let agentFoldedByCheck=false;'),end=source.indexOf('\n}',source.indexOf('async function settleAgent('))+2;
+  const ui={overlay:true,hidden:false,sliding:false,present:true},toggles=[];
+  const context=vm.createContext({page:{},until:async check=>{for(let i=0;i<3;i++)if(await check())return true;throw Error('TIMEOUT');},
+    evaluate:async expression=>{
+      if(expression.includes('FundsAgentPanel.toggle()')){toggles.push(ui.hidden?'open':'fold');ui.hidden=!ui.hidden;return;}
+      return ui.present?{overlay:ui.overlay,hidden:ui.hidden,sliding:ui.sliding}:null;
+    }});
+  vm.runInContext(source.slice(start,end)+';globalThis.agent={settle:settleAgent,folded:()=>agentFoldedByCheck};',context);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold']); assert.equal(ui.hidden,true); assert.equal(context.agent.folded(),true);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold'],'already folded: nothing to do');
+  ui.overlay=false; await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'room to dock again: reopened');
+  assert.equal(ui.hidden,false); assert.equal(context.agent.folded(),false);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'a docked Agent is left as it is');
+  ui.hidden=true; await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'one the user closed stays closed');
+  ui.present=false; await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'a window without the Agent is left alone');
 });

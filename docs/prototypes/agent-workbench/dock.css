@@ -27,9 +27,8 @@ html[data-ft-theme=light] #agentPreviewDock { background: var(--surface-raised);
 }
 #appShell > #agentPreviewReopen span { display: none; }
 #appShell[data-agent-overlay] #appPageHost { isolation: isolate; }
-/* Floating over a narrow workspace, the Agent starts below the canvas toolbar so its commands stay reachable. */
 #appShell[data-agent-overlay] #agentPreviewDock {
-  position: absolute; inset: var(--agent-overlay-top, 0px) 0 0 auto; width: var(--agent-pane-width);
+  position: absolute; inset: 0 0 0 auto; width: var(--agent-pane-width);
   z-index: 9; box-shadow: -6px 0 18px #0003;
 }
 
@@ -40,7 +39,6 @@ html[data-ft-theme=light] #agentPreviewDock { background: var(--surface-raised);
   width: 14px; transform: translateX(50%); cursor: col-resize;
   touch-action: none; user-select: none; outline: none;
 }
-#appShell[data-agent-overlay] #agentPreviewSplitter { top: var(--agent-overlay-top, 0px); }
 #agentPreviewSplitter[hidden] { display: none; }
 #agentPreviewSplitter::before {
   content: ""; position: absolute; inset: 9px auto 9px 50%; width: 2px;

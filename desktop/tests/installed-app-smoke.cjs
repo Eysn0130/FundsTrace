@@ -40,6 +40,22 @@ let stage = 'ciSyntheticUser', reportPath, reportOwned = false, cdp, page, analy
   titlebarProbe, updateFixture, productionUpdate = false, presentationPreferences;
 let releaseStartupInspection = async () => {};
 let workspaceGraphObservationKey=null;
+// #290: below its docked width the Agent floats over the workspace by design. Checks of what lies under it
+// fold it first with the product's own entry, and reopen it once it can dock again or before closing.
+let agentFoldedByCheck=false;
+async function settleAgent(target=page) {
+  const read=`(() => { const shell=document.getElementById('appShell'),dock=document.getElementById('agentPreviewDock');
+    return dock&&window.FundsAgentPanel?{overlay:shell.hasAttribute('data-agent-overlay'),hidden:dock.hidden,
+      sliding:shell.hasAttribute('data-agent-sliding')}:null; })()`;
+  const state=await evaluate(read,target);
+  if(!state)return;
+  const fold=state.overlay&&!state.hidden, reopen=!state.overlay&&state.hidden&&agentFoldedByCheck;
+  if(fold||reopen){
+    await evaluate(`window.FundsAgentPanel.toggle()`,target);
+    agentFoldedByCheck=fold;
+  }
+  await until(async()=>{const now=await evaluate(read,target);return !now.sliding&&now.hidden===(fold||state.hidden&&!reopen);},10000);
+}
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function bounded(promise, ms) {
@@ -660,6 +676,7 @@ async function viewportMatrix(name, target, inspect, controls, reachableControls
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor,
         mobile: false, screenWidth: width, screenHeight: height }, target.sessionId);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`, target);
+      await settleAgent(target);
       assert.equal(await evaluate(`innerWidth === ${width} && innerHeight === ${height}
         && devicePixelRatio === ${deviceScaleFactor}&&document.documentElement.scrollWidth<=innerWidth+1`, target), true);
       if(frame)assert.equal(await evaluate(`(() => {
@@ -1194,6 +1211,8 @@ async function restorePresentationPreferences(snapshot) {
       for(const size of [null,[1280,688,1],[1440,808,1],[1024,648,1.5]]) {
         if(size) await cdp.send('Emulation.setDeviceMetricsOverride',{width:size[0],height:size[1],deviceScaleFactor:size[2],mobile:false},page.sessionId);
         else await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
+        await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        await settleAgent();
         for(const tab of ['common','trace','style','view']) {
           await clickElement(`document.querySelector('#ribbonTab-${tab}')`);
           await inspect(`${size?size.join('x'):'native'}:${tab}`,{tab,collapsed:false});
@@ -1204,6 +1223,8 @@ async function restorePresentationPreferences(snapshot) {
       }
     } finally {
       await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
       await clickElement(`document.querySelector('#ribbonTab-common')`);
     }
   });
@@ -1227,6 +1248,7 @@ async function restorePresentationPreferences(snapshot) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 960, height: 500, deviceScaleFactor: 1,
       mobile: false, screenWidth: 960, screenHeight: 500 }, page.sessionId);
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    await settleAgent();
     if (config.screenshot) {
       const result = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false }, page.sessionId);
       assert.ok(typeof result.data === 'string' && result.data.length < 24 * 1024 * 1024);
@@ -1329,6 +1351,9 @@ async function restorePresentationPreferences(snapshot) {
   });
   await check('analysisLinkClicked', async () => {
     await clickElement(`document.querySelector('#ribbonTab-trace')`);
+    // #290 keeps the four algorithm links in the 追踪分析 menu.
+    await until(()=>evaluate(visibleControl(`document.querySelector('#btnCaseAlgorithms')`)),5000);
+    await clickElement(`document.querySelector('#btnCaseAlgorithms')`);
     await until(()=>evaluate(visibleControl(`document.querySelector('[data-analysis-algorithm="paths"]')`)),5000);
     // Ctrl is a real CDP pointer modifier (bit 2), preserving the product's
     // explicit external-window path instead of synthesizing window.open().
@@ -1471,6 +1496,12 @@ async function restorePresentationPreferences(snapshot) {
     },5000);
     assertSavedPresentationWindow(persisted,rememberedPresentation.savedNormalBounds,true);
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
+  });
+  await check('floatingAgentReopens', async () => {
+    if(!agentFoldedByCheck)return;
+    await evaluate(`window.FundsAgentPanel.toggle()`);
+    await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
+    agentFoldedByCheck=false;
   });
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
