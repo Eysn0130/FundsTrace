@@ -271,7 +271,7 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
   const win={isDestroyed:()=>false,close(){calls.push('close');}};
   const ctx=vm.createContext({
     windows:new Set([win]),shells:new Map([[win,{contents}]]),app,console,clearInterval,updateTimer:null,
-    quitting:false,checkingQuit:false,quitApproved:false,shutdownComplete:false,installUpdate:true,
+    quitting:false,checkingQuit:false,quitApproved:false,shutdownComplete:false,fatalShown:false,installUpdate:true,
     previewFrame:()=>true,confirmAllFileWindows:async()=>false,preparation:null,temporaryRoot:null,
     agentGateway:{dispose:async()=>calls.push('gateway')},harnessUnpack:null,sourceCopyService:null,modelService:null,
     harnessSettings:{dispose:async()=>{calls.push('settings');return true;}},
@@ -290,24 +290,47 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
   assert.deepEqual(calls,['close','gateway','settings','backend','install']);
 });
 
-test('a running case package restore asks before its window or the app closes, and only then', async () => {
+test('a running case package restore asks before closing, and a page that cannot answer never holds it', async () => {
   const source=fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
   const guard=source.slice(source.indexOf('const restoring = win =>'),source.indexOf('async function confirmAllFileWindows()'));
   const before=source.slice(source.indexOf("  app.on('before-quit'"),source.indexOf("  app.on('window-all-closed'"));
   const {EventEmitter} = require('node:events');
-  const scripts=[],answers=[];
-  const contents={id:7,isDestroyed:()=>false,executeJavaScript:async command=>{scripts.push(command);return answers.shift();}};
-  const win={isDestroyed:()=>false},app=new EventEmitter(),checked=[];
-  const ctx=vm.createContext({windows:new Set([win]),shells:new Map([[win,{contents}]]),importing:new Set(),app,console,
-    shutdownComplete:false,quitting:false,checkingQuit:false,quitApproved:false,previewFrame:()=>undefined,
+  const scripts=[],answers=[],native=[];let crashed=false;
+  const contents={id:7,isDestroyed:()=>false,isCrashed:()=>crashed,executeJavaScript:async command=>{scripts.push(command);
+    if(command==='true')return true;const answer=answers.shift();if(answer instanceof Error)throw answer;return answer;}};
+  const win={isDestroyed:()=>false,isMinimized:()=>true,restore(){native.push('restore');},focus(){native.push('focus');}};
+  const app=new EventEmitter(),checked=[];
+  const ctx=vm.createContext({windows:new Set([win]),shells:new Map([[win,{contents}]]),importing:new Set(),app,console,setTimeout,
+    dialog:{showMessageBox:async()=>{native.push('dialog');return {response:0};}},
+    shutdownComplete:false,quitting:false,checkingQuit:false,quitApproved:false,fatalShown:false,previewFrame:()=>undefined,
     confirmAllFileWindows:async()=>{checked.push('ask');return false;}});
   vm.runInContext(guard+before,ctx);
   assert.equal(await ctx.confirmImport(win),true); assert.deepEqual(scripts,[],'no restore: no question');
   ctx.importing.add(7);
   answers.push(false); assert.equal(await ctx.confirmImport(win),false);
+  assert.deepEqual(native,['restore','focus'],'a minimized window comes forward to ask');
   answers.push(true); assert.equal(await ctx.confirmImport(win),true);
-  assert.ok(scripts.every(command=>command.includes('FundsConfirmCaseImportClose')));
+  answers.push(new Error('render frame was disposed')); assert.equal(await ctx.confirmImport(win),true,'a page that fails to answer lets it close');
+  assert.ok(scripts.filter(command=>command!=='true').every(command=>command.includes('FundsConfirmCaseImportClose')));
+  crashed=true; assert.equal(await ctx.confirmImport(win),true,'a crashed page is not asked'); crashed=false;
   app.emit('before-quit',{preventDefault(){}}); await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(checked,['ask'],'a restore holds the quit for the question');
   assert.equal(ctx.quitting,false);
+  // A hung page: Main asks natively.
+  contents.executeJavaScript=()=>new Promise(()=>{});native.length=0;
+  ctx.setTimeout=(callback,ms,value)=>setTimeout(callback,0,value);
+  assert.equal(await ctx.confirmImport(win),false); assert.deepEqual(native,['restore','focus','dialog']);
+});
+
+test('after a fatal error the quit is not held by a running restore', async () => {
+  const source=fs.readFileSync(path.join(__dirname,'../main.cjs'),'utf8');
+  const before=source.slice(source.indexOf("  app.on('before-quit'"),source.indexOf("  app.on('window-all-closed'"));
+  const {EventEmitter} = require('node:events');
+  const app=new EventEmitter(),checked=[];
+  const ctx=vm.createContext({windows:new Set([{}]),app,console,updateTimer:null,clearInterval:()=>{checked.push('shutdown');throw Error('stop here');},
+    shutdownComplete:false,quitting:false,checkingQuit:false,quitApproved:false,fatalShown:true,previewFrame:()=>undefined,restoring:()=>true,
+    confirmAllFileWindows:async()=>{checked.push('ask');return false;}});
+  vm.runInContext(before,ctx);
+  assert.throws(()=>app.emit('before-quit',{preventDefault(){}}),/stop here/);
+  assert.deepEqual(checked,['shutdown']);
 });

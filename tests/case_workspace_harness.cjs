@@ -279,30 +279,39 @@ test('a background package import shows its stage and time, keeps running when c
   assert.equal(h.element('caseBusy').hidden, false); assert.equal(busy(), '正在上传 · 已用 0 秒');
   assert.match(h.element('caseFeedback').textContent, /数十分钟.*请勿关闭/);
   assert.equal(rail.hidden, false); assert.equal(rail.dataset.state, 'running');
+  clock += 40_000; report({ job_id: 'job-1', stage: 'queued', elapsed_seconds: 0 });
+  assert.equal(busy(), '正在排队 · 已用 40 秒', 'the upload time is kept when the service starts counting');
   report({ job_id: 'job-1', stage: 'writing', elapsed_seconds: 65 });
   assert.equal(busy(), '第 2/3 步 · 写入案件数据 · 已用 1 分 05 秒');
   clock += 3_600_000; fire(live(h).at(-1)); assert.equal(busy(), '第 2/3 步 · 写入案件数据 · 已用 1 小时 01 分');
   assert.equal(live(h).length, 1, 'one tick chain');
-  await h.close(); assert.equal(rail.hidden, false); assert.match(rail.getAttribute('aria-label'), /正在导入案件包/);
+  assert.equal(rail.getAttribute('aria-label'), '正在导入案件包，查看进度', 'a stable accessible name');
+  await h.close(); assert.equal(rail.hidden, false);
   pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await submitting;
   assert.equal(live(h).length, 0, 'a settled import schedules no further tick');
   assert.equal(busy(), '正在处理…'); assert.equal(rail.hidden, false); assert.equal(rail.dataset.state, 'done');
   assert.equal(h.calls.dismiss.length, 0, 'an outcome nobody has seen stays on the service');
+  assert.equal(h.calls.notify.length, 1, 'one notice that it finished in the background');
   await rail.click(); await flush();
-  assert.equal(h.controller.status().dialogOpen, true); assert.deepEqual(h.calls.dismiss, [['job-1']]);
-  assert.equal(rail.hidden, true); assert.match(h.element('caseResultText').textContent, /合成导入案件.*17 笔/);
+  assert.equal(h.controller.status().dialogOpen, true); assert.match(h.element('caseResultText').textContent, /合成导入案件.*17 笔/);
+  assert.equal(h.calls.dismiss.length, 0, 'showing the outcome is not yet leaving it');
+  await h.close(); assert.deepEqual(h.calls.dismiss, [['job-1']]); assert.equal(rail.hidden, true);
 });
 
-test('a failed background import is a definite error, shown at once when the dialog is open', async () => {
+test('a failed background import is a definite error, kept until the user leaves it', async () => {
   const h = harness(); await h.open(); await h.view('import'); await h.choose(file('synthetic.fundcase'));
   h.io('import', async (_file, progress) => { progress({ job_id: 'job-2', stage: 'validating', elapsed_seconds: 1 });
     throw Object.assign(new Error('案件包无效：合成原因'), { status: 422 }); });
   await h.submit();
   assert.equal(h.controller.status().phase, 'error'); assert.match(h.element('caseError').textContent, /合成原因/);
-  assert.deepEqual(h.calls.dismiss, [['job-2']]); assert.equal(h.element('railCaseImport').hidden, true); assert.equal(live(h).length, 0);
+  assert.equal(h.calls.notify.length, 0, 'no notice while the dialog shows it'); assert.equal(live(h).length, 0);
+  // The cases page menu opens the dialog and presses an action in the same task: the outcome stays.
+  h.controller.open(h.trigger); await h.element('btnExportCase').click(); await flush();
+  assert.match(h.element('caseError').textContent, /合成原因/); assert.equal(h.calls.dismiss.length, 0);
+  await h.back(); assert.deepEqual(h.calls.dismiss, [['job-2']]); assert.equal(h.element('railCaseImport').hidden, true);
 });
 
-test('after a reload an import still running is followed, and a finished one is shown once', async () => {
+test('after a reload an import still running is followed, and a finished one is shown once in the current binding', async () => {
   const pending = deferred(); const h = harness();
   h.io('watch', () => pending.promise);
   const following = h.controller.resumeImport({ active: { job_id: 'job-3', stage: 'rebuilding', elapsed_seconds: 30 }, last: null });
@@ -311,9 +320,44 @@ test('after a reload an import still running is followed, and a finished one is 
   assert.equal(h.controller.status().view, 'import'); assert.equal(h.controller.importing(), true);
   pending.resolve({ case_id: 4, name: '合成导入案件', flows: 17 }); await following;
   assert.equal(h.element('railCaseImport').dataset.state, 'done');
-  const later = harness(); later.controller.resumeImport({ active: null, last: { job_id: 'job-4', stage: 'failed', error: '上次导入未完成（程序已关闭），未写入案件，请重新导入' } });
-  assert.equal(later.element('railCaseImport').dataset.state, 'failed'); await later.open();
-  assert.match(later.element('caseError').textContent, /上次导入未完成/); assert.deepEqual(later.calls.dismiss, [['job-4']]);
+  const later = harness(); later.current.caseId = 9;
+  later.controller.resumeImport({ active: null, last: { job_id: 'job-4', stage: 'failed', error: '上次导入未完成（程序已关闭），未写入案件，请重新导入' } });
+  assert.equal(later.element('railCaseImport').dataset.state, 'failed');
+  later.current.caseId = 2; later.current.generation += 1; await later.open();
+  assert.match(later.element('caseError').textContent, /上次导入未完成/); assert.equal(later.calls.dismiss.length, 0);
+  // Retrying from this view imports in the binding the dialog shows now.
+  await later.choose(file('synthetic.fundcase')); await later.submit(); assert.equal(later.calls.import.length, 1);
+  assert.deepEqual(later.calls.dismiss, [], 'the earlier outcome is cleared when the user leaves it');
+});
+
+// The page's own request helpers, as the dialog calls them, against a synthetic service.
+function requests(responses) {
+  const app = readFileSync(path.join(root, 'static/app.js'), 'utf8');
+  const code = app.slice(app.indexOf('async function caseRequest('), app.indexOf('let managedCaseListRequest = 0;'));
+  const seen = [];
+  const context = vm.createContext({ Error, JSON, String, Object, FormData: class { append() {} }, encodeURIComponent,
+    setTimeout: callback => { callback(); return 0; },
+    fetch: async (url, options = {}) => { seen.push([options.method || 'GET', url]); const [status, body] = responses.shift();
+      return { ok: status < 300, status, text: async () => JSON.stringify(body), json: async () => body, blob: async () => body }; } });
+  vm.runInContext(code + ';globalThis.api={importCasePackage,watchCaseImport};', context);
+  return { api: context.api, seen };
+}
+
+test('the import request follows the service to done, a failure, a missing job or a silent service', async () => {
+  const progress = [];
+  let r = requests([[202, { job_id: 'a', stage: 'queued', elapsed_seconds: 0 }], [200, { job_id: 'a', stage: 'writing', elapsed_seconds: 2 }],
+    [200, { job_id: 'a', stage: 'done', elapsed_seconds: 3, case_id: 4, name: '合成', flows: 17 }]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await r.api.importCasePackage({}, report => progress.push(report.stage)))), { case_id: 4, name: '合成', flows: 17 });
+  assert.deepEqual(progress, ['uploading', 'queued', 'writing', 'done']);
+  assert.deepEqual(r.seen.map(([method, url]) => method + ' ' + url), ['POST /api/cases/import-jobs', 'GET /api/cases/import-jobs/a', 'GET /api/cases/import-jobs/a']);
+  r = requests([[409, { detail: { message: '已有案件包正在导入，请等待其完成', job_id: 'b', stage: 'writing' } }]]);
+  await assert.rejects(r.api.importCasePackage({}), error => error.status === 409 && error.message === '已有案件包正在导入，请等待其完成');
+  r = requests([[202, { job_id: 'c', stage: 'queued' }], [200, { job_id: 'c', stage: 'failed', error: '内存不足：合成' }]]);
+  await assert.rejects(r.api.importCasePackage({}), error => error.status === 422 && /内存不足/.test(error.message));
+  r = requests([[404, { detail: '没有这个导入任务' }]]);
+  await assert.rejects(r.api.watchCaseImport('d'), error => error.status === undefined, 'a job the service lost is an unknown outcome');
+  r = requests(Array.from({ length: 30 }, () => [503, { detail: '合成' }]));
+  await assert.rejects(r.api.watchCaseImport('e'), error => error.status === undefined); assert.equal(r.seen.length, 30);
 });
 
 test('closing and reopening a pending creation retains one global task and its submitted name', async () => {

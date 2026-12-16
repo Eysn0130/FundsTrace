@@ -38,7 +38,8 @@
       if (pending !== job || !report) return;
       if (report.job_id) job.jobId = report.job_id;
       if (STAGES[report.stage]) job.stage = report.stage;
-      if (Number.isFinite(report.elapsed_seconds)) job.startedAt = now() - report.elapsed_seconds * 1000;
+      // The upload counts too: a later report never moves the start forward.
+      if (Number.isFinite(report.elapsed_seconds)) job.startedAt = Math.min(job.startedAt ?? Infinity, now() - report.elapsed_seconds * 1000);
       tick();
     };
     // The rail mark: an import in progress, or a finished one not yet seen. It reopens this dialog.
@@ -49,12 +50,15 @@
       const outcome = !running() && unseen ? (phase === 'done' ? 'done' : 'failed') : null;
       indicator.hidden = !running() && !outcome;
       indicator.dataset.state = outcome || 'running';
-      const label = outcome === 'done' ? '案件包已导入，查看结果' : outcome ? '案件包导入未完成，查看原因'
-        : running() ? `正在导入案件包 · ${progressText()}` : '';
-      indicator.title = label; indicator.setAttribute('aria-label', label);
+      // A stable name for assistive technology; the changing progress is only in the tooltip.
+      const label = outcome === 'done' ? '案件包已导入，查看结果' : phase === 'unknown' ? '案件包导入结果待核对，查看'
+        : outcome ? '案件包导入未完成，查看原因' : running() ? '正在导入案件包，查看进度' : '';
+      indicator.setAttribute('aria-label', label);
+      indicator.title = running() ? `正在导入案件包 · ${progressText()}` : label;
     }
+    // An outcome counts as seen when the user leaves it: closing the dialog, 返回 or 打开案件.
     function seen() {
-      if (!unseen || !dialog.open) return;
+      if (!unseen) return;
       const id = unseen; unseen = null; options.dismissImport?.(id); mark();
     }
     function refresh() {
@@ -108,12 +112,14 @@
     }
     function home() {
       if (pending) return;
+      seen();
       view = 'home'; phase = 'idle'; result = null; feedback = ''; error = ''; refreshError = ''; file = null; savedNote = '';
       $('casePkgFile').value = ''; capture(); refresh();
       $('btnNewCase').focus();
     }
     function choose(action) {
-      if (pending) return;
+      // An unseen outcome stays in view until the user leaves it (返回 or closing).
+      if (pending || unseen) return;
       capture();
       if (action === 'delete' && summary.defaultCase) return;
       view = action; phase = 'idle'; result = null; error = ''; refreshError = ''; feedback = ''; file = null; savedNote = '';
@@ -125,10 +131,10 @@
     function open(button) {
       trigger = button || trigger;
       if (!pending && phase === 'done' && !result) home();
-      if (!context || view === 'home') capture();
+      // An import makes a new case: its view follows the current binding, whatever it was when the import began.
+      if (!context || view === 'home' || view === 'import' && !pending) capture();
       refresh();
       if (!dialog.open) dialog.showModal();
-      seen();
     }
     function close() { if (!deletionLocked() && dialog.open) dialog.close(); }
     function revoke() {
@@ -220,8 +226,10 @@
       } finally {
         pending = null;
         // A definite outcome of a background import is shown once: now if the dialog is open, else from the rail.
-        if (job.view === 'import' && job.jobId && (phase === 'done' || phase === 'error')) {
-          unseen = job.jobId; seen();
+        if (job.view === 'import' && job.jobId && ['done', 'error', 'unknown'].includes(phase)) {
+          unseen = job.jobId;
+          if (!dialog.open) options.notify?.(phase === 'done' ? '案件包已导入，可从左侧导航查看结果' : '案件包导入未完成，可从左侧导航查看原因',
+            phase === 'done' ? 'ok' : 'err');
         }
         refresh();
       }
@@ -264,6 +272,7 @@
       // Opening a completed operation is a new, explicit user action in the current binding.
       const binding = { ...options.context() };
       pending = { opening: true }; refresh();
+      seen();
       try {
         if (await options.openCase(result.id, binding)) { close(); pending = null; home(); }
       } catch (failure) { error = String(failure?.message || '打开案件失败'); }
@@ -272,7 +281,13 @@
     for (const id of ['caseName', 'caseCanvasName']) $(id).addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); }
     });
-    dialog.addEventListener('close', () => { if (trigger?.isConnected && !doc.querySelector('dialog[open]')) trigger.focus(); });
+    dialog.addEventListener('close', () => {
+      seen();
+      if (doc.querySelector('dialog[open]')) return;
+      // The rail mark hides once its outcome is seen; focus then returns to the cases entry.
+      const target = trigger?.isConnected && !trigger.hidden ? trigger : doc.querySelector('[data-nav-page="cases"]') || trigger;
+      target?.focus?.();
+    });
     dialog.addEventListener('cancel', event => { if (deletionLocked()) event.preventDefault(); });
     indicator?.addEventListener('click', () => open(indicator));
     return { open, refresh, revoke, submit, resumeImport, importing: () => running(),

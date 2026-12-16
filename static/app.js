@@ -8907,6 +8907,8 @@ async function caseRequest(path, options = {}, binary = false) {
   if (!response.ok) {
     let detail = '';
     try { detail = await response.text(); try { detail = JSON.parse(detail).detail || detail; } catch (_) { /* text response */ } } catch (_) { /* status is still known */ }
+    // Some answers carry a state object with its own message (an import already running: 409).
+    if (detail && typeof detail === 'object') detail = typeof detail.message === 'string' ? detail.message : '';
     const failure = new Error(String(detail || `操作失败（HTTP ${response.status}）`).slice(0, 300));
     failure.status = response.status;
     throw failure;
@@ -8933,12 +8935,8 @@ async function watchCaseImport(jobId, onProgress, report = null) {
     await new Promise(resolve => setTimeout(resolve, 1000));
     try { report = await caseRequest(path); misses = 0; }
     catch (failure) {
-      // A data service restart ends the job; its outcome is the service's last report.
-      if (failure.status === 404) {
-        const jobs = await caseRequest('/api/cases/import-jobs');
-        if (jobs.last?.job_id === jobId) { report = jobs.last; continue; }
-      }
-      // Without a report the outcome is unknown; the dialog asks to check the case list.
+      // A job the service no longer knows (restarted, or its outcome cleared elsewhere), or a service
+      // that stays silent: the outcome is unknown and the dialog asks to check the case list.
       if (failure.status === 404 || ++misses >= 30) throw Object.assign(new Error('导入结果暂时无法读取'), { status: undefined });
       report = null;
     }
@@ -9347,7 +9345,6 @@ function bindUI() {
   caseWorkspace = installCaseWorkspace();
   caseRequest('/api/cases/import-jobs').then(jobs => caseWorkspace.resumeImport(jobs)).catch(() => {});
   // Asked by the desktop host before a window or the app closes.
-  window.FundsCaseImportRunning = () => caseWorkspace.importing();
   window.FundsConfirmCaseImportClose = async () => !caseWorkspace.importing() || await confirmFeedback({
     title: '案件包仍在导入', message: '现在关闭会放弃本次导入，不会写入任何案件数据。下次需要重新导入。',
     accept: '仍然关闭', danger: true, scope: caseContext() });

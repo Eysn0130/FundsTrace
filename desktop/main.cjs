@@ -76,11 +76,27 @@ function confirmFiles(win,frame) {
   return checkingFiles.get(win);
 }
 
-const restoring = win => { const contents = shells.get(win)?.contents; return !!contents && !contents.isDestroyed() && importing.has(contents.id); };
-function confirmImport(win) {
+const restoring = win => {
   const contents = shells.get(win)?.contents;
-  if (!restoring(win)) return Promise.resolve(true);
-  return contents.executeJavaScript('window.FundsConfirmCaseImportClose?.() ?? true').then(Boolean, () => contents.isDestroyed());
+  return !!contents && importing.has(contents.id) && !contents.isDestroyed() && !contents.isCrashed();
+};
+// The page asks in its own dialog. A page that cannot answer (crashed, reloading or hung) never holds the window:
+// Main asks natively instead, and a page that fails to answer lets it close.
+async function confirmImport(win) {
+  if (!restoring(win)) return true;
+  const contents = shells.get(win).contents;
+  const answering = await Promise.race([contents.executeJavaScript('true').then(() => true, () => false),
+    new Promise(resolve => setTimeout(resolve, 3000, false))]);
+  if (win.isDestroyed()) return true;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  if (!answering) {
+    if (!restoring(win)) return true;
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', buttons: ['取消', '仍然关闭'], defaultId: 0, cancelId: 0,
+      message: '案件包仍在导入', detail: '现在关闭会放弃本次导入，不会写入任何案件数据。下次需要重新导入。' });
+    return response === 1;
+  }
+  return contents.executeJavaScript('window.FundsConfirmCaseImportClose?.() ?? true').then(Boolean, () => true);
 }
 
 async function confirmAllFileWindows() {
@@ -137,7 +153,8 @@ else {
     if (shutdownComplete) return;
     event.preventDefault();
     if (quitting || checkingQuit) return;
-    if (!quitApproved && [...windows].some(win => previewFrame(win) || restoring(win))) {
+    // After a fatal error (the data service is gone) nothing is asked: the app ends.
+    if (!quitApproved && !fatalShown && [...windows].some(win => previewFrame(win) || restoring(win))) {
       void confirmAllFileWindows().then(ok => { if (ok) { quitApproved = true; app.quit(); } });
       return;
     }
