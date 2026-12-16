@@ -116,7 +116,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v4"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v5"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -164,7 +164,7 @@ def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, databa
     view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
     [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request["_readings"]["table_structure"] == 4
+    assert request["_readings"]["table_structure"] == 5
     request["_readings"]["table_structure"] = 2
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
     job = _commit(client, cid, view)
@@ -698,3 +698,249 @@ def test_new_holder_rule_cannot_break_an_existing_role_tie(client, make_case, or
     [written] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert written["amount"] == "10.01" and not written["payer_name"]
     assert written["payee_name"] == ROW[6]
+
+
+def _v4_reader(old):
+    old.setattr(table_structure_reading, "summary_descriptions", lambda: False)
+    old.setattr(table_structure_reading, "POLICY", "table-structure-reading-v4")
+    old.setattr(upgrade_reread, "REREAD_GENERATION", 17)
+    old.setitem(imports._READING_GATES, "table_structure", (4, table_structure_reading.REPREVIEW))
+
+
+def test_isolated_trial_keeps_its_own_summary_and_direction_reading(client, make_case, monkeypatch):
+    from test_import_posting_role_trial import no_models
+    no_models(client, monkeypatch)
+    cid = make_case("SYN original direction")
+    raw = lines([*HEAD, "摘要描述"], [*ROW, "转账"])
+    view = preview(client, cid, raw)
+    assert "summary" not in view["mapping"]
+    body = {"revision": view["layout_review"]["revision"], "member_path": "table.csv",
+            "header_row": 1, "source_row": 2, "field": "own_direction_amount"}
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}/layout-review/model-trial"
+    reply = client.post(path, json=body).raise_for_status().json()
+    assert (reply["state"], reply["reason"]) == ("rule", "source_posting_roles_rule")
+    proof = reply["packet"]["facts"]["source_posting_roles"]
+    assert (proof["direction_column"], proof["amount_column"], proof["financial_admission"]) == (4, 5, False)
+    assert proof["rows"] == [{"source_row": 2, "direction": "out", "amount_column": 5}]
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_v4_ready_keeps_the_holder_and_rejects_a_changed_summary(client, make_case, monkeypatch, archive):
+    cid = make_case("SYN v4 description ready")
+    head = [*HEAD[:5], "本端户名", HEAD[6], "摘要描述"]
+    raw = lines(head, [*ROW, "合成说明"])
+    older = table_import.parse(raw, suffix=".csv", _structure_reading=4)
+    assert older["mapping"]["self_name"] == "本端户名" and "summary" not in older["mapping"]
+    assert table_structure_reading.readings_of(older) == {"table_structure": "table-structure-reading-v4"}
+    if archive:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as bundle:
+            bundle.writestr("ledger.csv", raw)
+        raw = output.getvalue()
+    name = "ledger.zip" if archive else "ledger.csv"
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        view = preview(client, cid, raw, name)
+    # An upgraded process has the durable v4 session but no old in-memory plan.
+    imports.import_preview_cache.discard(view["import_id"])
+    job = _commit(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW)
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    current = preview(client, cid, raw, name)
+    assert _commit(client, cid, current)["result"]["ok"] == 1
+    [row] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (row["summary"], row["payer_name"], row["amount"]) == ("合成说明", ROW[5], "10.01")
+
+
+@pytest.mark.parametrize("additional,restored", [(False, False), (True, False), (True, True)])
+def test_an_older_description_cannot_book_the_same_row_again(
+        client, database, make_case, monkeypatch, additional, restored):
+    cid = make_case("SYN registered v4 description")
+    head = [*HEAD, "摘要描述"]
+    first = [*ROW, "合成说明甲"]
+    raw = lines(head, first)
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        view = preview(client, cid, raw)
+        receipt = _commit(client, cid, view)["result"]
+    assert receipt["readings"]["table_structure"] == "table-structure-reading-v4"
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    [held] = status(client, cid)["needs_review"]
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
+    base = f"/api/v1/cases/{cid}"
+    assert client.get(base + f"/imports/{view['import_id']}").json()["result"] == receipt
+    if restored:
+        package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+        cid = client.post("/api/cases/import", files={"file": ("old.fundcase", package)}).raise_for_status().json()["case_id"]
+        base = f"/api/v1/cases/{cid}"
+    if additional:
+        raw = lines(head, first, ["2041-02-01 08:00:10", *ROW[1:], "合成说明乙"])
+    later = preview(client, cid, raw, "later.csv")
+    job = _commit(client, cid, later)
+    assert job["stage"] == "done"
+    assert job["result"]["table_summary"]["unresolved"] == 1
+    assert job["result"]["rows_dup"] == 0
+    rows = client.get(base + "/flows?granularity=observations").json()["items"]
+    assert sorted((r["summary"], r["amount"]) for r in rows) == (
+        [("", "10.01"), ("合成说明乙", "10.01")] if additional else [("", "10.01")])
+
+
+@pytest.mark.parametrize("description", ["合成说明甲", ""])
+def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
+        client, database, make_case, monkeypatch, description):
+    cid = make_case("SYN description duplicate support")
+    head = [*HEAD, "摘要描述"]
+    first = [*ROW, description]
+    raw = lines(head, first)
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        original = _commit(client, cid, preview(client, cid, raw))["result"]
+    assert original["readings"]["table_structure"] == "table-structure-reading-v4"
+    base = f"/api/v1/cases/{cid}"
+
+    def observations(case):
+        return sorted((r["summary"], r["amount"]) for r in client.get(
+            f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"])
+
+    def restored():
+        package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+        response = client.post("/api/cases/import", files={"file": ("old.fundcase", package)})
+        assert response.status_code == 200, response.text
+        return response.json()["case_id"]
+
+    for attempt in range(2):
+        repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v5"
+        assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
+            (0, 0, 1) if description else (0, 1, 0))
+        assert observations(cid) == [("", "10.01")]
+        if not attempt:
+            client.delete(base + f"/sources/{repeat['source_id']}/operation",
+                          params={"expected_batch_id": repeat["batch_id"]}).raise_for_status()
+            assert observations(cid) == [("", "10.01")]
+    assert observations(restored()) == [("", "10.01")]
+    client.delete(base + f"/sources/{original['source_id']}/operation",
+                  params={"expected_batch_id": original["batch_id"]}).raise_for_status()
+    cold_reopen(database)
+    assert observations(cid) == observations(restored()) == ([] if description else [("", "10.01")])
+    expanded = lines(head, first, ["2041-02-01 08:00:10", *ROW[1:], "合成说明乙"])
+    later = _commit(client, cid, preview(client, cid, expanded, "later.csv"))
+    assert later["stage"] == "done"
+    assert observations(cid) == observations(restored()) == sorted([(description, "10.01"), ("合成说明乙", "10.01")])
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_a_changed_description_does_not_lend_old_money_a_conflicting_summary(client, make_case, monkeypatch, carrier):
+    from test_total_line_and_grouped_rows import _uploader
+    cid = make_case(f"SYN joined description {carrier}")
+    raw = lines([*HEAD, "摘要", "摘要描述"], [*ROW, "合成甲项", "合成补充"],
+                ["2041-02-01", *ROW[1:], "合成乙项", "合成乙项"])
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        _uploader(client, cid, carrier, "book.csv", raw)
+    conflict, same = _uploader(client, cid, carrier, "book.csv", raw)
+    assert (conflict["disposition"], conflict["reason_code"], conflict["flow_id"]) == (
+        "unresolved", "conflicting_field", None)
+    assert "摘要" in conflict["details"]["reason"]
+    assert "source_ledger_evidence" not in conflict["details"]
+    assert same["disposition"] == "duplicate" and same["flow_id"]
+    package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+    restored = client.post("/api/cases/import", files={"file": ("old.fundcase", package)})
+    assert restored.status_code == 200, restored.text
+    rows = client.get(f"/api/v1/cases/{restored.json()['case_id']}/flows").json()["items"]
+    assert sorted((r["summary"], r["amount"]) for r in rows) == [("合成乙项", "10.01"), ("合成甲项", "10.01")]
+
+
+def test_distinct_unnumbered_descriptions_in_current_exports_keep_both_transactions(client, make_case):
+    cid = make_case("SYN current descriptions")
+    for text in ("合成说明甲", "合成说明乙"):
+        view = preview(client, cid, lines([*HEAD, "摘要描述"], [*ROW, text]))
+        assert _commit(client, cid, view)["result"]["ok"] == 1
+    result = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").json()
+    assert sorted((r["summary"], r["amount"]) for r in result["items"]) == [
+        ("合成说明乙", "10.01"), ("合成说明甲", "10.01")]
+
+
+@pytest.mark.parametrize("field,value", [("primary", ""), ("summary", ""), ("balance", "77.10"),
+                                         ("counter_name", "合成丙"), ("channel", "合成柜面"), ("trade_no", "SYN-REF-123")])
+def test_v4_record_and_changed_v5_manual_mapping_cannot_support_one_flow(
+        client, database, make_case, monkeypatch, field, value):
+    from test_mirror_pending_groups import export_import
+    cid = make_case(f"SYN manual mapping {field}")
+    raw = (lines([*HEAD, "备用列"], [*ROW, value]) if value else
+           lines([*HEAD, "备注", "摘要"], [*ROW, "合成甲项", "合成乙项"]))
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        original = _commit(client, cid, preview(client, cid, raw))["result"]
+    assert original["readings"]["table_structure"] == "table-structure-reading-v4"
+    base = f"/api/v1/cases/{cid}"
+    view = preview(client, cid, raw)
+    ready = view.get("ready_evidence") or view["layout_review"]
+    body = {"mode": view["mode"], "mapping": view["mapping"], "ready_revision": ready["revision"]}
+    if field == "primary":
+        body["column_edits"] = [{"member_path": "table.csv", "header_row": 1, "column": 9,
+                                 "fields": ["summary"], "primary": "summary"}]
+    else:
+        body["mapping"] = {**view["mapping"], field: "备用列" if value else "摘要"}
+    updated = client.post(base + f"/imports/{view['import_id']}/preview", json=body).raise_for_status().json()
+    job = _commit(client, cid, updated)
+    assert job["stage"] == "done", job
+    _, restored = export_import(client, cid)
+    assert client.get(base + f"/imports/{original['source_id']}").json()["result"] == original
+    assert job["result"]["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    for case in (cid, restored):
+        [entry] = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+        assert (entry["summary"], entry["amount"]) == ("" if value else "合成甲项；合成乙项", "10.01")
+        assert (entry["payee_name"], entry["balance"], entry["trade_no"], entry["channel"]) == (ROW[6], None, "", "")
+    client.delete(base + f"/sources/{original['source_id']}/operation",
+                  params={"expected_batch_id": original["batch_id"]}).raise_for_status()
+    cold_reopen(database)
+    assert client.get(base + "/flows").json()["total"] == 0
+    _, restored = export_import(client, cid)
+    assert client.get(f"/api/v1/cases/{restored}/flows").json()["total"] == 0
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+@pytest.mark.parametrize("version,gate,column,label", [
+    (2, "role_headers", 6, "对手名"), (3, "holder_names", 5, "本端户名")])
+def test_v2_and_v3_keep_their_existing_duplicate_policy_for_later_holder_labels(
+        client, make_case, monkeypatch, carrier, version, gate, column, label):
+    from test_total_line_and_grouped_rows import _uploader
+    cid = make_case(f"SYN historic duplicate {version} {carrier}")
+    head = HEAD.copy()
+    head[column] = label
+    raw = lines(head, ROW)
+    with monkeypatch.context() as old:
+        old.setattr(table_structure_reading, gate, lambda: False)
+        old.setattr(table_structure_reading, "POLICY", f"table-structure-reading-v{version}")
+        old.setitem(imports._READING_GATES, "table_structure", (version, table_structure_reading.REPREVIEW))
+        [original] = _uploader(client, cid, carrier, "book.csv", raw)
+    [again] = _uploader(client, cid, carrier, "book.csv", raw)
+    assert (again["disposition"], again["flow_id"]) == ("duplicate", original["flow_id"])
+    [row] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert (row["amount"], row["payer_name" if column == 5 else "payee_name"]) == ("10.01", "")
+
+
+def test_new_description_on_a_later_sheet_preserves_the_registered_reading(client, database, make_case, monkeypatch):
+    cid = make_case("SYN later description")
+    raw = workbook_bytes([("A", [HEAD, ROW]), ("B", [[*HEAD, "摘要描述"], ["2041-02-01", *ROW[1:], "合成附注"]])])
+    with monkeypatch.context() as old:
+        _v4_reader(old)
+        view = preview(client, cid, raw, "statement.xlsx")
+        receipt = _commit(client, cid, view)["result"]
+    cold_reopen(database)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    [held] = status(client, cid)["needs_review"]
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
+    base = f"/api/v1/cases/{cid}"
+    assert client.get(base + f"/imports/{view['import_id']}").json()["result"] == receipt
+    assert [r["summary"] for r in client.get(base + "/flows").json()["items"]] == ["", ""]
+    current = client.post(base + f"/reread/sources/{view['import_id']}/preview").raise_for_status().json()
+    assert current["mapping"] == view["mapping"]
+    assert [r["summary"] for r in current["preview"]] == ["", "合成附注"]
+    assert _commit(client, cid, current)["stage"] == "done"
+    cold_reopen(database)
+    assert sorted(r["summary"] for r in client.get(base + "/flows").json()["items"]) == ["", "合成附注"]
+    assert status(client, cid)["needs_review"] == []

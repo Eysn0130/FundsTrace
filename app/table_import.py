@@ -2178,6 +2178,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             basis = "explicit_time_format"
         if not fields and reading and (field := _READING_FIELDS.get(base)):
             fields, basis = [field], table_structure_reading.SYNONYM_BASIS
+        if (not fields and reading and base == table_structure_reading.SUMMARY_DESCRIPTION
+                and table_structure_reading.summary_descriptions()
+                and table_structure_reading.plain(_text(header)) == base):
+            fields, basis = ["summary"], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"

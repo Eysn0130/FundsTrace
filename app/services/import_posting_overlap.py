@@ -2269,16 +2269,25 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan))
+    structure = table.table_structure_reading
+    descriptions = structure.description_regions(plan)
+    former_descriptions = set()
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
             where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case,src])
+        if not saved and not descriptions:
+            continue
+        readings = _registered_readings(saved[0] if saved else {"import_id": src})
+        if descriptions and profile in table.READING_PROFILES and readings.get(structure.RECEIPT_KEY) in (
+                None, *structure.POLICIES[:4]):
+            former_descriptions.add(src)
         if not saved:
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
         documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
         old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
-                                  unreadable=unreadable_old[src], joined=joined_old[src],
+                                  readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
                                   merged=source_merged_columns(case, src))
     # Named holds only reach the plan when there are some: a plan this check
     # leaves unchanged stays a pure preview, eligible for reuse at commit.
@@ -3241,6 +3250,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 unavailable = not stored_apart and (
                     (archived and original is None) or (other is None and original and original[4]))
                 prior_needs_original = previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+                # A longer export can repeat a row that v4 left without a
+                # summary. Treat the newly read text as an alternate reading,
+                # never proof of another payment. Exact member replays were
+                # checked by _bind_reading_history before this comparison.
+                if (src in former_descriptions and original and (member, original[0]) in descriptions
+                        and item.get("summary") and not prior.get("summary")
+                        and own == (importer._posting_key({**prior, "summary": item["summary"]}),
+                                    prior.get("self_account") or "", prior.get("self_name") or "")):
+                    alternate = True
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue

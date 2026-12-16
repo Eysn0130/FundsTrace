@@ -1017,12 +1017,12 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     total, footer or other non-transaction line, is held under the existing
     history interception: withdraw the old source, then upload again.
 
-    Only a source that records an earlier structure reading (v1) is compared
-    by money facts alone (time, amount, currency, both accounts, money or
-    not): the same money read with other text or balance (a column the new
-    reading names) is the registered flow again, written as its duplicate.
-    A source that records no reading (another profile or mapping) keeps every
-    fact: any difference is held, as the other history checks hold it.
+    F75's exception for other text or balance belongs to the v1-v3
+    sources it covered before v5. A new reader must not extend that
+    exception to every preceding version: a manual remap of a v4 row
+    could then link two different facts and make the case unrestorable.
+    Even for v1-v3, a newly read v5 description cannot change the summary
+    of a duplicate. A source without a recorded reading keeps every fact.
     ``excluded``: sources an upgrade re-read replaces (F44), never compared.
     """
     from app.table_cancellation_links import active_support_sql
@@ -1032,7 +1032,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     records = plan["records"]
     members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
     wanted = ",".join("(?,?)" for _ in members)
-    fields = table_import.STORED_FLOW_FIELDS
+    fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
     cursor = db.con().execute(f"""
         select r.member_path,r.source_row,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
                {','.join('f.' + field for field in fields)}
@@ -1058,6 +1058,11 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
         requested[record["member_path"], record["source_row"]] = row
     conflicting = store.mapping() if store is not None else set()
     links = {}
+    descriptions = structure.description_regions(plan)
+    headers = {d["member_path"]: d.get("header_rows", ()) for d in plan["documents"]} if descriptions else {}
+    named = {}
+    summary_conflict = ("conflicting_field", "同一原行的摘要与已登记流水不同。请核对原件，本次未新增流水。")
+    field_conflict = ("conflicting_field", "同一原行的规范字段与已登记流水不同。请核对原件，本次未新增流水。")
     while batch:
         for path, position, recorded, flow_id, *facts in batch:
             row = requested.get((path, position))
@@ -1066,11 +1071,23 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
             stored = dict(zip(fields, facts))
             if flow_id is None or _reading_facts(stored) != _reading_facts(row):
                 conflicting.add(row["_source_row"])
-            elif importer._row_key(stored) != importer._row_key(row, default_currency="CNY"):
-                if recorded:
-                    links[row["_source_row"]] = flow_id
-                else:
-                    conflicting.add(row["_source_row"])
+                continue
+            legacy = recorded in structure.POLICIES[:3]
+            same_row = importer._row_key(stored) == importer._row_key(row, default_currency="CNY")
+            if same_row and (legacy or not recorded or all((row.get(field) or "") == (stored.get(field) or "")
+                                                          for field in ("self_account", "self_name"))):
+                continue
+            number = row["_source_row"]
+            summary_changed = (row.get("summary") or "") != (stored.get("summary") or "")
+            if legacy:
+                index = bisect_right(headers.get(path, ()), position) if summary_changed else 0
+                if not index or (path, headers[path][index - 1]) not in descriptions:
+                    links[number] = flow_id
+                    continue
+            conflicting.add(number)
+            if recorded:
+                records[number - 1]["details"].pop("source_ledger_evidence", None)
+                named[number] = summary_conflict if summary_changed else field_conflict
         batch = cursor.fetchmany(1024)
     if links:
         plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
@@ -1078,7 +1095,7 @@ def _bind_reading_history(case_id, plan, rows, stats, excluded=()):
     # holds do; a package accepts the table basis on table sources only.
     basis = (table_import.ARCHIVE_HISTORY_CONFLICT_BASIS if plan["profile"] in table_archive.SUPPORTED_PROFILES
              else table_import.HISTORY_CONFLICT_BASIS)
-    _table_history_conflicts(plan, rows, stats, conflicting, basis=basis, reason=table_import.READING_HISTORY_REASON)
+    _table_history_conflicts(plan, rows, stats, conflicting, basis=basis, reason=table_import.READING_HISTORY_REASON, named=named)
 
 
 def _bind_occurrence_history(case_id, plan, rows, stats, excluded=()):

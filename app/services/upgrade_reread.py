@@ -89,13 +89,15 @@ from .cases import ServiceError
 #      only. They have no financial cell or unit-statement reading.
 #  17  Same-class identity v2: project account and card evidence by kind.
 #      Editing another field no longer turns an inferred card into an account.
-REREAD_GENERATION = 17
+#  18  table-structure-reading-v5: read the complete summary description
+#      heading on ordinary statements, preserving earlier source readings.
+REREAD_GENERATION = 18
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {17: "d4663a3aa3da59d546fb75a051a5d5cf"}
+READINGS_PINNED = {18: "ac59ac3b451d1873bc626976753f6043"}
 
 
 def readings_digest():
@@ -938,13 +940,16 @@ def follow_replacement(case_id):
     _drop_temp()
 
 
-def _new_holder_column(preview, old):
-    # The public mapping represents only the first region. A new name in
-    # another sheet, archive member or later region also needs confirmation.
+def _new_mapped_column(preview, old):
+    # The public mapping represents only the first region. A name or summary
+    # in a later region, or a new column joining a summary, can change facts.
+    from app import table_structure_reading
+
     def positions(summary):
         return {(row["member_path"], row["header_row"], row["column_index"], row["column"])
                 for row in (summary or {}).get("mapping_evidence", ())
-                if row.get("basis") in {"reported_holder_name", "matched_query_account_name"}}
+                if row.get("basis") in {"reported_holder_name", "matched_query_account_name"}
+                or table_structure_reading.description_column(row)}
 
     current = positions(preview.get("table_summary"))
     return bool(current and current - positions(json.loads(old["result_json"] or "{}").get("table_summary")))
@@ -978,7 +983,7 @@ def _prepare(case_id, old, replacing, budget):
     try:
         imports.share_original(old, new_id)
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
-                or preview.get("mapping") != frozen.get("mapping") or _new_holder_column(preview, old)):
+                or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None

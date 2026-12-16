@@ -77,6 +77,21 @@ def _state(client, cid):
     return stats["funds"]["count"]["upper"], total["amount"], len(graph["mirror_pending"])
 
 
+@pytest.mark.parametrize("scene", ["named", "unproven", "lookalike"])
+def test_summary_description_keeps_proven_and_unproven_reversals_apart(client, make_case, scene):
+    (name, raw), expected = SCENES[scene]
+    text = raw.decode().replace(",摘要\n", ",摘要描述\n")
+    text = text.replace(",转账冲正,冲正", ",转账,冲正").replace(",转账冲正,\n", ",转账,转账冲正\n")
+    book = (name, text.encode())
+    own = A
+    if scene == "lookalike":
+        own = _clearing(A, "SYN-ORDER-907")
+        book = _clearing(book, "SYN-ORDER-907")
+    cid = make_case(f"Synthetic description reversal {scene}")
+    _carry(client, cid, "single", own, book)
+    assert _state(client, cid) == expected
+
+
 @pytest.mark.parametrize("b_first", [False, True])
 @pytest.mark.parametrize("carrier", ["single", "zip", "directory"])
 @pytest.mark.parametrize("scene", SCENES)

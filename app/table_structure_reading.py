@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v4).
+"""Ordinary statement structures read by rule (table-structure-reading-v5).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -46,8 +46,8 @@ import re
 import unicodedata
 
 
-VERSION = 4
-POLICY = "table-structure-reading-v4"
+VERSION = 5
+POLICY = "table-structure-reading-v5"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -57,8 +57,10 @@ RECEIPT_KEY = "table_structure"
 PLAN_FLAG = "_table_structure_read"
 # v2 changed totals, row groups and reprinted headers. v3 also resolves
 # additional literal roles against their own table region. v4 checks the
-# holder of an independently identified account. Decoding is unchanged.
-POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3", POLICY)
+# holder of an independently identified account. v5 reads a literal summary
+# description. Decoding is unchanged.
+POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
+            "table-structure-reading-v4", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -75,7 +77,7 @@ def readings_of(plan):
     """
     if plan.get(PLAN_FLAG):
         version = plan[PLAN_FLAG]
-        return {RECEIPT_KEY: POLICIES[version - 1] if version in (2, 3) else POLICY}
+        return {RECEIPT_KEY: POLICIES[version - 1] if version in (2, 3, 4) else POLICY}
     return {DECODING_KEY: plan[DECODED_AS]} if plan.get(DECODED_AS) else {}
 
 
@@ -92,15 +94,33 @@ def structured(readings):
 
 def session_reading(version):
     """Keep each replay's own role vocabulary as well as its structural rules."""
-    return version if version in (2, 3) else version == VERSION
+    return version if version in (2, 3, 4) else version == VERSION
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 3
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4)
 
 
 def holder_names():
+    return _ACTIVE.get() is True or _ACTIVE.get() == 4
+
+
+def summary_descriptions():
     return _ACTIVE.get() is True
+
+
+SUMMARY_DESCRIPTION = "摘要描述"
+
+
+def description_column(entry):
+    """A mapped description, including the column suffix on duplicate labels."""
+    return (entry.get("field") == "summary"
+            and plain(entry["column"]).removesuffix(f"[列{entry['column_index']}]") == SUMMARY_DESCRIPTION)
+
+
+def description_regions(plan):
+    return {(entry["member_path"], entry["header_row"]) for entry in plan.get("mapping_evidence", ())
+            if description_column(entry)}
 
 
 REPREVIEW = "table_structure_repreview"
@@ -146,7 +166,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2/3 on replay (including archive members)."""
+    """False when off, True for current, or 2/3/4 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -167,7 +187,7 @@ def _keyed(value):
 def detail(notes):
     """The record detail naming what this reading did to the row."""
     version = active()
-    policy = POLICIES[version - 1] if version in (2, 3) else POLICY
+    policy = POLICIES[version - 1] if version in (2, 3, 4) else POLICY
     return json.dumps(_keyed({"policy": policy, **notes}), ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"), default=str)
 
