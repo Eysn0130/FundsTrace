@@ -1727,8 +1727,6 @@ def _table_journals(check, paths):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
-            # The own and counterparty identity cells of a row (identity-cells-v1).
-            detail_fields |= {table_import.IDENTITY_CELLS_FIELD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else
@@ -1738,8 +1736,7 @@ def _table_journals(check, paths):
                         8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
-                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION,
-                                          table_import.IDENTITY_CELLS_FIELD} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
@@ -2983,7 +2980,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "flow_counter_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "import_identity_cells", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_number_unnamed", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
