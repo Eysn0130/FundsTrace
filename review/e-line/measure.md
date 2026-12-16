@@ -147,3 +147,52 @@ begun = time.monotonic(); ledger_proof.readings(case_id, ids); print(round(time.
 ```
 
 只回：两个耗时、内存预算、是否报内存不足，以及第一条的五个计数。合成大案参考：0.4 秒、4.4 秒，2 GiB 预算。
+
+## 12-16 晚：量数的代码头改为 `claude/e-line-enable`
+
+从这一条起，真件量数请用分支 `claude/e-line-enable`（头 577d7bd4，基于 #314 的 17db2535）。它就是 0.2.1 要进 main 的那一份：不含小案档（`bar=whole`）、不含一卡多户按行归属、不含 `review/`。触发办法、`_read(case_id)` 和上面第 1 至 4、7 条 SQL 不变；第 5、6 条在这个头上不适用。
+
+这个头相对 8737a80e 的变化：
+
+- 找重合键对改成两条语句，每条只算一遍视图；身份读取改读 `ledger_key_flows`（与 `effective_flows` 同样的三个号码读法，不连卡号展示和实体表）。合成大案（按真件规模补了 133 万行类型化端点、98 万行账卡同行）上，整次重算的最低可用引擎预算从“1 GiB 失败、1.5 GiB 通过”降到“0.5 GiB 失败、0.6 GiB 通过”，耗时 31 至 34 秒。请 P 线同口径复测（含禁止借内存 2 GiB、1 GiB 两档）。
+- 折计判据按顾问 12-16 意见：
+  - 两个本方号码经两份导出比对并成一本账、且这一组在每张表每个号码下只出现一次：直接按一笔计，不再过余额承接检查。
+  - 同一张表同一个号码下出现两次：按一笔计时两头都接得上（前一时刻或同刻有记录留下它的起点余额，且后一时刻或同刻有记录从它的落点出发）就是同一笔印了两遍，折；否则扣住 `leg_repeats_in_source`。
+  - 同一个号码、不同表、只是对手写法不同：仍过承接检查，接不上扣住 `leg_no_prior_balance`。
+  - 扣住的组都是“可能重复”，启用读取时在节点上打点说明。
+
+```sql
+-- 8 新头上的折计落档；held 为空即按一笔计
+select held, count(*) records, count(distinct leg) legs from ledger_leg_folds where case_id=? group by held;
+-- 9 “同表同号出现两次”的组（旧头 23 组）在新头上各落哪一类
+with stated as (select l.leg, l.held, f.self_account raw_k, fs.source_id, r.member_path, count(*) n
+    from ledger_leg_folds l join flows f on f.case_id=l.case_id and f.id=l.flow_id
+    join flow_sources fs on fs.case_id=l.case_id and fs.flow_id=l.flow_id
+    join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    where l.case_id=? group by all)
+select held, count(distinct leg) legs from stated where n>1 group by held;
+```
+
+```sql
+-- 10 请在旧头 8737a80e 算出的库上跑（顾问要查明那 6 笔为什么接不上）：被扣住 leg_no_prior_balance 的腿各是什么形态。只回计数。
+--   date_only 时刻只写到日；others_at_instant 同一时刻还有别的腿；first 账本里没有更早的记录；
+--   start_same_day 同一天有记录留下它的起点余额；start_earlier 更早有记录留下它的起点余额；
+--   unread_same_day 同一天有余额或方向读不出的记录
+with own as materialized (select coalesce(i.ledger, e.self_account) k, e.id, e.trade_time t, e.balance b, e.amount a, e.currency c,
+        case when e.payee_account=e.self_account and e.payer_account<>e.self_account then 1
+             when e.payer_account=e.self_account and e.payee_account<>e.self_account then -1 end d
+    from effective_flows e left join ledger_identities i on i.case_id=e.case_id and i.member=e.self_account
+    where e.case_id=?),
+held as (select distinct o.k, o.c, o.t, o.b, o.a, o.d from ledger_leg_folds l join own o on o.id=l.leg
+    where l.case_id=? and l.held='leg_no_prior_balance'),
+seen as (select h.k, h.c, h.t, h.b, h.a, h.d,
+        count(*) filter (where o.t=h.t and (o.a, o.b, o.d) is distinct from (h.a, h.b, h.d)) others_at_instant,
+        count(*) filter (where o.t<h.t) earlier,
+        count(*) filter (where o.b=h.b-h.d*h.a and cast(o.t as date)=cast(h.t as date)) start_same_day,
+        count(*) filter (where o.b=h.b-h.d*h.a and o.t<h.t) start_earlier,
+        count(*) filter (where cast(o.t as date)=cast(h.t as date) and (o.b is null or o.d is null)) unread_same_day
+    from held h join own o on o.k=h.k and o.c=h.c group by all)
+select t=date_trunc('day', t) date_only, others_at_instant>0 others_at_instant, earlier=0 first,
+       start_same_day>0 start_same_day, start_earlier>0 start_earlier, unread_same_day>0 unread_same_day, count(*) legs
+from seen group by all order by legs desc;
+```
