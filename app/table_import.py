@@ -10096,8 +10096,66 @@ def _interpret_table_row(row, candidates, mode, profile, reference_policy, sourc
         # Raw strings, including independently reported cards, remain at
         # their original coordinates. The financial projection is separate.
         details["reason"] = details.get("reason", REASONS[reason]) + " 原行：" + evidence
-        return (result, disposition, reason, details), row_candidates, row_reference_policy, interpreter, options
-    return interpreter(row, row_candidates, mode, **options), row_candidates, row_reference_policy, interpreter, options
+        return (_with_identity_cells(row, row_candidates, (result, disposition, reason, details)),
+                row_candidates, row_reference_policy, interpreter, options)
+    return (_with_identity_cells(row, row_candidates, interpreter(row, row_candidates, mode, **options)),
+            row_candidates, row_reference_policy, interpreter, options)
+
+
+IDENTITY_CELLS_FIELD = "identity_cells"
+IDENTITY_CELLS_POLICY = "identity-cells-v1"
+
+
+def _with_identity_cells(row, candidates, outcome):
+    """Record each side's own account, card and joined cells of this row (v6).
+
+    Every cell keeps its physical column and original text: "" for a column
+    whose cell is blank, null for a column the table does not have. ``key_from``
+    names the cell the row's ledger key came from. The record is evidence for
+    the identity rules; it never decides that two numbers are one party.
+    """
+    result, disposition, reason, details = outcome
+    if (not table_structure_reading.own_identity_headings() or not isinstance(details, dict)
+            or disposition in {"non_transaction", "non_monetary"}):
+        return outcome
+    sides = {}
+    for side in ("self", "counter"):
+        accounts, cards = _identity_columns(candidates, side + "_account")
+        joined = [item for item in (*accounts, *cards) if item.get("own_mixed") or item.get("mixed_identifier")]
+        accounts = [item for item in accounts if item not in joined]
+        cards = [item for item in cards if item not in joined]
+
+        def cell(item, **extra):
+            return {"column": item["index"] + 1, "value": _text(_value(row, item)), **extra}
+
+        placed = [item for item in (*accounts, *cards, *joined) if item.get("index") is not None]
+        stated = next((item for item in accounts if item.get("index") is None), None)
+        entry = {"account": next((cell(item) for item in accounts if item.get("index") is not None), None),
+                 "card": next((cell(item) for item in cards if item.get("index") is not None), None),
+                 "joined": next((cell(item, shape=_own_mixed_kind(_text(_value(row, item))))
+                                 for item in joined if item.get("index") is not None), None)}
+        first = {id(item) for item in (
+            next((item for item in accounts if item.get("index") is not None), None),
+            next((item for item in cards if item.get("index") is not None), None),
+            next((item for item in joined if item.get("index") is not None), None)) if item is not None}
+        entry["others"] = [cell(item, kind="card" if item in cards else "joined" if item in joined else "account")
+                           for item in placed if id(item) not in first]
+        result_row = result or {}
+        own_key = result_row.get("self_account") or ""
+        key = own_key if side == "self" else (
+            result_row.get("counter_account") or (result_row.get("payee_account") if own_key and result_row.get(
+                "payer_account") == own_key else result_row.get("payer_account")) or "")
+        entry["key_from"] = (None if not key else
+                             "account" if entry["account"] and entry["account"]["value"] == key else
+                             "card" if entry["card"] and entry["card"]["value"] == key else
+                             "joined" if entry["joined"] and entry["joined"]["value"] == key else
+                             ("file_name" if stated.get("basis") == table_structure_reading.NAMED_ACCOUNT_BASIS
+                              else "above_header") if stated is not None and stated.get("source_component") == key else
+                             None)
+        sides[side] = entry
+    details = {**details, IDENTITY_CELLS_FIELD: json.dumps({"policy": IDENTITY_CELLS_POLICY, **sides},
+                                                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))}
+    return result, disposition, reason, details
 
 
 def invalid_layout_fact(row, candidates):
