@@ -1,0 +1,33 @@
+"""Preserve code examples when resolving links, projecting revisions and exporting Markdown."""
+import re
+import subprocess
+
+from . import paths
+from .engine import NO_WINDOW, clean_env
+
+_PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
+
+
+def links(text):
+    matches = list(_PATTERN.finditer(text))
+    if not matches or not any(x in text for x in ("\x60", "~~~", "\t", "    ", "\\[[")):
+        return matches
+    # Lezer is already pinned by CodeMirror. Ask for flags in match order,
+    # avoiding UTF-16/code point offset disagreements for non-BMP text.
+    scratch = paths.knowledge_root() / "scratch"
+    result = subprocess.run(paths.node_command(),
+                            input=text.encode("utf8"), cwd=scratch, env=clean_env(scratch),
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12,
+                            creationflags=NO_WINDOW)
+    mask = result.stdout
+    if result.returncode or len(mask) != len(matches) or mask.strip(b"01"):
+        raise ValueError("无法核对 Markdown 中的双链位置，请保留草稿。")
+    return [m for m, flag in zip(matches, mask) if flag == ord("1")]
+
+
+def rewrite(text, replace):
+    parts, cursor = [], 0
+    for match in links(text):
+        parts.extend((text[cursor:match.start()], replace(match)))
+        cursor = match.end()
+    return "".join([*parts, text[cursor:]])
