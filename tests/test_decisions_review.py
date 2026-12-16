@@ -62,8 +62,9 @@ class Provider:
         return Choice(*self.firsts[tag])
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=(), thinking=False):
+                            tools=(), thinking=False, reasoning=None):
         assert thinking is False
+        self.reasoning = getattr(self, "reasoning", []) + [reasoning]
         self.prompts.append((prompt, offers, read, fresh, binding, answer_schema))
         if tools:
             assert "declarations" not in offers
@@ -84,6 +85,21 @@ def test_the_review_reads_the_same_material_without_the_first_answers_or_tools()
     assert prompt.startswith("原表材料\n\n哪一列是方向？") and "d1-2b" not in prompt and "0.9" not in prompt
     assert (offers, read, fresh, binding) == ({}, None, None, None)
     assert schema["properties"]["choice"]["enum"] == ["C3", "C5", "NONE"]
+
+
+def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_them(monkeypatch):
+    from app.services import official_review_wire as wire
+
+    # As shipped until a tier is measured: no reasoning on any turn.
+    assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
+    assert review.REVIEW_VERSION == "review-agent-v8-qwen35-9b-reasoning-0-0-0-staged-time"
+    provider = Provider({}, {"choice": "C3"})
+    assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
+    assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None
+    # The blind answer offers no tool: its allowance is the one of a turn that can only answer.
+    monkeypatch.setattr(review, "BLIND_REASONING", 2048)
+    assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
+    assert provider.reasoning[-1] == wire.Reasoning(0, 2048)
 
 
 @pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3", {"choice": "C3", "extra": 1}])
