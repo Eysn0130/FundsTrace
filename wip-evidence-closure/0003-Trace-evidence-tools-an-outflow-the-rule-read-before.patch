@@ -1,0 +1,162 @@
+From 74953dbcc0410f994868c7159d32fa97fc55f7ec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 00:45:53 +0000
+Subject: [PATCH 3/3] Trace evidence tools: an outflow the rule read before the
+ arrival counts in no window; dated windows read the ledger as the rule does
+
+Where the rule hands back the whole day (order_unknown), a candidate the
+clocks put before the arrival is counted apart and in no outflow or equal
+amount. The dated windows take the account's own records and those with
+no own account naming it, read from its side, as the trace rule reads its
+ledger. The receipt or payment of the anchor follows the direction.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01WyTK2bVKcHXPRxHXYLyaaB
+---
+ app/services/decisions/evidence_pair.py  |  7 +++---
+ app/services/decisions/evidence_trace.py | 32 +++++++++++++++---------
+ tests/test_decisions_evidence_trace.py   | 20 +++++++++++++++
+ 3 files changed, 43 insertions(+), 16 deletions(-)
+
+diff --git a/app/services/decisions/evidence_pair.py b/app/services/decisions/evidence_pair.py
+index 6cf3d0bf..d7a0c2b8 100644
+--- a/app/services/decisions/evidence_pair.py
++++ b/app/services/decisions/evidence_pair.py
+@@ -204,10 +204,9 @@ def interval_closure(group, record):
+     head = f"{where}余额链闭合，含前后各一笔共{len(rows)}笔按记账顺序："
+     parts = [f"{'' if number == 0 else '；'}第{place + 1}笔 {'#' + str(members[rows[place].id]) + ' ' if rows[place].id in members else ''}"
+              f"{_line(rows[place])}" for number, place in enumerate(keep)]
+-    text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+-    dropped_rows = len(rows) - shown
+-    if dropped_rows and not cut:
+-        text, cut = text[:-1] + f"（另{dropped_rows}笔未列）。", True
++    text, cut, shown = _fit(head, parts, lambda dropped: "。" + (
++        f"（另{dropped + len(rows) - len(keep)}笔未列）" if dropped + len(rows) - len(keep) else ""), LIST)
++    cut = cut or shown < len(rows)
+     numbers = {"closed": 1, "rows": len(rows), "in_group": sum(item.id in members for item in rows), "listed": shown}
+     return Finding(text, numbers, tuple(rows[place].source for place in keep[:shown] if rows[place].source), cut)
+ 
+diff --git a/app/services/decisions/evidence_trace.py b/app/services/decisions/evidence_trace.py
+index 45b31da5..5cb65fb6 100644
+--- a/app/services/decisions/evidence_trace.py
++++ b/app/services/decisions/evidence_trace.py
+@@ -7,8 +7,8 @@ evidence calculation), so a list says which rows exist, not how much of the
+ arrival each carries.
+ 
+ `window_outflows` lists the account's outflows from the arrival to the end of
+-a window, in the ledger's own time order, and counts the other arrivals in
+-between (they mix with the traced money). The `rule` window is the one the
++a window, in the ledger's own time order; a dated window also counts the
++other arrivals in between (they mix with the traced money). The `rule` window is the one the
+ trace rule itself reads (ledger_navigation.proven's candidates); day, 3days
+ and 7days widen it by written days. A row with only a date on the arrival's
+ day cannot be placed before or after it and is marked so.
+@@ -82,27 +82,32 @@ def window_outflows(ledger, window="rule"):
+                     f"（{_explain(ledger.step)}），可改用 day、3days 或 7days 列出流出。")
+             return Finding(text, {"outflows": 0, "rule_window": 0}, tuple(row.source for row in (arrival,) if row.source),
+                            False)
+-        # The rule's candidates stand in its window by its own reading; the marks still say what the clocks show.
+-        placed = [(row, _after(arrival, row) or "after") for row in rows if row.id != arrival.id]
++        # The rule may hand back the whole day's records where it could not place the window (order_unknown):
++        # a candidate the clocks put before the arrival is listed apart and counted in no outflow.
++        placed = [(row, _after(arrival, row) or "before") for row in rows if row.id != arrival.id]
+     else:
+         # The window counts written days, so rows of either time basis share it.
+         first, last = arrival.wall.date(), arrival.wall.date() + span
+         placed = [(row, _after(arrival, row)) for row in ledger.rows
+                   if row.id != arrival.id and first <= row.wall.date() <= last]
+         placed = [(row, where) for row, where in placed if where is not None]
++    early = [row for row, where in placed if where == "before" and row.way == "out"]
++    placed = [(row, where) for row, where in placed if where != "before"]
+     out = [(row, where) for row, where in placed if row.way == "out"]
+     arrivals = [row for row, where in placed if row.way == "in"]
+     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
+     head = (f"{account}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
+             + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
+             + f"，{label}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔）"
+-            + ("" if span is None else f"，其间另有收入{len(arrivals)}笔"))
++            + ("" if span is None else f"，其间另有收入{len(arrivals)}笔")
++            + (f"；规则还读了早于到账的流出{len(early)}笔，不计" if early else ""))
+     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
+              + (f" 去向{_show(row.counterpart)}" if row.counterpart else "")
+              for index, (row, where) in enumerate(out)]
+     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+     numbers = {"outflows": len(out), "equal_amount": equal,
+                **({"rule_window": 1} if span is None else {"other_arrivals": len(arrivals)}),
++               **({"before_arrival": len(early)} if early else {}),
+                "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival")),
+                "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
+                "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
+@@ -130,7 +135,7 @@ def balance_recount(ledger):
+     anchor, step = ledger.arrival, ledger.step
+     kind = "去向" if ledger.direction == "destination" else "来源"
+     status, rule = step.get("status"), step.get("rule")
+-    head = f"{_show(anchor.account)}于{_when(anchor)}{'收' if anchor.way == 'in' else '付'}{anchor.amount}{anchor.currency}：{kind}"
++    head = f"{_show(anchor.account)}于{_when(anchor)}{'收' if ledger.direction == 'destination' else '付'}{anchor.amount}{anchor.currency}：{kind}"
+     numbers = {"direction": ledger.direction, "status": status or "unknown",
+                "candidates": len(step.get("candidates", ()))}
+     if rule:
+@@ -178,14 +183,17 @@ def load(case_id, anchor_id, direction="destination"):
+         raise Unavailable("no_traced_account")
+     arrival, = _records(case_id, found, _ENDS, account)
+     first = arrival.wall.date()
+-    rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
+-        and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
++    # The account's own ledger as the trace rule reads it (ledger_navigation._ledger_records): its own records
++    # and those with no own account that name it as an end.
++    rows = db.q_raw(_ROW_SQL + f"""and (f.self_account=? or coalesce(f.self_account,'')='')
++        and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
++        and f.currency=? and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
+         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit {_MOST_ROWS + 1}""",
+-                    [case_id, arrival.account, arrival.currency, first,
++                    [case_id, account, account, account, arrival.currency, first,
+                      first + max(span for _label, span in WINDOWS.values() if span is not None)])
+     if len(rows) > _MOST_ROWS:
+         raise Unavailable("outside_limits")
+-    return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)),
++    return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS, account), key=_order)),
+                   _step(case_id, int(anchor_id), arrival, direction), direction)
+ 
+ 
+@@ -230,8 +238,8 @@ def _read(binding):
+ # --- the two exits -----------------------------------------------------------
+ 
+ _TARGETS = {"window_outflows": ("window",), "balance_recount": ()}
+-DESCRIPTIONS = {"window_outflows": "列出收入到账后，本账本在所选时间窗（rule＝规则证明所读窗口，默认；当天、3天内、7天内）"
+-                                   "里的各笔流出，并数出其间另有几笔收入；不计算金额。",
++DESCRIPTIONS = {"window_outflows": "列出收入到账后，本账本在所选时间窗里的各笔流出：rule（默认）为规则证明所读窗口，止于下一笔收入；"
++                                   "day、3days、7days 按书写日期，并数出其间另有几笔收入。不计算金额。",
+                 "balance_recount": "转述追踪规则本身（不含用户认定）对这一步的结论：是否证明唯一去向（来源）、所选各笔、分档（余额可证100／等额对应95）"
+                                    "和程序算出的必然额与说明。"}
+ 
+diff --git a/tests/test_decisions_evidence_trace.py b/tests/test_decisions_evidence_trace.py
+index 97042223..36383792 100644
+--- a/tests/test_decisions_evidence_trace.py
++++ b/tests/test_decisions_evidence_trace.py
+@@ -159,3 +159,23 @@ def test_balance_recount_names_why_the_rule_proves_nothing(client, make_case):
+ 
+     assert found.numbers["status"] == "pending" and "规则未能证明唯一" in found.text, found.text
+     assert "chosen" not in found.numbers and "score" not in found.numbers
++
++
++def test_a_row_with_no_own_account_counts_in_every_window_and_an_outflow_before_the_arrival_counts_in_none(
++        client, make_case):
++    cid = make_case("Synthetic trace own account and order")
++    register(client, cid, ledger("b1.csv", ["2026-01-01 08:00:00,SYN-B-0002,SYN-E-0005,借,100.00,500.00",
++                                            "2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00",
++                                            "2026-01-01 11:30:00,SYN-B-0002,SYN-F-0006,借,30.00,570.00"]))
++    register(client, cid, ledger("b2.csv", ["2026-01-01 10:00:00,SYN-B-0002,SYN-D-0004,借,100.00,470.00"]))
++    db.x("update flows set self_account=null where case_id=? and amount=30", [cid])
++    anchor = db.q_raw("select id from effective_flows where case_id=? and payee_account='SYN-B-0002'", [cid])
++    binding = {"case_id": cid, "anchor_id": str(anchor[0]["id"]), "direction": "destination",
++               "analysis_revision": analysis_snapshot.revision(cid)}
++
++    rule = evidence_trace.TOOLS["window_outflows"].run(binding, {})
++    day = evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "day"})
++
++    assert "SYN-F-0006" in day.text and day.numbers["outflows"] == 2, day.text
++    assert rule.numbers["outflows"] == 2 and rule.numbers["equal_amount"] == 1, rule.text
++    assert rule.numbers["before_arrival"] == 1 and "规则还读了早于到账的流出1笔，不计" in rule.text
+-- 
+2.43.0
+

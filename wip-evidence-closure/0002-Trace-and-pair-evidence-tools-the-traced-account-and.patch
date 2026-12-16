@@ -1,0 +1,476 @@
+From 6ae067e54bc0c2a1de2bc262ec04b4149dd04703 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 00:40:46 +0000
+Subject: [PATCH 2/3] Trace and pair evidence tools: the traced account and
+ direction come with the question; the rule window is the rule's
+
+A trace binding names its direction; the traced account is the anchor's
+payee (destination) or payer (source), as tracing reads it, and the
+anchor and the rule's candidates are read from that account's side. The
+rule window lists every candidate the rule read and counts no other
+arrival; when the rule read none, it says so. Window defaults to rule.
+Reason texts cover every case their code stands for. interval_closure is
+read only when asked, capped, lists the group's records first and says
+not closed when the record is not in the chain's rows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01WyTK2bVKcHXPRxHXYLyaaB
+---
+ app/services/decisions/evidence_pair.py  | 44 +++++++----
+ app/services/decisions/evidence_trace.py | 97 +++++++++++++++---------
+ tests/test_decisions_evidence_pair.py    |  3 +-
+ tests/test_decisions_evidence_trace.py   | 46 +++++++----
+ 4 files changed, 127 insertions(+), 63 deletions(-)
+
+diff --git a/app/services/decisions/evidence_pair.py b/app/services/decisions/evidence_pair.py
+index 682b2887..6cf3d0bf 100644
+--- a/app/services/decisions/evidence_pair.py
++++ b/app/services/decisions/evidence_pair.py
+@@ -190,16 +190,26 @@ def interval_closure(group, record):
+     start, end, rows = group.spans.get((own.account, own.currency), (None, None, None))
+     where = (f"#{record}所在{_SIDE[own.side]}{_show(own.account)}"
+              + (f"在{start:%Y-%m-%d %H:%M:%S}至{end:%Y-%m-%d %H:%M:%S}（按书写时间）" if start else ""))
+-    if rows is None:
+-        text = (f"{where}余额链不能证明闭合（可能缺余额列、有断点或待决行、段落在区间内起止、"
+-                f"或分属多份原件无法排序），不能据此说明区间内没有缺行。")
++    if rows is None or own.id not in {item.id for item in rows}:
++        text = (f"{where}余额链不能证明闭合（可能缺余额列、有断点或待决行、段落在区间内起止、区间前或后没有相邻记录、"
++                f"相邻时刻并列过多、区间内记录过多或分属多份原件无法排序），不能据此说明区间内没有缺行。")
+         return Finding(text, {"closed": 0}, tuple(item.source for item in (own,) if item.source), False)
++    # Past MAX_ITEMS, the group's records and their neighbours first, in posting order.
++    keep = range(len(rows))
++    if len(rows) > MAX_ITEMS:
++        near = sorted({place + step for place, item in enumerate(rows) if item.id in members for step in (-1, 0, 1)
++                       if 0 <= place + step < len(rows)})
++        keep = near + [place for place in range(len(rows)) if place not in near]
++        keep = sorted(keep[:MAX_ITEMS])
+     head = f"{where}余额链闭合，含前后各一笔共{len(rows)}笔按记账顺序："
+-    parts = [f"{'' if number == 0 else '；'}{'#' + str(members[item.id]) + ' ' if item.id in members else ''}"
+-             f"{_line(item)}" for number, item in enumerate(rows)]
++    parts = [f"{'' if number == 0 else '；'}第{place + 1}笔 {'#' + str(members[rows[place].id]) + ' ' if rows[place].id in members else ''}"
++             f"{_line(rows[place])}" for number, place in enumerate(keep)]
+     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
++    dropped_rows = len(rows) - shown
++    if dropped_rows and not cut:
++        text, cut = text[:-1] + f"（另{dropped_rows}笔未列）。", True
+     numbers = {"closed": 1, "rows": len(rows), "in_group": sum(item.id in members for item in rows), "listed": shown}
+-    return Finding(text, numbers, tuple(item.source for item in rows[:shown] if item.source), cut)
++    return Finding(text, numbers, tuple(rows[place].source for place in keep[:shown] if rows[place].source), cut)
+ 
+ 
+ def _fold(value):
+@@ -330,7 +340,9 @@ def _money(value):
+     return None if value is None else format(value, "f")
+ 
+ 
+-def _records(case_id, rows, ends_of):
++def _records(case_id, rows, ends_of, account=None):
++    """Records of these stored rows, each read from `account`'s side when given (a record of another ledger, or
++    one with no own account, as that account sees it), else from its own ledger's."""
+     from ... import db, time_precision
+ 
+     ids = [int(row["id"]) for row in rows]
+@@ -340,7 +352,7 @@ def _records(case_id, rows, ends_of):
+                                               if row["trade_time_utc"] is None and row["trade_time"] is not None})
+     found = []
+     for row in rows:
+-        own = row["self_account"]
++        own = account if account is not None else row["self_account"]
+         side = "payer" if own == row["payer_account"] else "payee" if own == row["payee_account"] else None
+         utc = row["trade_time_utc"] is not None
+         found.append(Record(
+@@ -359,7 +371,7 @@ def _order(record):
+     return record.time, record.source or ("", 0), record.id
+ 
+ 
+-def load(case_id, member_ids):
++def load(case_id, member_ids, *, closure=False):
+     """The group of these stored records, with each record's same-instant rows in its own ledger."""
+     from ... import db
+ 
+@@ -382,7 +394,11 @@ def load(case_id, member_ids):
+         # The other basis: an offset beside a plain wall clock on the same written day.
+         apart[index] = tuple(sorted((item for item in ledger if item.utc != own.utc
+                                      and item.wall.date() == own.wall.date()), key=_order))
+-    return Group(tuple(records), around, apart, _spans(case_id, records))
++    return Group(tuple(records), around, apart, _spans(case_id, records) if closure else {})
++
++
++# A closed interval read past this many records is not listed as closed.
++_MOST_CLOSED = 2_000
+ 
+ 
+ def _spans(case_id, records):
+@@ -398,6 +414,8 @@ def _spans(case_id, records):
+     found = {}
+     for key in sorted({(record.account, record.currency) for record in records if record.account}):
+         rows = balance_chain.closed_rows(case_id, *key, first, last)
++        if rows is not None and len(rows) > _MOST_CLOSED:
++            rows = None
+         if rows is not None:
+             ids = [int(row["id"]) for row in rows]
+             by_id = {record.id: record for record in _records(case_id, db.q_raw(_ROW_SQL, [case_id, ids]), _ENDS)}
+@@ -406,7 +424,7 @@ def _spans(case_id, records):
+     return found
+ 
+ 
+-def _read(binding):
++def _read(binding, closure=False):
+     for name, kind in _BOUND.items():
+         if not isinstance(binding.get(name), kind) or kind is int and isinstance(binding.get(name), bool):
+             raise Unavailable("binding_invalid")
+@@ -418,7 +436,7 @@ def _read(binding):
+     if mirror_pairs.group_key(members) != binding["group_key"]:
+         raise Unavailable("binding_invalid")
+     _current(binding)
+-    group = load(binding["case_id"], members)
++    group = load(binding["case_id"], members, closure=closure)
+     _current(binding)
+     return group
+ 
+@@ -478,7 +496,7 @@ _RUN = {"group_list": group_list, "same_time": same_time, "compare_numbers": com
+ 
+ def _run(name):
+     def run(binding, target):
+-        group = _read(binding)
++        group = _read(binding, closure=name == "interval_closure")
+         return _RUN[name](group, **check(name, target, len(group.records)))
+     return run
+ 
+diff --git a/app/services/decisions/evidence_trace.py b/app/services/decisions/evidence_trace.py
+index 5ab3ace3..45b31da5 100644
+--- a/app/services/decisions/evidence_trace.py
++++ b/app/services/decisions/evidence_trace.py
+@@ -26,7 +26,7 @@ from .evidence_pair import ArgumentError, _ENDS, _fit, _line, _order, _records,
+ 
+ VERSION = "evidence-trace-v1"
+ LIST = 1_500
+-WINDOWS = {"rule": ("规则证明所读窗口内", None), "day": ("当天", timedelta(days=0)),
++WINDOWS = {"rule": ("规则证明所读窗口（止于下一笔收入）内", None), "day": ("当天", timedelta(days=0)),
+            "3days": ("3天内", timedelta(days=2)), "7days": ("7天内", timedelta(days=6))}
+ 
+ 
+@@ -36,6 +36,7 @@ class Ledger(NamedTuple):
+     arrival: object
+     rows: tuple
+     step: Mapping = {}
++    direction: str = "destination"
+ 
+ 
+ def _after(arrival, row):
+@@ -61,33 +62,47 @@ _MARK = {"after": "", "same": "（同一时刻）", "undated_arrival": "（到
+          "undated": "（仅日期，先后不定）", "other_basis": "（时间基准不同，先后不可比）"}
+ 
+ 
+-def window_outflows(ledger, window):
+-    """The ledger's outflows from the arrival to the window's end, and how many other arrivals fall between."""
++def window_outflows(ledger, window="rule"):
++    """The ledger's outflows from the arrival to the window's end, and how many other arrivals fall between.
++
++    The rule window is the trace rule's own candidates (all of them, read from
++    the traced account's side); it ends at the next inflow, so it counts no
++    other arrival. When the rule read no window, the text says so."""
+     if not isinstance(window, str) or window not in WINDOWS:
+         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
++    if ledger.direction != "destination":
++        raise Unavailable("not_a_destination")
+     label, span = WINDOWS[window]
+     arrival = ledger.arrival
+-    if arrival.way != "in":
+-        raise Unavailable("not_an_arrival")
++    account = _show(arrival.account)
+     if span is None:
+         rows = ledger.step.get("candidates", ())
++        if not rows:
++            text = (f"{account}于{_when(arrival)}收{arrival.amount}{arrival.currency}：规则没有读出证明窗口"
++                    f"（{_explain(ledger.step)}），可改用 day、3days 或 7days 列出流出。")
++            return Finding(text, {"outflows": 0, "rule_window": 0}, tuple(row.source for row in (arrival,) if row.source),
++                           False)
++        # The rule's candidates stand in its window by its own reading; the marks still say what the clocks show.
++        placed = [(row, _after(arrival, row) or "after") for row in rows if row.id != arrival.id]
+     else:
+         # The window counts written days, so rows of either time basis share it.
+         first, last = arrival.wall.date(), arrival.wall.date() + span
+-        rows = [row for row in ledger.rows if first <= row.wall.date() <= last]
+-    placed = [(row, _after(arrival, row)) for row in rows if row.id != arrival.id]
+-    placed = [(row, where) for row, where in placed if where is not None]
++        placed = [(row, _after(arrival, row)) for row in ledger.rows
++                  if row.id != arrival.id and first <= row.wall.date() <= last]
++        placed = [(row, where) for row, where in placed if where is not None]
+     out = [(row, where) for row, where in placed if row.way == "out"]
+     arrivals = [row for row, where in placed if row.way == "in"]
+     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
+-    head = (f"{_show(arrival.account)}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
++    head = (f"{account}于{_when(arrival)}收{arrival.amount}{arrival.currency}"
+             + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
+-            + f"，{label}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔")
++            + f"，{label}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔）"
++            + ("" if span is None else f"，其间另有收入{len(arrivals)}笔"))
+     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
+              + (f" 去向{_show(row.counterpart)}" if row.counterpart else "")
+              for index, (row, where) in enumerate(out)]
+     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+-    numbers = {"outflows": len(out), "equal_amount": equal, "other_arrivals": len(arrivals),
++    numbers = {"outflows": len(out), "equal_amount": equal,
++               **({"rule_window": 1} if span is None else {"other_arrivals": len(arrivals)}),
+                "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival")),
+                "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
+                "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
+@@ -97,20 +112,27 @@ def window_outflows(ledger, window):
+ 
+ _STATUS = {"proven": "规则已证明", "pending": "规则未能证明唯一", "none": "没有可判的记录"}
+ _REASONS = {"several_exact_amounts": "窗口内有多笔等额", "window_empty": "同类记录先于任何候选出现",
+-            "window_limit": "窗口超过规则上限", "no_exact_amount": "没有等额记录或紧随连续合计",
+-            "reverse_ambiguous": "反向有同额竞争记录", "order_unknown": "先后次序不明（同刻无记账顺序、时间基准不同或他账本记录可能夹在其间）"}
++            "window_limit": "窗口超过规则上限",
++            "no_exact_amount": "未能证明唯一等额或紧随连续合计（含合计其间夹有其它币种记录）",
++            "reverse_ambiguous": "反向有同额竞争记录", "order_unknown": "先后次序或口径不明（同刻无记账顺序、时间基准不同、他账本记录可能夹在其间或有同额竞争、币种不明、锚点无时间等）"}
+ _RULES = {"exact_amount": "唯一等额", "exact_sum": "紧随连续合计"}
+ _GRADES = {"balance_proven": "余额可证", "amount_match": "等额对应"}
+ 
+ 
++def _explain(step):
++    status, rule = step.get("status"), step.get("rule")
++    return _STATUS.get(status, "规则未给出结论") + (f"：{_REASONS.get(rule, rule)}" if status != "proven" and rule else "")
++
++
+ def balance_recount(ledger):
+     """The trace rule's own answer for the step from this record (its destinations for an arrival, its
+     sources for an outflow), with the grade and sentence ledger_navigation.proof computes."""
+     anchor, step = ledger.arrival, ledger.step
+-    kind = "去向" if anchor.way == "in" else "来源"
++    kind = "去向" if ledger.direction == "destination" else "来源"
+     status, rule = step.get("status"), step.get("rule")
+     head = f"{_show(anchor.account)}于{_when(anchor)}{'收' if anchor.way == 'in' else '付'}{anchor.amount}{anchor.currency}：{kind}"
+-    numbers = {"status": status or "unknown", "candidates": len(step.get("candidates", ()))}
++    numbers = {"direction": ledger.direction, "status": status or "unknown",
++               "candidates": len(step.get("candidates", ()))}
+     if rule:
+         numbers["rule"] = rule
+     chosen = [row for row in step.get("candidates", ()) if row.id in set(step.get("chosen", ()))]
+@@ -118,7 +140,7 @@ def balance_recount(ledger):
+         proof = step.get("proof") or {}
+         head += (f"{_STATUS[status]}（{_RULES.get(rule, rule)}，所选{len(chosen)}笔）"
+                  + (f"；{_GRADES.get(proof.get('grade'), proof.get('grade'))}{proof.get('score')}分：{proof.get('sentence')}"
+-                    if proof else "") + "所选：")
++                    if proof else "；未给分档。") + "所选：")
+         parts = [f"{'' if index == 0 else '；'}{_line(row)}" for index, row in enumerate(chosen)]
+         # Figures stay in the text (the program's sentence); numbers hold counts and the grade only.
+         numbers.update({"chosen": len(chosen), **({"score": proof["score"], "grade": proof["grade"]} if proof else {})})
+@@ -142,16 +164,19 @@ _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amoun
+ _MOST_ROWS = 2_000
+ 
+ 
+-def load(case_id, anchor_id):
+-    """The arrival and its own ledger's rows from its day to the widest window's end."""
++def load(case_id, anchor_id, direction="destination"):
++    """The anchor read from the traced account's side (its payee for a destination, its payer for a source, as
++    services.tracing.traced_steps reads it), that account's own ledger from the anchor's day to the widest
++    dated window's end, and the rule's decision on the step."""
+     from ... import db
+ 
+     found = db.q_raw(_ROW_SQL + "and f.id=?", [case_id, int(anchor_id)])
+     if not found or found[0]["trade_time"] is None and found[0]["trade_time_utc"] is None:
+         raise Unavailable("stale")
+-    arrival, = _records(case_id, found, _ENDS)
+-    if arrival.way not in ("in", "out"):
+-        raise Unavailable("not_an_own_record")
++    account = found[0]["payee_account" if direction == "destination" else "payer_account"]
++    if not account:
++        raise Unavailable("no_traced_account")
++    arrival, = _records(case_id, found, _ENDS, account)
+     first = arrival.wall.date()
+     rows = db.q_raw(_ROW_SQL + f"""and f.self_account=? and f.currency=?
+         and cast(coalesce(f.trade_time,f.trade_time_utc) as date) between ? and ?
+@@ -161,22 +186,22 @@ def load(case_id, anchor_id):
+     if len(rows) > _MOST_ROWS:
+         raise Unavailable("outside_limits")
+     return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)),
+-                  _step(case_id, int(anchor_id), arrival))
++                  _step(case_id, int(anchor_id), arrival, direction), direction)
+ 
+ 
+-def _step(case_id, anchor_id, anchor):
++def _step(case_id, anchor_id, anchor, direction):
+     """ledger_navigation.proven and proof for the step from the anchor, its candidates read as Records."""
+     from ... import db, ledger_navigation
+ 
+     raw = db.q_raw("""select f.*,cast(f.trade_time as varchar) _precise_time from effective_flows f
+         where f.case_id=? and f.id=?""", [case_id, anchor_id])[0]
+     # The anchor as tracing reads it: its written time when it keeps one (services.tracing._anchor).
+-    raw["trade_time"] = raw.get("trade_time_original") or raw.pop("_precise_time")
+-    direction = "destination" if anchor.way == "in" else "source"
++    precise = raw.pop("_precise_time")
++    raw["trade_time"] = raw.get("trade_time_original") or precise
+     decision = ledger_navigation.proven(case_id, anchor.account, raw, direction)
+     ids = [int(row["id"]) for row in decision.get("candidates", ())]
+     read = {record.id: record for record in _records(case_id, db.q_raw(
+-        _ROW_SQL + "and f.id in (select unnest(?::bigint[]))", [case_id, ids]), _ENDS)} if ids else {}
++        _ROW_SQL + "and f.id in (select unnest(?::bigint[]))", [case_id, ids]), _ENDS, anchor.account)} if ids else {}
+     step = {"status": decision["status"], "rule": decision.get("rule"),
+             "chosen": tuple(str(row["id"]) for row in decision.get("rows", ())),
+             "candidates": tuple(read[str(item)] for item in ids if str(item) in read)}
+@@ -189,12 +214,14 @@ def _step(case_id, anchor_id, anchor):
+ 
+ def _read(binding):
+     case_id, anchor, revision = binding.get("case_id"), binding.get("anchor_id"), binding.get("analysis_revision")
++    direction = binding.get("direction")
+     if (not isinstance(case_id, int) or isinstance(case_id, bool) or not isinstance(anchor, str)
+-            or not (anchor.isascii() and anchor.isdigit()) or not isinstance(revision, str)):
++            or not (anchor.isascii() and anchor.isdigit()) or not isinstance(revision, str)
++            or direction not in ("destination", "source")):
+         raise Unavailable("binding_invalid")
+     if _revision(case_id) != revision:
+         raise Unavailable("stale")
+-    found = load(case_id, anchor)
++    found = load(case_id, anchor, direction)
+     if _revision(case_id) != revision:
+         raise Unavailable("stale")
+     return found
+@@ -205,7 +232,7 @@ def _read(binding):
+ _TARGETS = {"window_outflows": ("window",), "balance_recount": ()}
+ DESCRIPTIONS = {"window_outflows": "列出收入到账后，本账本在所选时间窗（rule＝规则证明所读窗口，默认；当天、3天内、7天内）"
+                                    "里的各笔流出，并数出其间另有几笔收入；不计算金额。",
+-                "balance_recount": "转述规则对这一步的结论：是否证明唯一去向（来源）、所选各笔、分档（余额可证100／等额对应95）"
++                "balance_recount": "转述追踪规则本身（不含用户认定）对这一步的结论：是否证明唯一去向（来源）、所选各笔、分档（余额可证100／等额对应95）"
+                                    "和程序算出的必然额与说明。"}
+ 
+ 
+@@ -213,18 +240,18 @@ def schema(name):
+     if name not in _TARGETS:
+         return None
+     fields = _TARGETS[name]
+-    return {"type": "object", "additionalProperties": False, "required": list(fields),
+-            "properties": {field: {"type": "string", "enum": list(WINDOWS)} for field in fields}}
++    return {"type": "object", "additionalProperties": False, "required": [],
++            "properties": {field: {"type": "string", "enum": list(WINDOWS), "default": "rule"} for field in fields}}
+ 
+ 
+ def check(name, target):
+     if name not in _TARGETS:
+         raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
+     fields = _TARGETS[name]
+-    if not isinstance(target, Mapping) or set(target) != set(fields):
+-        raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
+-    if fields and (not isinstance(target["window"], str) or target["window"] not in WINDOWS):
+-        raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
++    if not isinstance(target, Mapping) or not set(target) <= set(fields):
++        raise ArgumentError(f"{name} 的参数只能是：{'、'.join(fields) or '（不带参数）'}。")
++    if "window" in target and (not isinstance(target["window"], str) or target["window"] not in WINDOWS):
++        raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一，不填即 rule。")
+     return dict(target)
+ 
+ 
+diff --git a/tests/test_decisions_evidence_pair.py b/tests/test_decisions_evidence_pair.py
+index e9e414f4..882be6a5 100644
+--- a/tests/test_decisions_evidence_pair.py
++++ b/tests/test_decisions_evidence_pair.py
+@@ -247,6 +247,7 @@ def test_interval_closure_lists_a_closed_ledger_in_posting_order_or_says_it_prov
+     payee = evidence_pair.TOOLS["interval_closure"].run(binding, {"record": 2})
+ 
+     assert payer.numbers == {"closed": 1, "rows": 3, "in_group": 1, "listed": 3}, payer.text
+-    assert "余额链闭合，含前后各一笔共3笔按记账顺序：2026-01-01 09:00:00 出10.00CNY 余额990.00；#1 " in payer.text
++    assert ("余额链闭合，含前后各一笔共3笔按记账顺序：第1笔 2026-01-01 09:00:00 出10.00CNY 余额990.00；"
++            "第2笔 #1 2026-01-01 10:00:00 出100.00CNY 余额890.00；第3笔 2026-01-01 11:00:00 出10.00CNY 余额880.00。") in payer.text
+     assert payee.numbers == {"closed": 0} and "不能据此说明区间内没有缺行" in payee.text
+     assert evidence_pair.TOOLS["interval_closure"].run(binding, {"record": 1}) == payer
+diff --git a/tests/test_decisions_evidence_trace.py b/tests/test_decisions_evidence_trace.py
+index 745da734..97042223 100644
+--- a/tests/test_decisions_evidence_trace.py
++++ b/tests/test_decisions_evidence_trace.py
+@@ -43,10 +43,14 @@ def test_window_outflows_list_the_outflows_in_order_and_count_the_arrivals_betwe
+ 
+ 
+ def test_a_wrong_window_gets_one_actionable_line():
+-    for target in ({}, {"window": "week"}, {"window": []}):
++    for target, message in (({"window": "week"}, "window 须是 rule、day、3days、7days 之一，不填即 rule。"),
++                            ({"window": []}, "window 须是 rule、day、3days、7days 之一，不填即 rule。"),
++                            ({"days": 3}, "window_outflows 的参数只能是：window。"),
++                            ({"window": "day"}, "balance_recount 的参数只能是：（不带参数）。")):
+         with pytest.raises(ArgumentError) as raised:
+-            evidence_trace.check("window_outflows", target)
+-        assert str(raised.value) in ("window_outflows 的参数须正好是：window。", "window 须是 rule、day、3days、7days 之一。")
++            evidence_trace.check("balance_recount" if message.startswith("balance") else "window_outflows", target)
++        assert str(raised.value) == message
++    assert evidence_trace.check("window_outflows", {}) == {}
+     assert evidence_trace.schema("window_outflows")["properties"]["window"]["enum"] == ["rule", "day", "3days", "7days"]
+ 
+ 
+@@ -59,15 +63,18 @@ def test_a_bound_arrival_reads_its_ledger_from_the_case(client, make_case):
+     rows = db.q_raw("select id,payee_account,self_account from effective_flows where case_id=? order by trade_time",
+                     [cid])
+     revision = analysis_snapshot.revision(cid)
+-    binding = {"case_id": cid, "anchor_id": str(rows[0]["id"]), "analysis_revision": revision}
++    binding = {"case_id": cid, "anchor_id": str(rows[0]["id"]), "analysis_revision": revision, "direction": "destination"}
+ 
+     found = evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "3days"})
+ 
+     assert found.numbers["outflows"] == 1 and found.numbers["equal_amount"] == 1, found.text
+     assert found == evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "3days"})
+     with pytest.raises(evidence.Unavailable) as raised:
+-        evidence_trace.TOOLS["window_outflows"].run({**binding, "anchor_id": str(rows[1]["id"])}, {"window": "day"})
+-    assert raised.value.args == ("not_an_arrival",)
++        evidence_trace.TOOLS["window_outflows"].run({**binding, "direction": "source"}, {"window": "day"})
++    assert raised.value.args == ("not_a_destination",)
++    with pytest.raises(evidence.Unavailable) as raised:
++        evidence_trace.TOOLS["window_outflows"].run({**binding, "direction": "forward"}, {})
++    assert raised.value.args == ("binding_invalid",)
+     with pytest.raises(evidence.Unavailable) as raised:
+         evidence_trace.TOOLS["window_outflows"].run({**binding, "analysis_revision": "0" * 32}, {"window": "day"})
+     assert raised.value.args == ("stale",)
+@@ -92,9 +99,9 @@ def test_rows_under_the_other_time_basis_are_listed_and_never_ordered_against_th
+     revision = analysis_snapshot.revision(cid)
+ 
+     plain = evidence_trace.TOOLS["window_outflows"].run(
+-        {"case_id": cid, "anchor_id": rows["100.00", False], "analysis_revision": revision}, {"window": "day"})
++        {"case_id": cid, "anchor_id": rows["100.00", False], "analysis_revision": revision, "direction": "destination"}, {"window": "day"})
+     offset = evidence_trace.TOOLS["window_outflows"].run(
+-        {"case_id": cid, "anchor_id": rows["100.00", True], "analysis_revision": revision}, {"window": "day"})
++        {"case_id": cid, "anchor_id": rows["100.00", True], "analysis_revision": revision, "direction": "destination"}, {"window": "day"})
+ 
+     assert (plain.numbers["outflows"], plain.numbers["other_basis"], plain.numbers["equal_amount"]) == (1, 2, 1), \
+         plain.text
+@@ -117,15 +124,26 @@ def test_balance_recount_restates_the_rules_proof_and_the_rule_window_is_its_can
+         "2026-01-01 11:00:00,SYN-B-0002,SYN-D-0004,借,100.00,500.00",
+         "2026-01-01 11:30:00,SYN-B-0002,SYN-E-0005,借,30.00,470.00",
+         "2026-01-01 12:00:00,SYN-B-0002,SYN-C-0003,贷,10.00,480.00"])
+-    binding = {"case_id": cid, "anchor_id": ids["10:00"], "analysis_revision": revision}
++    binding = {"case_id": cid, "anchor_id": ids["10:00"], "analysis_revision": revision, "direction": "destination"}
+ 
+     found = evidence_trace.TOOLS["balance_recount"].run(binding, {})
+     window = evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "rule"})
+ 
+-    assert found.numbers["status"] == "proven" and found.numbers["rule"] == "exact_amount", found.text
+-    assert found.numbers["chosen"] == 1 and found.numbers["score"] in (95, 100), found.text
+-    assert "所选：2026-01-01 11:00:00 出100.00CNY 余额500.00" in found.text
+-    assert window.numbers["outflows"] == 2 and window.numbers["other_arrivals"] == 0, window.text
++    assert found.text == ('"SYN-B-0002"于2026-01-01 10:00:00收100.00CNY：去向规则已证明（唯一等额，所选1笔）；'
++                          '等额对应95分：入账前余额500.00元不少于本笔入账，唯一等额出账100.00元按金额对应。'
++                          '所选：2026-01-01 11:00:00 出100.00CNY 余额500.00。')
++    assert found.numbers == {"direction": "destination", "status": "proven", "candidates": 2, "rule": "exact_amount",
++                             "chosen": 1, "score": 95, "grade": "amount_match"}
++    assert window.numbers["outflows"] == 2 and window.numbers["rule_window"] == 1, window.text
++    assert "other_arrivals" not in window.numbers and "其间另有收入" not in window.text
++    source = evidence_trace.TOOLS["balance_recount"].run({**binding, "anchor_id": ids["11:00"], "direction": "source"}, {})
++    assert source.text.startswith('"SYN-B-0002"于2026-01-01 11:00:00付100.00CNY：来源规则已证明（唯一等额，所选1笔）'), \
++        source.text
++    # The same record traced as a destination is the counterparty's step: its ledger is not in the case.
++    other = evidence_trace.TOOLS["balance_recount"].run({**binding, "anchor_id": ids["11:00"]}, {})
++    assert other.numbers["status"] == "none" and other.text.startswith('"SYN-D-0004"'), other.text
++    empty = evidence_trace.TOOLS["window_outflows"].run({**binding, "anchor_id": ids["11:00"]}, {})
++    assert empty.numbers == {"outflows": 0, "rule_window": 0} and "规则没有读出证明窗口" in empty.text
+     assert all(value is not None for value in found.numbers.values())
+     assert evidence_trace.TOOLS["balance_recount"].run(binding, {}) == found
+ 
+@@ -137,7 +155,7 @@ def test_balance_recount_names_why_the_rule_proves_nothing(client, make_case):
+         "2026-01-01 11:30:00,SYN-B-0002,SYN-E-0005,借,100.00,400.00"])
+ 
+     found = evidence_trace.TOOLS["balance_recount"].run(
+-        {"case_id": cid, "anchor_id": ids["10:00"], "analysis_revision": revision}, {})
++        {"case_id": cid, "anchor_id": ids["10:00"], "analysis_revision": revision, "direction": "destination"}, {})
+ 
+     assert found.numbers["status"] == "pending" and "规则未能证明唯一" in found.text, found.text
+     assert "chosen" not in found.numbers and "score" not in found.numbers
+-- 
+2.43.0
+
