@@ -43,9 +43,11 @@ def _public(job):
             "error": job.get("error")}
 
 
-def _record(job):
+def _record(job, stage=None):
     """Persist the job's identity and, once committed, its case. Caller holds _lock."""
     facts = {key: job.get(key) for key in ("job_id", "started", "stage", "case_id", "name", "flows")}
+    if stage is not None:
+        facts["stage"] = stage
     path = job["folder"] / "job.json"
     path.with_suffix(".tmp").write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
     os.replace(path.with_suffix(".tmp"), path)
@@ -81,10 +83,13 @@ def _recover():
 
 def _progress(job, name, result=None):
     with _lock:
-        job["stage"] = name
-        if result is not None:
-            job.update(case_id=result["case_id"], name=result["name"], flows=result["flows"])
-            _record(job)
+        if result is None:
+            job["stage"] = name
+            return
+        # Committed: the file says so for a restart; the job reports done only as it
+        # settles (_finish), so it is never done while still active.
+        job.update(case_id=result["case_id"], name=result["name"], flows=result["flows"])
+        _record(job, stage=name)
 
 
 def _finish(job, outcome):
