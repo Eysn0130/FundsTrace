@@ -196,3 +196,43 @@ select t=date_trunc('day', t) date_only, others_at_instant>0 others_at_instant, 
        start_same_day>0 start_same_day, start_earlier>0 start_earlier, unread_same_day>0 unread_same_day, count(*) legs
 from seen group by all order by legs desc;
 ```
+
+## 11 “同行并现的那一对必须落在同一本账”怎么核（2ac64f01）
+
+同一行同时写了本方账号和本方卡号的，在并类之前就已经是同一个键：`card_account_bindings`（表内同行并现）进 `card_account_aliases`，`ledger_key_flows` 把写成卡号的本方读成那个账号；带类型化端点的来源由实体号承担同一件事。所以这样的一对不会出现在 `ledger_identity_pairs` 里（那张表只列并类之前键不同、且至少有一条腿逐项全同的键对）。一张卡同行并现过两个账号的不归任何一个（一卡多户，按行归属推后），单列。
+
+门槛按结果核，不问经哪条路并上：凡同行并现过的（卡号，账号），卡号单独作本方写出的记录和账号写出的记录最后必须落在同一本账。只回计数，`apart` 必须为 0。
+
+```sql
+with beside as (
+    select c.own_card card, c.own_account account,
+           count(distinct c.own_account) over (partition by c.own_card) accounts
+    from flow_source_cards c
+    where c.case_id=? and coalesce(c.own_card,'')<>'' and coalesce(c.own_account,'')<>'' and c.own_card<>c.own_account
+    group by all),
+landed as (
+    select raw, count(distinct k) keys, min(k) k from (
+        select distinct f.raw_self_account raw, coalesce(i.ledger, f.self_account) k
+        from ledger_key_flows f left join ledger_identities i on i.case_id=f.case_id and i.member=f.self_account
+        where f.case_id=?)
+    group by raw)
+select count(*) pairs,
+       count(*) filter (where b.accounts>1) card_of_two_accounts,
+       count(*) filter (where b.accounts=1 and c.raw is null) card_never_written_alone,
+       count(*) filter (where b.accounts=1 and c.keys=1 and a.keys=1 and c.k=a.k) one_ledger,
+       count(*) filter (where b.accounts=1 and c.raw is not null and (a.raw is null or c.keys>1 or a.keys>1 or c.k<>a.k)) apart
+from beside b left join landed c on c.raw=b.card left join landed a on a.raw=b.account;
+```
+
+F 线原先按“八成以上明细重合”找出的那一对不在配对表里，请用上面 `landed` 的读法回两个数：这两个号码各落在几个键上、是不是同一个键。若不是同一个键，再回这对号码的记录在 流水号、时刻、金额、币种、余额、方向、对手原样写法 这七项里各有多少行只差这一项（判“逐项全同”要七项都同，对手写法两份不同就一行也对不上，这是已知的没覆盖情形，需要知道规模）。
+
+## 12 大案 49 对“同一”的旁证（供顾问裁，全部不用判据本身用到的量，只回计数）
+
+判据用的是：两份都覆盖的日期内逐项全同的腿、并集余额链整段闭合、户名与互转否决。下面四项都不在其中。
+
+1. 号码形态成对：49 对里“一个是卡号形态（16–19 位且过 Luhn）、另一个不是”的对数，两个都是卡号形态的对数，两个都不是的对数。同一本账的两份导出应以前一种为主；两个互不相干的账号碰巧同形态的不会偏向前一种。
+2. 对手账本的交叉点名：对手本身在案（有自己的导出）时，取并出账本里只有一侧号码写出的记录（另一侧导出没覆盖到的日期，判据没看过这些行），看对手账本记同一笔时点的是哪个号码。每对回三个数的合计：对手点的是写出这条记录的那个号码、点的是另一个号码（交叉）、两个都没点。交叉数大于零是独立证据；对手在同一时刻对两个号码各记一笔的对数应为 0。
+3. 原件里判据没读的本方属性列（开户行、证件号码、客户号、币种账户类型等，在原始列里）：两侧都写出且相同的对数、都写出而不同的对数、至少一侧没写的对数。
+4. 来源：两个号码的记录在同一张表里的对数、同一个文件不同表的对数、不同文件的对数；不同文件时文件名里各自带本方号码的对数。
+
+另报一个基线：19 案加大案里，已知不是同一本账的键对在这四项上的同样计数（至少第 1、3 项），用来对照。
