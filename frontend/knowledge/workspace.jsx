@@ -60,7 +60,32 @@ function Progress({task,stop}){
   </div>
 }
 
-export function Workspace({data,b,api,name,run,task,say}){
+// Until the local embedding model is in, the page shows the desktop download's own progress (the rail entry's
+// snapshot: phase and percent of all model files) and asks again as soon as the download is complete.
+function ModelPending({recheck}){
+  const bridge=/** @type {any} */(window).FundsDesktopModels
+  const [state,setState]=useState(/** @type {any} */(null))
+  useEffect(()=>{
+    if(!bridge)return
+    let live=true
+    const unsubscribe=bridge.subscribe?.((/** @type {any} */value)=>{if(live)setState(value)})
+    Promise.resolve().then(()=>bridge.state?.()).then((/** @type {any} */value)=>{if(live)setState(current=>current??value)}).catch(()=>{})
+    return ()=>{live=false;unsubscribe?.()}
+  },[bridge])
+  const phase=state?.phase
+  useEffect(()=>{if(phase==='ready')recheck()},[phase])
+  const percent=Math.floor(Math.max(0,Math.min(100,Number(state?.percent)||0)))
+  const open=()=>/** @type {HTMLElement|null} */(document.querySelector('funds-desktop-models .funds-model-button'))?.click()
+  const text=phase==='downloading'?'正在下载本机模型 '+percent+'%':phase==='paused'?'本机模型下载已暂停 '+percent+'%':
+    phase==='verifying'||phase==='importing'||phase==='ready'?'正在核对本机模型':'本机检索模型尚未下载'
+  return <div className="work-progress">
+    {(phase==='downloading'||phase==='paused')&&<progress max={100} value={percent} aria-label="本机模型下载进度"/>}
+    <span role="status">{text}，完成后可导入资料和写笔记</span>
+    {bridge&&phase!=='ready'&&<button type="button" onClick={open}>查看下载</button>}
+  </div>
+}
+
+export function Workspace({data,b,api,name,run,task,say,recheck}){
   const book=useMemo(()=>prepare(data.view),[data.view])
   const [desk,setDesk]=useState(data.desk)
   const originDocument=book.documents.find(d=>d.id===data.source)||(!book.pages.length?book.documents[0]:null)
@@ -453,6 +478,7 @@ export function Workspace({data,b,api,name,run,task,say}){
         organized={desk.organized.includes(id)} onOrganize={afterEdit(()=>batch('organized',!desk.organized.includes(id),[id]))}/>
     </div>}
     {busy&&!(editing&&task.action==='note')&&<Progress task={task} stop={stop}/>}
+    {!busy&&data.embedding===false&&<ModelPending recheck={recheck}/>}
     {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone" aria-hidden/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
     {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'} commands={commands} book={book} desk={desk} close={close}
       choose={(p,term)=>{select(p);if(term&&(p.label+' '+p.summary).toLocaleLowerCase().includes(term.toLocaleLowerCase()))setFind({page:p,term})}}

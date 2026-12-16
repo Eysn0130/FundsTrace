@@ -162,8 +162,14 @@ function Library({b,initial}){
       }
     }
   }
+  async function recheck(){
+    try{
+      const current=await api('status')
+      if(valid(b)&&typeof current.embedding==='boolean')setData(value=>({...value,embedding:current.embedding}))
+    }catch(e){}
+  }
   return <Workspace key={data.seq} data={data} api={api} b={b} run={run} task={task}
-     name={initial.case_name} say={say}/>
+     name={initial.case_name} say={say} recheck={recheck}/>
 }
 
 // A switch hides the previous case immediately. Keep one failed save in

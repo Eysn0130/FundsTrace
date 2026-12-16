@@ -153,8 +153,15 @@ def test_a_missing_embedding_file_does_not_take_the_chat_tiers_down(tiers):
 
 def test_a_tier_without_its_model_reports_why(tiers):
     tiers.runtime.reasons[("batch", model_runtime.RECHECK)] = "insufficient_memory"
+    tiers.runtime.reasons[("batch", model_runtime.EMBED)] = "insufficient_memory"
     assert agent_model.route(tiers.app, "batch") == {"available": False, "reason": "insufficient_memory"}
-    # No forwarder starts while unavailable.
+    # No forwarder starts while neither model can run.
     assert ("batch", True) not in tiers.app.state.knowledge_models
     tiers.runtime.reasons[("batch", model_runtime.RECHECK)] = "something_new"
     assert agent_model.route(tiers.app, "batch") == {"available": False, "reason": "runtime_failed"}
+    # The embedding model alone is enough for the forwarder: it serves embeddings while Qwen cannot run.
+    tiers.runtime.reasons[("batch", model_runtime.RECHECK)] = "models_missing"
+    del tiers.runtime.reasons[("batch", model_runtime.EMBED)]
+    alone = agent_model.route(tiers.app, "batch")
+    assert alone["available"] is False and alone["reason"] == "models_missing"
+    assert alone["embedding"] == agent_model.EMBED_MODEL and alone["baseUrl"].startswith("http://127.0.0.1:")

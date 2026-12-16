@@ -91,7 +91,8 @@ class ProductModels:
 
     @property
     def embedding_model_id(self):
-        # Ready on its own: until the fourth download is in, a new library is keyword-only and rebuilt later.
+        # Ready on its own (the fourth download). Until it is in, nothing can be added to a library: the engine
+        # indexes every chunk with it.
         return self._route("batch").get("embedding")
 
     def chat_models(self):

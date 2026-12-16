@@ -76,12 +76,15 @@ class AgentModel:
 
     def describe(self):
         unavailable = _unavailable(self._runtime, self.kind)
-        if unavailable:
+        # The embed role is ready on its own (its weights are the fourth download): a knowledge forwarder
+        # serves embeddings even while Qwen cannot run, and says so with "available": False.
+        embedding = self.knowledge and _unavailable(self._runtime, self.kind, EMBED_MODEL) is None
+        if unavailable and not embedding:
             return unavailable
-        result = {"available": True, "baseUrl": f"http://127.0.0.1:{self.port}/v1", "model": MODEL, "apiKey": self.key}
+        result = {**(unavailable or {"available": True}), "baseUrl": f"http://127.0.0.1:{self.port}/v1",
+                  "model": MODEL, "apiKey": self.key}
         if self.knowledge:
-            # The embed role is ready on its own (its weights are the fourth download).
-            result["embedding"] = _unavailable(self._runtime, self.kind, EMBED_MODEL) is None and EMBED_MODEL or None
+            result["embedding"] = EMBED_MODEL if embedding else None
         return result
 
     def front(self, wait, embedding=False):
@@ -331,7 +334,8 @@ def route(app, kind="chat", knowledge=True):
         routes = app.state.__dict__.setdefault("knowledge_models", {})
         gateway = routes.get((kind, knowledge))
         if gateway is None:
-            if unavailable := _unavailable(runtime, kind):
+            unavailable = _unavailable(runtime, kind)
+            if unavailable and not (knowledge and _unavailable(runtime, kind, EMBED_MODEL) is None):
                 return unavailable
             gateway = routes[(kind, knowledge)] = AgentModel(runtime, kind, knowledge)
     return gateway.describe()
