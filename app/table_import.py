@@ -3458,6 +3458,10 @@ def _own_account_above(preamble, candidates, profile, headers):
     found = {"self_account": [{**common, "source_component": cell["value"],
                                "identity_kind": "card" if "卡" in cell["label"] and "账" not in cell["label"]
                                and "帐" not in cell["label"] else "account"}]}
+    if stated.get("card"):
+        # v6 (H1): the card stated beside the account, cited from its own cell.
+        found["self_card"] = [{**common, "source_component": stated["card"]["value"], "identity_kind": "card",
+                               "source_name": table_structure_reading.cited(stated["card"])}]
     if stated["name"] and not candidates.get("self_name"):
         found["self_name"] = [{**common, "source_component": stated["name"]["value"],
                                "source_name": table_structure_reading.cited(stated["name"])}]

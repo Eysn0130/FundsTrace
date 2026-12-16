@@ -104,7 +104,9 @@ from .cases import ServiceError
 #      placeholder read as blank for keys (counterparty.is_placeholder); an
 #      endpoint whose account cell is blank or a placeholder keyed by its
 #      card (P1); blank own cells the balance chain carries filled (S8); each
-#      row's identity cells registered (import_identity_cells).
+#      row's identity cells registered (import_identity_cells); one plainly
+#      labelled account and one plainly labelled card stated in full above
+#      the header are the owner's account and its card (H1).
 REREAD_GENERATION = 22
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

@@ -277,11 +277,29 @@ def own_account(rows, text):
     if not cells:
         return None
     numbers = {re.sub(r"-", "", cell["value"]) for cell in cells}
+    card = None
+    if len(numbers) == 2 and not query and own_identity_headings():
+        # v6 (H1): one plainly labelled account and one plainly labelled card,
+        # both written in full, are the owner's account and its card.
+        kinds = {}
+        for cell in cells:
+            kinds.setdefault(_label_kind(cell["label"]), set()).add(re.sub(r"-", "", cell["value"]))
+        if set(kinds) == {"account", "card"} and all(len(values) == 1 for values in kinds.values()) and not any(
+                "*" in value for values in kinds.values() for value in values):
+            card = next(cell for cell in cells if _label_kind(cell["label"]) == "card")
+            cells = [cell for cell in cells if _label_kind(cell["label"]) == "account"]
+            numbers = {re.sub(r"-", "", cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
     names = _stated(rows, text, "name")
-    return {"status": "one", "account": cells[0], "query": query,
+    return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+def _label_kind(label):
+    """"account", "card" or None (a label naming both, or neither)."""
+    account, card = any(word in label for word in ("账", "帐")), "卡" in label
+    return "account" if account and not card else "card" if card and not account else None
 
 
 # One contiguous run of digits, possibly masked, bounded by neither a digit,
