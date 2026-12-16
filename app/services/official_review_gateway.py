@@ -211,6 +211,12 @@ class _ReviewExchange:
             raise ValueError("Unexpected review endpoint")
         return 200, "text/event-stream", self._native(data, raw)
 
+    def _short_of_time(self):
+        """In a background decision: less is left than one more tool turn and the final answer need.
+        The model then gets the result it asked for and must answer; what it read is not wasted."""
+        provider = self.provider
+        return bool(provider.decision and provider.deadline - monotonic() < wire.TURN_SECONDS + wire.FINAL_SECONDS)
+
     def _native(self, data, raw):
         # A follow-up must deliver the result of the open tool call. Nothing
         # follows a direct answer or a failed turn.
@@ -233,7 +239,7 @@ class _ReviewExchange:
         # With lent tools, the turn after the last call the budget allows carries
         # no tool: the model can only answer, within the answer schema if any.
         withdrawn = bool(self.tools and approved.get("tools") and self.call is not None
-                         and len(self.rounds) + 1 >= self.tool_budget)
+                         and (len(self.rounds) + 1 >= self.tool_budget or self._short_of_time()))
         if withdrawn:
             approved = {key: value for key, value in approved.items() if key != "tools"}
         constrain = (self.answer_schema is not None and not approved.get("tools")
@@ -585,6 +591,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # model server's chat and responses routes is pending a run with the real model.
         self._initial_deadline = self.deadline
         self.decision = False
+        self.decision_deadline = None
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
@@ -597,15 +604,25 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.last_tool_failure = None
 
     def begin_decision(self):
-        """One absolute deadline for both first answers and every review turn.
+        """A background decision is timed by stage, within one absolute limit for the whole of it.
 
-        A wide table may already need more than the short trial allowance
-        before either reviewer is called. Never renew a shortened or expired
-        lease and never reset the deadline when switching models.
+        The first answers get their own allowance from the start of the lease. Each review stage is
+        then granted as it begins (`_stage`), never past the decision's limit. A lease that was
+        shortened, expired or preempted is never renewed.
         """
         if not self.decision and self.deadline == self._initial_deadline and monotonic() < self.deadline:
-            self.deadline += wire.THINKING_SECONDS - models._SECONDS
+            start = self._initial_deadline - models._SECONDS
+            self.decision_deadline = start + wire.DECISION_SECONDS
+            self.deadline = start + wire.FIRST_SECONDS
             self.decision = True
+
+    def _stage(self, tools):
+        """Grant the review stage that begins now: the blind answer its own allowance, an investigation
+        the rest of the decision (the gate keeps the final answer's share, see `_native`)."""
+        if self.preempted or monotonic() >= self.deadline:
+            return
+        limit = self.decision_deadline
+        self.deadline = limit if tools else min(limit, monotonic() + wire.REVIEW_SECONDS)
 
     def _request(self, tag, route, payload, **options):
         result = super()._request(tag, route, payload, **options)
@@ -644,7 +661,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         """
         # The lease starts before the first judges. Thinking can use a larger
         # total once, never reset it on a new turn or revive an expired grant.
-        if thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+        if self.decision:
+            self._stage(tools)
+        elif thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
             self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
                             answer_schema=answer_schema, tools=tools, thinking=thinking)
