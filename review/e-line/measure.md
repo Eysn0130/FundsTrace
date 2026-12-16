@@ -4,15 +4,15 @@
 
 ## 怎么触发
 
-- 影子阶段不在导入事务里算：每次导入、撤回、升级重读、案件包恢复只把该案标成“未算”，提交后由后台线程在自己的事务里算（`account_identity.read_later`）。算失败只记诊断 `ledger_identity_failed`，该案保持未算，不影响导入。正式启用读取时才改回同一事务、失败整笔回滚。
-- 已有案件：启动后后台线程跑 `account_identity.ensure_all()`，逐案一个事务。
-- 要单独计时（同步执行，返回即算完）：
+- 影子计算默认不开。要让每次导入、撤回、升级重读、案件包恢复之后和启动之后自动算，启动前设环境变量 `FUND_LEDGER_IDENTITY=shadow`。算在提交之后的后台线程里（全进程一个线程，按案件去重），失败只记诊断 `ledger_identity_failed`、该案保持未算，不影响导入。
+- 要单独计时（同步执行，返回即算完，不受开关限制）：
   ```python
   from app import account_identity, db
   db.x("delete from ledger_identity_state where case_id=?", [case_id])
   account_identity._read(case_id)
   ```
-  请记：耗时、进程内存峰值、DuckDB 是否写了临时文件（溢写）。一次计算对案件自有记录做约 8 次视图扫描，没有案件自连接；重合键的记录按连通分量流式读入 Python，一次只留一个分量。
+  请记：总耗时（即占写锁时长，一次重算是一个写事务）、进程内存峰值、是否报内存超限。产品连接关掉了临时目录，不会溢写。一次计算读案件视图约 7 遍，没有案件自连接；重合键的记录按连通分量流式读入，重复腿按账本流式读入，程序里一次只留一个分量或一本账。
+- 合成大案上的参考数（云端 4 核，166 万行、约 25 万行逐行重合、187 对）：整次 26 秒（找重合键对 4、逐对判定 13、重复腿 12），引擎预算 1 GiB 和 2 GiB 都跑通。上一个头在同一案上要 301 秒，其中重复腿一步 281 秒。
 
 ## 要的数字
 
@@ -38,7 +38,7 @@ where l.case_id=? group by l.held;
 
 1. 唯一有卡号同行同现证据的那一对：`verdict` 是否为 `same`（顾问的硬性核对）。
 2. 已知不是同一本账的键对（户名不同、互为收付对手、一卡多户等）在第 2 条里 `rows=` 的最大值，即“真实反例最大重合长度”。
-3. 各 `copy_short_*`、`copy_serial_differs`（看 detail 里 differs 的字段分布，尤其 clock、counter）、`copy_twin_serials`、`copy_two_numberings`、`copy_union_open`、`copy_order_unsettled`、`serial_not_unique`、`names_differ`、`members_transact`、`class_*` 各多少对。
+3. 各 `copy_short_*`、`copy_serial_differs`（看 detail 里 differs 的字段分布，尤其 clock、counter）、`copy_twin_serials`、`copy_two_numberings`、`copy_union_open`、`copy_order_unsettled`、`counter_posts_twice`（取代 `serial_not_unique`）、`names_differ`、`members_transact`、`class_*` 各多少对。
 4. 第 4 条里 `leg_repeats_in_source`、`leg_no_prior_balance` 各多少组；大案第 3 组那 1,027 组落在哪一类。
 
 ## 请 P 线先量：读取生效后的查询耗时（做法一，最外层套一层）
@@ -63,3 +63,44 @@ select payer_account, payee_account, currency, count(*), sum(amount) from read w
 ```
 
 再各量一次按单个账本取流水（`where case_id=? and self_account=?`，取一个并类后的账本键），这是账本导航和追踪最常走的读法。做法二（并进现有的卡别名、遮蔽号、写法归一那条链）要改投影，等启用读取的提交里给。
+
+## 现有别名里各种依据各占多少（给 D1 的“对方端换算成另一个号码”那一块，不需要新代码）
+
+对每条记录的付款端、收款端，凡原件写的号与生效账号不同的，按生效账号是怎么得来的分类计数。D1 可在最外层加 `and c.id in (...)` 只看待决组里的记录。只出计数。
+
+```sql
+with ends as (
+  select case_id,id,'payer' role,raw_payer_account raw,payer_account ledger,self_account from effective_flows where case_id=?
+  union all select case_id,id,'payee',raw_payee_account,payee_account,self_account from effective_flows where case_id=?
+), changed as (
+  select e.*,coalesce(s.account,e.raw) spelled from ends e
+  left join account_spellings s on s.case_id=e.case_id and s.raw=e.raw
+  where coalesce(e.raw,'')<>'' and e.raw<>e.ledger
+)
+select case when c.ledger=c.self_account then 'own' else 'counter' end side,
+  case
+    when exists(select 1 from resolved_endpoints r where r.case_id=c.case_id and r.flow_id=c.id and r.role=c.role) then 'typed_entity'
+    when exists(select 1 from account_partials p where p.case_id=c.case_id and p.flow_id=c.id and p.raw=c.raw) then 'masked'
+    when c.spelled=c.ledger then 'spelling'
+    when exists(select 1 from card_account_bindings b where b.case_id=c.case_id and b.card=c.spelled and b.account=c.ledger) then 'same_row'
+    when exists(select 1 from mirror_card_aliases m join mirror_decisions d on d.case_id=m.case_id and d.decision_id=m.decision_id
+                where m.case_id=c.case_id and m.card=c.spelled and m.account=c.ledger and d.actor<>'model') then 'user_same'
+    when exists(select 1 from mirror_card_aliases m where m.case_id=c.case_id and m.card=c.spelled and m.account=c.ledger) then 'model_same'
+    else 'other' end basis,
+  count(*) ends,count(distinct c.id) records,count(distinct c.raw) numbers
+from changed c group by all order by ends desc;
+```
+
+读法：`same_row` 是同行并写卡与账号（规则依据，可作前提）；`user_same`、`model_same` 是同笔答案带出的卡号归属（不进可作前提的归并）；同一个卡号既有同行并现又有答案的，这里计入 `same_row`。`other` 若不为 0 请报数量，我查是哪条链。
+
+## 由用户同笔答案带出的别名，有多少能由原件证据独立证明（顾问 12-16 要的一项）
+
+```sql
+select d.actor,count(*) aliases,
+  count(*) filter (where exists(select 1 from card_account_bindings b
+      where b.case_id=m.case_id and b.card=m.card and b.account=m.account)) also_same_row
+from mirror_card_aliases m join mirror_decisions d on d.case_id=m.case_id and d.decision_id=m.decision_id
+where m.case_id=? group by d.actor;
+```
+
+`also_same_row` 是同行并现也能独立证明的。能否由“两份导出”独立证明，现在量不出来：别名生效后，卡号键下的记录已经读在账号键下，并类比的时候看不到它们是两个键。等“可作前提的归并”那一列（只收原件证据、不收答案带出的别名）落地后，并类改读它，这一项才有数。
