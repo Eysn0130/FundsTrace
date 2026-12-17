@@ -65,3 +65,37 @@ def test_a_same_day_pair_beside_a_120_second_pair_is_no_lone_record(client, make
         register(client, cid, item)
     assert state(client, cid) == (6, "204.00", 0)
     assert mirror_pairs.unproven_reasons(cid)["lone_nearby"] == 0
+
+
+def _ledgers(payments, receipts):
+    """[(clock, serial)] of 100.00 on A's and B's ledgers, bookends of 1.00 closing both."""
+    def ledger(own, peer, sign, entries, start):
+        step = -100 if sign == "借" else 100
+        rows = [row("2041-01-01 09:00:00", own, Z, sign, 1, start)]
+        rows += [row(clock, own, peer, sign, 100, start + step * (index + 1), serial)
+                 for index, (clock, serial) in enumerate(sorted(entries))]
+        last = start + step * len(entries) + (-1 if sign == "借" else 1)
+        return rows + [row("2041-01-06 09:00:00", own, Z, sign, 1, last)]
+    return [book("a.csv", ledger(A, B, "借", payments, 999)), book("b.csv", ledger(B, A, "贷", receipts, 501))]
+
+
+
+@pytest.mark.parametrize("pair,expected", [
+    # P2 at 10:05 and R2 the next day write one serial; nothing else: the three-day rule folds them
+    # (4 bookends + one transfer: 5 records, 104.00).
+    (False, (5, "104.00", 0)),
+    # With P1 10:00:00 and R1 10:00:03 beside them, P2 is a lone record nearby and that pair waits
+    # (lone_nearby). Waiting, the pair still competes in the three-day rule: R1 is a second candidate for P2,
+    # so P2 and R2 do not fold on their serial either, and all four wait as one group (8 records, 404.00).
+    (True, (8, "404.00", 1)),
+])
+def test_the_waiting_pair_still_competes_in_the_three_day_rule(client, make_case, pair, expected):
+    cid = make_case("SYN waiting pair competes")
+    payments, receipts = [("2041-01-03 10:05:00", "SYN-SAME-77")], [("2041-01-04 10:05:00", "SYN-SAME-77")]
+    if pair:
+        payments.append(("2041-01-03 10:00:00", "SYN-P1"))
+        receipts.append(("2041-01-03 10:00:03", "SYN-R1"))
+    for item in _ledgers(payments, receipts):
+        register(client, cid, item)
+    assert state(client, cid) == expected
+    assert mirror_pairs.unproven_reasons(cid)["lone_nearby"] == int(pair)
