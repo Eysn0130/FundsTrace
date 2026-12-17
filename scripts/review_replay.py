@@ -284,7 +284,7 @@ def trace_gates(data_dir, questions):
     os.environ["FUND_DATA_DIR"] = str(data_dir)
     sys.path.insert(0, str(ROOT))
     from app import db
-    from app.services import analysis_snapshot
+    from app import analysis_snapshot
     from app.services.decisions import trace_route
 
     found = {}
