@@ -369,7 +369,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
-                      reasoning_tokens=0, direction_choice=False):
+                      reasoning_tokens=0, direction_choice=False, require_call=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -379,7 +379,8 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
     slot = "messages" if is_chat else "input"
     opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
     body = {**approved, slot: [opening, *approved[slot][1:]]}
-    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls", "repeat_penalty"}):
+    if body.keys() & (FIXED_FIELDS.keys() | {"json_schema", "reasoning_budget_tokens", "parallel_tool_calls", "repeat_penalty",
+                                             "tool_choice"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
     added = list(FIXED_FIELDS)
@@ -388,6 +389,13 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
         # Ask llama-server for that shape, and still reject parallel replies.
         body["parallel_tool_calls"] = False
         added.append("parallel_tool_calls")
+    if require_call:
+        # The last turn of a review with the final-answer tool: that tool alone, which the model must call (the
+        # setting the bundled server was tried with; verdict-v2).
+        if not body.get("tools") or len(body["tools"]) != 1:
+            raise ValueError("Invalid final-answer turn")
+        body["tool_choice"] = "required"
+        added.append("tool_choice")
     if answer_budget is not None:
         # Keep the same local context allowance as the thinking experiment.
         # Do not send a reasoning budget in non-thinking mode.

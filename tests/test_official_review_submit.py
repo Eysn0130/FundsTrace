@@ -65,6 +65,9 @@ def test_the_last_turn_keeps_only_the_final_answer_tool_and_it_is_outside_the_bu
     assert answer == ACCEPTED
     assert [item["function"]["name"] for item in seen[1]["tools"]] == ["mcp__fundstrace__" + wire.SUBMIT]
     assert "json_schema" not in seen[1]
+    # The last turn must call it (the setting tried on the bundled server); an ordinary turn may not be forced.
+    assert seen[1]["tool_choice"] == "required" and "tool_choice" not in seen[0]
+    assert "tool_choice" in provider.official_review_receipt["native_turns"][1]["added_fields"]
 
 
 def test_a_text_answer_is_recorded_as_not_handed_in():

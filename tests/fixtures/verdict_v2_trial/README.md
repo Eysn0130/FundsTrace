@@ -4,7 +4,7 @@
 
 - `prompt.txt`：一道合成追踪题的完整复审提示（开场卷宗 trace-dossier-v1、问题、提交终答说明）。
 - `tools-chat.json`、`tools-responses.json`：两种协议下的完整工具表（一个合成取证工具加 `mcp__fundstrace__submit_verdict`），按宿主排序。
-- `tools-chat-final.json`、`tools-responses-final.json`：预算用尽的最后一轮只剩提交终答工具时的工具表。四份都要登记进框架摘要。
+- `tools-chat-final.json`、`tools-responses-final.json`：预算用尽的最后一轮只剩提交终答工具时的工具表。四份都要登记进框架摘要。这一轮网关另加请求字段 `tool_choice: "required"`（回执 added_fields 记 tool_choice），普通轮次不加。
 - `closing-chat.sse`、`closing-responses.sse`：终答被接受后，网关自己回给宿主的结束轮（规范化之后的终答 JSON，带结束标记和零用量），不向模型服务发请求。
 
 试跑要回答的问题：

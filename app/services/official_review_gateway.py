@@ -279,7 +279,8 @@ class _ReviewExchange:
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice,
+                                                  require_call=withdrawn and bool(approved.get("tools")))
         self._check_active()
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})

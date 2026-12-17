@@ -602,8 +602,9 @@ REFUSALS = {
     "out_of_range": "终答不合格：选项、记录号、竞争代码或理由代码不在题目列出的范围内。",
     "contradiction": "终答不合格：依据和排除互相矛盾。",
 }
-# A submission in the same turn as another call is never read: the gate serves one call a turn and ends the
-# review on a turn with two (investigation_unserved), so it needs no refusal of its own.
+# A submission in the same turn as another call is never read and never handed back: the gate serves one call a
+# turn and ends a review on a turn with two under its own stage (native_parallel_calls), read here as
+# investigation_mixed_turn: malformed, kept in the denominator.
 
 
 class Submission(NamedTuple):
