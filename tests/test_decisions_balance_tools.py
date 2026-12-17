@@ -159,7 +159,8 @@ def test_minute_ties_preserve_precision_and_interval_citations_are_bounded(clien
     minute = [str(item["id"]) for item in db.q_raw(
         "select id from effective_flows where case_id=? and balance in (201,202)", [cid])]
     listed = evidence_pair.TOOLS["group_list"].run(_bind(cid, minute), {})
-    assert "同一分钟，先后不定" in listed.text and "10:01:00" not in listed.text
+    # The balances post 201 before 202: the source states the order within the minute.
+    assert "同一分钟，原件写明在其后" in listed.text and "10:01:00" not in listed.text
 
 
 @pytest.mark.parametrize("carrier", ["plain", "directory"])

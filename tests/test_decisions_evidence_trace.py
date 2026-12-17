@@ -34,11 +34,11 @@ def test_window_outflows_list_the_outflows_in_order_and_count_the_arrivals_betwe
     three = window_outflows(_LEDGER, "3days")
 
     assert day.text == ('"SYN-B"于2026-01-01 10:00:00收100.00CNY（来自"SYN-A"），当天本账本同币种流出2笔（其中与收入同额1笔），'
-                        '其间另有收入0笔：2026-01-01 10:00:00 出30.00CNY（同一时刻） 去向"SYN-C"；'
+                        '其间另有收入0笔：2026-01-01 10:00:00 出30.00CNY（同一时刻，先后不定） 去向"SYN-C"；'
                         '2026-01-01（仅日期） 出100.00CNY（仅日期，先后不定） 去向"SYN-C"。')
     assert three.numbers == {"outflows": 3, "equal_amount": 2, "other_arrivals": 1,
                              "arrivals_order_unknown": 0, "order_unknown": 1,
-                             "other_basis": 0, "same_instant": 1, "listed": 3}
+                             "other_basis": 0, "same_instant": 1, "stated_after": 0, "listed": 3}
     assert three.cited == (("S", 1), ("S", 2), ("S", 3), ("S", 5))
     assert window_outflows(_LEDGER, "7days").numbers["outflows"] == 4
 
@@ -362,3 +362,47 @@ def test_counterpart_cells_says_when_the_number_has_no_ledger_and_refuses_a_stal
             evidence_trace.COUNTERPARTY_TOOLS[name].run(stale, {})
     places = evidence_trace.COUNTERPARTY_TOOLS["number_places"].run(binding, {})
     assert places.numbers["as_end"] == 1 and evidence_trace.NOT_SEARCHED in places.text
+
+
+def _tied_case(client, make_case, rows, arrival="amount=1000"):
+    cid = make_case("Synthetic same-instant rows")
+    register(client, cid, ledger("b.csv", rows))
+    [arrival] = db.q_raw(f"select id from effective_flows where case_id=? and {arrival}", [cid])
+    return cid, evidence_trace.load(cid, str(arrival["id"]))
+
+
+def test_rows_of_one_instant_are_listed_in_the_order_a_newest_first_export_states(client, make_case):
+    # Exported newest first: the two 10:00 outflows are written 50 then 100, but the balances post 100 first.
+    cid, found = _tied_case(client, make_case, [
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-D-0004,借,50.00,850.00",
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-C-0003,借,100.00,900.00",
+        "2026-01-01 09:00:00,SYN-B-0002,SYN-A-0001,贷,1000.00,1000.00"])
+
+    assert [(row.amount, row.tie) for row in found.rows] == [("1000.00", ""), ("100.00", "stated"), ("50.00", "stated")]
+    listed = window_outflows(found, "day")
+    assert listed.text.index("出100.00CNY") < listed.text.index("出50.00CNY") and "原件写明先后" in listed.text
+    recount = evidence_trace.balance_recount(cid, found, "day")
+    assert (recount.numbers["matches"], recount.numbers["unknown"]) == (2, 0), recount.text
+
+
+def test_rows_of_one_instant_no_source_orders_are_said_to_be_of_unknown_order(client, make_case):
+    # No balances: nothing states which 10:00 outflow came first.
+    cid, found = _tied_case(client, make_case, [
+        "2026-01-01 09:00:00,SYN-B-0002,SYN-A-0001,贷,1000.00,",
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-C-0003,借,100.00,",
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-D-0004,借,50.00,"])
+
+    assert [row.tie for row in found.rows] == ["", "open", "open"]
+    assert window_outflows(found, "day").text.count("先后不定") == 2
+    assert evidence_trace.balance_recount(cid, found, "day").numbers["matches"] == 0
+
+
+def test_a_row_its_sources_put_before_the_arrival_at_its_instant_is_not_after_it(client, make_case):
+    # One 10:00 instant, exported newest first; the balances put the outflow before the arrival.
+    cid, found = _tied_case(client, make_case, [
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,1000.00,1900.00",
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-C-0003,借,100.00,900.00",
+        "2026-01-01 09:00:00,SYN-B-0002,SYN-E-0005,贷,1000.00,1000.00"], arrival="balance=1900")
+
+    assert found.arrival.tie == "stated"
+    assert window_outflows(found, "day").numbers["outflows"] == 0

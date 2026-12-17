@@ -24,10 +24,11 @@ from typing import Mapping, NamedTuple
 
 from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
-from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show,
-                            _span, _valid_id, _when, _written)
+from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _records, _revision, _show, _span,
+                            _tied, _valid_id, _when, _written, ordered)
 
-VERSION = "evidence-trace-v4"
+# v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
+VERSION = "evidence-trace-v5"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
@@ -94,7 +95,7 @@ def _day(row, arrival):
     return row.wall.date()
 
 
-_MARK = {"after": "", "same": "（同一时刻）", "overlap": "（时间范围重叠，先后不定）", "undated_arrival": "（到账仅日期，先后不定）",
+_MARK = {"after": "", "same": "（同一时刻，先后不定）", "stated_after": "（同一时刻，原件写明在到账之后）", "overlap": "（时间范围重叠，先后不定）", "undated_arrival": "（到账仅日期，先后不定）",
          "undated": "（仅日期，先后不定）", "other_basis": "（时间基准不同，先后不可比）"}
 
 
@@ -103,8 +104,16 @@ def _window(ledger, window):
         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
     label, span = WINDOWS[window]
     arrival = ledger.arrival
-    placed = [(row, _after(arrival, row)) for row in ledger.rows
-              if row.id != arrival.id and 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days]
+    at = next((index for index, row in enumerate(ledger.rows) if row.id == arrival.id), None)
+    placed = []
+    for index, row in enumerate(ledger.rows):
+        if row.id == arrival.id or not 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days:
+            continue
+        where = _after(arrival, row)
+        if where == "same" and row.tie == arrival.tie == "stated" and at is not None:
+            # One instant whose sources state the order: the row stands where they put it.
+            where = "stated_after" if index > at else None
+        placed.append((row, where))
     return label, [(row, where) for row, where in placed if where is not None]
 
 
@@ -114,13 +123,13 @@ def window_outflows(ledger, window):
     label, placed = _window(ledger, window)
     out = [(row, where) for row, where in placed if row.way == "out"]
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
-    unordered = sum(1 for _row, where in arrivals if where != "after")
+    unordered = sum(1 for _row, where in arrivals if where not in ("after", "stated_after"))
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
     head = (f"{_show(_own_number(arrival))}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
             + (f"（来自{_show(_other_number(arrival))}）" if arrival.counterpart else "")
             + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
-    parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
+    parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where] or _tied(row)}"
              + (f" 去向{_show(_other_number(row))}" if row.counterpart else "")
              for index, (row, where) in enumerate(out)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
@@ -128,7 +137,8 @@ def window_outflows(ledger, window):
                "arrivals_order_unknown": unordered,
                "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival", "overlap")),
                "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
-               "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
+               "same_instant": sum(1 for _row, where in placed if where == "same"),
+               "stated_after": sum(1 for _row, where in placed if where == "stated_after"), "listed": shown}
     cited = tuple(row.source for row in (arrival, *(row for row, _where in out[:shown])) if row.source)
     return Finding(text, numbers, cited, cut)
 
@@ -140,19 +150,20 @@ def balance_recount(case_id, ledger, window):
 
     label, placed = _window(ledger, window)
     arrival = ledger.arrival
-    rows = [arrival, *(item for item, _ in placed)]
+    rows = [arrival, *(item for item, _ in placed)]  # in the ledger's order: its sources' where they state one
     if not arrival.account or not arrival.currency or not all(row.source for row in rows):
         raise Unavailable("source_unavailable")
     # A broad timestamp may overlap several more precise ones. Neither a tie nor
     # the physical order chosen for display establishes adjacency in time.
     mixed = any(row.utc != arrival.utc for row in rows)
     unordered, latest = set(), None
-    for row in sorted(rows, key=_order):
+    for row in rows:
         low, high = _span(row)
-        if latest and low <= latest[0]:
+        # Rows of one instant whose sources state their order are in that order: adjacent, not unordered.
+        if latest and low <= latest[0] and not (row.tie == latest[2].tie == "stated" and row.time == latest[2].time):
             unordered.update((latest[1], row.id))
         if not latest or high > latest[0]:
-            latest = high, row.id
+            latest = high, row.id, row
 
     evidence = balance_chain.ledger_evidence(case_id, [row.id for row in rows])
     numbers = {"steps": len(placed), "matches": 0, "mismatches": 0, "unknown": 0, "chain_links": 0}
@@ -247,7 +258,7 @@ def mirrors(case_id, record, days=COUNTER_HORIZON):
     [count] = db.q_raw("select count(*) n from effective_flows where case_id=? and self_account=?",
                        [case_id, record.counterpart])
     opposite = {"out": "in", "in": "out"}.get(record.way)
-    rows = [row for row in sorted(_records(case_id, found, _ENDS), key=_order) if row.way == opposite]
+    rows = [row for row in ordered(case_id, _records(case_id, found, _ENDS)) if row.way == opposite]
     return int(count["n"]), tuple(rows)
 
 
@@ -273,7 +284,7 @@ def counterpart(case_id, own, name):
         tail = f"。本案没有对方{_show(_other_number(own))}自己的账本"
     else:
         tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
-                + "".join(f"；{_line(item)}" for item in mirrors_found[:MAX_ITEMS]))
+                + "".join(f"；{_line(item)}{_tied(item)}" for item in mirrors_found[:MAX_ITEMS]))
     text, cut = render(head + "".join(parts) + tail + "。", LIST)
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
                "mirror_rows": len(mirrors_found)}
@@ -310,7 +321,7 @@ def same_amount(case_id, own, name, shown, window):
                      [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
     if len(found) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    rows = sorted(_records(case_id, found, _ENDS), key=_order)
+    rows = ordered(case_id, _records(case_id, found, _ENDS))
     kind = lambda item: ("own" if item.account == own.account else "counter" if item.account == own.counterpart
                          else "other")
     counts = Counter(kind(item) for item in rows)
@@ -321,7 +332,7 @@ def same_amount(case_id, own, name, shown, window):
     parts = [f"；{_LEDGER[kind(item)]}"
              + (_show(_own_number(item)) if kind(item) == "other" else "")
              + (f"（{shown[item.id]}）" if item.id in shown else "")
-             + f" {_line(item)}"
+             + f" {_line(item)}{_tied(item)}"
              + (f" 对方{_show(_other_number(item))}" if item.counterpart else "")
              for item in rows]
     text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
@@ -612,7 +623,7 @@ def counterparty_cells(case_id, own, place):
                             "mirror_names_other": names["other"], "mirror_names_blank": names["blank"]})
         body = (f"：本案有它自己的账本，共{count}笔记录；前后{COUNTER_HORIZON}天内同币种同金额反向{len(rows)}笔"
                 + "".join(f"，其中{_NAMES[key]}{names[key]}笔" for key in _NAMES if rows))
-        lines = [f"；{_line(item)}（{_NAMES[numbers.names_us(case_id, own, item)]}）" for item in rows]
+        lines = [f"；{_line(item)}{_tied(item)}（{_NAMES[numbers.names_us(case_id, own, item)]}）" for item in rows]
     else:
         lines = []
     numbers_out["mirror_rows"] = len(rows)
@@ -703,7 +714,9 @@ def load(case_id, anchor_id):
                     [case_id, arrival.account, arrival.currency, first, last])
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)))
+    rows = ordered(case_id, _records(case_id, rows, _ENDS))
+    # The arrival as read with its ledger, so its place among rows at its instant is the one its sources state.
+    return Ledger(next((row for row in rows if row.id == arrival.id), arrival), rows)
 
 
 def _read(binding):
