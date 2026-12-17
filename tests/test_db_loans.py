@@ -116,3 +116,35 @@ def test_the_writers_lock_is_never_taken_after_the_read_admission(database):
             with db._lock:
                 pass
     db.lock_violations.clear()
+
+
+def test_a_borrower_that_lends_nothing_keeps_no_other_waiting(machine):
+    """A withdrawal while a reader's snapshot holds the admission borrows nothing (``wait=False``):
+    another thread borrows at once."""
+    admitted, release = threading.Event(), threading.Event()
+
+    def reader():
+        with db._read_admission:
+            admitted.set()
+            release.wait(30)
+    holding = threading.Thread(target=reader)
+    holding.start()
+    borrowed = threading.Event()
+    try:
+        assert admitted.wait(10)
+        with db.memory_headroom("synthetic withdrawal", wait=False) as budget:
+            assert budget is None
+            release.set()
+            holding.join()
+
+            def borrow():
+                with db.memory_headroom("synthetic other"):
+                    borrowed.set()
+            other = threading.Thread(target=borrow)
+            other.start()
+            assert borrowed.wait(10), "a borrower that lent nothing kept the loans lock"
+            other.join()
+    finally:
+        release.set()
+        holding.join()
+    assert _limit() == "1.0 GiB"

@@ -327,13 +327,22 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
         # at a time) keeps no writer waiting. Set and reset under the writers' lock.
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("memory headroom is set outside a transaction")
-        with _loans:
+        _loans.acquire()
+        lending = True
+        try:
             if _active_headroom is not None:
                 # This thread's own loan: the loans lock admits no other thread's.
                 yield _active_headroom[0]
                 return
             with _headroom(reason, wait=wait) as target:
+                if target is None:
+                    # Nothing lent (a reader's snapshot holds the admission): another borrower need not wait.
+                    _loans.release()
+                    lending = False
                 yield target
+        finally:
+            if lending:
+                _loans.release()
     finally:
         relief.close()
         if relieve:
