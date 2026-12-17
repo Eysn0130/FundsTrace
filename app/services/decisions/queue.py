@@ -32,6 +32,15 @@ from .gates import FIRST, Gate
 _log = logging.getLogger(__name__)
 # The busy flag is set by bulk imports; the queue yields to them between items.
 _YIELD_SECONDS = 0.2
+# The most model time background work of one case may take in one run of the application. An item
+# asked by the user is never held back by it. What is left when it is spent ends as
+# "run_budget_exhausted" (unfinished, kept in the denominator) and is asked again on the user's click.
+# Only time inside a model lease counts (the time the item holds the models, waits for the database within
+# its lease included), never time spent waiting for the conversation or a write before it. It accumulates
+# over the whole run: switching away from a case and back does not renew it. Work it left over is asked
+# again, on a later run's budget, when its own trigger comes again in that run (an import's questions when
+# that import preview is opened again); nothing scans for it at start-up.
+RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
@@ -91,6 +100,8 @@ class Pending:
     # after them (by the conversation, a large write or a source change) is asked again from the
     # review on. Never part of a receipt; gone with the ticket.
     kept_first: dict = field(default_factory=dict, init=False, repr=False)
+    # Set by the queue when the user asked for this item: the run budget does not hold it back.
+    asked_by_user: bool = field(default=False, init=False)
 
     @property
     def key(self):
@@ -140,7 +151,8 @@ _OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_
              "investigation_timeout": "failed", "investigation_interrupted": "failed",
              "investigation_unserved": "failed",
              "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
-             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed"}
+             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed",
+             "run_budget_exhausted": "failed"}
 
 
 def _outcome(reason):
@@ -174,6 +186,8 @@ class DecisionQueue:
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
         # Items that gave way to the conversation, asked again when their turn ends.
         self._again: dict[tuple, Pending] = {}
+        # Model time each case's background work has taken in this run of the application.
+        self._spent: dict[int, float] = {}
         self._cond = threading.Condition()
         self._thread = None
         self._closed = False
@@ -206,8 +220,12 @@ class DecisionQueue:
             return False
         binding = binding_sha256(item, evidence, revision)
         settled = registry.terminal(item.case_id, item.domain, item.position, binding)
+        # Work left over when a run's budget was spent is taken again by its own trigger in a later run (each
+        # run has its own budget); any other failure waits for the user.
+        resumed = (settled is not None and settled["reason"] == "run_budget_exhausted"
+                   and self.spent(item.case_id) < RUN_BUDGET_SECONDS)
         if settled is not None and (settled["outcome"] in registry.SETTLED
-                                    or settled["outcome"] == "failed" and not front):
+                                    or settled["outcome"] == "failed" and not front and not resumed):
             return False
         with self._cond:
             provider = None
@@ -252,8 +270,10 @@ class DecisionQueue:
             if preempt is not None:
                 preempt()
 
-    def _enqueue(self, item, front):
+    def _enqueue(self, item, front, *, again=False):
         self._cancelled.pop(item.key, None)
+        # An item asked again after giving way keeps who asked for it; it goes first either way.
+        item.asked_by_user = item.asked_by_user or (front and not again)
         self._items[item.key] = item
         if front:
             self._items.move_to_end(item.key, last=False)
@@ -277,6 +297,11 @@ class DecisionQueue:
             if self._current is not None and self._current.key[0] == case_id:
                 provider = self._cut(self._current, "case_changed")
         self._end(provider)
+
+    def spent(self, case_id):
+        """Model time (seconds) this case's background work has taken in this run of the application."""
+        with self._cond:
+            return self._spent.get(int(case_id), 0.0)
 
     def source_changed(self, case_id):
         """A write changed this case's sources (an import committed, withdrawn or read again). The running
@@ -367,7 +392,7 @@ class DecisionQueue:
                         self._enqueue(*follow)
                     elif again is not None and not self._closed and not cancelled:
                         # A newer question for the same position (above) replaces the interrupted one.
-                        self._enqueue(again, True)
+                        self._enqueue(again, True, again=True)
                     self._cond.notify_all()
 
     def _cancelled_now(self, item):
@@ -430,6 +455,8 @@ class DecisionQueue:
         # A question that changed while queued does not take the models.
         if item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
+        if not item.asked_by_user and self.spent(item.case_id) >= RUN_BUDGET_SECONDS:
+            return self._record(item, "failed", "run_budget_exhausted", revision=revision)
         # One lease per item: the provider's time limit starts when its models are ready.
         provider = None
         try:
@@ -445,12 +472,16 @@ class DecisionQueue:
                 if cut:
                     # Cut before the lease was published: end it the same way.
                     self._end(provider)
+                began = time.monotonic()
                 try:
                     with keeping_first_answers(item.kept_first, revision):
                         decision = item.answer(provider, item.snapshot)
                 finally:
                     with self._cond:
                         self._leased = None
+                        if not item.asked_by_user:
+                            key = int(item.case_id)
+                            self._spent[key] = self._spent.get(key, 0.0) + time.monotonic() - began
         except (ProviderError, TimeoutError, InterruptedError) as error:
             if (cut := self._cut_reason(item)) is not None:
                 return self._ended_by(item, cut, revision)
