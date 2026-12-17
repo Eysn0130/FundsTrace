@@ -503,10 +503,14 @@ def _chat_terminal(raw):
             parts.append(content)
         if "tool_calls" in delta:
             calls = delta["tool_calls"]
-            if type(calls) is not list or len(calls) != 1:
+            if type(calls) is not list or not calls:
                 raise ValueError("Expected only one chat tool")
+            # The gate asks for one call a turn (parallel_tool_calls false). Two in one turn end the review
+            # under their own stage: with the final-answer tool lent it is a malformed answer, never retried.
+            if len(calls) != 1 or calls[0].get("index") != 0:
+                raise TerminalFailure("native_parallel_calls")
             part = calls[0]
-            if (part.get("index") != 0 or part.get("type", "function") != "function"
+            if (part.get("type", "function") != "function"
                     or part.keys() - {"index", "id", "type", "function"}):
                 raise ValueError("Unexpected chat tool fragment")
             if "id" in part:
@@ -562,6 +566,10 @@ def _responses_terminal(raw):
                 if holder["model"] != _RECHECK:
                     raise ValueError("Unexpected responses stream model")
                 named = True
+        if (kind in ("response.output_item.added", "response.output_item.done") and frame.get("output_index") != 0
+                and type(frame.get("item")) is dict and frame["item"].get("type") == "function_call"):
+            # A second call in one turn (see `_chat_terminal`).
+            raise TerminalFailure("native_parallel_calls")
         if kind in ("response.created", "response.in_progress"):
             started = frame["response"]
             current_id = started["id"]

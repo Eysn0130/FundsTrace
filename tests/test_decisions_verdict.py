@@ -181,6 +181,23 @@ def test_an_answer_the_host_reads_otherwise_than_the_gate_recorded_is_not_read()
     assert (altered.answer, altered.reason) == (None, "investigation_reply_invalid")
 
 
+def test_a_submission_beside_another_call_is_counted_on_its_own():
+    from app.services.desktop_model_trial import ProviderError
+
+    class Mixed(_Provider):
+        last_review_stage = "native_parallel_calls"
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    run = lambda verdict: investigate.agent(Mixed(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                                            {"t": tool}, {"t": tool.target_schema}, {}, lambda: True,
+                                            require_confidence=True, verdict=verdict)
+    assert run(_SPEC).reason == "investigation_mixed_turn" and "investigation_mixed_turn" in investigate.REASONS
+    assert run(None).reason != "investigation_mixed_turn"
+
+
 def test_a_refused_final_answer_may_be_handed_in_once_more():
     found, provider = _agent(submitted=[_reply(basis=["R0"]), _reply()], verdict=_SPEC)
     assert found.answer == "R1" and found.calls == 2

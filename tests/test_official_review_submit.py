@@ -87,3 +87,30 @@ def test_tools_the_gate_cannot_serve_exactly_are_refused(tools):
 @pytest.mark.parametrize("protocol", [wire.CHAT, wire.RESPONSES])
 def test_the_closing_turn_is_a_completed_stream_of_the_answer(protocol):
     assert wire.terminal(wire.closing(protocol, ACCEPTED), protocol) == ACCEPTED
+
+
+def _both(*parts):
+    return gate._stream(gate._chunk({"role": "assistant", "content": None, "tool_calls": [
+        {"index": index, "id": f"call_{index}", "type": "function",
+         "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(arguments)}}
+        for index, (name, arguments) in enumerate(parts)]}), gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
+
+
+def test_a_submission_beside_another_call_ends_the_review_under_its_own_stage():
+    tool, ran = _tool()
+    answer, provider, _ = _review([_both((GROUP, {"target": "G1"}), (wire.SUBMIT, GOOD)), gate.says(ACCEPTED)],
+                                  (tool, _submit()))
+    assert (answer, ran, provider.last_review_stage) == (None, [], "native_parallel_calls")
+
+
+def test_the_responses_stream_names_a_second_call_the_same_way():
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "mcp__fundstrace__x", "arguments": "{}"}
+    frames = [("response.created", {"type": "response.created", "response": {"id": "r", "model": wire._RECHECK,
+                                                                              "status": "in_progress", "output": []}}),
+              ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": call}),
+              ("response.output_item.done", {"type": "response.output_item.done", "output_index": 1,
+                                             "item": {**call, "id": "fc_2"}})]
+    raw = b"".join(f"event: {kind}\n".encode() + b"data: " + wire._json(frame).encode() + b"\n\n" for kind, frame in frames)
+    with pytest.raises(wire.TerminalFailure) as failed:
+        wire.terminal(raw, wire.RESPONSES)
+    assert failed.value.stage == "native_parallel_calls"
