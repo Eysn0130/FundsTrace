@@ -372,6 +372,80 @@ def dossier(window, options):
     return evidence.dossier(DOSSIER, head, records, rivals, options)
 
 
+
+# --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
+
+COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v1"
+COUNTERPARTY_OPTIONS = {"YES": "标出的号码是这笔钱的对方", "NO": "标出的号码不是这笔钱的对方（属第三方，或与本笔无关）",
+                        "DEFER": "证据不足，保留待核"}
+_WAYS = {"in": "收入", "out": "支出"}
+
+
+class CounterpartyRow(NamedTuple):
+    """One row of a trace step held only by its unproven other end, as the counterparty question asks it. The
+    program enumerated the external complete numbers its cells write; the question names one of them."""
+    member: str
+    header_row: int
+    # The row as the original writes it: its physical line, registered place (source_id, record_no) and every
+    # cell [column, heading, value], values untouched.
+    line: int
+    place: tuple
+    cells: list
+    # The column whose cell writes the number asked about.
+    candidate: int
+    # The own account as the original writes it; the row's way ("in"/"out"), amount, currency and booking time
+    # as written.
+    own_number: object
+    way: str
+    amount: str
+    currency: str
+    time: str
+    # Columns of the row's other external complete numbers. Always empty in 0.2.1, which asks only rows with
+    # exactly one.
+    others: tuple = ()
+
+
+def counterparty_competition(row):
+    """The counterparty question's competing explanations, by rival code, with their fixed sentences: the number
+    is the own account or an alias of it, and (when a row writes more than one) another external number of the
+    row is the other end. "A third party" is no rival: answering YES asserts it is not one, a judgment the
+    calibration vouches for. The dossier lists exactly these and the program's check enumerates exactly these:
+    both call this function."""
+    rivals = {"own:self": "标出的号码其实是本方号码或本方别名"}
+    rivals.update({f"number:N{index}": f"同一行列{column}的另一个外部号码才是对方"
+                   for index, column in enumerate(row.others, 1)})
+    return rivals
+
+
+def _cell_code(column):
+    return f"C{column}"
+
+
+def counterparty_dossier(row, options=COUNTERPARTY_OPTIONS):
+    """The counterparty question's dossier: the row's member, header row, physical line and every cell as written;
+    the cell of the number asked about; the own account as written; the row's way, amount, currency and time.
+    Citations name cells ("C" and the column), each resolving to (source_id, record_no, column)."""
+    head = {"成员": row.member, "表头行": row.header_row, "标出号码所在格": _cell_code(row.candidate),
+            "本方账号原写法": row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
+            "记账时刻": row.time, "引文写法": "C加列号，指本行该列的格"}
+    if not any(column == row.candidate for column, _heading, _value in row.cells):
+        raise ValueError("the number asked about is in a cell of the row")
+    found = evidence.dossier(COUNTERPARTY_DOSSIER, head, {"R0": {"原行": row.line, "place": row.place,
+                                                                 "cells": row.cells}},
+                             counterparty_competition(row), options)
+    return found._replace(refs={_cell_code(column): (*tuple(row.place), column)
+                                for column, _heading, _value in row.cells})
+
+
+def counterparty_spec(row, found):
+    """What the final answer of a counterparty question may name (`investigate.VerdictSpec`): cells of the row;
+    YES stands on the number's own cell and against every rival; NO and DEFER exclude nothing."""
+    from .investigate import VerdictSpec
+
+    cell = _cell_code(row.candidate)
+    return VerdictSpec(tuple(found.refs), found.rivals, {"YES": (cell,)}, comment=True, abstain=(cell,),
+                       against={"YES": found.rivals, "NO": (), "DEFER": ()})
+
 # --- reading a bound arrival from the case ----------------------------------
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.balance,
