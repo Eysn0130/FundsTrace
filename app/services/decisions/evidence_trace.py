@@ -538,6 +538,115 @@ def number_places(case_id, number, name="标出的号码"):
                **{f"as_{group}": counts[group] for group in _PLACE_GROUPS}, "listed": shown}
     return Finding(text + tail, numbers, tuple(place for place, _group in ordered[:shown]), cut)
 
+
+# --- the counterparty question's tools (bound to one row and the place of the number asked about) -----------
+
+_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空"}
+
+
+def _asked_number(case_id, own, place):
+    """(source entry, text) of the number asked about, reread from the row's original cell. The question is
+    asked of a row writing exactly this one external number; a row that no longer does is stale."""
+    from . import counterparty_numbers as numbers
+    from .evidence_pair import originals
+
+    listed = numbers.external_numbers(case_id, own)
+    if listed is None:
+        raise Unavailable("source_unavailable")
+    if [(item.column, item.start, item.end) for item in listed] != [tuple(place)]:
+        raise Unavailable("stale")
+    column, start, end = place
+    entry, _cells_read, raw = originals(case_id, [own], allow_document_header=True)[int(own.id)]
+    return entry, raw[column - 1][2][start:end]
+
+
+def counterparty_cells(case_id, own, place):
+    """`counterpart_cells` for the counterparty question: the number asked about (its place `place` =
+    (column, start, end) in the row's original cell, reread here, never bound by value) looked up as a ledger of
+    the case; its rows of the record's currency and amount the other way within COUNTER_HORIZON, each read for
+    what it writes as its own other end (``counterparty_numbers.names_us``: the check refuses on "other")."""
+    from . import counterparty_numbers as numbers
+
+    column = place[0]
+    entry, text = _asked_number(case_id, own, place)
+    where = f"本行（成员{_show(entry['member_path'])}原第{entry['source_row']}行）列{column}标出的号码"
+    numbers_out = {"counter_ledger_absent": 0, "ledger_ambiguous": 0}
+    try:
+        ledger = numbers.ledger_key(case_id, text)
+    except ValueError:
+        ledger, numbers_out["ledger_ambiguous"] = None, 1
+        body, rows = "：本案有不止一本账记在这个号码下，查不了对方账本", ()
+    else:
+        if ledger is None:
+            numbers_out["counter_ledger_absent"] = 1
+            body, rows = "：本案没有这个号码自己的账本（不查对应记录）", ()
+    if ledger is not None:
+        count, rows = mirrors(case_id, own._replace(counterpart=ledger))
+        names = Counter(numbers.names_us(case_id, own, item) for item in rows)
+        numbers_out.update({"counter_ledger_rows": count, "mirror_names_us": names["us"],
+                            "mirror_names_other": names["other"], "mirror_names_blank": names["blank"]})
+        body = (f"：本案有它自己的账本，共{count}笔记录；前后{COUNTER_HORIZON}天内同币种同金额反向{len(rows)}笔"
+                + "".join(f"，其中{_NAMES[key]}{names[key]}笔" for key in _NAMES if rows))
+        lines = [f"；{_line(item)}（{_NAMES[numbers.names_us(case_id, own, item)]}）" for item in rows]
+    else:
+        lines = []
+    numbers_out["mirror_rows"] = len(rows)
+    text_out, cut, shown = _fit(where + body, lines, lambda n: f"；另{n}笔未列" if n else "", LIST - 1)
+    cited = ((*own.source, column),) + tuple(item.source for item in rows[:shown] if item.source)
+    return Finding(text_out + "。", {**numbers_out, "listed": shown}, cited, cut)
+
+
+_COUNTERPARTY_TARGETS = {"counterpart_cells": (), "same_amount_rivals": ("window",), "number_places": ()}
+COUNTERPARTY_DESCRIPTIONS = {
+    "counterpart_cells": f"查标出的号码在本案有没有自己的账本；有则列出前后{COUNTER_HORIZON}天内同币种同金额反向的记录，"
+                         "并说明各笔写的对方是本方、别人还是空。",
+    "same_amount_rivals": "列出本行所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
+                          "分本账本、对方账本、其它账本；列表至多12笔可能不全，以计数为准。",
+    "number_places": "查标出的号码在本案登记字段和已登记编号格里以什么身份出现、在哪些位置；只给位置和计数。",
+}
+
+
+def _counterparty_question(binding):
+    """The bound row and the place of its number, read under the bound revision."""
+    from .evidence_pair import load
+
+    place = binding.get("candidate")
+    if (not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
+            or not all(type(part) is int and part >= 0 for part in place) or place[0] < 1 or place[1] >= place[2]):
+        raise Unavailable("binding_invalid")
+    [own] = load(binding["case_id"], [binding["record_id"]], neighbours=False).records
+    return own, tuple(place)
+
+
+def _counterparty_run(name):
+    def run(binding, target):
+        fields = _COUNTERPARTY_TARGETS[name]
+        if not isinstance(target, Mapping) or set(target) != set(fields):
+            raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
+        case_id = binding["case_id"]
+        own, place = _counterparty_question(binding)
+        if name == "counterpart_cells":
+            result = counterparty_cells(case_id, own, place)
+        elif name == "same_amount_rivals":
+            result = same_amount(case_id, own, "本行", {own.id: "本行"}, target["window"])
+        else:
+            result = number_places(case_id, _asked_number(case_id, own, place)[1])
+        if _revision(case_id) != binding["analysis_revision"]:
+            raise Unavailable("stale")
+        return result
+    return run
+
+
+def _counterparty_schema(name):
+    properties = {"window": {"type": "string", "enum": list(_SPANS)}} if name == "same_amount_rivals" else {}
+    return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
+
+
+# The counterparty question's evidence tools (the final-answer tool is lent beside them): bound to
+# `binding["record_id"]` and `binding["candidate"]` = [column, start, end] of the number asked about.
+COUNTERPARTY_TOOLS = {name: Tool(LIST, _counterparty_run(name), COUNTERPARTY_DESCRIPTIONS[name], _counterparty_schema(name))
+                      for name in _COUNTERPARTY_TARGETS}
+
 # --- reading a bound arrival from the case ----------------------------------
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.balance,

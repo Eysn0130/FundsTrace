@@ -4,7 +4,7 @@ from datetime import datetime
 import pytest
 
 from app import analysis_snapshot, db
-from app.services.decisions import evidence, evidence_trace
+from app.services.decisions import evidence, evidence_pair, evidence_trace
 from app.services.decisions.evidence_pair import ArgumentError, Record
 from app.services.decisions.evidence_trace import Ledger, window_outflows
 from test_ledger_mirror_pairs import ledger
@@ -304,3 +304,58 @@ def test_number_places_gives_positions_and_counts_by_role_never_a_value(client, 
     assert celled.numbers["as_cells"] == 1 and "凭证号" in celled.text, celled.text
     nowhere = evidence_trace.number_places(cid, "SYN-Z-9999")
     assert nowhere.numbers["places"] == 0 and nowhere.cited == () and evidence_trace.NOT_SEARCHED in nowhere.text
+
+
+_OWN, _THEIRS, _ELSE = "6222000000000001", "6222000000000003", "6222000000000009"
+
+
+def _counterparty_case(client, make_case, *, mirrors=True):
+    cid = make_case("Synthetic counterparty question")
+    register(client, cid, ledger("b.csv", [
+        "2026-01-01 10:00:00,6222000000000001,6222000000000007,贷,100.00,600.00",
+        f"2026-01-05 11:00:00,{_OWN},{_THEIRS},借,100.00,500.00"]))
+    if mirrors:
+        register(client, cid, ledger("c.csv", [
+            f"2026-01-06 11:00:00,{_THEIRS},{_OWN},贷,100.00,100.00",
+            f"2026-01-07 11:00:00,{_THEIRS},{_ELSE},贷,100.00,200.00",
+            f"2026-01-20 11:00:00,{_THEIRS},{_OWN},贷,100.00,300.00"]))
+    [row] = db.q_raw("select id from effective_flows where case_id=? and trade_time='2026-01-05 11:00:00'", [cid])
+    own = evidence_pair.load(cid, [str(row["id"])], neighbours=False).records[0]
+    from app.services.decisions import counterparty_numbers
+    [number] = counterparty_numbers.external_numbers(cid, own)
+    binding = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid), "record_id": str(row["id"]),
+               "candidate": [number.column, number.start, number.end]}
+    return cid, binding
+
+
+def test_counterpart_cells_looks_up_the_number_asked_about_as_a_ledger(client, make_case):
+    _cid, binding = _counterparty_case(client, make_case)
+    tool = evidence_trace.COUNTERPARTY_TOOLS["counterpart_cells"]
+
+    found = tool.run(binding, {})
+
+    assert found == tool.run(binding, {})
+    # Two rows within three days the other way; one writes us, one another party; the third is outside.
+    assert {key: found.numbers[key] for key in ("counter_ledger_absent", "counter_ledger_rows", "mirror_rows",
+                                                "mirror_names_us", "mirror_names_other", "mirror_names_blank")} == {
+        "counter_ledger_absent": 0, "counter_ledger_rows": 3, "mirror_rows": 2, "mirror_names_us": 1,
+        "mirror_names_other": 1, "mirror_names_blank": 0}, found.text
+    assert "写的对方是别人" in found.text and "前后3天内" in found.text
+    assert all(type(value) is int for value in found.numbers.values())
+    assert "6222" not in found.text and all("6222" not in str(part) for place in found.cited for part in place)
+
+
+def test_counterpart_cells_says_when_the_number_has_no_ledger_and_refuses_a_stale_place(client, make_case):
+    _cid, binding = _counterparty_case(client, make_case, mirrors=False)
+    tool = evidence_trace.COUNTERPARTY_TOOLS["counterpart_cells"]
+
+    found = tool.run(binding, {})
+
+    assert found.numbers["counter_ledger_absent"] == 1 and found.numbers["mirror_rows"] == 0
+    assert "本案没有这个号码自己的账本" in found.text
+    stale = {**binding, "candidate": [binding["candidate"][0], 0, 3]}
+    for name in ("counterpart_cells", "number_places"):
+        with pytest.raises(evidence.Unavailable):
+            evidence_trace.COUNTERPARTY_TOOLS[name].run(stale, {})
+    places = evidence_trace.COUNTERPARTY_TOOLS["number_places"].run(binding, {})
+    assert places.numbers["as_end"] == 1 and evidence_trace.NOT_SEARCHED in places.text
