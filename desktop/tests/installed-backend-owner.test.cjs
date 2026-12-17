@@ -14,7 +14,7 @@ function section(from, to) {
 }
 
 // Run the installed close branches with independent process and port observations.
-function closeFlow(counts, ports, mode = 'startup') {
+function closeFlow(counts, ports, mode = 'startup', inspections = []) {
   const helpers = source.slice(source.indexOf('async function portClosed('), source.indexOf('async function assertStartupData('));
   const branch = mode === 'startup' ? section('    if (config.startupClose) {', "    if (!priorClientOnly) await check('installedStartupAnimationAndBounds'")
     : mode === 'fresh' ? section("    await check('noPageExceptions'", "    await check('clientCreatedDefaultData'")
@@ -23,12 +23,12 @@ function closeFlow(counts, ports, mode = 'startup') {
   const primary = { child:{pid:1234}, done:mode === 'relaunch' }, restarted = { child:{pid:5678}, done:false };
   const owner = mode === 'relaunch' ? restarted : primary;
   const item = { targetId:'body', sessionId:'paused', paused:true, beforeScriptExecution:true, ready:true };
-  const calls = [];
+  const calls = [], report = {titlebar:{}};
   const run = () => vm.runInNewContext(`${helpers}
     portClosed = observePort;
     primary.exited = restarted.exited = Promise.resolve({code:0, signal:null});
     (async () => { ${branch} })()`, {
-    assert, path, URL, AbortSignal, primary, restarted, process:{env:{}}, report:{titlebar:{}}, startupInspectionHeld:true,
+    assert, path, URL, AbortSignal, primary, restarted, process:{env:{}}, report, delay:async () => {}, startupInspectionHeld:true,
     config:{startupClose:mode === 'startup', installRoot:"C:\\SYN's 应用"}, page:{origin:'http://127.0.0.1:41234'},
     updateFixture:mode === 'update', rememberedPresentation:null, clickElement(){}, titlebarPage:{},
     runInstalledUpdateJourney:async () => { calls.push('update'); primary.done = true; },
@@ -42,7 +42,14 @@ function closeFlow(counts, ports, mode = 'startup') {
       for (let i = 0; i < 3; ++i) { const value = await check(); if (value) return value; }
       throw new Error('TIMEOUT');
     },
-    nativeStartupWindow:async () => {
+    nativeStartupWindow:async (_root, _pid, { action = 'Inspect' } = {}) => {
+      // The close check first reads that the process shows exactly one window.
+      if (action === 'Inspect') {
+        const windows = inspections.shift();
+        if (!windows) return {status:'passed'};
+        report.startupNativeFailure = {ownedWindows:{count:windows.length, windows:windows.map(kind => ({kind}))}};
+        throw new Error('ERR_ASSERTION');
+      }
       calls.push('close'); primary.done = true;
       return {status:'passed', interaction:{CloseButtonClicked:true, WindowClosedObserved:true}};
     },
@@ -59,7 +66,7 @@ function closeFlow(counts, ports, mode = 'startup') {
       return {stdout:`${count}\r\n`};
     },
   });
-  return { run, calls };
+  return { run, calls, report };
 }
 
 test('a closed gateway cannot hide a live sidecar, and sidecar exit cannot hide an open port', async () => {
@@ -86,3 +93,16 @@ for (const mode of ['fresh', 'normal', 'update', 'relaunch'])
     await flow.run();
     assert.deepEqual(flow.calls, ['query', mode === 'update' ? 'update' : 'close', 'query', 'port']);
   });
+
+test('the close waits for one window and marks an extra window that is not a tooltip, even a passing one', async () => {
+  const flow = closeFlow([1,0], [true], 'normal', [['chromium-window','tooltip'], ['chromium-window','dialog']]);
+  await flow.run();
+  assert.deepEqual(flow.calls, ['query','close','query','port']);
+  assert.deepEqual(JSON.parse(JSON.stringify(flow.report.normalCloseWindowWaits)), {notTooltipSeen:true, waits:[
+    {count:2, kinds:['chromium-window','tooltip'], notTooltip:false},
+    {count:2, kinds:['chromium-window','dialog'], notTooltip:true}]});
+  assert.equal(flow.report.startupNativeFailure, undefined);
+  const tooltip = closeFlow([1,0], [true], 'normal', [['chromium-window','tooltip']]);
+  await tooltip.run();
+  assert.equal(tooltip.report.normalCloseWindowWaits.notTooltipSeen, false);
+});
