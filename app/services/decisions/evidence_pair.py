@@ -22,7 +22,8 @@ from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
 
 # v3: rows of one ledger at one instant numbered in the order their sources state (or marked of unknown order).
-VERSION = "evidence-pair-v3"
+# v4: each listed record carries its handle (@source.record) so the review may name it.
+VERSION = "evidence-pair-v4"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -413,9 +414,9 @@ def named(case_id, binding, text, codes):
         return codes[text]
     place = evidence.place_of(case_id, text)
     if place is None:
-        raise ArgumentError(f"{text} 不是本题记录代号或已见记录句柄。")
+        raise ArgumentError("所点名的记录不是本题记录代号或已见记录句柄。")
     if place not in binding.get("seen", frozenset()):
-        raise ArgumentError(f"{text} 不在本次已见记录里：只能点名本题记录，或工具结果列出过的记录。")
+        raise ArgumentError("所点名的记录不在本次已见记录里：只能点名本题记录，或工具结果列出过的记录。")
     return at_place(case_id, place)
 
 

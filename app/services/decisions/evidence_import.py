@@ -174,7 +174,7 @@ def _column(region, column):
     if type(column) is not int or column not in region.headings:
         columns = sorted(region.headings)
         listed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
-        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{listed}。")
+        raise ArgumentError(f"所选列不在本表区内，本表区的列：{listed}。")
     return column
 
 

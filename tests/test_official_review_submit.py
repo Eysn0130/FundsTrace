@@ -215,3 +215,33 @@ def test_the_budget_turn_says_why_its_tools_were_withdrawn():
     _, provider, _ = _review([calls(GROUP, "G1"), gate.says(GOOD)], (tool, _submit()), tool_budget=1,
                              answer_schema=investigate.submission_schema(SUBMISSION))
     assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
+
+
+def test_no_refusal_line_carries_any_value_the_model_sent():
+    # A synthetic long number in every kind of refused argument: a tool's enumerated target, a handle, a target
+    # the domain refuses, and a final answer. Each refusal says which rule, never what was sent.
+    from app.services.decisions import evidence_pair
+    from app.services.decisions.investigate import ReviewToolFailure
+
+    number = "6222000011112222"
+    handle = {"type": "object", "additionalProperties": False, "required": ["a"],
+              "properties": {"a": {"type": "string", "pattern": "^(R[0-9]{1,2}|@[1-9][0-9]{0,3}\\.[1-9][0-9]{0,8})$",
+                                   "maxLength": 16}}}
+
+    def domain(arguments):
+        try:
+            evidence_pair.named(1, {"seen": frozenset()}, arguments["a"], {})
+        except evidence_pair.ArgumentError as error:
+            raise ReviewToolFailure("target_invalid", str(error)) from None
+        return "合成结论", {"rows": 1}
+
+    cases = [((_tool()[0],), calls(GROUP, number)),
+             ((_tool("look", schema=handle)[0],), calls("look", {"a": "@1." + number})),
+             ((_tool("look", schema=handle, run=domain)[0],), calls("look", {"a": "@9.12345678"})),
+             ((_submit(),), calls(wire.SUBMIT, {**GOOD, "basis": [number], number: number}))]
+    for tools, call in cases:
+        _, provider, seen = _review([call, gate.says(gate.ANSWER)], tools)
+        refusal = seen[1]["messages"][-1]["content"]
+        assert "未执行" in refusal or refusal in investigate.REFUSALS.values(), refusal
+        for sent in (number, "12345678"):
+            assert sent not in refusal and sent not in json.dumps(provider.official_review_receipt), refusal

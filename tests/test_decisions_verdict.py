@@ -182,6 +182,18 @@ def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
     found = investigate.agent(provider, decision, "卷宗", "问题", _OPTIONS, {"t": tool}, {"t": tool.target_schema},
                               {}, lambda: True, require_confidence=True, verdict=_SPEC)
     assert found.answer == "R1" and found.verdict.basis == ("R0", "R1") and found.reason is None
+    assert {key: found.counts[key] for key in ("review_final_constrained", "review_early_answer",
+                                                 "review_tool_refused", "review_verdict_refused")} == {
+        "review_final_constrained": 1, "review_early_answer": 0, "review_tool_refused": 0, "review_verdict_refused": 0}
+
+
+def test_an_answer_written_early_is_counted_apart_from_one_handed_in_at_once():
+    early = {"final_round_constrained": True, "tool_refused": 1, "verdict_refused": 0,
+             "native_turns": [{}, {"tools_withdrawn": True, "withdrawn_because": "early_answer"}]}
+    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0,
+                                         "review_early_answer": 1, "review_final_constrained": 0}
+    assert investigate._paths({"terminal_tool": True, "native_turns": [{}, {"synthetic": True}]}) == {
+        "review_tool_refused": 0, "review_verdict_refused": 0, "review_early_answer": 0, "review_final_constrained": 0}
 
 
 def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():

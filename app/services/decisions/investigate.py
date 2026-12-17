@@ -34,7 +34,9 @@ from . import registry, review
 from .evidence import Unavailable as EvidenceUnavailable
 
 
-VERSION = "investigate-v1"
+# v2: tool arguments and the final answer are held by the gate alone (one refusal answered), the last turn and an
+# early text answer are asked under the answer schema without tools, and the seen records may be named by handle.
+VERSION = "investigate-v2"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -357,6 +359,8 @@ class AgentResult(NamedTuple):
     terminal_matched: bool = False
     # The structured final answer, when the domain asked for one (`agent(..., verdict=spec)`).
     verdict: "Verdict | None" = None
+    # How the answer came (`_paths`): counted apart, never folded into "handed in at once".
+    paths: dict = {}
 
     @property
     def counts(self):
@@ -364,7 +368,8 @@ class AgentResult(NamedTuple):
         # Partial progress never contributes to the existing receipt count.
         executed, forwarded = (self.calls, self.calls) if self.terminal_matched else self.partial
         return {"review_tool_calls": self.calls, "review_tools_executed": executed,
-                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
+                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched),
+                **self.paths}
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
@@ -458,6 +463,7 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or len(turns) + handed != len(receipt.get("native_turns", ()))
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
         return incomplete("investigation_unserved")
+    paths = _paths(receipt)
     if verdict is not None:
         # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
         # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
@@ -465,19 +471,32 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if (accepted is None or handed and accepted != reply
                 or receipt.get("verdict_sha256") != verdict_digest(accepted)
                 or receipt.get("comment_chars") != len(accepted.get("comment") or "")):
-            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
         reply = accepted
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         return AgentResult(reply["answer"], None, len(calls),
                            normalized_confidence(reply["confidence"]) if require_confidence else None,
-                           terminal_matched=True, verdict=read)
+                           terminal_matched=True, verdict=read, paths=paths)
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
     if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= set(schema["required"])
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
-        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True)
+        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
+    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True, paths=paths)
+
+
+def _paths(receipt):
+    """How a served review came to its answer, from the gate's receipt, each counted on its own: calls refused
+    for their arguments, final answers refused, an answer written early and asked again without tools, and a
+    last turn answered under the answer schema once the budget or the time was spent."""
+    turns = receipt.get("native_turns", ())
+    because = [turn.get("withdrawn_because") for turn in turns if isinstance(turn, dict)]
+    return {"review_tool_refused": int(receipt.get("tool_refused") or 0),
+            "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
+            "review_early_answer": int("early_answer" in because),
+            "review_final_constrained": int(receipt.get("final_round_constrained") is True
+                                            and "early_answer" not in because)}
 
 
 # --- the structured final answer ---------------------------------------------
