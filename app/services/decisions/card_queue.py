@@ -36,19 +36,21 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     """`unit`: the domain, question version and model configuration whose calibration entries may open
     a write (`calibration.checked_unit`). Without one, or without an entry for the supported check's
     claim type and path, nothing is adopted."""
-    last = {}
+    last, held = {}, {}
 
     def supported(choice):
         """The domain's check of this conclusion. A bare status is the earlier form of a check."""
-        last["check"] = result = claims.checked(verify(choice))
+        last["check"] = held[choice] = result = claims.checked(verify(choice))
         return result.supported
 
-    def entry():
-        # The calibrated unit of the check that just held, or None.
-        if unit is None:
+    def entry(choice):
+        # The calibrated unit of this option's own check, never another option's: None unless it was
+        # checked and held here.
+        check = held.get(choice)
+        if unit is None or check is None or not check.supported:
             return None
         domain, version, model = unit
-        return calibration.checked_unit(domain, last["check"], version, model)
+        return calibration.checked_unit(domain, check, version, model)
 
     def receipt(decision):
         # Only a check that names its claim type has competition to count.
@@ -69,7 +71,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         # independent original check contradicts the shared answer.
         if gate.choice not in options or not supported(gate.choice):
             return receipt(replace(decision, gate=gates.Gate(False, None, "proof_failed")))
-        found = entry()
+        found = entry(gate.choice)
         if found is None:
             return receipt(replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured")))
         calibrated = gates.first_agreement(first, threshold=max(_THRESHOLD, found.first_threshold),
@@ -87,7 +89,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
         return decision
     if vote.passed and vote.choice in options and supported(vote.choice):
-        found = entry()
+        found = entry(vote.choice)
         if found is None or found.review_threshold is None:
             # Two votes of three with evidence, in a unit whose review votes are unmeasured: recorded only.
             return receipt(replace(decision, review_gate=gates.Gate(False, None, "review_vote_unmeasured")))
@@ -106,9 +108,9 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "review_abstained")
     elif result.answer not in options or not supported(result.answer):
         checked = gates.Gate(False, None, "proof_failed")
-    elif (found := entry()) is None or found.review_threshold is None:
+    elif (found := entry(result.answer)) is None or found.review_threshold is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
-    elif result.confidence is None or result.confidence < found.review_threshold:
+    elif result.confidence is None or result.confidence < max(_THRESHOLD, found.review_threshold):
         checked = gates.Gate(False, None, "confidence_below_gate")
     else:
         checked = gates.Gate(True, result.answer, None)

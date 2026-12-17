@@ -240,3 +240,55 @@ def test_the_question_version_names_every_part_it_depends_on_in_order():
     for bad in ("", "a|b", 3):
         with pytest.raises(ValueError):
             card_queue.question_version("p", bad)
+
+
+class _Split:
+    """Two first answers on different options, each sure of its own."""
+    def __init__(self, choices):
+        self.choices = choices
+
+    def single_choice(self, tag, material, question, options):
+        return Choice(self.choices[tag], self.choices.get("confidence", .98))
+
+
+def _investigated(monkeypatch, vote, answer, confidence):
+    """A review round that names `vote` (two of three) and an investigation that ends on `answer`."""
+    from types import SimpleNamespace
+    from app.services.decisions import investigate, review
+
+    def with_review(provider, decision, *args, **kwargs):
+        named = gates.review_vote(decision.first, vote, threshold=card_queue._THRESHOLD, abstain=("DEFER",))
+        return replace(decision, review=vote, review_gate=named)
+
+    monkeypatch.setattr(review, "with_review", with_review)
+    monkeypatch.setattr(investigate, "agent", lambda *args, **kwargs: SimpleNamespace(
+        reason=None, answer=answer, confidence=confidence, counts={}))
+
+
+def _ask_split(check, first=None):
+    options = {"C7": "第 7 列", "C8": "第 8 列", card_queue._ABSTAIN: "待核"}
+    provider = _Split(first or {"d1-2b": "C7", "d3-nano": "C8"})
+    return card_queue._answer(provider, "材料", "问题", options, DIGEST, {}, {}, {"case_id": 1}, lambda: True,
+                              check, UNIT)
+
+
+@pytest.mark.parametrize("confidence,passed,reason", [
+    (.7, False, "confidence_below_gate"),   # above the unit's .5, below the routing .75
+    (.8, True, None),
+])
+def test_the_investigation_threshold_never_falls_below_the_routing_threshold(monkeypatch, confidence, passed, reason):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.5),))
+    _investigated(monkeypatch, "C8", "C7", confidence)
+    decision = _ask_split(lambda code: HELD if code == "C7" else "insufficient")
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
+
+
+def test_each_lookup_reads_the_check_of_the_option_it_adopts(monkeypatch):
+    """The review's two of three named C8, whose check holds in a calibrated unit but below its review
+    threshold; the investigation then ended on C7, whose check holds on an uncalibrated path. C7 is
+    looked up by its own check, never by C8's."""
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.99),))
+    _investigated(monkeypatch, "C8", "C7", .99)
+    checks = {"C8": HELD, "C7": HELD._replace(path="other_path")}
+    decision = _ask_split(lambda code: checks[code])
+    assert (decision.review_gate.passed, decision.review_gate.reason) == (False, "review_vote_unmeasured")
