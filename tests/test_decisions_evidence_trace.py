@@ -275,22 +275,32 @@ def test_counterpart_cells_search_the_other_ledger_as_far_as_the_check_does(clie
     assert found.numbers["mirror_rows"] == 1 and "前后3天内" in found.text, found.text
 
 
-def test_number_places_gives_positions_and_counts_by_class_never_a_value(client, make_case):
+def test_number_places_gives_positions_and_counts_by_role_never_a_value(client, make_case):
     cid, _rows, _binding = _question_case(client, make_case)
 
     found = evidence_trace.number_places(cid, " SYN-C-0003 ")
 
-    assert found == evidence_trace.number_places(cid, "SYN-C-0003")
-    # b.csv writes it as the other end of its outflow; c.csv is its own ledger (two rows).
-    assert {key: found.numbers[key] for key in ("own_columns", "end_columns", "free_text")} == {
-        "own_columns": 2, "end_columns": 1, "free_text": 0}, found.text
+    # The whole number, keyed as the identity vocabulary keys it: blanks and hyphens dropped.
+    assert found == evidence_trace.number_places(cid, "SYNC0003")
+    # c.csv is its own ledger (two rows); b.csv writes it as the other end of an outflow.
+    assert {key: found.numbers[key] for key in ("as_own", "as_end", "as_text", "as_cells")} == {
+        "as_own": 2, "as_end": 1, "as_text": 0, "as_cells": 0}, found.text
     assert found.numbers["records"] == 3 and len(found.cited) == 3
+    assert found.text.index("作为本案某本账的本方：") < found.text.index("在对方账号或卡号列：")
     assert all(type(part) in (str, int) and "SYN-" not in str(part) for place in found.cited for part in place)
-    assert "SYN-" not in found.text and "没找到不等于不存在" in found.text and "附言" in found.text
-    # Free text: a registered summary that writes it among other words.
-    db.x("update flows set summary='转SYN-C-0003 货款' where case_id=? and self_account='SYN-B-0002' and payee_account='SYN-D-0004'",
-         [cid])
+    assert "SYN-" not in found.text and found.text.endswith(evidence_trace.NOT_SEARCHED + "。")
+    # A registered text field that writes it among other words counts; a longer number that contains it does not.
+    db.x("update flows set summary='转 SYN-C-0003 货款' where case_id=? and payee_account='SYN-D-0004'", [cid])
+    db.x("update flows set summary='SYN-C-00031' where case_id=? and payee_account='SYN-E-0005'", [cid])
     texted = evidence_trace.number_places(cid, "SYN-C-0003")
-    assert texted.numbers["free_text"] == 1 and "摘要" in texted.text, texted.text
+    assert texted.numbers["as_text"] == 1 and "摘要" in texted.text, texted.text
+    # A stored issued-number cell that writes it.
+    [record] = db.q_raw("select source_id,member_path,source_row from import_records where case_id=? order by source_id,record_no limit 1",
+                        [cid])
+    db.x("""insert into source_number_cells(case_id,source_id,member_path,source_row,header_row,header_width,column_index,
+            heading,literal,kind) values (?,?,?,?,1,6,7,'凭证号','付SYN-C-0003','issued')""",
+         [cid, record["source_id"], record["member_path"], record["source_row"]])
+    celled = evidence_trace.number_places(cid, "SYN-C-0003")
+    assert celled.numbers["as_cells"] == 1 and "凭证号" in celled.text, celled.text
     nowhere = evidence_trace.number_places(cid, "SYN-Z-9999")
-    assert nowhere.numbers["places"] == 0 and nowhere.cited == ()
+    assert nowhere.numbers["places"] == 0 and nowhere.cited == () and evidence_trace.NOT_SEARCHED in nowhere.text

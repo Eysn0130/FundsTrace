@@ -449,15 +449,19 @@ def counterparty_spec(row, found):
 
 # --- where a number appears in the case (the counterparty question's named query) ---------------------------
 
-# The registered fields searched, by the column name shown, and which of the three classes each counts in. Only
-# registered values and the issued-number cells the import stored (``source_number_cells``) are searched; text
-# columns no import mapped (附言, 用途, 备注, ...) are not, and the output says so: none found is no denial.
-_PLACES_EXACT = (("raw_self_account", "本方账号", "own"), ("self_card", "本方卡号", "own"),
-                 ("raw_payer_account", "付方账号", "end"), ("raw_payee_account", "收方账号", "end"),
-                 ("payer_card", "付方卡号", "end"), ("payee_card", "收方卡号", "end"))
+# Searched: registered account and card fields (the whole number, as the identity vocabulary keys it), registered
+# text fields containing it, and the issued-number cells the import stored (``source_number_cells``). Text columns
+# no import mapped are not searched, and every result says so in these fixed words (frozen with the tool set).
+NOT_SEARCHED = "未查：导入时未映射的文字列（如附言、用途、备注）。这个查询没找到，不算反证"
+_PLACES_ACCOUNTS = (("raw_self_account", "本方账号", "own"), ("self_card", "本方卡号", "own"),
+                    ("raw_payer_account", "付方账号", "end"), ("raw_payee_account", "收方账号", "end"),
+                    ("payer_card", "付方卡号", "end"), ("payee_card", "收方卡号", "end"))
 _PLACES_TEXT = (("summary", "摘要"), ("trade_no", "交易号"), ("channel", "渠道"))
-_PLACES_SQL = """with hit as (select f.id,f.raw_self_account,{columns}
-        from effective_flows f where f.case_id=? and ({where})),
+# The groups by the role the number appears in, in the order the text gives them.
+_PLACE_GROUPS = {"own": "作为本案某本账的本方", "end": "在对方账号或卡号列", "text": "在摘要、交易号、渠道等文字字段",
+                 "cells": "在流水号、凭证号等编号类原格"}
+_STRIP = "regexp_replace(coalesce({},''),'[\\s\\-'']','','g')"
+_PLACES_SQL = """with hit as (select f.id,{columns} from effective_flows f where f.case_id=? and ({where})),
     placed as (select hit.*,fs.source_id,fs.source_row record_no from hit
         join flow_sources fs on fs.case_id=? and fs.flow_id=hit.id
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
@@ -468,70 +472,71 @@ _PLACES_SQL = """with hit as (select f.id,f.raw_self_account,{columns}
         qualify row_number() over (partition by hit.id order by
             (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1)
     select * from placed order by source_id,record_no"""
-_CELLS_SQL = """select c.source_id,r.record_no,c.heading from source_number_cells c
+_CELLS_SQL = """select c.source_id,r.record_no,c.heading,c.literal from source_number_cells c
     join import_records r on r.case_id=c.case_id and r.source_id=c.source_id and r.member_path=c.member_path
         and r.source_row=c.source_row
     left join import_source_operations op on op.case_id=c.case_id and op.source_id=c.source_id
-    where c.case_id=? and strpos(regexp_replace(c.literal,'\\s',''),?)>0 and op.active is distinct from false
+    where c.case_id=? and strpos({literal},?)>0 and op.active is distinct from false
         and r.disposition in ('imported','duplicate')
     order by c.source_id,r.record_no,c.column_index"""
-_UNREAD_SQL = """select count(*) n from (select distinct m.source_id,m.member_path from import_members m
-    left join import_source_operations op on op.case_id=m.case_id and op.source_id=m.source_id
-    where m.case_id=? and op.active is distinct from false) m
-    where not exists (select 1 from source_number_members k where k.case_id=? and k.source_id=m.source_id
-        and k.member_path=m.member_path)"""
-_PLACE_CLASSES = {"own": "本方列", "end": "对方列", "text": "自由文字"}
 
 
-def _plain(value):
-    return "".join(str(value).split()) if value is not None else ""
+def _contains(text, key):
+    """Whether `text` writes the whole number `key` (separators the identity vocabulary drops ignored), not as
+    a part of a longer run of letters and digits."""
+    from ... import account_keys
+
+    if not isinstance(text, str):
+        return False
+    plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
+    start = plain.find(key)
+    while start >= 0:
+        end = start + len(key)
+        if not (start and plain[start - 1].isascii() and plain[start - 1].isalnum()) and not (
+                end < len(plain) and plain[end].isascii() and plain[end].isalnum()):
+            return True
+        start = plain.find(key, start + 1)
+    return False
 
 
 def number_places(case_id, number, name="标出的号码"):
-    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case:
-    registered account and card fields equal to it once blanks are dropped, registered summary, trade number and
-    channel containing it, and issued-number cells the import stored containing it. Each place is
-    (source_id, record_no, column name); counts by class: own columns, other-end columns, free text. Never a
-    value in the output; what was not searched is said."""
-    from ... import db
+    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
+    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
+    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
+    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+    from ... import account_keys, db
 
-    wanted = _plain(number)
-    if not wanted:
+    key = account_keys.spelling_key(number)
+    if key is None:
         raise Unavailable("binding_invalid")
-    exact = ", ".join(f"f.{column}" for column, _label, _class in _PLACES_EXACT if column != "raw_self_account")
-    text = ", ".join(f"f.{column}" for column, _label in _PLACES_TEXT)
-    where = " or ".join([f"regexp_replace(coalesce(f.{column},''),'\\s','')=?" for column, _l, _c in _PLACES_EXACT]
-                        + [f"strpos(regexp_replace(coalesce(f.{column},''),'\\s',''),?)>0" for column, _l in _PLACES_TEXT])
-    rows = db.q_raw(_PLACES_SQL.format(columns=f"{exact}, {text}", where=where),
-                    [case_id, *[wanted] * (len(_PLACES_EXACT) + len(_PLACES_TEXT)), case_id])
+    columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
+    where = " or ".join(f"strpos({_STRIP.format('f.' + column)},?)>0" for column in columns)
+    rows = db.q_raw(_PLACES_SQL.format(columns=", ".join(f"f.{column}" for column in columns), where=where),
+                    [case_id, *[key] * len(columns), case_id])
     places = []
     for row in rows:
-        for column, label, kind in _PLACES_EXACT:
-            if _plain(row[column]) != wanted:
+        here = (row["source_id"], int(row["record_no"]))
+        own = account_keys.spelling_key(row["raw_self_account"]) == key
+        for column, label, group in _PLACES_ACCOUNTS:
+            if account_keys.spelling_key(row[column]) != key or group == "end" and own:
+                # A payer or payee side that is the own account is counted once, as the own side.
                 continue
-            if kind == "end" and wanted == _plain(row["raw_self_account"]):
-                # The payer or payee side that is the own account: the own-account place already counts it.
-                continue
-            places.append(((row["source_id"], int(row["record_no"]), label), kind))
-        for column, label in _PLACES_TEXT:
-            if wanted in _plain(row[column]):
-                places.append(((row["source_id"], int(row["record_no"]), label), "text"))
-    places += [((row["source_id"], int(row["record_no"]), row["heading"]), "text")
-               for row in db.q_raw(_CELLS_SQL, [case_id, wanted])]
-    [unread] = db.q_raw(_UNREAD_SQL, [case_id, case_id])
-    counts = Counter(kind for _place, kind in places)
-    records = len({place[:2] for place, _kind in places})
-    head = (f"{name}在本案登记字段和已登记编号格里出现{len(places)}处（{records}条记录）："
-            + "、".join(f"{_PLACE_CLASSES[kind]}{counts[kind]}" for kind in _PLACE_CLASSES))
-    lines = [f"；来源{_show(source)}第{record}条{_show(column)}（{_PLACE_CLASSES[kind]}）"
-             for (source, record, column), kind in places]
-    coverage = (f"。未查：导入未映射的文字列（如附言、用途、备注）；另有{int(unread['n'])}个成员未登记编号格。"
-                "没找到不等于不存在")
-    text, cut, shown = _fit(head, lines, lambda n: f"另{n}处未列" if n else "", LIST - len(coverage) - 1)
-    numbers = {"places": len(places), "records": records, "own_columns": counts["own"],
-               "end_columns": counts["end"], "free_text": counts["text"], "members_unread": int(unread["n"]),
-               "listed": shown}
-    return Finding(text + coverage + "。", numbers, tuple(place for place, _kind in places[:shown]), cut)
+            places.append(((*here, label), group))
+        places += [((*here, label), "text") for column, label in _PLACES_TEXT if _contains(row[column], key)]
+    places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
+               for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
+               if _contains(row["literal"], key)]
+    counts = Counter(group for _place, group in places)
+    head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
+            + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))
+    ordered = [item for group in _PLACE_GROUPS for item in places if item[1] == group]
+    lines = [f"；{_PLACE_GROUPS[group]}：来源{_show(source)}第{record}条{_show(column)}"
+             for (source, record, column), group in ordered]
+    tail = "。" + NOT_SEARCHED + "。"
+    text, cut, shown = _fit(head, lines, lambda n: f"；另{n}处未列" if n else "", LIST - len(tail))
+    numbers = {"places": len(places), "records": len({place[:2] for place, _group in places}),
+               **{f"as_{group}": counts[group] for group in _PLACE_GROUPS}, "listed": shown}
+    return Finding(text + tail, numbers, tuple(place for place, _group in ordered[:shown]), cut)
 
 # --- reading a bound arrival from the case ----------------------------------
 
