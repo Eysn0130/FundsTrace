@@ -224,6 +224,15 @@ def test_a_ledger_joined_through_a_users_answer_is_ours_to_ask_and_find_but_neit
     assert numbers.ledger_key(cid, CARD) == ACCOUNT
     assert numbers.names_us(cid, record, SimpleNamespace(counterpart=CARD)) == "blank"
     assert numbers.names_us(cid, record, SimpleNamespace(counterpart=ACCOUNT)) == "us"
+    # A card export's record that an answer reads on an account no original writes: that account is ours
+    # only through the answer.
+    elsewhere = "6222999900001111"
+    db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,'SYN-ANSWER-2')",
+         [cid, CARD, elsewhere])
+    db.x("delete from mirror_card_aliases where case_id=? and decision_id='SYN-ANSWER'", [cid])
+    [row] = db.q_raw("select min(id) id from effective_flows where case_id=? and raw_self_account=?", [cid, CARD])
+    carded = SimpleNamespace(id=str(row["id"]))
+    assert numbers.names_us(cid, carded, SimpleNamespace(counterpart=elsewhere)) == "blank"
 
 def test_a_pair_a_check_sets_apart_stays_two_nodes_marked(client, make_case, monkeypatch):
     """A check a joined pair must also pass: the two stay apart, every record counts where it is

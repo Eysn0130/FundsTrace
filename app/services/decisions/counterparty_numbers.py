@@ -155,8 +155,10 @@ def own_numbers(case_id, record, *, originals_only=False):
     that answer only to make a check more careful, never to let a conclusion stand (advisor, 2026-12-17)."""
     from ... import db
 
-    found = db.q_raw("""select self_account,raw_self_account,self_card from effective_flows where case_id=? and id=?""",
-                     [case_id, int(record.id)])
+    # The stored own account is read through every card alias and identity, an answer's included; on the
+    # originals alone the record starts from the number and card it was written with.
+    found = db.q_raw(f"""select {'' if originals_only else 'self_account,'}raw_self_account,self_card
+                        from effective_flows where case_id=? and id=?""", [case_id, int(record.id)])
     written = {value for row in found for value in row.values() if value}
     keys = {key for key in map(_key, written) if key}
     if keys:
