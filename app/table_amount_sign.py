@@ -575,8 +575,9 @@ def flag_inverted_segments(members):
     code, not held) with a time and a book balance count. The segment is read
     in time order (the physical row breaks a tie): a step closes where the
     balance moved by exactly the row's amount one way only, from a row
-    strictly earlier; rows of one instant are not ordered, so a step between
-    them neither counts nor closes. A segment qualifies with at least
+    strictly earlier; rows of one instant are not ordered, so no step into,
+    between or out of them counts or closes (such a row waits in a segment
+    read the other way round). A segment qualifies with at least
     INVERTED_MIN_STEPS closing steps, INVERTED_MIN_AMOUNTS distinct amounts,
     both directions and no closing step that agrees with its flag. One
     agreeing step keeps D4 as it is.
@@ -592,9 +593,11 @@ def flag_inverted_segments(members):
     result = {}
     for facts in segments.values():
         ordered = sorted(facts, key=lambda fact: (_clock(fact), fact["row"]))
+        # Rows of one instant are not ordered: no step into, between or out of them counts or closes.
+        instants = Counter(_clock(fact) for fact in facts)
         moved = {}
         for earlier, fact in zip(ordered, ordered[1:]):
-            if _clock(earlier) == _clock(fact):
+            if instants[_clock(earlier)] > 1 or instants[_clock(fact)] > 1:
                 continue
             amount = abs(Decimal(fact["amount"]))
             change = Decimal(fact["balance"]) - Decimal(earlier["balance"])

@@ -138,3 +138,29 @@ def test_a_step_between_rows_of_one_instant_neither_agrees_nor_contradicts():
     facts.append(fact(31, 40, "5.00", str(balance + 15), "in"))  # +5 from row 30: it would agree
     inverted = flag_inverted_segments(facts)
     assert inverted and inverted["t.csv", 31] is None
+
+
+def test_no_step_into_or_out_of_an_instant_counts_even_where_amounts_happen_to_close():
+    from app.table_amount_sign import DECIDED, flag_inverted_segments
+
+    def fact(row, minute, amount, balance, flag):
+        return {"path": "t.csv", "row": row, "status": DECIDED, "flag": flag, "direction": flag, "column": None,
+                "own": "SYN-B", "currency": "CNY", "time": f"2026-01-01T10:{minute:02d}:00", "balance": balance,
+                "chain_balance": True, "amount": amount}
+
+    facts, balance = [], Decimal("1000.00")
+    for n in range(22):
+        amount = Decimal(AMOUNTS[n % len(AMOUNTS)])
+        actual = "in" if n % 3 != 2 else "out"
+        balance += amount if actual == "in" else -amount
+        facts.append(fact(n + 2, n, str(amount), str(balance), "out" if actual == "in" else "in"))
+    # Two rows of one instant (10.00 and 20.00): in physical order the step into
+    # the first falsely closes (+10.00) against its flag, and the step out of
+    # the second (to a later 20.00 row) falsely closes too.
+    facts.append(fact(40, 40, "10.00", str(balance + 10), "out"))
+    facts.append(fact(41, 40, "20.00", str(balance + 30), "out"))
+    facts.append(fact(42, 50, "20.00", str(balance + 50), "out"))
+    inverted = flag_inverted_segments(facts)
+    assert inverted["t.csv", 40] is None and inverted["t.csv", 41] is None
+    # The row after the instant does not close from it either.
+    assert inverted["t.csv", 42] is None
