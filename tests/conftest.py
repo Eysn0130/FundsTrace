@@ -12,6 +12,8 @@ os.environ["FUND_DATA_DIR"] = str(Path(_sandbox.name) / "data")
 os.environ["MPLCONFIGDIR"] = str(Path(_sandbox.name) / "matplotlib")
 os.environ["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
 os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
+# A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
+os.environ["FUND_DB_LOCK_CHECKS"] = "report"  # SURVEY: back to raise once clear
 
 from app import db, license as licensing  # noqa: E402
 from app.main import app  # noqa: E402
@@ -21,6 +23,26 @@ from app.main import app  # noqa: E402
 # would depend on which test imported the module first.
 from app.services import ordinary_posting_review  # noqa: E402,F401
 from fastapi.testclient import TestClient  # noqa: E402
+
+
+_SURVEY = {}
+
+
+@pytest.fixture(autouse=True)
+def _database_lock_order(request):
+    db.lock_violations.clear()
+    yield
+    found, db.lock_violations[:] = sorted(set(db.lock_violations)), []
+    if os.environ["FUND_DB_LOCK_CHECKS"] == "report":
+        for item in found:
+            _SURVEY.setdefault(item, [0, request.node.nodeid])[0] += 1
+        return
+    assert not found, f"database lock order: {found}"
+
+
+def pytest_terminal_summary(terminalreporter):
+    for (kind, site), (count, first) in sorted(_SURVEY.items()):
+        terminalreporter.write_line(f"LOCK-SURVEY {kind} {site} tests={count} first={first}")
 
 
 @pytest.fixture
