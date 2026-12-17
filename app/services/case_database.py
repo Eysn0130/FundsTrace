@@ -1,0 +1,431 @@
+"""Read-only case database for the Agent panel and the background review.
+
+A snapshot is a separate DuckDB database holding one case's current ledger
+(``effective_flows`` at the case's analysis revision) as three tables:
+``ledger_rows``, ``accounts`` and ``pairs_known``. It holds no case number and
+nothing of any other case. Once loaded it is locked: one thread, a memory
+budget borrowed through ``db.spare_memory``, no Python replacement scans, no
+external access, and a locked configuration, so no statement run on it can
+read a file, the environment, another database or change a setting. The
+statement check (``case_database_check``) is the second, independent layer;
+what runs is the syntax tree that check accepted.
+
+Results go to the local model with the original values. Receipts and the
+local query record keep only the statement's digest, the tables it reads and
+the number of rows; the statement text stays in the isolated review record.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import decimal
+import hashlib
+import json
+import shutil
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import duckdb
+
+from .. import db
+from . import case_database_check as check
+
+TABLES = ("ledger_rows", "accounts", "pairs_known")
+
+# One record per standing flow; when several original records support it, the
+# one the review evidence tools cite (decisions/evidence_pair._SOURCE_SQL,
+# applied to the whole case): an active source operation, imported or
+# duplicate, a session with a suffix first, imported before duplicate, then
+# the lowest source and record number.
+_LEDGER_SQL = """with chosen as (
+    select fs.flow_id,fs.source_id,fs.source_row record_no,r.member_path,r.source_row src_row
+    from flow_sources fs
+    join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+    join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+    join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+    left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+    left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+    where fs.case_id=? and r.disposition in ('imported','duplicate') and op.active is distinct from false
+    qualify row_number() over (partition by fs.flow_id order by
+        (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1
+)
+select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
+    coalesce(mt.material_name,s.filename) file,c.member_path sheet,c.src_row::varchar src_row,
+    coalesce(f.trade_time,f.trade_time_utc)::varchar "time",f.amount::varchar amount,f.balance::varchar balance,
+    f.currency,
+    case when f.self_account=f.payer_account then '出' when f.self_account=f.payee_account then '入' end way,
+    f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
+    f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
+    f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
+    f.summary,f.channel,f.trade_no
+from effective_flows f
+join chosen c on c.flow_id=f.id
+join import_sources s on s.case_id=f.case_id and s.source_id=c.source_id
+left join import_materials mt on mt.case_id=f.case_id and mt.source_id=c.source_id
+where f.case_id=?"""
+
+# The main-account marks of the case, by the number as each own record wrote it.
+_MAIN_SQL = """select distinct f.raw_self_account account,m.source main_mark
+from effective_flows f join effective_main_accounts m on m.case_id=f.case_id and m.account=f.self_account
+where f.case_id=? and coalesce(f.raw_self_account,'')<>''"""
+
+_PAIRS_SQL = """select k.flow_id::varchar flow_no,k.kept_id::varchar kept_flow_no,
+    case when s.flow_id is not null then '同侧重复' else '两侧账本同笔' end kind,
+    case when s.flow_id is not null then 'same_side' else mp.rule end basis
+from fact_fold_members k
+left join same_side_folds s on s.case_id=k.case_id and s.flow_id=k.flow_id
+left join mirror_pairs mp on mp.case_id=k.case_id and mp.flow_id=k.flow_id
+where k.case_id=?"""
+
+_SCHEMA = {
+    "ledger_rows": """create table ledger_rows (
+        source_id varchar not null, record_no bigint not null, flow_no bigint not null,
+        file varchar, sheet varchar, src_row bigint, "time" timestamp,
+        amount decimal(18,2), balance decimal(18,2), currency varchar, way varchar,
+        own_account varchar, own_name varchar, own_card varchar,
+        payer_account varchar, payer_name varchar, payer_bank varchar,
+        payee_account varchar, payee_name varchar, payee_bank varchar,
+        summary varchar, channel varchar, trade_no varchar,
+        primary key (source_id, record_no))""",
+    "pairs_known": """create table pairs_known (
+        flow_no bigint not null primary key, kept_flow_no bigint not null, kind varchar not null, basis varchar)""",
+}
+
+# One sentence per column, shown by the schema tool (Chinese, the panel's language).
+DESCRIPTIONS = {
+    "ledger_rows": ("本案生效流水，每条一行；(source_id, record_no) 回原件", {
+        "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
+        "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
+        "time": "交易时间（原样）", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
+        "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
+        "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
+        "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
+        "payee_bank": "收款方开户行", "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号"}),
+    "accounts": ("本案本方账户（按原件所写的账号），每个一行", {
+        "account": "本方账号", "name": "户名，多个用“、”连接", "cards": "用过的卡号，最近的在前",
+        "main_mark": "主账号标记来源（manual 人工、auto 自动），不是主账号为空", "records": "记录数",
+        "first_time": "最早交易时间", "last_time": "最晚交易时间"}),
+    "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
+        "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
+        "kind": "两侧账本同笔，或同侧重复", "basis": "认定所依的规则名"}),
+}
+
+# Front-end defaults; the background review sets its own smaller limits.
+ROW_LIMIT, CHAR_LIMIT, CELL_LIMIT = 200, 6000, 60
+# Rows read past which the total is reported as "more than".
+COUNT_LIMIT = 100_000
+TIMEOUT_SECONDS = 20
+MEMORY_FLOOR, MEMORY_CAP = 256 * 1024**2, 2 * 1024**3
+# Snapshots kept at once and how long an unused one stays.
+KEEP, IDLE_SECONDS = 2, 600
+
+
+class QueryError(Exception):
+    """A statement refused or stopped; ``code`` is stable, the message is for the model."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _folder():
+    return db.DATA_DIR / "case-query"
+
+
+def sweep_orphans():
+    """Remove every snapshot file a previous process left (one process owns the data folder)."""
+    folder = _folder()
+    if folder.is_dir():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _memory_budget():
+    return max(MEMORY_FLOOR, min(db.spare_memory(), MEMORY_CAP))
+
+
+@dataclass
+class Snapshot:
+    case_id: int
+    revision: str
+    store: str
+    connection: duckdb.DuckDBPyConnection
+    path: Path | None
+    reserved: frozenset
+    rows: dict
+    built_seconds: float
+    used: float = field(default_factory=time.monotonic)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    closed: bool = False
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self.connection.close()
+            if self.path is not None:
+                for leftover in (self.path, self.path.with_name(self.path.name + ".wal")):
+                    leftover.unlink(missing_ok=True)
+
+
+_BATCH = 8192
+
+
+def _copy(connection, table, sql, params):
+    """Stream one reading of the main database into a snapshot table, a bounded batch at a time.
+    Every column arrives as text (exact: no float money) and is cast by the table's declared type."""
+    import pandas as pd
+    with db.raw_rows(sql, params) as rows:
+        batch = []
+        for row in rows:
+            batch.append(row)
+            if len(batch) == _BATCH:
+                _insert(connection, table, pd.DataFrame(batch, dtype=object))
+                batch = []
+        if batch:
+            _insert(connection, table, pd.DataFrame(batch, dtype=object))
+
+
+def _insert(connection, table, frame):
+    connection.register("incoming", frame)
+    try:
+        connection.execute(f"insert into {table} by name select * from incoming")
+    finally:
+        connection.unregister("incoming")
+
+
+def _load(connection, case_id):
+    """Fill the snapshot from one committed read of the case; returns the revision it belongs to."""
+    from .. import analysis_snapshot
+    for table in ("ledger_rows", "pairs_known"):
+        connection.execute(_SCHEMA[table])
+    connection.execute("create table main_marks (account varchar, main_mark varchar)")
+    with analysis_snapshot.case_read_snapshot(case_id):
+        revision = analysis_snapshot.revision(case_id)
+        _copy(connection, "ledger_rows", _LEDGER_SQL, [case_id, case_id])
+        _copy(connection, "main_marks", _MAIN_SQL, [case_id])
+        _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+    connection.execute("""create table accounts as
+        with cards as (
+          select own_account,own_card,max("time") last_used from ledger_rows
+          where coalesce(own_card,'')<>'' group by all
+        )
+        select l.own_account account,
+          string_agg(distinct l.own_name,'、' order by l.own_name) name,
+          (select string_agg(c.own_card,'、' order by c.last_used desc nulls last,c.own_card)
+             from cards c where c.own_account=l.own_account) cards,
+          (select min(main_mark) from main_marks m where m.account=l.own_account) main_mark,
+          count(*) records,min(l."time") first_time,max(l."time") last_time
+        from ledger_rows l where coalesce(l.own_account,'')<>'' group by l.own_account""")
+    connection.execute("drop table main_marks")
+    return revision
+
+
+def _bound(connection, memory):
+    """Before any data: one thread, the borrowed memory budget, no Python object read by its name."""
+    connection.execute("set threads=1")
+    connection.execute(f"set memory_limit='{int(memory)}B'")
+    connection.execute("set python_enable_replacements=false")
+
+
+def _lock(connection):
+    """After loading: nothing outside this database, and no setting can change again."""
+    connection.execute("set enable_external_access=false")
+    connection.execute("set lock_configuration=true")
+
+
+def build(case_id, *, store="memory"):
+    """A new locked snapshot of the case's current ledger. ``store``: memory, or file (a
+    temporary database under the data folder, removed on close and at the next start)."""
+    if store not in ("memory", "file"):
+        raise ValueError(store)
+    started = time.monotonic()
+    path = None
+    if store == "file":
+        _folder().mkdir(parents=True, exist_ok=True)
+        path = _folder() / f"{uuid.uuid4().hex}.duckdb"
+        connection = duckdb.connect(str(path), config={"temp_directory": ""})
+    else:
+        connection = duckdb.connect(":memory:")
+    try:
+        _bound(connection, _memory_budget())
+        revision = _load(connection, case_id)
+        if path is not None:
+            connection.execute("checkpoint")
+        reserved = frozenset(name.lower() for (name,) in connection.execute(
+            "select view_name from duckdb_views() union select table_name from duckdb_tables()").fetchall())
+        rows = {table: connection.execute(f"select count(*) from {table}").fetchone()[0] for table in TABLES}
+        _lock(connection)
+    except BaseException:
+        connection.close()
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
+    return Snapshot(case_id, revision, store, connection, path, reserved, rows, time.monotonic() - started)
+
+
+_cache: dict = {}
+_cache_lock = threading.Lock()
+
+
+def snapshot(case_id, *, store="memory"):
+    """The case's snapshot at its current revision: reused within a revision, rebuilt when it changes."""
+    from .. import analysis_snapshot
+    current = analysis_snapshot.revision(case_id)
+    key = case_id, store
+    with _cache_lock:
+        found = _cache.get(key)
+        if found is not None and found.revision == current and not found.closed:
+            found.used = time.monotonic()
+            return found
+    fresh = build(case_id, store=store)
+    with _cache_lock:
+        stale = _cache.pop(key, None)
+        _cache[key] = fresh
+        expired = _expire_locked()
+    for old in [stale, *expired]:
+        if old is not None and old is not fresh:
+            old.close()
+    return fresh
+
+
+def _expire_locked():
+    now = time.monotonic()
+    expired = [key for key, item in _cache.items() if now - item.used > IDLE_SECONDS]
+    by_age = sorted((item.used, key) for key, item in _cache.items() if key not in expired)
+    expired += [key for _, key in by_age[:max(0, len(by_age) - KEEP)]]
+    return [_cache.pop(key) for key in expired]
+
+
+def release(case_id=None):
+    """Close the snapshots of one case (a session ended, the case was deleted), or all of them."""
+    with _cache_lock:
+        keys = [key for key in _cache if case_id is None or key[0] == case_id]
+        gone = [_cache.pop(key) for key in keys]
+    for item in gone:
+        item.close()
+
+
+def schema_text(snap):
+    lines = []
+    for table in TABLES:
+        title, columns = DESCRIPTIONS[table]
+        lines.append(f"{table}（{snap.rows[table]} 行）：{title}")
+        types = dict(snap.connection.execute(
+            "select column_name,data_type from duckdb_columns() where table_name=? order by column_index",
+            [table]).fetchall())
+        lines += [f"  {name} {types[name]}：{text}" for name, text in columns.items()]
+    return "\n".join(lines)
+
+
+@dataclass
+class Result:
+    text: str
+    total: int
+    listed: int
+    more: bool
+    tables: tuple
+    digest: str
+    clue: bool
+
+
+def digest(sql):
+    return hashlib.sha256(sql.encode("utf-8")).hexdigest()[:16]
+
+
+def _cell(value, width):
+    if value is None:
+        text = "∅"
+    elif isinstance(value, decimal.Decimal):
+        text = format(value, "f")
+    elif isinstance(value, dt.datetime):
+        text = value.isoformat(sep=" ")
+    else:
+        text = str(value)
+    text = text.replace("\r", " ").replace("\n", " ").replace("|", "¦")
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def _render(columns, rows, total, more, *, char_limit, cell_limit):
+    keyed = "source_id" in columns and "record_no" in columns
+    header = " | ".join(columns)
+    lines, used = [header], len(header) + 1
+    for row in rows:
+        line = " | ".join(_cell(value, cell_limit) for value in row)
+        if keyed:
+            values = dict(zip(columns, row))
+            line = f"[{values['source_id']}:{values['record_no']}] " + line
+        if used + len(line) + 1 > char_limit:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    listed = len(lines) - 1
+    lines.append(f"共 {'超过 ' if more else ''}{total} 行，已列 {listed} 行。" +
+                 ("" if keyed else "结果不含记录号，只作线索，不能作为依据引用。"))
+    return "\n".join(lines), listed, not keyed
+
+
+def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
+          timeout=TIMEOUT_SECONDS):
+    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result."""
+    with snap.lock:
+        if snap.closed:
+            raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
+        try:
+            checked = check.check(snap.connection, sql, TABLES, snap.reserved)
+        except check.Rejected as refused:
+            raise QueryError(refused.code, str(refused)) from None
+        # Fixed order: the statement's own ORDER BY, else every column left to right.
+        wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
+        timer = threading.Timer(timeout, snap.connection.interrupt)
+        timer.start()
+        try:
+            cursor = snap.connection.execute(wrapper, [checked.tree])
+            columns = [d[0] for d in cursor.description]
+            kept, total = [], 0
+            while total <= COUNT_LIMIT:
+                batch = cursor.fetchmany(2048)
+                if not batch:
+                    break
+                if len(kept) < row_limit:
+                    kept += batch[:row_limit - len(kept)]
+                total += len(batch)
+            more = total > COUNT_LIMIT
+        except duckdb.InterruptException:
+            raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
+        except duckdb.OutOfMemoryException:
+            raise QueryError("memory", "查询超出内存上限，已中止。请缩小范围。") from None
+        except duckdb.Error as error:
+            raise QueryError("failed", f"查询未能执行：{type(error).__name__}") from None
+        finally:
+            timer.cancel()
+            snap.used = time.monotonic()
+    text, listed, clue = _render(columns, kept, min(total, COUNT_LIMIT), more,
+                                 char_limit=char_limit, cell_limit=cell_limit)
+    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue)
+
+
+def _log_path():
+    return db.DATA_DIR / "logs" / "case-query.jsonl"
+
+
+_LOG_LIMIT = 1024 * 1024
+_log_lock = threading.Lock()
+
+
+def record(case_id, *, digest_text, tables, rows, outcome):
+    """One local line per front-end query: time, digest, tables, rows, outcome; no values, never uploaded."""
+    entry = {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "case_id": int(case_id),
+             "digest": digest_text, "tables": list(tables), "rows": int(rows), "outcome": outcome}
+    path = _log_path()
+    with _log_lock:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size > _LOG_LIMIT:
+                path.replace(path.with_suffix(".jsonl.1"))
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass  # The record never changes a query's outcome.

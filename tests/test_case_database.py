@@ -1,0 +1,217 @@
+"""Read-only case database (app/services/case_database): snapshot, lock, statement check, results.
+
+Synthetic transactions only. The adversarial statements are run twice: through the
+statement check (refused before running), and directly on the locked snapshot
+connection (refused by the lock alone), so each layer holds without the other.
+"""
+import decimal
+
+import duckdb
+import pytest
+
+from app.services import case_database
+from app.services.decisions import evidence_pair
+
+ROWS = """交易时间,付款账号,收款账号,交易金额,余额,摘要,本方账号
+2026-01-01 10:00:00,SYN-A,SYN-B,123.45,876.55,货款,SYN-A
+2026-01-02 11:30:00,SYN-C,SYN-A,0.10,876.65,退款 6222000011112222,SYN-A
+2026-01-03 09:15:00,SYN-A,SYN-D,1000000.01,,工资,SYN-A
+"""
+OTHER = """交易时间,付款账号,收款账号,交易金额,本方账号
+2026-02-01 10:00:00,OTHER-X,OTHER-Y,9.99,OTHER-X
+"""
+
+
+def _import(client, make_case, text, name):
+    from test_case_isolation import finished_import
+    cid = make_case(name)
+    response = client.post("/api/import/preview", files={"file": (f"{name}.csv", text.encode())})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    payload = {"import_id": body["import_id"], "mode": "A", "case_id": cid,
+               "mapping": {**body["mapping"], "self_account": "本方账号"}}
+    assert finished_import(client, payload)["stage"] == "done"
+    return cid
+
+
+@pytest.fixture
+def cases(client, make_case):
+    case_database.release()
+    first = _import(client, make_case, ROWS, "syn-first")
+    other = _import(client, make_case, OTHER, "syn-other")
+    yield first, other
+    case_database.release()
+
+
+def test_snapshot_holds_only_the_case_with_exact_money_and_the_cited_source(cases, database):
+    first, _ = cases
+    snap = case_database.build(first)
+    try:
+        rows = snap.connection.execute(
+            "select flow_no,source_id,record_no,amount,balance,way,own_account,payee_account,summary "
+            "from ledger_rows order by flow_no").fetchall()
+        assert [r[3] for r in rows] == [decimal.Decimal("123.45"), decimal.Decimal("0.10"), decimal.Decimal("1000000.01")]
+        assert rows[2][4] is None  # unknown balance stays unknown
+        assert [r[5] for r in rows] == ["出", "入", "出"]
+        assert all(r[6] == "SYN-A" for r in rows)
+        assert "OTHER" not in str(rows)
+        # The same original record the review evidence tools cite, flow by flow.
+        cited = evidence_pair._sources(first, [r[0] for r in rows])
+        assert {r[0]: (r[1], r[2]) for r in rows} == {k: v[:2] for k, v in cited.items()}
+        assert snap.rows == {"ledger_rows": 3, "accounts": 1, "pairs_known": 0}
+        account = snap.connection.execute("select account,records,main_mark from accounts").fetchall()
+        assert account == [("SYN-A", 3, "auto")]
+        assert "case_id" not in case_database.schema_text(snap)
+    finally:
+        snap.close()
+
+
+LOCKED = [
+    "select * from read_csv('{path}')",
+    "select * from glob('{dir}/*')",
+    "attach '{dir}/other.duckdb' as other",
+    "copy ledger_rows to '{dir}/out.csv'",
+    "install httpfs",
+    "load httpfs",
+    "set enable_external_access=true",
+    "set lock_configuration=false",
+    "set memory_limit='64GB'",
+    "set threads=8",
+    "select * from secret_frame",
+    "export database '{dir}/dump'",
+]
+
+
+@pytest.mark.parametrize("statement", LOCKED)
+def test_the_lock_alone_refuses_outside_reads_and_setting_changes(cases, tmp_path, statement):
+    import pandas as pd
+    secret_frame = pd.DataFrame({"x": ["outside"]})  # noqa: F841 - a replacement scan would find it by name
+    (tmp_path / "plain.csv").write_text("a\n1\n")
+    snap = case_database.build(cases[0])
+    try:
+        with pytest.raises(duckdb.Error):
+            snap.connection.execute(statement.format(path=tmp_path / "plain.csv", dir=tmp_path)).fetchall()
+        assert snap.connection.execute("select current_setting('threads')").fetchone()[0] == 1
+        assert not (tmp_path / "out.csv").exists() and not (tmp_path / "dump").exists()
+    finally:
+        snap.close()
+
+
+REFUSED = [
+    ("select 1; select 2", "statements"),
+    ("select * from ledger_rows -- x\n; select 1", "statements"),
+    ("/* a */ select 1; /* b */ copy ledger_rows to 'out.csv'", "not_select"),
+    ("insert into ledger_rows (source_id) values ('x')", "not_select"),
+    ("pragma version", "not_select"),
+    ("attach 'x.duckdb' as y", "not_select"),
+    ("select * from read_csv('/etc/passwd')", "node"),
+    ("select * from 'plain.csv'", "table"),
+    ("select * from glob('*')", "node"),
+    ("select getenv('HOME')", "function"),
+    ("select current_setting('threads')", "function"),
+    ("select getvariable('x')", "function"),
+    ("select * from memory.main.ledger_rows", "qualified"),
+    ("select * from main.ledger_rows", "qualified"),
+    ("select * from information_schema.tables", "qualified"),
+    ("select * from duckdb_columns", "table"),
+    ("select * from duckdb_settings()", "node"),
+    ("select * from query_table('ledger_rows')", "node"),
+    ("with duckdb_columns as (select 1) select * from duckdb_columns", "cte_name"),
+    ("with recursive r(n) as (select 1 union all select n+1 from r) select * from r", "node"),
+    ("select * from ledger_rows using sample 10%", "sample"),
+    ("select now()", "function"),
+    ("select random()", "function"),
+    ("select list_transform([1], x -> x + 1)", "function"),
+    ("select $1", "expression"),
+    ("select main.lower(summary) from ledger_rows", "function"),
+    ("", "empty"),
+    ("select " + "1+" * 5000 + "1", "too_long"),
+]
+
+
+@pytest.mark.parametrize("statement,code", REFUSED)
+def test_the_statement_check_refuses_before_running(cases, statement, code):
+    snap = case_database.snapshot(cases[0])
+    with pytest.raises(case_database.QueryError) as refused:
+        case_database.query(snap, statement)
+    assert refused.value.code == code
+
+
+def test_a_cartesian_product_is_interrupted_by_the_timeout(cases):
+    snap = case_database.snapshot(cases[0])
+    statement = ("select count(*) from ledger_rows a, ledger_rows b, ledger_rows c, ledger_rows d, ledger_rows e, "
+                 "ledger_rows f, ledger_rows g, ledger_rows h, ledger_rows i, ledger_rows j, ledger_rows k, "
+                 "ledger_rows l, ledger_rows m, ledger_rows n, ledger_rows o, ledger_rows p, ledger_rows q, "
+                 "ledger_rows r, ledger_rows s, ledger_rows t, ledger_rows u where a.summary || b.summary <> 'x'")
+    with pytest.raises(case_database.QueryError) as stopped:
+        case_database.query(snap, statement, timeout=0.5)
+    assert stopped.value.code == "timeout"
+    # The snapshot still answers afterwards.
+    assert case_database.query(snap, "select count(*) from ledger_rows").total == 1
+
+
+def test_results_are_keyed_fixed_order_bounded_and_replayable(cases):
+    snap = case_database.snapshot(cases[0])
+    first = case_database.query(snap, "select source_id,record_no,amount,summary from ledger_rows")
+    again = case_database.query(snap, "select source_id,record_no,amount,summary from ledger_rows")
+    assert first.text == again.text and first.digest == again.digest
+    lines = first.text.splitlines()
+    assert lines[1].startswith("[") and "123.45" in first.text and "1000000.01" in first.text
+    assert lines[-1] == "共 3 行，已列 3 行。" and not first.clue
+    assert first.tables == ("ledger_rows",)
+    # Without record numbers: a clue only.
+    clue = case_database.query(snap, "select own_account,sum(amount) from ledger_rows group by all")
+    assert clue.clue and "只作线索" in clue.text and "1000123.56" in clue.text
+    # Bounded: rows, characters and each cell.
+    many = case_database.query(snap, "select a.source_id,a.record_no,b.summary from ledger_rows a, ledger_rows b",
+                               row_limit=4, char_limit=10_000, cell_limit=8)
+    assert many.total == 9 and many.listed == 4 and many.text.endswith("共 9 行，已列 4 行。")
+    short = case_database.query(snap, "select * from ledger_rows", char_limit=200)
+    assert short.listed < 3 and short.text.splitlines()[-1].startswith("共 3 行")
+
+
+def test_the_snapshot_is_reused_within_a_revision_and_rebuilt_after_a_change(cases, client):
+    from app import analysis_snapshot
+    first = case_database.snapshot(cases[0])
+    assert case_database.snapshot(cases[0]) is first
+    analysis_snapshot.invalidate(cases[0])
+    second = case_database.snapshot(cases[0])
+    assert second is not first and first.closed and second.revision != first.revision
+    with pytest.raises(case_database.QueryError) as closed:
+        case_database.query(first, "select 1")
+    assert closed.value.code == "snapshot_closed"
+
+
+def test_a_file_snapshot_lives_in_the_data_folder_until_closed_and_orphans_are_swept(cases, database):
+    snap = case_database.build(cases[0], store="file")
+    assert snap.path.parent == database.DATA_DIR / "case-query" and snap.path.exists()
+    assert case_database.query(snap, "select count(*) from ledger_rows").text.startswith("count_star()")
+    snap.close()
+    assert not snap.path.exists()
+    orphan = database.DATA_DIR / "case-query" / "left-by-a-crash.duckdb"
+    orphan.write_bytes(b"synthetic")
+    case_database.sweep_orphans()
+    assert not orphan.exists()
+
+
+def test_the_local_record_holds_no_statement_or_value(cases, database):
+    snap = case_database.snapshot(cases[0])
+    result = case_database.query(snap, "select * from ledger_rows where summary like '%6222000011112222%'")
+    case_database.record(cases[0], digest_text=result.digest, tables=result.tables, rows=result.total, outcome="ok")
+    text = (database.DATA_DIR / "logs" / "case-query.jsonl").read_text(encoding="utf-8")
+    assert result.digest in text and '"rows": 1' in text
+    assert "6222000011112222" not in text and "summary" not in text and "SYN-" not in text
+
+
+def test_a_limit_without_order_reads_the_same_rows_from_every_snapshot_of_a_revision(cases):
+    # Single thread over a static snapshot: an unordered LIMIT is stable (an engine behavior,
+    # held here), and the rows it returns are then put in a fixed order.
+    statement = "select source_id,record_no,amount from ledger_rows limit 2"
+    texts = set()
+    for store in ("memory", "file", "memory"):
+        snap = case_database.build(cases[0], store=store)
+        try:
+            texts.add(case_database.query(snap, statement).text)
+        finally:
+            snap.close()
+    assert len(texts) == 1
