@@ -144,7 +144,7 @@ def test_a_handle_in_the_one_recorded_form_is_kept_as_given(value):
 
 
 @pytest.mark.parametrize("value", ["6222000011112222", "12345678", "R1234", "@1.62220000111"])
-def test_a_handle_its_pattern_admits_but_outside_the_recorded_form_is_kept_by_digest(value):
+def test_a_handle_its_pattern_admits_but_outside_the_recorded_form_is_kept_by_length_alone(value):
     # A pattern that lets a run of digits through: the call is served, the receipt never holds the digits.
     rule = {"type": "string", "pattern": "^(R?[0-9]{1,16}|@[0-9]\\.[0-9]{1,14})$", "maxLength": 16}
     tool, ran = _tool(_schema(record=rule), texts=())
@@ -152,6 +152,7 @@ def test_a_handle_its_pattern_admits_but_outside_the_recorded_form_is_kept_by_di
 
     assert ran == [{"record": value}]
     receipt = provider.official_review_receipt
-    assert receipt["tool_calls"][0]["target"] == {"record": {"handle_sha256": _digest(value),
-                                                             "handle_chars": len(value)}}
-    assert value not in models._json(receipt)
+    # Neither the value nor its digest, which a number could be found from: its length and the mark alone.
+    assert receipt["tool_calls"][0]["target"] == {"record": {"handle_unrecorded": True, "handle_chars": len(value)}}
+    recorded = models._json(receipt)
+    assert value not in recorded and _digest(value) not in recorded

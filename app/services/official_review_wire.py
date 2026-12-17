@@ -56,8 +56,8 @@ PRODUCT_TARGET_LIMIT = 96
 HANDLE_LIMIT = 16
 # The one written form of a handle the receipt keeps as given, the same for every tool: a capital letter or two
 # and a few digits (R2, C12), `#` and a few digits, or `@` source and record numbers (@3.120). A tool's pattern may
-# admit more; a handle outside this form is kept like an open text, by digest and length, so a run of digits a
-# pattern lets through (an account number) never reaches a receipt.
+# admit more; a handle outside this form is kept by its length alone, without a digest (a number's digest gives
+# the number back to anyone who tries them all), so a run of digits a pattern lets through never reaches a receipt.
 RECORDED_HANDLE = re.compile(r"[A-Z]{1,2}[0-9]{1,3}|#[0-9]{1,4}|@[0-9]{1,3}\.[0-9]{1,7}")
 _PATTERN_LIMIT = 96
 TEXT_LIMIT = 8000
@@ -288,8 +288,8 @@ def fits(arguments, schema):
 
 def recorded_target(tool, arguments):
     """The arguments of a call as its receipt keeps them: an enumerated value, or a handle in the one recorded
-    form, as given; an open text, or any other handle, as the digest of its compact JSON (the string as given,
-    not normalized) and its length."""
+    form, as given; an open text as the digest of its compact JSON (the string as given, not normalized) and its
+    length; any other handle by its length alone and a mark that it was not recorded."""
     texts = getattr(tool, "texts", ())
     properties = tool.input_schema["properties"]
 
@@ -297,7 +297,8 @@ def recorded_target(tool, arguments):
         if key in texts:
             return {"text_sha256": sha256(_json(value).encode()).hexdigest(), "text_chars": len(value)}
         if "pattern" in properties[key] and not RECORDED_HANDLE.fullmatch(value):
-            return {"handle_sha256": sha256(_json(value).encode()).hexdigest(), "handle_chars": len(value)}
+            # Most likely a number: its digest could be found by trying every number, so only its length is kept.
+            return {"handle_unrecorded": True, "handle_chars": len(value)}
         return value
 
     return {key: kept(key, value) for key, value in arguments.items()}
