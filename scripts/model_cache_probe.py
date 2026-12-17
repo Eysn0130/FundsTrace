@@ -16,6 +16,12 @@ conversation shares the review model's process) and the four answers are compare
 argument set is fit for the product only if they agree. --only limits the run to the given prompt numbers
 (the numbers of a full run, so the prompts are the same ones).
 
+With --first the model is a first-answer model (d1-2B, D3-nano): those servers answer only the product's
+/v1/systemone route, so each prompt is sent as the product sends a single-choice question (`state` the
+material, one `choice` question with its criteria) and the server is started with the product's first-answer
+batch sizes (the context in one batch). The answer compared is the server's whole reply for the question, its
+choice and confidence together; the conversation between prompts is a long unrelated single-choice question.
+
 Synthetic prompts only. Nothing is written but this report on standard output.
 
     python scripts/model_cache_probe.py --server /path/llama-server --model /path/Qwen3.5-9B-Q4_K_M.gguf \\
@@ -77,7 +83,26 @@ def _conversation(turn):
             {"role": "user", "content": f"用一句话概括第 {turn % 160} 段。"}]
 
 
-def _ask(port, messages, answer):
+CHOICES = {"A": "借方行数不超过一半", "B": "借方行数超过一半", "NONE": "无法判断"}
+
+
+def _systemone(port, state, question):
+    """A single-choice question as the product's first answers send it (desktop_model_trial.single_choice)."""
+    body = {"state": state, "questions": {"choice": {"type": "choice", "instructions": question, "criteria": CHOICES}}}
+    connection = HTTPConnection("127.0.0.1", port, timeout=1800)
+    connection.request("POST", "/v1/systemone", body=json.dumps(body, ensure_ascii=False).encode(),
+                       headers={"Content-Type": "application/json"})
+    response = connection.getresponse()
+    data = response.read()
+    if response.status != 200:
+        raise SystemExit(f"a request answered {response.status}")
+    return json.dumps(json.loads(data).get("answers"), sort_keys=True, ensure_ascii=False)
+
+
+def _ask(port, messages, answer, first=False):
+    if first:
+        text = "\n".join(message["content"] for message in messages if message["role"] == "user")
+        return _systemone(port, text, "借方行数是否超过一半？")
     body = {"model": "probe", "temperature": 0, "seed": SEED, "cache_prompt": False, "max_tokens": answer,
             "chat_template_kwargs": {"enable_thinking": False}, "messages": messages}
     connection = HTTPConnection("127.0.0.1", port, timeout=1800)
@@ -97,6 +122,9 @@ def _run(args, extra, prompts, *, between=False):
     command = [args.server, "--model", args.model, "--alias", "probe", "--port", str(port), "--threads", str(args.threads),
                "--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1", *extra,
                "--ctx-size", str(args.context), "--gpu-layers", "0", "--device", "none", "--log-disable"]
+    if args.first:
+        # model_runtime.PARAMETERS["first"]: a first-answer model evaluates a whole prompt in one batch.
+        command += ["--batch-size", str(args.context), "--ubatch-size", str(args.context)]
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 300
@@ -114,9 +142,9 @@ def _run(args, extra, prompts, *, between=False):
         memory, digests, seconds = [_memory(process.pid)], [], []
         for position, index in enumerate(order):
             if between and position:
-                _ask(port, _conversation(index), 64)
+                _ask(port, _conversation(index), 64, args.first)
             started = time.monotonic()
-            content = _ask(port, [{"role": "user", "content": _prompt(index, args.rows)}], args.answer)
+            content = _ask(port, [{"role": "user", "content": _prompt(index, args.rows)}], args.answer, args.first)
             digests.append(sha256(content.encode()).hexdigest())
             seconds.append(round(time.monotonic() - started, 1))
             memory.append(_memory(process.pid))
@@ -166,6 +194,9 @@ def main():
     parser.add_argument("--variant", action="append", default=[],
                         help='further arguments to add to "before" and compare, for example "--ctx-checkpoints 0"')
     parser.add_argument("--only", help="comma-separated prompt numbers to ask instead of 0..prompts-1 (with --history)")
+    parser.add_argument("--first", action="store_true",
+                        help="a first-answer model: ask through /v1/systemone with the product's first-answer batch sizes "
+                             "(use --context 8192, the first answers' context)")
     parser.add_argument("--history", action="store_true",
                         help="check that each answer is the same from a fresh process, in order, in reverse order and in "
                              "order with a long conversation request between every two prompts")
