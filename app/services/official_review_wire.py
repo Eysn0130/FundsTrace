@@ -54,6 +54,11 @@ PRODUCT_TARGET_LIMIT = 96
 # a short handle the question names (a record number such as "R2"), bound by a pattern and recorded as
 # given, and an open text the tool reads (a query), bound in length and recorded only by its digest.
 HANDLE_LIMIT = 16
+# The one written form of a handle the receipt keeps as given, the same for every tool: a capital letter or two
+# and a few digits (R2, C12), `#` and a few digits, or `@` source and record numbers (@3.120). A tool's pattern may
+# admit more; a handle outside this form is kept like an open text, by digest and length, so a run of digits a
+# pattern lets through (an account number) never reaches a receipt.
+RECORDED_HANDLE = re.compile(r"[A-Z]{1,2}[0-9]{1,3}|#[0-9]{1,4}|@[0-9]{1,3}\.[0-9]{1,7}")
 _PATTERN_LIMIT = 96
 TEXT_LIMIT = 8000
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
@@ -282,11 +287,20 @@ def fits(arguments, schema):
 
 
 def recorded_target(tool, arguments):
-    """The arguments of a call as its receipt keeps them: each open text as the digest of its compact JSON (the
-    string as given, not normalized) and its length; every other argument as given."""
+    """The arguments of a call as its receipt keeps them: an enumerated value, or a handle in the one recorded
+    form, as given; an open text, or any other handle, as the digest of its compact JSON (the string as given,
+    not normalized) and its length."""
     texts = getattr(tool, "texts", ())
-    return {key: {"text_sha256": sha256(_json(value).encode()).hexdigest(), "text_chars": len(value)}
-            if key in texts else value for key, value in arguments.items()}
+    properties = tool.input_schema["properties"]
+
+    def kept(key, value):
+        if key in texts:
+            return {"text_sha256": sha256(_json(value).encode()).hexdigest(), "text_chars": len(value)}
+        if "pattern" in properties[key] and not RECORDED_HANDLE.fullmatch(value):
+            return {"handle_sha256": sha256(_json(value).encode()).hexdigest(), "handle_chars": len(value)}
+        return value
+
+    return {key: kept(key, value) for key, value in arguments.items()}
 
 
 def check_tools(tools):

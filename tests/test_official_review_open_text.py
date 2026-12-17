@@ -131,3 +131,27 @@ def test_the_final_answer_tool_declares_no_open_text():
     with pytest.raises(ValueError):
         wire.check_tools((wire.ReviewTool(tool.name, tool.description, tool.input_schema, tool.run,
                                           submission=tool.submission, texts=("comment",)),))
+
+
+@pytest.mark.parametrize("value", ["R2", "C12", "#7", "@3.120"])
+def test_a_handle_in_the_one_recorded_form_is_kept_as_given(value):
+    rule = {"type": "string", "pattern": "^(R[0-9]|C[0-9]{2}|#[0-9]|@[0-9]\\.[0-9]{3})$", "maxLength": 16}
+    tool, ran = _tool(_schema(record=rule), texts=())
+    _, provider, _ = _review([calls(QUERY, {"record": value}), gate.says(gate.ANSWER)], (tool,))
+
+    assert ran == [{"record": value}]
+    assert provider.official_review_receipt["tool_calls"][0]["target"] == {"record": value}
+
+
+@pytest.mark.parametrize("value", ["6222000011112222", "12345678", "R1234", "@1.62220000111"])
+def test_a_handle_its_pattern_admits_but_outside_the_recorded_form_is_kept_by_digest(value):
+    # A pattern that lets a run of digits through: the call is served, the receipt never holds the digits.
+    rule = {"type": "string", "pattern": "^(R?[0-9]{1,16}|@[0-9]\\.[0-9]{1,14})$", "maxLength": 16}
+    tool, ran = _tool(_schema(record=rule), texts=())
+    _, provider, _ = _review([calls(QUERY, {"record": value}), gate.says(gate.ANSWER)], (tool,))
+
+    assert ran == [{"record": value}]
+    receipt = provider.official_review_receipt
+    assert receipt["tool_calls"][0]["target"] == {"record": {"handle_sha256": _digest(value),
+                                                             "handle_chars": len(value)}}
+    assert value not in models._json(receipt)
