@@ -215,3 +215,19 @@ def test_a_limit_without_order_reads_the_same_rows_from_every_snapshot_of_a_revi
         finally:
             snap.close()
     assert len(texts) == 1
+
+
+def test_a_two_ledger_fold_is_listed_with_its_rule_and_who_decided(client, database, make_case, flow_row):
+    from test_import_main_mirror_integration import seed_tracked_source
+    case_database.release()
+    cid, _, ids = seed_tracked_source(client, database, make_case, flow_row, ["SYN-A", "SYN-B"])
+    assert database.q_raw("select count(*) n from mirror_pairs where case_id=? and flow_id<>kept_id", [cid])[0]["n"] == 1
+    snap = case_database.build(cid)
+    try:
+        pairs = snap.connection.execute("select flow_no,kept_flow_no,kind,basis,decided_by from pairs_known").fetchall()
+        assert len(pairs) == 1
+        flow, kept, kind, basis, decided_by = pairs[0]
+        assert {flow, kept} == set(ids) and kind == "两侧账本同笔" and basis == "120s" and decided_by == "rule"
+        assert snap.rows["ledger_rows"] == 2
+    finally:
+        snap.close()

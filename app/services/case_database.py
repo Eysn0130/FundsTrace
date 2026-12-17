@@ -71,13 +71,46 @@ _MAIN_SQL = """select distinct f.raw_self_account account,m.source main_mark
 from effective_flows f join effective_main_accounts m on m.case_id=f.case_id and m.account=f.self_account
 where f.case_id=? and coalesce(f.raw_self_account,'')<>''"""
 
-_PAIRS_SQL = """select k.flow_id::varchar flow_no,k.kept_id::varchar kept_flow_no,
-    case when s.flow_id is not null then '同侧重复' else '两侧账本同笔' end kind,
-    case when s.flow_id is not null then 'same_side' else mp.rule end basis
-from fact_fold_members k
-left join same_side_folds s on s.case_id=k.case_id and s.flow_id=k.flow_id
-left join mirror_pairs mp on mp.case_id=k.case_id and mp.flow_id=k.flow_id
-where k.case_id=?"""
+# Established relations only (nothing pending): the two-ledger folds (mirror_pairs, a
+# rule code, or ``decided_same`` and the standing "same" decision naming the record),
+# the same-side folds (a standing "same" decision naming the record, else the number
+# rule), and the records a confirmed settlement notice joins (event_members, the
+# lowest record kept). A same-side fold wins over a mirror row of the same record,
+# as fact_fold_members reads them.
+_PAIRS_SQL = """with mirror_standing as (
+    select d.decision_id,d.actor,d.seq,m.flow_id from mirror_decisions d
+    join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+    where d.case_id=$1 and d.verdict='same'
+      and not exists(select 1 from mirror_decisions n where n.case_id=d.case_id and n.supersedes=d.decision_id)
+), side_standing as (
+    select d.decision_id,d.actor,d.seq,m.flow_id from same_side_decisions d
+    join same_side_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+    where d.case_id=$1 and d.verdict='same'
+      and not exists(select 1 from same_side_decisions n where n.case_id=d.case_id and n.supersedes=d.decision_id)
+), side as (
+    select s.flow_id,s.kept_id,
+      (select decision_id from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) decision_id,
+      (select actor from side_standing d where d.flow_id in (s.flow_id,s.kept_id) order by seq desc limit 1) actor
+    from same_side_folds s where s.case_id=$1 and s.flow_id<>s.kept_id
+), mirror as (
+    select mp.flow_id,mp.kept_id,mp.rule,
+      (select decision_id from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) decision_id,
+      (select actor from mirror_standing d where d.flow_id in (mp.flow_id,mp.kept_id) order by seq desc limit 1) actor
+    from mirror_pairs mp where mp.case_id=$1 and mp.flow_id<>mp.kept_id
+      and not exists(select 1 from same_side_folds s where s.case_id=mp.case_id and s.flow_id=mp.flow_id)
+), settled as (
+    select m.flow_id,min(m.flow_id) over (partition by m.event_id) kept_id,m.event_id
+    from event_members m where m.case_id=$1 and m.status='confirmed'
+)
+select flow_id::varchar flow_no,kept_id::varchar kept_flow_no,'同侧重复' kind,
+    coalesce(decision_id,'same_side_number') basis,coalesce(actor,'rule') decided_by from side
+union all
+select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
+    case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
+    case when rule='decided_same' then coalesce(actor,'user') else 'rule' end from mirror
+union all
+select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'rule' from settled
+where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)"""
 
 _SCHEMA = {
     "ledger_rows": """create table ledger_rows (
@@ -90,12 +123,14 @@ _SCHEMA = {
         summary varchar, channel varchar, trade_no varchar,
         primary key (source_id, record_no))""",
     "pairs_known": """create table pairs_known (
-        flow_no bigint not null primary key, kept_flow_no bigint not null, kind varchar not null, basis varchar)""",
+        flow_no bigint not null primary key, kept_flow_no bigint not null, kind varchar not null,
+        basis varchar, decided_by varchar)""",
 }
 
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
 DESCRIPTIONS = {
-    "ledger_rows": ("本案生效流水，每条一行；(source_id, record_no) 回原件", {
+    "ledger_rows": ("本案生效流水，每条一行。都是登记值，不是原格文字（时间已解析、金额为精确小数、号码取原件写法）；"
+                    "要看原格请用 source_id:record_no 查卷宗或 counterpart_cells", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
         "time": "交易时间（原样）", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
@@ -109,7 +144,10 @@ DESCRIPTIONS = {
         "first_time": "最早交易时间", "last_time": "最晚交易时间"}),
     "pairs_known": ("已认定的同笔或重复关系，每条被并入的流水一行；待定的不在其中", {
         "flow_no": "被并入的流水号", "kept_flow_no": "保留代表这件事的流水号",
-        "kind": "两侧账本同笔，或同侧重复", "basis": "认定所依的规则名"}),
+        "kind": "两侧账本同笔、同侧重复，或清算说明同笔",
+        "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、same_side_number 同侧号码相连等）"
+                 "或决定编号、清算事件编号",
+        "decided_by": "认定方：rule 规则、user 用户、model 模型"}),
 }
 
 # Front-end defaults; the background review sets its own smaller limits.
