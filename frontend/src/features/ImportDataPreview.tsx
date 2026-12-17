@@ -6,13 +6,15 @@ export const previewHeadings = ['行号','交易时间','交易类型','交易�
 export const previewWidths = [96,238,130,208,208,220,208,220,220,90,220,240,220,200,200,150,220,200];
 export const previewMoneyColumns = [8, 10];
 
-export function ImportDataPreview({ rows, filename, heading = '数据预览', note, ariaLabel = '数据预览，可上下左右滚动' }: {
+export function ImportDataPreview({ rows, filename, heading = '数据预览', note, ariaLabel = '数据预览，可上下左右滚动', memberNames }: {
   rows: PreviewFlow[]; filename: string; feedback?: boolean; heading?: string; note?: string; ariaLabel?: string;
+  /** Display only: {member path: name as written} from the import's table summary. */
+  memberNames?: Record<string, string>;
 }) {
   const sourceRows = rows.flatMap(row => row.source_row != null && row.source_row > 0 ? [row.source_row] : []);
   const range = sourceRows.length ? `（第 ${Math.min(...sourceRows)}–${Math.max(...sourceRows)} 行）` : '';
   return <section className="ft-preview-section"><div className="ft-section-heading"><h4>{heading}{range}</h4>{note && <span>{note}</span>}</div>
-    <ImportTable autoSize className="ft-preview-scroll" label={ariaLabel} headings={previewHeadings} widths={previewWidths} moneyColumns={previewMoneyColumns}><tbody>{rows.map((row, index) => <tr key={index}>{previewCells(row).map((value,column)=><td key={column} className={previewMoneyColumns.includes(column) ? 'ft-money' : undefined} title={column===0 ? `${row.source_member || filename} · 原始第 ${row.source_row ?? '—'} 行${row.source_record_no != null ? ` · 记录 ${row.source_record_no}` : ''}` : undefined}><ImportCellValue>{value}</ImportCellValue></td>)}</tr>)}</tbody></ImportTable>
+    <ImportTable autoSize className="ft-preview-scroll" label={ariaLabel} headings={previewHeadings} widths={previewWidths} moneyColumns={previewMoneyColumns}><tbody>{rows.map((row, index) => <tr key={index}>{previewCells(row).map((value,column)=><td key={column} className={previewMoneyColumns.includes(column) ? 'ft-money' : undefined} title={column===0 ? `${(row.source_member && memberNames?.[row.source_member]) || row.source_member || filename} · 原始第 ${row.source_row ?? '—'} 行${row.source_record_no != null ? ` · 记录 ${row.source_record_no}` : ''}` : undefined}><ImportCellValue>{value}</ImportCellValue></td>)}</tr>)}</tbody></ImportTable>
   </section>;
 }
 
