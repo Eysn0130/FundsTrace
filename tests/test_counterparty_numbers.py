@@ -77,7 +77,7 @@ def test_a_row_without_numbers_lists_none():
 
 def test_one_number_under_two_ledgers_is_refused(monkeypatch):
     from app import db
-    answers = iter([[{"self_account": "3333-0000444"}, {"self_account": "33330000444"}], []])
+    answers = iter([[{"self_account": "3333-0000444"}, {"self_account": "33330000444"}], [], []])
     monkeypatch.setattr(db, "q_raw", lambda *_args, **_kw: next(answers))
     try:
         numbers.ledger_key(1, "33330000444")

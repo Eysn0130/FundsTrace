@@ -160,9 +160,12 @@ def own_numbers(case_id, record):
             pair = {_key(row["card"] or ""), _key(row["account"] or "")}
             if pair & keys:
                 keys |= {key for key in pair if key}
+        # The other numbers a standing ledger identity holds as the same book (account_identity).
+        held = db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])
+        books = {_key(row["ledger"]) for row in held if {_key(row["member"]), _key(row["ledger"])} & keys}
+        keys |= {key for row in held if _key(row["ledger"]) in books
+                 for key in (_key(row["member"]), _key(row["ledger"])) if key}
     # Spellings of one number share its key (account_keys.spelling_key), so the keys cover them.
-    # Pending (#342): the other numbers an adopted ledger identity holds as the same book join here, and so
-    # in names_us; whichever of #342 and this module reaches main later adds them, with a test.
     return frozenset(keys)
 
 
@@ -223,6 +226,9 @@ def ledger_key(case_id, number):
     aliases = db.q_raw("select card,account from card_account_aliases where case_id=?", [case_id])
     named = {account for account in accounts if _key(account) == key}
     named |= {row["account"] for row in aliases if _key(row["card"] or "") == key and row["account"] in accounts}
+    named |= {row["ledger"] for row in db.q_raw(
+        "select member,ledger from standing_ledger_identities where case_id=?", [case_id])
+        if _key(row["member"]) == key and row["ledger"] in accounts}
     if len(named) > 1:
         raise ValueError("number_ambiguous")
     return next(iter(named), None)

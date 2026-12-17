@@ -191,6 +191,20 @@ def test_a_posting_that_names_another_number_of_its_ledger_names_no_counterparty
     assert _totals(client, cid)[0]["upper"] == 61
 
 
+
+def test_the_other_numbers_of_a_joined_ledger_are_its_own_to_the_counterparty_check(client, make_case):
+    """A row of the account export whose other ledger writes the card as its counterpart names the
+    record's own book: the card is that ledger's number, and a check that looks the card up finds it."""
+    from types import SimpleNamespace
+    from app.services.decisions import counterparty_numbers as numbers
+    cid = make_case("readers counterparty numbers")
+    _two_exports(client, cid)
+    [row] = db.q_raw("select min(id) id from effective_flows where case_id=? and raw_self_account=?", [cid, ACCOUNT])
+    record = SimpleNamespace(id=str(row["id"]))
+    assert {ACCOUNT, CARD} <= numbers.own_numbers(cid, record)
+    assert numbers.names_us(cid, record, SimpleNamespace(counterpart=CARD)) == "us"
+    assert numbers.ledger_key(cid, CARD) == ACCOUNT
+
 def test_a_pair_a_check_sets_apart_stays_two_nodes_marked(client, make_case, monkeypatch):
     """A check a joined pair must also pass: the two stay apart, every record counts where it is
     written, and both nodes say how many records coincide."""
