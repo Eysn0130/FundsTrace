@@ -316,6 +316,41 @@ def compare(first, second):
     return result
 
 
+# ---------------------------------------------------------------- the model runtime
+
+def make_runtime(models, server, review_files, node, folder):
+    """The ``modelRuntime`` object for this checkout's model manifest (desktop/model-manifest.json), read
+    from a local folder of weights: each weight is linked into ``folder`` beside the ``verified.json`` the
+    runtime reads, after its size and SHA-256 are checked. Returns the object."""
+    import hashlib
+
+    manifest = json.loads((ROOT / "desktop" / "model-manifest.json").read_text(encoding="utf-8"))["files"]
+    folder = Path(folder).resolve()
+    if folder.exists():
+        raise SystemExit("--folder must not exist")
+    folder.mkdir(parents=True)
+    entries, weights = {}, {}
+    for item in manifest:
+        real = Path(models) / item["name"]
+        if not real.is_file() or real.stat().st_size != item["bytes"]:
+            raise SystemExit(f"{item['name']}: missing or of another size in {models}")
+        digest = hashlib.sha256()
+        with real.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 24), b""):
+                digest.update(block)
+        if digest.hexdigest() != item["sha256"]:
+            raise SystemExit(f"{item['name']}: SHA-256 differs from the manifest")
+        link = folder / real.name
+        link.symlink_to(real)
+        entries[link.name] = {"bytes": item["bytes"], "mtimeMs": link.stat().st_mtime_ns / 1e6, "sha256": item["sha256"]}
+        weights[item["id"]] = {"path": str(link), "bytes": item["bytes"], "sha256": item["sha256"]}
+    (folder / "verified.json").write_text(json.dumps({"version": 1, "files": entries}), encoding="utf-8")
+    runtime = {"server": str(Path(server).resolve()), "lowMemory": False, "weights": weights}
+    if review_files is not None:
+        runtime["review"] = {"runtime": str(Path(review_files).resolve()), "node": str(Path(node).resolve())}
+    return runtime
+
+
 # ---------------------------------------------------------------- commands
 
 def _commit():
@@ -411,12 +446,26 @@ def main(argv=None):
                         help="turn on, in the replay's backend only, the question paths the shipped product keeps off")
     replay.add_argument("--capture", help="new folder outside the checkout for every exchange with a model, by "
                         "question; holds original values: keep it on the authorised machine only")
+    made = commands.add_parser("runtime", help="write the modelRuntime JSON for local weights (checked against "
+                               "this checkout's model manifest)")
+    made.add_argument("--models", required=True, help="folder holding the manifest's weight files")
+    made.add_argument("--server", required=True, help="the llama-server binary")
+    made.add_argument("--review-runtime", help="the review harness's files folder (DeepSeek-Harness runtime)")
+    made.add_argument("--node", help="the node binary for the review harness")
+    made.add_argument("--folder", required=True, help="new folder for the weight links and verified.json")
+    made.add_argument("--out", required=True)
     pair = commands.add_parser("compare", help="compare two reports of the same question set")
     pair.add_argument("first")
     pair.add_argument("second")
     args = parser.parse_args(argv)
     if args.command == "run":
         return run(args)
+    if args.command == "runtime":
+        if (args.review_runtime is None) != (args.node is None):
+            raise SystemExit("--review-runtime and --node go together")
+        runtime = make_runtime(args.models, args.server, args.review_runtime, args.node, args.folder)
+        Path(args.out).write_text(json.dumps(runtime, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        return 0
     first, second = (json.loads(Path(path).read_text(encoding="utf-8")) for path in (args.first, args.second))
     print(json.dumps(compare(first, second), ensure_ascii=False, indent=1))
     return 0

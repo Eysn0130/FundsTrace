@@ -225,3 +225,25 @@ def test_the_host_opens_only_the_switches_it_finds_and_records_each_exchange(tmp
     assert json.loads(first.read_text(encoding="utf-8"))["request"] == {"q": "原值"}
     recorded = json.loads(review.read_text(encoding="utf-8"))
     assert recorded["request"] == "请求" and recorded["reply"].startswith("data:")
+
+
+def test_the_runtime_object_links_checked_weights_beside_their_list(tmp_path, monkeypatch):
+    import hashlib
+    models = tmp_path / "models"
+    models.mkdir()
+    files = []
+    for role, name in (("d1-2b", "a.gguf"), ("d3-nano", "b.gguf")):
+        (models / name).write_bytes(name.encode() * 10)
+        files.append({"id": role, "name": name, "bytes": len(name.encode() * 10),
+                      "sha256": hashlib.sha256(name.encode() * 10).hexdigest()})
+    root = tmp_path / "root"
+    (root / "desktop").mkdir(parents=True)
+    (root / "desktop" / "model-manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+    monkeypatch.setattr(replay, "ROOT", root)
+    runtime = replay.make_runtime(models, tmp_path / "llama-server", None, None, tmp_path / "w")
+    assert set(runtime["weights"]) == {"d1-2b", "d3-nano"} and runtime["lowMemory"] is False and "review" not in runtime
+    listed = json.loads((tmp_path / "w" / "verified.json").read_text(encoding="utf-8"))["files"]
+    assert set(listed) == {"a.gguf", "b.gguf"} and (tmp_path / "w" / "a.gguf").resolve() == models / "a.gguf"
+    (models / "b.gguf").write_bytes(b"x" * len(b"b.gguf" * 10))
+    with pytest.raises(SystemExit):
+        replay.make_runtime(models, tmp_path / "llama-server", None, None, tmp_path / "w2")
