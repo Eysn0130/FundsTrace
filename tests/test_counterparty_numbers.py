@@ -106,7 +106,7 @@ def test_only_other_end_free_text_and_unmapped_columns_are_read():
 
 
 def test_the_other_ledger_names_us_blank_or_another(monkeypatch):
-    monkeypatch.setattr(numbers, "own_numbers", lambda _case, _record: frozenset({"6222020200112233"}))
+    monkeypatch.setattr(numbers, "own_numbers", lambda _case, _record, **_how: frozenset({"6222020200112233"}))
     record = SimpleNamespace(id="1")
     side = lambda written: numbers.names_us(1, record, SimpleNamespace(counterpart=written))
     assert side("6222-0202-0011-2233") == "us"

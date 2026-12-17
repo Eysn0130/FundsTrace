@@ -205,6 +205,26 @@ def test_the_other_numbers_of_a_joined_ledger_are_its_own_to_the_counterparty_ch
     assert numbers.names_us(cid, record, SimpleNamespace(counterpart=CARD)) == "us"
     assert numbers.ledger_key(cid, CARD) == ACCOUNT
 
+
+def test_a_ledger_joined_through_a_users_answer_is_ours_to_ask_and_find_but_neither_for_nor_against(
+        client, make_case):
+    """A ledger whose numbers include a card alias only a user's answer states: the card is no external
+    number to ask about and leads to the book, but a counterpart that writes it neither supports nor
+    contradicts a claim (advisor, 2026-12-17)."""
+    from types import SimpleNamespace
+    from app.services.decisions import counterparty_numbers as numbers
+    cid = make_case("readers answered alias")
+    _two_exports(client, cid)
+    db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,'SYN-ANSWER')",
+         [cid, CARD, ACCOUNT])
+    [row] = db.q_raw("select min(id) id from effective_flows where case_id=? and raw_self_account=?", [cid, ACCOUNT])
+    record = SimpleNamespace(id=str(row["id"]))
+    assert CARD in numbers.own_numbers(cid, record)
+    assert CARD not in numbers.own_numbers(cid, record, originals_only=True)
+    assert numbers.ledger_key(cid, CARD) == ACCOUNT
+    assert numbers.names_us(cid, record, SimpleNamespace(counterpart=CARD)) == "blank"
+    assert numbers.names_us(cid, record, SimpleNamespace(counterpart=ACCOUNT)) == "us"
+
 def test_a_pair_a_check_sets_apart_stays_two_nodes_marked(client, make_case, monkeypatch):
     """A check a joined pair must also pass: the two stay apart, every record counts where it is
     written, and both nodes say how many records coincide."""
