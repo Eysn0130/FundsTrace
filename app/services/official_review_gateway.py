@@ -279,48 +279,40 @@ class _ReviewExchange:
             # Every tool is withdrawn, the final-answer tool too: the model's server holds a text answer to the
             # answer schema, never a tool call to its parameters (seen 12-17), so the last answer comes as text.
             approved = {key: value for key, value in approved.items() if key != "tools"}
-        constrain = (self.answer_schema is not None and not approved.get("tools")
+        # A text answer on a turn that still offers tools is not held to the answer schema (seen 12-17: prose
+        # around a fenced object). With a schema to hold it to, the same turn is asked once more without tools.
+        early = bool(approved.get("tools") and self.answer_schema is not None
                      and self.provider.answer_format == "json_schema")
-        reasoning = 0
-        if self.reasoning is not None:
-            reasoning = self.reasoning.tools if approved.get("tools") else self.reasoning.answer
-        forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
-                                                  self.answer_schema if constrain else None,
-                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
-        self._check_active()
-        self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
-                              "forwarded_bytes": len(forwarded), "added_fields": added})
-        if withdrawn:
-            self.requests[-1]["tools_withdrawn"] = True
-        self.answer_constrained = self.answer_constrained or constrain
-        if self.answer_budget is not None:
-            self.requests[-1]["max_tokens"] = self.answer_budget
-        if self.thinking:
-            self.requests[-1]["max_tokens"] = self.thinking_budget
-            self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
-        if self.reasoning is not None:
-            # Each turn names its own allowance, 0 included: the review's turns need not agree.
-            self.requests[-1]["reasoning_budget_tokens"] = reasoning
-            if reasoning:
-                self.requests[-1]["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
-        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
-                                      sending=self._sending)
-        self.requests[-1]["response_sha256"] = _digest(body)
         try:
-            if self.thinking or reasoning:
-                # The reasoning ends here. Neither the host nor a later turn receives it, and no
-                # receipt, diagnostic or log holds it: only how much there was.
-                body, private = wire.split_reasoning(body)
-                if reasoning:
-                    self.requests[-1]["reasoning_deltas"] = private
-            result = wire.terminal(body, self.provider.protocol)
+            body, result = self._ask(raw, approved)
         except wire.TerminalFailure as exc:
-            self.terminal_failure = exc.stage
-            raise
+            if not (early and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
+                self.terminal_failure = exc.stage
+                raise
+            result = None
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             self.terminal_failure = "native_stream_rejected"
             raise
+        if early and not isinstance(result, wire.WitnessCall) and (result is None or self.submit is not None):
+            # An unreadable text, or any text where the answer is handed in through the final-answer tool: the
+            # model has answered before its budget was spent. Its turn is asked again under the answer schema;
+            # the host only ever sees that answer. The receipt keeps both responses' digests and why.
+            first = self.requests.pop()
+            approved = {key: value for key, value in approved.items() if key != "tools"}
+            try:
+                body, result = self._ask(raw, approved)
+            except wire.TerminalFailure as exc:
+                self.terminal_failure = exc.stage
+                raise
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                self.terminal_failure = "native_stream_rejected"
+                raise
+            self.requests[-1]["early_answer"] = {key: first[key] for key in ("forwarded_sha256", "response_sha256")}
+            withdrawn = "early_answer"
+        if withdrawn:
+            self.requests[-1]["tools_withdrawn"] = True
+            self.requests[-1]["withdrawn_because"] = (
+                withdrawn if type(withdrawn) is str else "time" if self._spent() < self.tool_budget else "budget")
         self._check_active()
         if isinstance(result, wire.WitnessCall):
             refused = None
@@ -357,6 +349,43 @@ class _ReviewExchange:
             if self.submit is not None and self.requests[-1].get("tools_withdrawn"):
                 self._final_text(result)
         return body
+
+    def _ask(self, raw, approved):
+        """Forward one approved turn to the model: (the body for the host, its parsed terminal). The turn's
+        request entry is appended; a failure to parse propagates for the caller to classify."""
+        constrain = (self.answer_schema is not None and not approved.get("tools")
+                     and self.provider.answer_format == "json_schema")
+        reasoning = 0
+        if self.reasoning is not None:
+            reasoning = self.reasoning.tools if approved.get("tools") else self.reasoning.answer
+        forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
+                                                  self.answer_schema if constrain else None,
+                                                  thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
+        self._check_active()
+        self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
+                              "forwarded_bytes": len(forwarded), "added_fields": added})
+        self.answer_constrained = self.answer_constrained or constrain
+        if self.answer_budget is not None:
+            self.requests[-1]["max_tokens"] = self.answer_budget
+        if self.thinking:
+            self.requests[-1]["max_tokens"] = self.thinking_budget
+            self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
+        if self.reasoning is not None:
+            # Each turn names its own allowance, 0 included: the review's turns need not agree.
+            self.requests[-1]["reasoning_budget_tokens"] = reasoning
+            if reasoning:
+                self.requests[-1]["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
+        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
+                                      sending=self._sending)
+        self.requests[-1]["response_sha256"] = _digest(body)
+        if self.thinking or reasoning:
+            # The reasoning ends here. Neither the host nor a later turn receives it, and no
+            # receipt, diagnostic or log holds it: only how much there was.
+            body, private = wire.split_reasoning(body)
+            if reasoning:
+                self.requests[-1]["reasoning_deltas"] = private
+        return body, wire.terminal(body, self.provider.protocol)
 
     def _spent(self):
         """The budget the review's calls have used: every call, the open one too, but those refused."""

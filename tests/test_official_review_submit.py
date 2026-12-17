@@ -184,3 +184,34 @@ def test_the_comment_stays_out_of_the_verdict_digest():
     with_comment, without = {**ACCEPTED, "comment": "6200000000000000017"}, dict(ACCEPTED)
     assert investigate.verdict_digest(with_comment) == investigate.verdict_digest(without)
     assert investigate.verdict_digest(without) == gate._digest(wire._json(ACCEPTED))
+
+
+def _text(content):
+    return gate._stream(gate._chunk({"role": "assistant", "content": content}), gate._chunk({}, "stop"), gate._USAGE,
+                        "[DONE]")
+
+
+@pytest.mark.parametrize("early", [
+    # Seen 12-17: prose around a fenced object, on a turn that still offered tools; and a bare object.
+    "核对完毕，结论如下：\n```json\n" + json.dumps({"answer": "R1", "confidence": 0.8}) + "\n```",
+    json.dumps(GOOD)])
+def test_an_answer_written_before_the_budget_is_spent_is_asked_again_under_the_answer_schema(early):
+    tool, _ = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), _text(early), gate.says(GOOD)], (tool, _submit()),
+                                     answer_schema=investigate.submission_schema(SUBMISSION))
+
+    assert answer == GOOD and len(seen) == 3
+    assert "tools" in seen[1] and "tools" not in seen[2] and "json_schema" in seen[2]
+    receipt = provider.official_review_receipt
+    assert (receipt["final_round_constrained"], receipt["terminal_tool"]) == (True, False)
+    turn = receipt["native_turns"][1]
+    assert (turn["tools_withdrawn"], turn["withdrawn_because"]) == (True, "early_answer")
+    assert set(turn["early_answer"]) == {"forwarded_sha256", "response_sha256"} and len(receipt["native_turns"]) == 2
+    assert "R1" not in json.dumps(turn["early_answer"])
+
+
+def test_the_budget_turn_says_why_its_tools_were_withdrawn():
+    tool, _ = _tool()
+    _, provider, _ = _review([calls(GROUP, "G1"), gate.says(GOOD)], (tool, _submit()), tool_budget=1,
+                             answer_schema=investigate.submission_schema(SUBMISSION))
+    assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
