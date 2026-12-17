@@ -112,7 +112,9 @@ def _published(case):
 
 def search(case, query, limit=LIMIT):
     """Keyword search of the case's published knowledge base: a list of {document, name, chunk, index, text,
-    score}, best first. Empty when the case has no knowledge base or the query has no searchable terms."""
+    score}, best first. Empty when the case has no knowledge base or the query has no searchable terms.
+    A hit can come from the document's title, its heading path or a question the engine generated for the
+    chunk, so the returned text does not always contain the query's words."""
     if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid search")
     folder, view = _published(case)
