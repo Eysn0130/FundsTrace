@@ -4,6 +4,7 @@ import datetime
 import decimal
 import json
 import os
+import sys
 import threading
 from contextlib import ExitStack, contextmanager
 
@@ -25,12 +26,16 @@ def _violation(kind, *, product_only=False):
     """A database use that can wait on itself: tests fail on it, the product records it once a site.
     With ``product_only``, only a use from the application's own code counts (a test may use the
     connection of its own single thread directly)."""
-    import traceback
-    frames = [frame for frame in traceback.extract_stack()[:-2]
-              if not frame.filename.endswith(("/app/db.py", "contextlib.py"))]
-    if product_only and not (frames and frames[-1].filename.startswith(_APP_DIR)):
+    # The nearest caller outside this module (and contextlib): cheap, since a use the product
+    # already recorded returns here on every call.
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_code.co_filename == __file__
+                                 or frame.f_code.co_filename.endswith("contextlib.py")):
+        frame = frame.f_back
+    filename = frame.f_code.co_filename if frame is not None else "?"
+    if product_only and not filename.startswith(_APP_DIR):
         return
-    site = f"{frames[-1].filename.rsplit('/', 1)[-1]}:{frames[-1].lineno}" if frames else "?"
+    site = f"{os.path.basename(filename)}:{frame.f_lineno if frame is not None else 0}"
     if LOCK_CHECKS:
         lock_violations.append((kind, site))
         if os.environ.get("FUND_DB_LOCK_CHECKS") == "raise":
