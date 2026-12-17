@@ -59,16 +59,25 @@ def test_a_second_refusal_closes_the_review():
     assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
 
 
-def test_the_last_turn_keeps_only_the_final_answer_tool_and_it_is_outside_the_budget():
+def test_the_last_turn_withdraws_every_tool_and_reads_its_text_answer_under_the_answer_schema():
     tool, _ = _tool()
-    answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2")], (tool, _submit()),
-                                     tool_budget=1)
-    assert answer == ACCEPTED
-    assert [item["function"]["name"] for item in seen[1]["tools"]] == ["mcp__fundstrace__" + wire.SUBMIT]
-    assert "json_schema" not in seen[1]
-    # The last turn must call it (the setting tried on the bundled server); an ordinary turn may not be forced.
-    assert seen[1]["tool_choice"] == "required" and "tool_choice" not in seen[0]
-    assert "tool_choice" in provider.official_review_receipt["native_turns"][1]["added_fields"]
+    schema = investigate.submission_schema(SUBMISSION)
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(GOOD)], (tool, _submit()), tool_budget=1,
+                                     answer_schema=schema)
+    assert answer == GOOD
+    # The server holds a text answer to its schema, not a tool call to its parameters (seen 12-17).
+    assert "tools" not in seen[1] and "json_schema" in seen[1] and "tool_choice" not in seen[1]
+    receipt = provider.official_review_receipt
+    assert (receipt["final_round_constrained"], receipt["terminal_tool"]) == (True, False)
+    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED)) and receipt["verdict_deduped"] == 1
+    assert receipt["native_turns"][1]["tools_withdrawn"] is True
+
+
+def test_a_last_text_answer_that_does_not_hold_closes_the_review():
+    tool, _ = _tool()
+    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says({**GOOD, "answer": "R9"})], (tool, _submit()),
+                                  tool_budget=1, answer_schema=investigate.submission_schema(SUBMISSION))
+    assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
 
 
 def test_a_text_answer_is_recorded_as_not_handed_in():

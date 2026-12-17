@@ -393,6 +393,9 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         submission = Submission(tuple(options), verdict, require_confidence)
         lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION, submission_schema(submission), _never,
                                  submission=submission),)
+        # The turn after the budget offers no tool: the answer comes as text under this schema (answer mode), read
+        # by the same rules as a hand-in. The server holds an answer to its schema; it does not hold a tool call.
+        schema = submission_schema(submission)
 
     def incomplete(reason):
         # Only consult the provider after this exchange has started.
@@ -410,8 +413,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if not active() or failure == "stale":
             return incomplete("stale")
         stage = getattr(provider, "last_review_stage", None)
-        if verdict is not None and stage in ("verdict_invalid", "host_terminal_mismatch"):
-            # Refused twice, or a host whose own final text differs from the answer it handed in.
+        if stage == "tool_arguments_invalid" or verdict is not None and stage in ("verdict_invalid",
+                                                                                  "host_terminal_mismatch"):
+            # A tool's arguments or a final answer refused twice (the gate answers the first refusal for another
+            # try), or a host whose own final text differs from the answer it handed in: malformed.
             return incomplete("investigation_reply_invalid")
         if verdict is not None and stage == "native_parallel_calls":
             # A turn with two calls (a submission beside another call): malformed like a bad answer, counted on
@@ -433,6 +438,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     # ends on a call, every other one on a turn of text.
     turns = [turn for turn in receipt.get("native_turns", ()) if not turn.get("synthetic")]
     handed = verdict is not None and receipt.get("terminal_tool") is True
+    # The last turn's answer, given as text under the final answer's schema once the tools were withdrawn.
+    constrained = verdict is not None and not handed and receipt.get("final_round_constrained") is True
     if (receipt.get("native_and_host_proposal_identical") is not True
             or receipt.get("tool_count") != len(calls)
             or len(turns) != len(calls) + (0 if handed else 1)
@@ -442,10 +449,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     if verdict is not None:
         # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
         # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
-        accepted = read_submission(reply, submission)[0] if handed else None
-        if (accepted is None or accepted != reply or receipt.get("verdict_sha256") != verdict_digest(reply)
-                or receipt.get("comment_chars") != len(reply.get("comment") or "")):
+        accepted = read_submission(reply, submission)[0] if handed or constrained else None
+        if (accepted is None or handed and accepted != reply
+                or receipt.get("verdict_sha256") != verdict_digest(accepted)
+                or receipt.get("comment_chars") != len(accepted.get("comment") or "")):
             return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+        reply = accepted
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         return AgentResult(reply["answer"], None, len(calls),
@@ -504,7 +513,7 @@ class Verdict(NamedTuple):
 
 SUBMIT_PROMPT = ("\n查证结束后，单独一轮调用 submit_verdict 提交终答（不要和其它工具同轮），不要直接回复文字。"
                  "basis 写结论所依据的记录号；excluded 逐项写出排除了竞争清单里的哪些代码、排除理由代码和所据记录号；"
-                 "先后分不出的竞争不能算排除，不要列。")
+                 "先后分不出的竞争不能算排除，不要列。取证次数用完时工具会全部撤下，届时直接按 submit_verdict 的同样字段输出一个 JSON 对象。")
 
 
 def _never(_arguments):
@@ -633,19 +642,10 @@ def verdict_digest(answer):
 
 
 def submission_shape(arguments, submission):
-    """What a refused hand-in looked like, without any value or digest of one: the answer's own field names it
-    carried, how many other keys, and each own field's JSON type and length. A refused hand-in is not held to
-    the grammar; its values may write anything, a number among them."""
-    known = submission_schema(submission)["properties"]
-    if type(arguments) is not dict:
-        return {"type": type(arguments).__name__}
+    """What a refused hand-in looked like (`official_review_wire.argument_shape`): no value, no digest of one."""
+    from .. import official_review_wire as wire
 
-    def kind(value):
-        return {"type": type(value).__name__,
-                **({"length": len(value)} if isinstance(value, (str, list, dict)) else {})}
-
-    return {"fields": {key: kind(arguments[key]) for key in known if key in arguments},
-            "other_keys": sum(key not in known for key in arguments)}
+    return wire.argument_shape(arguments, submission_schema(submission))
 
 
 def read_submission(arguments, submission):

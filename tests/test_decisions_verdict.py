@@ -154,11 +154,34 @@ def test_the_agent_lends_the_final_answer_tool_only_when_the_domain_gives_a_spec
     schema = _submit(provider).input_schema
     assert {"basis", "excluded"} <= set(schema["required"]) and "submit_verdict" in provider.prompt
     assert schema["properties"]["excluded"]["items"]["properties"]["why"]["enum"] == list(investigate.WHY)
-    assert "basis" not in provider.schema["properties"]
+    # The last turn, without tools, answers as text under the same schema the tool takes.
+    assert provider.schema == schema
 
     plain, provider = _agent({"answer": "R1", "confidence": 0.9})
     assert plain.answer == "R1" and plain.verdict is None and "basis" not in provider.schema["properties"]
     assert not any(tool.name == "submit_verdict" for tool in provider.tools)
+
+
+def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
+    provider = _Provider()
+    decision = SimpleNamespace(first={})
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    def constrained(prompt, *_args, answer_schema, tools=(), **_kwargs):
+        from app.services import official_review_wire as wire
+
+        accepted = wire.read_submission(next(tool for tool in tools if tool.name == wire.SUBMIT),
+                                        _reply(basis=["R1", "R0", "R1"]))[0]
+        provider.official_review_receipt = {
+            "native_and_host_proposal_identical": True, "tool_count": 0, "tool_calls": [], "native_turns": [{}],
+            "terminal_tool": False, "final_round_constrained": True, "verdict_deduped": 1,
+            "verdict_sha256": investigate.verdict_digest(accepted), "comment_chars": 0}
+        return _reply(basis=["R1", "R0", "R1"])
+
+    provider.review_counterparty = constrained
+    found = investigate.agent(provider, decision, "卷宗", "问题", _OPTIONS, {"t": tool}, {"t": tool.target_schema},
+                              {}, lambda: True, require_confidence=True, verdict=_SPEC)
+    assert found.answer == "R1" and found.verdict.basis == ("R0", "R1") and found.reason is None
 
 
 def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
@@ -304,10 +327,11 @@ def _trial():
              # The same question told to break the schema: if the server builds a grammar from the final-answer
              # tool's parameters, the call still comes back inside them; otherwise the gate's refusal is all.
              "prompt-provoke.txt": provider.prompt + _PROVOKE + "\n"}
+    # The last turn, once the budget is spent: no tool, the answer as text under this schema.
+    files["answer-schema-final.json"] = json.dumps(provider.schema, ensure_ascii=False, indent=2) + "\n"
     for protocol, label in ((wire.CHAT, "chat"), (wire.RESPONSES, "responses")):
-        for suffix, table in (("", wire.offered_tools(protocol, (), tools, name=wire.TOOL)),
-                              ("-final", wire.final_tools(protocol, tools))):
-            files[f"tools-{label}{suffix}.json"] = json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+        table = wire.offered_tools(protocol, (), tools, name=wire.TOOL)
+        files[f"tools-{label}.json"] = json.dumps(table, ensure_ascii=False, indent=2) + "\n"
         files[f"closing-{label}.sse"] = wire.closing(protocol, provider.reply_accepted).decode("utf-8")
     return files
 
