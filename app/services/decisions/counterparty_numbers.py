@@ -19,7 +19,8 @@ stays in the list, so a row with one reused number still counts one, and the che
 
 Status in 0.2.1: not wired to any question and not used by any calibration; it is not part of this version's
 frozen tool set or framework digest. Path one stays off until it is wired, and until the own keys here also
-hold the other numbers of an adopted ledger identity (#342), with a test.
+hold the other numbers of an adopted ledger identity (#342), with a test. Which identity card numbers are
+left out (by shape, or only next to words such as 身份证 or 证件) is the advisor's to confirm before wiring.
 """
 from datetime import datetime
 import re
@@ -66,15 +67,22 @@ def _dated(key):
 
 
 _ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+# The provinces' codes that open a resident identity card number.
+_REGIONS = frozenset({"11", "12", "13", "14", "15", "21", "22", "23", "31", "32", "33", "34", "35", "36", "37",
+                      "41", "42", "43", "44", "45", "46", "50", "51", "52", "53", "54", "61", "62", "63", "64", "65",
+                      "71", "81", "82"})
 
 
 def _identity_card(key):
-    """Whether a run of digits is a resident identity card number: 18 digits with a valid birth date and check
-    digit (an 'X' check is never a run), or the old 15 digits with a valid birth date. It names a person, not
-    an account, and no money can be traced to it."""
+    """Whether a run of digits reads as a resident identity card number: a province's code, then a birth date
+    (18 digits: a year from 1900 to this year, and the check digit; an 'X' check is never a run; the old 15
+    digits: a date of the 1900s). It names a person, not an account. Read only outside the account and card
+    columns (``numbers_in``), where a number of that shape is far likelier a card number than an account."""
+    if key[:2] not in _REGIONS:
+        return False
     if len(key) == 18:
         check = "10X98765432"[sum(int(digit) * weight for digit, weight in zip(key, _ID_WEIGHTS)) % 11]
-        return key[17] == check and _valid_day(key[6:14])
+        return key[17] == check and 1900 <= int(key[6:10]) <= datetime.now().year and _valid_day(key[6:14])
     return len(key) == 15 and _valid_day("19" + key[6:12])
 
 
@@ -86,28 +94,40 @@ def _valid_day(text):
     return True
 
 
-def runs(text):
-    """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``."""
+def runs(text, identity_cards=True):
+    """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``. ``identity_cards``
+    False keeps runs shaped as identity card numbers (an account or card column's own value)."""
     found = []
     for match in _RUN.finditer(text or ""):
         kind = account_keys.identifier_shape(match.group())
         key = _key(match.group())
-        if kind and key and not _dated(key) and not _identity_card(key):
+        if kind and key and not _dated(key) and not (identity_cards and _identity_card(key)):
             found.append((match.start(), match.end(), kind, key))
     return found
 
 
+NUMBER_COLUMN, TEXT_COLUMN = "number", "text"
+_NUMBER_FIELDS = frozenset(field for field in OTHER_END if field.endswith(("_account", "_card")))
+
+
 def scanned(evidence, header_row):
-    """Whether a column of one table area is read, by the import's mapping: a test on its column number. None
-    when the area has no mapping at all: then no column's use is known (a serial number or a time could read as
-    a number), and the row is not read."""
+    """How a column of one table area is read, by the import's mapping: NUMBER_COLUMN (mapped to the other
+    end's account or card), TEXT_COLUMN (the other end's name or bank, free text, or unmapped) or None (not
+    read). None for the whole area when it has no mapping at all: then no column's use is known (a serial
+    number or a time could read as a number), and the row is not read."""
     mapped = {}
     for item in evidence:
         if item.get("header_row") == header_row and item.get("column_index") is not None:
             mapped.setdefault(int(item["column_index"]), set()).add(item.get("field"))
     if not mapped:
         return None
-    return lambda column: (column not in mapped or bool(mapped[column] & (OTHER_END | FREE_TEXT)))
+
+    def read(column):
+        fields = mapped.get(column)
+        if fields is None:
+            return TEXT_COLUMN
+        return NUMBER_COLUMN if fields & _NUMBER_FIELDS else TEXT_COLUMN if fields & (OTHER_END | FREE_TEXT) else None
+    return read
 
 
 def numbers_in(cells, read, own, reused=lambda _key: False):
@@ -115,9 +135,10 @@ def numbers_in(cells, read, own, reused=lambda _key: False):
     without the keys in ``own``, each marked ``reused`` as the given test says."""
     found = []
     for column, text in cells:
-        if not read(column) or not isinstance(text, str):
+        role = read(column)
+        if not role or not isinstance(text, str):
             continue
-        for start, end, kind, key in runs(text):
+        for start, end, kind, key in runs(text, identity_cards=role != NUMBER_COLUMN):
             if key not in own:
                 found.append(Number(column, start, end, kind, bool(reused(key))))
     return tuple(found)

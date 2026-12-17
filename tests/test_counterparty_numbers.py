@@ -32,13 +32,25 @@ def _with_check(seventeen):
 
 
 def test_identity_card_numbers_are_no_account_numbers():
-    card = next(number for number in (_with_check("11010520410302%03d" % tail) for tail in range(100))
+    card = next(number for number in (_with_check("11010519410302%03d" % tail) for tail in range(100))
                 if number[-1] != "X")
     old = "110105410302123"
     assert numbers.numbers_in([(1, card), (2, old), (3, "证件 " + card)], _all, frozenset()) == ()
-    # Eighteen digits whose check digit or date does not hold remain a number.
+    # Eighteen digits whose check digit or date does not hold remain a number; so do fifteen digits with a
+    # valid date but no province's code.
     wrong = card[:17] + str((int(card[17]) + 1) % 10)
-    assert [item.column for item in numbers.numbers_in([(1, wrong), (2, "110105204113021230")], _all, frozenset())] == [1, 2]
+    cells = [(1, wrong), (2, "110105204113021230"), (3, "990105410302123")]
+    assert [item.column for item in numbers.numbers_in(cells, _all, frozenset())] == [1, 2, 3]
+
+
+def test_an_account_column_keeps_a_number_shaped_as_an_identity_card():
+    card = next(number for number in (_with_check("11010519410302%03d" % tail) for tail in range(100))
+                if number[-1] != "X")
+    evidence = [{"header_row": 1, "column_index": 3, "field": "counter_account"},
+                {"header_row": 1, "column_index": 5, "field": "summary"}]
+    read = numbers.scanned(evidence, 1)
+    found = numbers.numbers_in([(3, card), (5, "摘要 " + card)], read, frozenset())
+    assert [item.column for item in found] == [3]
 
 
 def test_the_own_account_and_its_spellings_are_not_external():
@@ -88,6 +100,7 @@ def test_only_other_end_free_text_and_unmapped_columns_are_read():
                 {"header_row": 2, "column_index": 5, "field": "trade_no"}]
     read = numbers.scanned(evidence, 1)
     assert [column for column in range(1, 7) if read(column)] == [2, 3, 5, 6]
+    assert [read(column) for column in (2, 3, 5)] == [numbers.TEXT_COLUMN, numbers.NUMBER_COLUMN, numbers.TEXT_COLUMN]
     cells = [(1, "11112222333"), (2, "11112222444"), (4, "11112222555"), (6, "11112222666")]
     assert [item.column for item in numbers.numbers_in(cells, read, frozenset())] == [2, 6]
 
