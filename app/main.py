@@ -3064,14 +3064,26 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 pending[column] = pending[column].map(timestamp_text)
         pending.to_excel(w, index=False, sheet_name="待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
+        from . import account_identity
+        joined = {}
+        if account_identity.unread(case_id) is None:
+            for row in db.q_raw("""select i.ledger,i.member,
+                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
+                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
             listed = [str(card) for card in item.get("cards") or [] if card]
-            if not listed:
+            others = joined.get(item.get("account"), set())
+            if not listed and not others:
                 continue
             shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
             cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
-                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+                          "显示卡号": shown if listed else "",
+                          "其余卡号": "\n".join(sorted({card for card in listed if card != shown})),
+                          "认定合并的其他号码": "\n".join(sorted(others))})
         if cards:
             pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
         if snapshot:

@@ -511,3 +511,28 @@ def test_taking_up_by_sources_derives_what_a_whole_case_rebuild_derives(client, 
     with db.transaction():
         event_resolution.rebuild(cid, ledgers_read=True, force_full=True)
     assert rows() == taken and account_identity.unread(cid) is None
+
+
+def test_the_account_cards_sheet_lists_the_numbers_joined_to_an_account(client, make_case):
+    """The workbook's account sheet lists, for an account, the number its other export writes once the
+    identities stand; while the case is being checked that column is empty."""
+    import io
+    from openpyxl import load_workbook
+
+    def sheet(cid):
+        _canvas(client, cid)
+        book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content),
+                             read_only=True)
+        if "账户卡号" not in book.sheetnames:
+            return {}
+        head, *rows = book["账户卡号"].values
+        assert head[-1] == "认定合并的其他号码"
+        return {row[0]: row[-1] for row in rows}
+    cid = make_case("readers sheet")
+    _two_exports(client, cid)
+    assert sheet(cid) == {ACCOUNT: CARD}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        register(client, cid, _elsewhere())
+        assert account_identity.wait_idle(120) and account_identity.unread(cid) == "pending"
+        assert ACCOUNT not in sheet(cid) or sheet(cid)[ACCOUNT] is None
