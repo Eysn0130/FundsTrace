@@ -79,7 +79,6 @@ def test_a_final_answer_is_read_back_as_codes():
     {"excluded": [{"rival": "row:R2", "why": "order_unknown", "refs": ["R2"]}]},          # no such reason
     {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": []}]},
     {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"], "note": "x"}]},
-    {"comment": "长" * 41},
 ])
 def test_a_final_answer_that_does_not_hold_together_is_malformed(change):
     assert investigate.read_verdict(_reply(**change), _SPEC) is None
@@ -128,6 +127,7 @@ class _Provider:
             "native_and_host_proposal_identical": True, "tool_count": len(calls), "tool_calls": calls,
             "native_turns": [{} for _ in calls] + ([{"synthetic": True}] if accepted is not None else [{}]),
             "terminal_tool": accepted is not None, "verdict_deduped": deduped,
+            "comment_dropped": accepted is not None and "comment" in arguments and "comment" not in accepted,
             "verdict_sha256": accepted and sha256(_wire_json(accepted).encode()).hexdigest()}
         self.reply_accepted = accepted
         return accepted if accepted is not None else self.reply
@@ -334,13 +334,18 @@ def test_exact_repeats_are_read_once_and_counted():
     assert investigate.read_verdict(_reply(excluded=[item, {**item, "why": "time_outside"}]), _SPEC) is None
 
 
-def test_a_comment_over_its_length_is_refused_and_may_come_once_more():
+def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
     # Seen on the bundled server: the grammar does not bound a string's length (about 110 characters came back).
+    # Advisor 12-17: drop the whole comment, never cut it, hand nothing back for it.
     submission = investigate.Submission(("R1", "R2", "DEFER"), _SPEC)
     long = _reply(comment="长" * (investigate.COMMENT_CHARS + 1))
-    assert investigate.read_submission(long, submission) == (None, "shape_invalid", 0)
-    assert investigate.read_submission(_reply(comment="长" * investigate.COMMENT_CHARS), submission)[1] is None
-    found, _ = _agent(submitted=[long, _reply(comment="余额只够付R1")], verdict=_SPEC)
-    assert found.answer == "R1" and found.verdict.comment == "余额只够付R1" and found.calls == 2
-    twice, _ = _agent(submitted=[long, long], verdict=_SPEC)
-    assert (twice.answer, twice.reason) == (None, "investigation_reply_invalid")
+    answer, code, _ = investigate.read_submission(long, submission)
+    assert code is None and "comment" not in answer and answer["basis"] == ["R0", "R1"]
+    fits = "长" * investigate.COMMENT_CHARS
+    assert investigate.read_submission(_reply(comment=fits), submission)[0]["comment"] == fits
+    found, _ = _agent(submitted=[long], verdict=_SPEC)
+    assert found.answer == "R1" and found.calls == 1
+    assert found.verdict.comment is None and found.verdict.comment_dropped is True
+    kept, _ = _agent(submitted=[_reply(comment=fits)], verdict=_SPEC)
+    assert kept.verdict.comment == fits and kept.verdict.comment_dropped is False
+    assert investigate.read_verdict(long, _SPEC).comment_dropped is True

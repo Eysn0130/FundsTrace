@@ -82,6 +82,7 @@ class _ReviewExchange:
         self.verdict_refused = 0
         self.verdict_refusal = None
         self.verdict_deduped = 0
+        self.comment_dropped = False
         # Unless the calling domain grants otherwise, the total number of reads and
         # tool calls is the number of registered pages and lent tools plus one.
         if tool_budget is None:
@@ -525,6 +526,8 @@ class _ReviewExchange:
         answer, code, repeats = wire.read_submission(self.submit, arguments)
         if answer is not None:
             self.verdict, self.verdict_deduped = answer, repeats
+            # A comment that did not fit is dropped from the accepted answer (never handed back).
+            self.comment_dropped = "comment" in arguments and "comment" not in answer
             text = wire.SUBMIT_RESULT
         else:
             self.verdict_refused += 1
@@ -632,6 +635,7 @@ class _ReviewExchange:
             if self.verdict is not None:
                 proof["verdict_sha256"] = _digest(models._json(self.verdict).encode())
                 proof["verdict_deduped"] = self.verdict_deduped
+                proof["comment_dropped"] = self.comment_dropped
         if self.mcp_methods:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:

@@ -448,7 +448,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if (accepted is None or accepted != reply
                 or receipt.get("verdict_sha256") != sha256(_wire_json(reply).encode()).hexdigest()):
             return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-        read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0))
+        read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
+                                                     comment_dropped=receipt.get("comment_dropped") is True)
         return AgentResult(reply["answer"], None, len(calls),
                            normalized_confidence(reply["confidence"]) if require_confidence else None,
                            terminal_matched=True, verdict=read)
@@ -499,6 +500,8 @@ class Verdict(NamedTuple):
     comment: str | None = None
     # How many exact repeats were read once (a record repeated in basis or refs, an excluded item repeated whole).
     deduped: int = 0
+    # Whether a comment came that did not fit and was dropped (shown empty).
+    comment_dropped: bool = False
 
 
 SUBMIT_PROMPT = ("\n查证结束后，单独一轮调用 submit_verdict 提交终答（不要和其它工具同轮），不要直接回复文字。"
@@ -575,12 +578,16 @@ def _read(reply, spec):
             repeats += 1
             continue
         excluded[rival] = (rival, why, refs)
-    comment = reply.get("comment")
-    if comment is not None and not (spec.comment and type(comment) is str and len(comment) <= COMMENT_CHARS):
+    comment, dropped = reply.get("comment"), False
+    if comment is not None and not spec.comment:
         return None, "shape_invalid"
+    if comment is not None and not (type(comment) is str and len(comment) <= COMMENT_CHARS):
+        # Advisor 12-17 (verdict-v2): the grammar does not bound a string's length. A comment that does not fit
+        # is dropped whole, never cut; the rest is read as usual and nothing is handed back for it.
+        comment, dropped = None, True
     if not set(spec.requires.get(reply.get("answer"), ())) <= set(basis):
         return None, "contradiction"
-    return Verdict(basis, tuple(excluded.values()), comment, repeats), None
+    return Verdict(basis, tuple(excluded.values()), comment, repeats, dropped), None
 
 
 # --- handing the final answer in through a tool (verdict-v2) ---------------------

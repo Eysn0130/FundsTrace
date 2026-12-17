@@ -136,3 +136,13 @@ def test_the_real_harness_ends_on_the_gates_closing_turn(monkeypatch, budget):
     assert len(seen) == 2
     receipt = provider.official_review_receipt
     assert receipt["terminal_tool"] is True and receipt["native_turns"][-1].get("synthetic") is True
+
+
+def test_a_comment_that_does_not_fit_is_dropped_and_receipted_not_handed_back():
+    spec = SPEC._replace(comment=True)
+    submission = investigate.Submission(("R1", "R2", "DEFER"), spec)
+    long = {**GOOD, "comment": "长" * (investigate.COMMENT_CHARS + 1)}
+    answer, provider, seen = _review([calls(wire.SUBMIT, long)], (_submit(submission=submission),))
+    assert answer == ACCEPTED and len(seen) == 1
+    receipt = provider.official_review_receipt
+    assert receipt["comment_dropped"] is True and receipt["verdict_refused"] == 0
