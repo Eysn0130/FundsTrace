@@ -77,8 +77,8 @@ function Library({b,initial}){
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     return result
   },[b,data.seq])
-  function say(title,severity='success'){
-    if(valid(b)&&title)window.FundsFeedback.notify({scope:b.context,severity,title,dedupeKey:'knowledge:'+title})
+  function say(title,severity='success',more={}){
+    if(valid(b)&&title)window.FundsFeedback.notify({scope:b.context,severity,title,dedupeKey:'knowledge:'+title,...more})
   }
   const logNotice=useRef(false)
   function warnIfUnlogged(info){
@@ -116,7 +116,7 @@ function Library({b,initial}){
         const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对对象已改变。',source:'原件或定位信息已改变。',
           protected_note:'提炼会改变已有笔记，已停止。',model_budget:'模型未能处理完整内容，请拆分文档或切换模型。',
           missing_wiki:'有片段没有生成可回查的 Wiki，请拆分文档后重试。',no_evidence:'没有查到可核实的原文。',
-          length:'文件超过提炼范围。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
+          length:'文件超过提炼范围。',model_failed:'本机模型处理这份资料时连续 3 次异常退出，可稍后重试或拆分资料。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
         say((reasons[current.reason]||'处理未完成。')+'已保留上一版本。','error')
       }
     }catch(e){
@@ -162,8 +162,14 @@ function Library({b,initial}){
       }
     }
   }
+  async function recheck(){
+    try{
+      const current=await api('status')
+      if(valid(b)&&typeof current.embedding==='boolean')setData(value=>({...value,embedding:current.embedding}))
+    }catch(e){}
+  }
   return <Workspace key={data.seq} data={data} api={api} b={b} run={run} task={task}
-     name={initial.case_name} say={say}/>
+     name={initial.case_name} say={say} recheck={recheck}/>
 }
 
 // A switch hides the previous case immediately. Keep one failed save in

@@ -156,6 +156,8 @@ def wait_document(store, did, provider, progress, timeout=2700):
     seen = None
     settled = 0
     while time.monotonic() < deadline:
+        if getattr(provider, "model_failed", False):
+            raise RuntimeError("Local model failed repeatedly")
         row = store.api("/knowledge/" + did)
         phase = row["parse_status"]
         calls = provider.summarize()

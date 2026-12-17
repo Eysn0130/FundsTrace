@@ -11,14 +11,18 @@ from urllib.parse import urlsplit
 
 from ... import db, paths as app_paths
 from .. import agent_model, model_runtime
-from . import engine as engine_files, routes
+from . import engine as engine_files, paths, routes
 from .service import KnowledgeService
 
 
 class EngineCheck:
-    """The engine folder, usable once its executable matches the digest Main was given. Checked once, off the start."""
+    """The engine folder, usable once its executable matches the digest Main was given. Checked off the start, and
+    hashed only when the executable is new or changed (first run, an update): a record of the size and modification
+    time it was verified at skips reading the 278 MB again. This guards against a damaged file; whoever can replace
+    the engine can replace the application as well."""
 
-    def __init__(self, entry):
+    def __init__(self, entry, record=None):
+        self._record = record
         self.folder = Path(entry["path"]) if entry else app_paths.BUNDLE_DIR / "knowledge-engine"
         self._expected = entry["sha256"] if entry else None
         self._result = None if entry else False
@@ -29,9 +33,24 @@ class EngineCheck:
             self._done.set()
 
     def _check(self):
+        executable = self.folder / engine_files.EXECUTABLE
         try:
-            engine_files.verify(self.folder / engine_files.EXECUTABLE, self._expected)
+            stat = executable.stat()
+            seen = {"path": str(executable), "sha256": self._expected, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            try:
+                if self._record is not None and engine_files.read(self._record) == seen:
+                    self._result = True
+                    return
+            except (OSError, ValueError):
+                pass
+            engine_files.verify(executable, self._expected)
             self._result = True
+            if self._record is not None:
+                try:
+                    self._record.parent.mkdir(parents=True, exist_ok=True)
+                    engine_files.write(self._record, seen)
+                except OSError:
+                    pass  # checked again at the next start
         except (OSError, ValueError):
             self._result = False
         finally:
@@ -44,18 +63,18 @@ class EngineCheck:
 
 
 class ProductModels:
-    """models.KnowledgeModels over the desktop's model runtime: the product Qwen is the one chat model."""
+    """models.KnowledgeModels over the desktop's model runtime: the product Qwen is the one chat model, and the embed
+    role (Qwen3-Embedding-0.6B) the embedding model. Questions use the knowledge base's "chat" forwarder; indexing
+    and Wiki extraction its "batch" forwarder, below the 2+1 review (agent_model.route)."""
 
-    # TODO(embedding): the embedding role arrives in a later change; libraries stay keyword-only until then.
-    embedding_model_id = None
     params = None
 
     def __init__(self, app, engine):
         self._app = app
         self._engine = engine
 
-    def _route(self):
-        return agent_model.describe(self._app)
+    def _route(self, kind="chat"):
+        return agent_model.route(self._app, kind)
 
     def engine_reason(self):
         """Why the engine cannot run now (history checks start it), or None."""
@@ -68,20 +87,24 @@ class ProductModels:
         return None if route.get("available") else route.get("reason") or "runtime_absent"
 
     def batch_ready(self):
-        # Wiki extraction (long batches) waits for model_runtime's batch tier: foreground chat, then the 2+1 review,
-        # then the knowledge base. Until then the knowledge base indexes, answers questions and exports.
-        return False
+        return bool(self._route("batch").get("available"))
+
+    @property
+    def embedding_model_id(self):
+        # Ready on its own (the fourth download). Until it is in, nothing can be added to a library: the engine
+        # indexes every chunk with it.
+        return self._route("batch").get("embedding")
 
     def chat_models(self):
         # Only an installed runtime offers the product Qwen; there is no second size.
         return {"9b": model_runtime.RECHECK} if hasattr(model_runtime.current(self._app), "front") else {}
 
-    def upstream_spec(self, priority):
-        # The foreground agent's forwarder: it answers 429/503 with Retry-After while the 2+1 review
-        # holds Qwen, which the relay treats as Yield.
-        # TODO(model_runtime): the batch priority class plugs in here after D1's model_runtime change.
-        route = self._route()
-        if not route.get("available"):
+    def upstream_spec(self, priority, embedding_only=False):
+        # Each tier's forwarder answers 429/503 with Retry-After while a higher tier holds the model, which the
+        # relay treats as Yield, and cuts requests in flight when it must give way. Indexing alone needs only the
+        # embedding model, which the forwarder serves while Qwen cannot run.
+        route = self._route("chat" if priority == "foreground" else "batch")
+        if not (route.get("available") or embedding_only and route.get("embedding")):
             raise RuntimeError("Local model unavailable")
         return {"kind": "loopback", "port": urlsplit(route["baseUrl"]).port, "key": route["apiKey"]}
 
@@ -100,7 +123,7 @@ def attach(app, engine=None, node=None):
     if node:
         # The workers inherit it; it names a file of the installation, never a secret.
         os.environ["FUNDS_TRACE_NODE"] = node
-    check = EngineCheck(engine)
+    check = EngineCheck(engine, paths.knowledge_root() / "engine-verified.json")
 
     def harness():
         locations = getattr(model_runtime.current(app), "review_locations", None)

@@ -30,6 +30,29 @@ def test_engine_is_usable_only_with_the_given_digest(tmp_path):
     assert desktop.EngineCheck(None).reason() == "engine_unavailable"
 
 
+def test_an_unchanged_engine_is_not_hashed_again(tmp_path, monkeypatch):
+    import os
+    folder = tmp_path / "engine"
+    folder.mkdir()
+    executable = folder / engine.EXECUTABLE
+    executable.write_bytes(b"synthetic engine")
+    entry = {"path": str(folder), "sha256": hashlib.sha256(b"synthetic engine").hexdigest()}
+    record = tmp_path / "knowledge" / "engine-verified.json"
+    assert _wait(desktop.EngineCheck(entry, record)) is None and record.is_file()
+    hashed = []
+    real = engine.verify
+    monkeypatch.setattr(engine, "verify", lambda *args: hashed.append(args) or real(*args))
+    assert _wait(desktop.EngineCheck(entry, record)) is None and hashed == []
+    # Another digest (an update) or a changed file is hashed again, and a damaged file is refused.
+    executable.write_bytes(b"synthetic enginf")
+    os.utime(executable, ns=(1, 1))
+    assert _wait(desktop.EngineCheck(entry, record)) == "engine_unavailable" and len(hashed) == 1
+    executable.write_bytes(b"synthetic engine")
+    assert _wait(desktop.EngineCheck(entry, record)) is None and len(hashed) == 2
+    other = dict(entry, sha256="0" * 64)
+    assert _wait(desktop.EngineCheck(other, record)) == "engine_unavailable" and len(hashed) == 3
+
+
 class Ready:
     def reason(self):
         return None
@@ -43,12 +66,30 @@ def test_models_offer_only_the_product_qwen_through_the_foreground_forwarder(mon
     assert models.available() == "runtime_absent"
     assert models.embedding_model_id is None
     app.state.model_runtime = SimpleNamespace(front=lambda wait: None)
-    monkeypatch.setattr(agent_model, "describe", lambda _app: {
-        "available": True, "baseUrl": "http://127.0.0.1:41234/v1", "model": model_runtime.RECHECK, "apiKey": "k"})
+    ports = {"chat": 41234, "batch": 41235}
+    routes = {kind: {"available": True, "baseUrl": f"http://127.0.0.1:{port}/v1", "model": model_runtime.RECHECK,
+                     "apiKey": kind, "embedding": "qwen3-embedding-06b"} for kind, port in ports.items()}
+    monkeypatch.setattr(agent_model, "route", lambda _app, kind="chat": routes[kind])
     assert models.chat_models() == {"9b": model_runtime.RECHECK}
     assert models.available() is None
-    assert models.upstream_spec("batch") == {"kind": "loopback", "port": 41234, "key": "k"}
-    monkeypatch.setattr(agent_model, "describe", lambda _app: {"available": False, "reason": "models_missing"})
+    assert models.batch_ready() is True
+    assert models.embedding_model_id == "qwen3-embedding-06b"
+    # Questions go through the knowledge chat tier; indexing and extraction through the batch tier.
+    assert models.upstream_spec("foreground") == {"kind": "loopback", "port": 41234, "key": "chat"}
+    assert models.upstream_spec("batch") == {"kind": "loopback", "port": 41235, "key": "batch"}
+    routes["batch"] = {"available": False, "reason": "front_busy"}
+    assert models.available() is None
+    assert models.batch_ready() is False
+    assert models.embedding_model_id is None
+    with pytest.raises(RuntimeError):
+        models.upstream_spec("batch")
+    # Only the embedding model: indexing gets the batch forwarder, anything that generates does not.
+    routes["batch"] = {"available": False, "reason": "models_missing", "baseUrl": "http://127.0.0.1:41235/v1",
+                       "apiKey": "batch", "embedding": "qwen3-embedding-06b"}
+    assert models.upstream_spec("batch", embedding_only=True) == {"kind": "loopback", "port": 41235, "key": "batch"}
+    with pytest.raises(RuntimeError):
+        models.upstream_spec("batch")
+    routes["chat"] = {"available": False, "reason": "models_missing"}
     assert models.available() == "models_missing"
     with pytest.raises(RuntimeError):
         models.upstream_spec("foreground")
