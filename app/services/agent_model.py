@@ -44,6 +44,8 @@ UNAVAILABLE = ("models_missing", "insufficient_memory", "runtime_absent", "runti
 
 class _Server(LoopbackHTTPServer):
     daemon_threads = True
+    # As before: a fresh port each time, never reused.
+    allow_reuse_address = False
 
     def handle_error(self, request, client_address):
         # A client that drops its connection is normal here; nothing about requests goes to the logs.

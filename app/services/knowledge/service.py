@@ -779,7 +779,9 @@ class KnowledgeService:
             self.record("home_refused", op=body.get("op"), status=refused.status_code, reason=refused.detail)
             return {"text": refused.detail}
         except Exception as error:
-            self.record("home_failed", op=body.get("op"), error=type(error).__name__, detail=str(error)[:300])
+            # The type and errno only: a message can carry a path with the user's name.
+            self.record("home_failed", op=body.get("op"), error=type(error).__name__,
+                        errno=getattr(error, "errno", None))
             raise
 
     def _home(self, body):
