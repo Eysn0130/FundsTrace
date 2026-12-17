@@ -99,11 +99,12 @@ class ProductModels:
         # Only an installed runtime offers the product Qwen; there is no second size.
         return {"9b": model_runtime.RECHECK} if hasattr(model_runtime.current(self._app), "front") else {}
 
-    def upstream_spec(self, priority):
+    def upstream_spec(self, priority, embedding_only=False):
         # Each tier's forwarder answers 429/503 with Retry-After while a higher tier holds the model, which the
-        # relay treats as Yield, and cuts requests in flight when it must give way.
+        # relay treats as Yield, and cuts requests in flight when it must give way. Indexing alone needs only the
+        # embedding model, which the forwarder serves while Qwen cannot run.
         route = self._route("chat" if priority == "foreground" else "batch")
-        if not route.get("available"):
+        if not (route.get("available") or embedding_only and route.get("embedding")):
             raise RuntimeError("Local model unavailable")
         return {"kind": "loopback", "port": urlsplit(route["baseUrl"]).port, "key": route["apiKey"]}
 

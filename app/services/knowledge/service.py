@@ -421,7 +421,9 @@ class KnowledgeService:
                    "relay": {"port": keys["port"], "key": keys["key"]},
                    "params": getattr(self.models, "params", None), **args}
         if action in ("upload", "compile", "ask"):
-            payload["upstream"] = self.models.upstream_spec("foreground" if action == "ask" else "batch")
+            index_only = action == "upload" and args.get("index_only") is True
+            payload["upstream"] = (self.models.upstream_spec("batch", embedding_only=True) if index_only else
+                                   self.models.upstream_spec("foreground" if action == "ask" else "batch"))
         if action == "ask":
             payload["harness"] = {k: str(v) for k, v in harness.items()}
             payload["scratch"] = str(paths.knowledge_root() / "scratch")
@@ -450,8 +452,11 @@ class KnowledgeService:
             extracting = action == "compile" or action == "upload" and not args.get("index_only")
             if extracting and not self.models.batch_ready():
                 raise HTTPException(409, "Wiki 提炼暂未开放，可先建立索引并在主页查证。")
+            # Indexing alone needs the engine and the embedding model (checked above), not Qwen.
+            index_only = action == "upload" and args.get("index_only") is True
             if action not in ("note", "review") and (
-                    self.models.available() or model not in self.models.chat_models()):
+                    (self.models.engine_reason() if index_only else self.models.available())
+                    or model not in self.models.chat_models()):
                 raise HTTPException(400, "该模型未就绪。")
             if action == "ask" and not harness:
                 # The review's Harness tree is being prepared or a review holds it; never waited for here.

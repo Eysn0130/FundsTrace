@@ -50,8 +50,9 @@ class KnowledgeModels(Protocol):
     def chat_models(self) -> Mapping[str, str]:
         """The user's choices (0.2.1: only "9b") mapped to model ids, preferred first. Only installed models."""
 
-    def upstream_spec(self, priority: str) -> dict:
-        """A JSON-able description `open_upstream` turns into a callable inside the worker."""
+    def upstream_spec(self, priority: str, embedding_only: bool = False) -> dict:
+        """A JSON-able description `open_upstream` turns into a callable inside the worker. `embedding_only`:
+        indexing alone, which needs only the embedding model."""
 
 
 def fixed_params(table=None):
@@ -90,6 +91,11 @@ class _Response:
             self._cut()
 
     def __iter__(self):
+        if self._priority == "batch":
+            # Line iteration ends quietly at a stream cut between chunks; read() raises for it. Batch answers are
+            # collected whole before the engine sees them anyway (relay), so nothing is lost by reading at once.
+            yield from self.read().splitlines(keepends=True)
+            return
         try:
             yield from self._response
         except (IncompleteRead, OSError, HTTPException):

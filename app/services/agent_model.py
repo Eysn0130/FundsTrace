@@ -253,7 +253,7 @@ def _handler(gateway):
                 with gateway.front(LOAD_WAIT_SECONDS, embedding) as port:
                     self._forward(port, body, flight, path)
             except model_runtime.FrontBusy:
-                self._error(429, "rate_limit", "The local model has given its memory to a large write",
+                self._error(429, "rate_limit", "The local model is in use by higher-priority work or a large write",
                             BUSY_RETRY_SECONDS)
             except model_runtime.FrontLoading:
                 self._error(503, "loading", "The local model is loading", LOADING_RETRY_SECONDS)

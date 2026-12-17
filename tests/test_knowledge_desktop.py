@@ -83,6 +83,12 @@ def test_models_offer_only_the_product_qwen_through_the_foreground_forwarder(mon
     assert models.embedding_model_id is None
     with pytest.raises(RuntimeError):
         models.upstream_spec("batch")
+    # Only the embedding model: indexing gets the batch forwarder, anything that generates does not.
+    routes["batch"] = {"available": False, "reason": "models_missing", "baseUrl": "http://127.0.0.1:41235/v1",
+                       "apiKey": "batch", "embedding": "qwen3-embedding-06b"}
+    assert models.upstream_spec("batch", embedding_only=True) == {"kind": "loopback", "port": 41235, "key": "batch"}
+    with pytest.raises(RuntimeError):
+        models.upstream_spec("batch")
     routes["chat"] = {"available": False, "reason": "models_missing"}
     assert models.available() == "models_missing"
     with pytest.raises(RuntimeError):

@@ -24,8 +24,10 @@ class Models:
 
     engine = None
 
+    reason = None
+
     def available(self):
-        return None
+        return self.reason or self.engine
 
     def engine_reason(self):
         return self.engine
@@ -38,8 +40,8 @@ class Models:
     def chat_models(self):
         return {"9b": "qwen35-9b", "4b": "qwen35-4b"}
 
-    def upstream_spec(self, priority):
-        return {"kind": "loopback", "port": 9, "key": "k", "priority": priority}
+    def upstream_spec(self, priority, embedding_only=False):
+        return {"kind": "loopback", "port": 9, "key": "k", "priority": priority, "embedding_only": embedding_only}
 
 
 @pytest.fixture
@@ -367,3 +369,24 @@ def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):
     routes.mount_entry(app)
     web = TestClient(app).get(P + "/rail.js")
     assert web.status_code == 200 and web.headers["content-type"].startswith("text/javascript")
+
+
+def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
+    # Only the embedding model is downloaded: Qwen cannot run, yet documents can be indexed (not extracted).
+    _, bound = opened(kb)
+    kb.service.models.reason = "models_missing"
+    ticket = plan(kb, bound).json()["ticket"]
+    started = fake_worker(monkeypatch, 'import json;print(json.dumps({"event":"failed","code":"capacity",'
+                                       '"reason":"RuntimeError","stage":"loading","requests":[]}))')
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    assert started[0]["upstream"]["embedding_only"] is True
+    wait(kb, bound, lambda s: not s["busy"])
+    # Extraction needs Qwen: refused at the entry with a plain reason, never failed in the worker.
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=False)
+    assert refused.value.status_code == 400 and refused.value.detail == "该模型未就绪。"
+    # Without the embedding model nothing is added at all.
+    kb.service.models.embedding_model_id = None
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=True)
+    assert refused.value.status_code == 409 and "本机检索模型" in refused.value.detail

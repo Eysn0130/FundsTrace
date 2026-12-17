@@ -240,3 +240,68 @@ def test_wiki_work_cut_by_higher_tiers_is_sent_again_and_completes():
     assert len(answers) == 2
     [call] = [c for c in relay.calls if c["role"] == "wiki"]
     assert call["held"] >= 2
+
+
+@pytest.mark.parametrize("when", ["before_headers", "mid_stream"])
+def test_batch_work_whose_model_process_was_stopped_is_sent_again(when):
+    # With little memory, loading the first-answer models stops Qwen and the embedding model outright: the batch
+    # request in flight sees its model connection drop with no cut mark. That is a yield too, never a failure.
+    import socket
+    from app.services.knowledge.models import open_upstream
+    from app.services.knowledge.relay import Relay
+
+    answers = []
+
+    class Model(ThreadingHTTPServer):
+        daemon_threads = True
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            answers.append(1)
+            if len(answers) == 1:
+                if when == "mid_stream":
+                    # Like llama-server, a stream is sent in chunks; the process ends before the last chunk.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    data = b'data: {"choices":[{"delta":{"content":"part"}}]}\n\n'
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                    self.wfile.flush()
+                # The process is gone: the socket closes with no normal end.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"whole"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+    model = Model(("127.0.0.1", 0), Handler)
+    Thread(target=model.serve_forever, daemon=True).start()
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=Tiers(model.server_port)))
+    batch = agent_model.route(app, "batch")
+    port = int(batch["baseUrl"].rsplit(":", 1)[1].split("/")[0])
+    upstream = open_upstream({"kind": "loopback", "port": port, "key": batch["apiKey"]}, "batch")
+    try:
+        with Relay(upstream, "engine-key", model="qwen35-9b", priority="batch") as relay:
+            connection = HTTPConnection("127.0.0.1", relay.port, timeout=60)
+            connection.request("POST", "/v1/chat/completions", body=json.dumps(
+                {"model": "qwen35-9b", "stream": True, "messages": [{"role": "user", "content": "合成"}]}),
+                headers={"Authorization": "Bearer engine-key", "Content-Type": "application/json"})
+            response = connection.getresponse()
+            body = response.read()
+    finally:
+        agent_model.close(app)
+        model.shutdown()
+        model.server_close()
+    assert response.status == 200 and b"whole" in body and b"part" not in body and len(answers) == 2
+    [call] = [c for c in relay.calls if c["role"] == "wiki"]
+    assert call["held"] >= 1 and call["code"] == 200
