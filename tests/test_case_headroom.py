@@ -85,6 +85,7 @@ def test_another_threads_loan_does_not_stop_a_large_write_asking_the_models(data
     @contextmanager
     def hold():
         asked.append(threading.get_ident())
+        monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
         yield True
 
     monkeypatch.setattr(db, "_memory_relief", hold)
@@ -94,17 +95,57 @@ def test_another_threads_loan_does_not_stop_a_large_write_asking_the_models(data
             loaned.set()
             release.wait(10)
 
-    other = threading.Thread(target=import_in_progress)
-    other.start()
-    assert loaned.wait(10)
+    def decide():
+        with db.case_headroom("pair_decision", cid) as limit:
+            result.append(limit)
+
     result = []
-    decision = threading.Thread(target=lambda: result.append(db.case_headroom("pair_decision", cid).__enter__()))
-    decision.start()
-    for _ in range(100):
-        if asked:
-            break
-        threading.Event().wait(0.05)
-    assert asked and asked[0] == decision.ident  # asked before queueing on the lock
-    release.set()
-    other.join(10)
-    decision.join(10)
+    other = threading.Thread(target=import_in_progress)
+    decision = threading.Thread(target=decide)
+    other.start()
+    try:
+        assert loaned.wait(10)
+        decision.start()
+        for _ in range(100):
+            if asked:
+                break
+            threading.Event().wait(0.05)
+        assert asked and asked[0] == decision.ident  # asked before queueing on the lock
+    finally:
+        release.set()
+        other.join(10)
+        if decision.ident is not None:
+            decision.join(10)
+    assert not other.is_alive() and not decision.is_alive()
+    assert result == [4 * GiB]  # its own loan, not the other thread's
+    assert db._current_limit(db.con()) == GiB
+
+
+def test_a_nested_large_write_asks_the_models_once(database, make_case, monkeypatch):
+    from contextlib import contextmanager
+
+    GiB = 1024**3
+    cid = make_case("Synthetic nested loan")
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**6)
+    events = []
+
+    @contextmanager
+    def hold():
+        events.append("hold")
+        monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+        try:
+            yield True
+        finally:
+            events.append("release")
+
+    monkeypatch.setattr(db, "_memory_relief", hold)
+    with db.memory_headroom("reread", relieve=True) as outer:
+        monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+        with db.case_headroom("pair_decision", cid) as inner:
+            assert inner == outer
+        assert events == ["hold"]
+    assert events == ["hold", "release"]
+    assert db._current_limit(db.con()) == GiB
