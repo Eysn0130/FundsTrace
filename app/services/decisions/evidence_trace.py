@@ -464,7 +464,15 @@ _PLACES_TEXT = (("summary", "摘要"), ("trade_no", "交易号"), ("channel", "�
 # The groups by the role the number appears in, in the order the text gives them.
 _PLACE_GROUPS = {"own": "作为本案某本账的本方", "end": "在对方账号或卡号列", "text": "在摘要、交易号、渠道等文字字段",
                  "cells": "在流水号、凭证号等编号类原格"}
-_STRIP = "regexp_replace(coalesce({},''),'[\\s\\-'']','','g')"
+# The SQL first sieve, as ``counterparty_numbers`` sieves holders: full-width letters and digits made narrow (as
+# NFKC does), then letters and digits only; Python then decides on the NFKC spelling. Account and card columns
+# also pass any value with a character beyond ASCII (NFKC reads ① or Ⅱ as digits and letters); text columns,
+# where nearly every value has one, do not, so such a spelling inside a summary is not found.
+_NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
+_STRIP = f"regexp_replace(translate(coalesce({{0}},''),'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')"
+_SIEVE_TEXT = f"strpos({_STRIP},?)>0"
+_SIEVE_ACCOUNT = f"({_SIEVE_TEXT} or regexp_matches(coalesce({{0}},''),'[^\\x00-\\x7f]'))"
 _PLACES_SQL = """with hit as (select f.id,{columns} from effective_flows f where f.case_id=? and ({where})),
     placed as (select hit.*,fs.source_id,fs.source_row record_no from hit
         join flow_sources fs on fs.case_id=? and fs.flow_id=hit.id
@@ -514,7 +522,8 @@ def number_places(case_id, number, name="标出的号码"):
     if key is None:
         raise Unavailable("binding_invalid")
     columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
-    where = " or ".join(f"strpos({_STRIP.format('f.' + column)},?)>0" for column in columns)
+    where = " or ".join([_SIEVE_ACCOUNT.format("f." + column) for column, _label, _group in _PLACES_ACCOUNTS]
+                        + [_SIEVE_TEXT.format("f." + column) for column, _label in _PLACES_TEXT])
     rows = db.q_raw(_PLACES_SQL.format(columns=", ".join(f"f.{column}" for column in columns), where=where),
                     [case_id, *[key] * len(columns), case_id])
     places = []
