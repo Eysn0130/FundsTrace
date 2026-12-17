@@ -13,7 +13,7 @@ amount, balance, serial number, the own account) is not read: a serial number th
 Which runs: a run of at least ``account_keys.ACCOUNT_DIGITS`` digits, spaces and hyphens only between
 digits, standing alone (no letter, digit or decimal point against either end), whose shape
 ``account_keys.identifier_shape`` reads as an account or a card. A run written as a date
-(yyyymmdd, yyyymmddhhmmss) is not a number. The own account, its other spellings and its cards are not
+(yyyymmdd, yyyymmddhhmmss) or as a resident identity card number is not a number. The own account, its other spellings and its cards are not
 external. A number written with holder names that cannot be one name is reused (``Number.reused``): it
 stays in the list, so a row with one reused number still counts one, and the check refuses it.
 
@@ -65,13 +65,34 @@ def _dated(key):
     return True
 
 
+_ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+
+
+def _identity_card(key):
+    """Whether a run of digits is a resident identity card number: 18 digits with a valid birth date and check
+    digit (an 'X' check is never a run), or the old 15 digits with a valid birth date. It names a person, not
+    an account, and no money can be traced to it."""
+    if len(key) == 18:
+        check = "10X98765432"[sum(int(digit) * weight for digit, weight in zip(key, _ID_WEIGHTS)) % 11]
+        return key[17] == check and _valid_day(key[6:14])
+    return len(key) == 15 and _valid_day("19" + key[6:12])
+
+
+def _valid_day(text):
+    try:
+        datetime.strptime(text, "%Y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
 def runs(text):
     """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``."""
     found = []
     for match in _RUN.finditer(text or ""):
         kind = account_keys.identifier_shape(match.group())
         key = _key(match.group())
-        if kind and key and not _dated(key):
+        if kind and key and not _dated(key) and not _identity_card(key):
             found.append((match.start(), match.end(), kind, key))
     return found
 

@@ -26,6 +26,21 @@ def test_amounts_dates_short_runs_and_serials_glued_to_letters_are_no_numbers():
     assert numbers.numbers_in(cells, _all, frozenset()) == ()
 
 
+def _with_check(seventeen):
+    weights = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+    return seventeen + "10X98765432"[sum(int(d) * w for d, w in zip(seventeen, weights)) % 11]
+
+
+def test_identity_card_numbers_are_no_account_numbers():
+    card = next(number for number in (_with_check("11010520410302%03d" % tail) for tail in range(100))
+                if number[-1] != "X")
+    old = "110105410302123"
+    assert numbers.numbers_in([(1, card), (2, old), (3, "证件 " + card)], _all, frozenset()) == ()
+    # Eighteen digits whose check digit or date does not hold remain a number.
+    wrong = card[:17] + str((int(card[17]) + 1) % 10)
+    assert [item.column for item in numbers.numbers_in([(1, wrong), (2, "110105204113021230")], _all, frozenset())] == [1, 2]
+
+
 def test_the_own_account_and_its_spellings_are_not_external():
     own = frozenset({"6222020200112233"})
     cells = [(1, "6222 0202 0011 2233"), (2, "'6222020200112233"), (3, "对方 4000123412341234")]
