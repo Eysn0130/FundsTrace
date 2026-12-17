@@ -1,0 +1,104 @@
+[
+  {
+    "type": "function",
+    "name": "mcp__fundstrace__submit_verdict",
+    "description": "提交本题终答，只能单独一轮调用：answer 为选项代号，confidence 为 0 至 1 的把握度，basis 为依据记录号，excluded 为排除的竞争代码、理由代码和所据记录号，可选 comment。",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer",
+        "confidence",
+        "basis",
+        "excluded"
+      ],
+      "properties": {
+        "answer": {
+          "type": "string",
+          "enum": [
+            "R1",
+            "R2",
+            "R3",
+            "ALL",
+            "RANGE",
+            "DEFER"
+          ]
+        },
+        "basis": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "R0",
+              "R1",
+              "R2",
+              "R3"
+            ]
+          },
+          "minItems": 1
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rival",
+              "why",
+              "refs"
+            ],
+            "properties": {
+              "rival": {
+                "type": "string",
+                "enum": [
+                  "row:R1",
+                  "row:R2",
+                  "row:R3",
+                  "opening:balance"
+                ]
+              },
+              "why": {
+                "type": "string",
+                "enum": [
+                  "amount_differs",
+                  "currency_differs",
+                  "account_differs",
+                  "time_outside",
+                  "order_after",
+                  "balance_mismatch",
+                  "balance_sufficient",
+                  "serial_differs",
+                  "already_two",
+                  "other_ledger",
+                  "window_outside_scan"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "R0",
+                    "R1",
+                    "R2",
+                    "R3"
+                  ]
+                },
+                "minItems": 1
+              }
+            }
+          }
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  }
+]

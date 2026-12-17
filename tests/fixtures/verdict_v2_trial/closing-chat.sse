@@ -1,0 +1,8 @@
+data: {"id":"fundstrace-closing","model":"qwen35-9b","choices":[{"index":0,"delta":{"role":"assistant","content":"{\"answer\":\"DEFER\",\"basis\":[\"R0\"],\"excluded\":[],\"confidence\":0.5}"},"finish_reason":null}]}
+
+data: {"id":"fundstrace-closing","model":"qwen35-9b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"fundstrace-closing","model":"qwen35-9b","choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+
+data: [DONE]
+

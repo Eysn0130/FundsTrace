@@ -122,6 +122,15 @@ class ReviewTool:
     description: str
     input_schema: dict
     run: Callable = field(compare=False, repr=False)
+    # Only for the final-answer tool (`SUBMIT`): the question's `investigate.Submission`, from which its
+    # schema is generated and its arguments are read. Every other tool has none.
+    submission: object = field(default=None, compare=False, repr=False)
+
+
+# The one tool by which a review with lent tools hands in its final answer. Its call is the answer: the gate
+# records the arguments, and the turn after it is answered by the gate (`closing`), never by the model.
+SUBMIT = "submit_verdict"
+SUBMIT_RESULT = "已收到终答。"
 
 
 def offered_name(tool):
@@ -151,6 +160,58 @@ def _closed_schema(schema):
     return True
 
 
+def _final_schema(tool, submission):
+    """Whether the final-answer tool's schema is exactly the one its answer specification generates."""
+    from .decisions import investigate
+
+    if not isinstance(submission, investigate.Submission):
+        return False
+    try:
+        return tool.input_schema == investigate.submission_schema(submission)
+    except (TypeError, ValueError):
+        return False
+
+
+def read_submission(tool, arguments):
+    """A final answer handed in through the tool: (the accepted answer, normalized, None, repeats) or (None,
+    the refusal code, 0). The code depends only on what was handed in and the question's own structure."""
+    from .decisions import investigate
+
+    return investigate.read_submission(arguments, tool.submission)
+
+
+def final_tools(protocol, tools):
+    """The tool table of a review's last turn, once its budget is spent: the final-answer tool alone."""
+    return [_product_tool(protocol, tool) for tool in tools if tool.name == SUBMIT]
+
+
+# The closing turn asks no model: it uses no token.
+_CLOSING_USAGE = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+
+def closing(protocol, answer):
+    """The gate's own reply to the turn after an accepted final-answer call: the answer as compact JSON, a
+    completed stream the host reads as its final text. The model is not asked."""
+    text = _json(answer)
+    if protocol == CHAT:
+        frames = [{"id": "fundstrace-closing", "model": _RECHECK, "choices": [{"index": 0, "delta": {
+                      "role": "assistant", "content": text}, "finish_reason": None}]},
+                  {"id": "fundstrace-closing", "model": _RECHECK, "choices": [{"index": 0, "delta": {},
+                      "finish_reason": "stop"}]},
+                  {"id": "fundstrace-closing", "model": _RECHECK, "choices": [], "usage": _CLOSING_USAGE}]
+        return b"".join(b"data: " + _json(frame).encode() + b"\n\n" for frame in frames) + b"data: [DONE]\n\n"
+    item = {"type": "message", "id": "fundstrace-closing-item", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+    response = {"id": "fundstrace-closing", "model": _RECHECK, "status": "completed", "output": [item],
+                "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}}
+    frames = [("response.created", {"type": "response.created", "response": {
+                  "id": "fundstrace-closing", "model": _RECHECK, "status": "in_progress", "output": []}}),
+              ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": item}),
+              ("response.completed", {"type": "response.completed", "response": response})]
+    return (b"".join(f"event: {kind}\n".encode() + b"data: " + _json(frame).encode() + b"\n\n"
+                     for kind, frame in frames) + b"data: [DONE]\n\n")
+
+
 def fits(arguments, schema):
     """Whether a call's arguments are exactly one choice of the closed schema."""
     if type(arguments) is not dict or arguments.keys() != set(schema["required"]):
@@ -168,10 +229,14 @@ def check_tools(tools):
     try:
         names = [tool.name for tool in tools]
         for tool in tools:
+            submission = getattr(tool, "submission", None)
+            # Only the final-answer tool takes structured arguments, and only under the schema the answer's
+            # own specification generates.
+            shaped = (_final_schema(tool, submission) if tool.name == SUBMIT
+                      else submission is None and _closed_schema(tool.input_schema))
             if (type(tool.name) is not str or not _PRODUCT_NAME.fullmatch(tool.name) or tool.name == TOOL
                     or not callable(tool.run) or type(tool.description) is not str
-                    or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT
-                    or not _closed_schema(tool.input_schema)):
+                    or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT or not shaped):
                 raise ValueError("Invalid review tool")
     except AttributeError:
         raise ValueError("Invalid review tool") from None

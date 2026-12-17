@@ -370,21 +370,29 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     choices = [answer.choice for answer in decision.first.values() if answer.choice in options]
     prompt = (text + "\n" + question + "\n首判候选：" + _json(choices)
               + "\n可直接判断或使用所列只读工具补查。只根据原件核对，证据不足时选待核项。"
-              + "\n选项：" + _json(options) + '\n最终只返回一个 JSON 对象，answer 的值为选项代号。')
+              + "\n选项：" + _json(options))
     schema, _ = _schema(Step(()), schemas, options)
     if require_confidence:
-        prompt += "同时提供 confidence，表示 0 至 1 之间的把握度。"
         schema["properties"]["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
         schema["required"].append("confidence")
-    if verdict is not None:
-        prompt += VERDICT_PROMPT
+    if verdict is None:
+        prompt += '\n最终只返回一个 JSON 对象，answer 的值为选项代号。'
+        if require_confidence:
+            prompt += "同时提供 confidence，表示 0 至 1 之间的把握度。"
+    else:
+        # verdict-v2: the answer is handed in through the final-answer tool, in a turn of its own.
+        prompt += SUBMIT_PROMPT
         if verdict.abstain:
             prompt += f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可，excluded 可为空。"
-        schema["properties"].update(verdict_schema(verdict))
-        schema["required"] += ["basis", "excluded"]
     lent = as_review_tools(tools, schemas, binding)
     if not lent:
         return AgentResult(None, "investigation_tool_failed")
+    if verdict is not None:
+        from .. import official_review_wire as wire
+
+        submission = Submission(tuple(options), verdict, require_confidence)
+        lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION, submission_schema(submission), _never,
+                                 submission=submission),)
 
     def incomplete(reason):
         # Only consult the provider after this exchange has started.
@@ -401,7 +409,11 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         failure = getattr(provider, "last_tool_failure", None)
         if not active() or failure == "stale":
             return incomplete("stale")
-        if getattr(provider, "last_review_stage", None) == "tool_failed":
+        stage = getattr(provider, "last_review_stage", None)
+        if verdict is not None and stage in ("verdict_invalid", "host_terminal_mismatch"):
+            # Refused twice, or a host whose own final text differs from the answer it handed in.
+            return incomplete("investigation_reply_invalid")
+        if stage == "tool_failed":
             if failure in {"investigation_timeout", "investigation_interrupted"}:
                 return incomplete(failure)
             return incomplete("investigation_tool_failed")
@@ -413,33 +425,44 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         return incomplete("stale")
     receipt = getattr(provider, "official_review_receipt", None) or {}
     calls = receipt.get("tool_calls", [])
+    # The gate's closing turn asks no model: it is no model turn. A final answer handed in through the tool
+    # ends on a call, every other one on a turn of text.
+    turns = [turn for turn in receipt.get("native_turns", ()) if not turn.get("synthetic")]
+    handed = verdict is not None and receipt.get("terminal_tool") is True
     if (receipt.get("native_and_host_proposal_identical") is not True
             or receipt.get("tool_count") != len(calls)
-            or len(receipt.get("native_turns", ())) != len(calls) + 1
+            or len(turns) != len(calls) + (0 if handed else 1)
+            or len(turns) + handed != len(receipt.get("native_turns", ()))
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
         return incomplete("investigation_unserved")
+    if verdict is not None:
+        # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
+        # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
+        from ..desktop_model_trial import _json as _wire_json
+
+        accepted = read_submission(reply, submission)[0] if handed else None
+        if (accepted is None or accepted != reply
+                or receipt.get("verdict_sha256") != sha256(_wire_json(reply).encode()).hexdigest()):
+            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+        read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0))
+        return AgentResult(reply["answer"], None, len(calls),
+                           normalized_confidence(reply["confidence"]) if require_confidence else None,
+                           terminal_matched=True, verdict=read)
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
-    allowed = set(schema["required"]) | ({"comment"} if verdict is not None and verdict.comment else set())
-    if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= allowed
+    if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= set(schema["required"])
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
         return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-    read = None
-    if verdict is not None:
-        # A final answer that does not hold together is a malformed reply: it never reaches the domain's check.
-        read = read_verdict(reply, verdict)
-        if read is None:
-            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True, verdict=read)
+    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True)
 
 
 # --- the structured final answer ---------------------------------------------
 
-VERDICT = "verdict-v1"
+VERDICT = "verdict-v2"
 # Why a rival is excluded: codes only, shared by the domains; a code may be added, never change its meaning.
 # There is no code for an order that cannot be told: a rival whose order is unknown is not excluded.
 WHY = ("amount_differs", "currency_differs", "account_differs", "time_outside", "order_after", "balance_mismatch",
-       "balance_sufficient", "serial_differs", "already_two", "other_ledger", "not_in_original",
+       "balance_sufficient", "serial_differs", "already_two", "other_ledger",
        "window_outside_scan")
 COMMENT_CHARS = 40
 VERDICT_PROMPT = ("\n另给出 basis（结论所依据的记录号）和 excluded（逐项写出排除了竞争清单里的哪些代码、"
@@ -459,6 +482,9 @@ class VerdictSpec(NamedTuple):
     # The records an abstention may stand on alone (the trace arrival), named in the prompt so that a model that
     # abstains does not cite records only to fill the form.
     abstain: tuple[str, ...] = ()
+    # Option code -> the rivals that answer stands against (advisor 12-17: the competition follows the answer;
+    # under ALL the candidate rows are the answer itself). An option not listed stands against every rival.
+    against: Mapping[str, tuple[str, ...]] | None = None
 
 
 class Verdict(NamedTuple):
@@ -469,6 +495,16 @@ class Verdict(NamedTuple):
     comment: str | None = None
     # How many exact repeats were read once (a record repeated in basis or refs, an excluded item repeated whole).
     deduped: int = 0
+
+
+SUBMIT_PROMPT = ("\n查证结束后，单独一轮调用 submit_verdict 提交终答（不要和其它工具同轮），不要直接回复文字。"
+                 "basis 写结论所依据的记录号；excluded 逐项写出排除了竞争清单里的哪些代码、排除理由代码和所据记录号；"
+                 "先后分不出的竞争不能算排除，不要列。")
+
+
+def _never(_arguments):
+    """The final-answer tool is answered by the gate itself; it never runs as an evidence tool."""
+    raise RuntimeError("the final-answer tool is not run")
 
 
 def verdict_schema(spec):
@@ -487,47 +523,128 @@ def verdict_schema(spec):
 
 
 def read_verdict(reply, spec):
-    """The reply's final answer as a `Verdict`, or None when it does not hold together: the answer's records are
-    in its basis, every record named is in the dossier, every rival is listed there and excluded one way only.
-    An exact repeat (a record twice, an excluded item twice whole) is read once and counted: the grammar of the
-    bundled server does not keep array items unique. A rival given with another reason or other records is
-    malformed."""
+    """The reply's final answer as a `Verdict`, or None when it does not hold together (see `_read`)."""
+    return _read(reply, spec)[0]
+
+
+def _read(reply, spec):
+    """(Verdict, None) or (None, refusal code). The answer's records are in its basis, every record named is in
+    the dossier, every rival is listed there and excluded one way only. An exact repeat (a record twice, an
+    excluded item twice whole, its records in any order) is read once and counted: the grammar of the bundled
+    server does not keep array items unique. A rival given with another reason or other records, or a basis
+    without the answer's own records, contradicts itself."""
     known = set(spec.refs)
     repeats = 0
 
     def codes(value):
         nonlocal repeats
-        if type(value) is not list or not value or not all(type(item) is str and item in known for item in value):
-            return None
+        if type(value) is not list or not value or not all(type(item) is str for item in value):
+            return None, "shape_invalid"
+        if not all(item in known for item in value):
+            return None, "out_of_range"
         once = tuple(dict.fromkeys(value))
         repeats += len(value) - len(once)
-        return once
+        return once, None
 
-    basis = codes(reply.get("basis"))
-    answer = reply.get("answer")
-    if basis is None or not set(spec.requires.get(answer, ())) <= set(basis):
-        return None
-    excluded = {}
+    basis, code = codes(reply.get("basis"))
+    if code:
+        return None, code
     items = reply.get("excluded")
     if type(items) is not list:
-        return None
+        return None, "shape_invalid"
+    excluded = {}
     for item in items:
-        if type(item) is not dict or set(item) != {"rival", "why", "refs"}:
-            return None
-        rival, why, refs = item["rival"], item["why"], codes(item["refs"])
-        if type(rival) is not str or rival not in spec.rivals or why not in WHY or refs is None:
-            return None
+        if type(item) is not dict or set(item) != {"rival", "why", "refs"} or type(item["rival"]) is not str:
+            return None, "shape_invalid"
+        rival, why = item["rival"], item["why"]
+        refs, code = codes(item["refs"])
+        if code:
+            return None, code
+        if rival not in spec.rivals or why not in WHY:
+            return None, "out_of_range"
+        if spec.against is not None and rival not in spec.against.get(reply.get("answer"), spec.rivals):
+            # The answer itself, or a rival it does not stand against, cannot be excluded by it.
+            return None, "contradiction"
         if rival in excluded:
-            # The same records in another order are the same item.
             if excluded[rival][1] != why or set(excluded[rival][2]) != set(refs):
-                return None
+                return None, "contradiction"
             repeats += 1
             continue
         excluded[rival] = (rival, why, refs)
     comment = reply.get("comment")
     if comment is not None and not (spec.comment and type(comment) is str and len(comment) <= COMMENT_CHARS):
-        return None
-    return Verdict(basis, tuple(excluded.values()), comment, repeats)
+        return None, "shape_invalid"
+    if not set(spec.requires.get(reply.get("answer"), ())) <= set(basis):
+        return None, "contradiction"
+    return Verdict(basis, tuple(excluded.values()), comment, repeats), None
+
+
+# --- handing the final answer in through a tool (verdict-v2) ---------------------
+
+SUBMIT_DESCRIPTION = ("提交本题终答，只能单独一轮调用：answer 为选项代号，confidence 为 0 至 1 的把握度，"
+                      "basis 为依据记录号，excluded 为排除的竞争代码、理由代码和所据记录号，可选 comment。")
+# What the gate answers a final answer it refuses: which item failed, never how to mend it or which record is
+# right. A function of what was handed in and of the question's own structure only.
+REFUSALS = {
+    "missing_field": "终答不合格：缺少必填项或多出未列的项。",
+    "shape_invalid": "终答不合格：某项的类型或格式不对。",
+    "out_of_range": "终答不合格：选项、记录号、竞争代码或理由代码不在题目列出的范围内。",
+    "contradiction": "终答不合格：依据和排除互相矛盾。",
+}
+# A submission in the same turn as another call is never read: the gate serves one call a turn and ends the
+# review on a turn with two (investigation_unserved), so it needs no refusal of its own.
+
+
+class Submission(NamedTuple):
+    """One question's final-answer tool: its option codes, the dossier's specification and whether a
+    confidence is asked."""
+    options: tuple[str, ...]
+    spec: VerdictSpec
+    confidence: bool = True
+
+
+def submission_schema(submission):
+    """The final-answer tool's argument schema: the only one the gate admits for it."""
+    properties = {"answer": {"type": "string", "enum": list(submission.options)}, **verdict_schema(submission.spec)}
+    required = ["answer", "basis", "excluded"]
+    if submission.confidence:
+        properties["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
+        required.insert(1, "confidence")
+    return {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+
+
+def read_submission(arguments, submission):
+    """(the accepted answer, normalized, None, repeats read once) or (None, a code of REFUSALS, 0). The normalized
+    answer has every repeat read once and its records, rivals and items in the dossier's order: the gate replays
+    only this."""
+    spec = submission.spec
+    if type(arguments) is not dict:
+        return None, "shape_invalid", 0
+    allowed = set(submission_schema(submission)["properties"])
+    needed = set(submission_schema(submission)["required"])
+    if not needed <= set(arguments) <= allowed:
+        return None, "missing_field", 0
+    answer = arguments["answer"]
+    if type(answer) is not str:
+        return None, "shape_invalid", 0
+    if answer not in submission.options:
+        return None, "out_of_range", 0
+    if submission.confidence and normalized_confidence(arguments["confidence"]) is None:
+        return None, "shape_invalid", 0
+    verdict, code = _read(arguments, spec)
+    if verdict is None:
+        return None, code, 0
+    order = {code: index for index, code in enumerate(spec.refs)}
+    ranked = {code: index for index, code in enumerate(spec.rivals)}
+    records = lambda codes: sorted(codes, key=order.__getitem__)
+    normalized = {"answer": answer, "basis": records(verdict.basis),
+                  "excluded": [{"rival": rival, "why": why, "refs": records(refs)}
+                               for rival, why, refs in sorted(verdict.excluded, key=lambda item: ranked[item[0]])]}
+    if submission.confidence:
+        normalized["confidence"] = arguments["confidence"]
+    if verdict.comment is not None:
+        normalized["comment"] = verdict.comment
+    return normalized, None, verdict.deduped
 
 
 def verdict_counts(verdict, verified):
