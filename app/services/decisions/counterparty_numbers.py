@@ -33,6 +33,8 @@ FREE_TEXT = frozenset({"summary", "remarks", "channel"})
 _RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９](?:[0-9０-９]|[ \-－](?=[0-9０-９]))*[0-9０-９]"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
 _DATES = {8: "%Y%m%d", 14: "%Y%m%d%H%M%S"}
+_NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
 
 
 class Number(NamedTuple):
@@ -122,12 +124,14 @@ def _holders(case_id, key):
     """The holder names written with a number, as either end, across the case."""
     from ... import db
 
-    # The SQL keeps the letters and digits only, as a first sieve; the key decides.
-    rows = db.q_raw("""select payer_account a,payer_name n from effective_flows
-                       where case_id=? and regexp_replace(payer_account,'[^0-9A-Za-z]','','g')=?
+    # A first sieve in SQL: full-width letters and digits made narrow (as NFKC does), then letters and digits
+    # only. Stored numbers keep their original writing; the key decides.
+    sieve = lambda column: f"regexp_replace(translate({column},'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')"
+    rows = db.q_raw(f"""select payer_account a,payer_name n from effective_flows
+                       where case_id=? and {sieve('payer_account')}=?
                        union all
                        select payee_account,payee_name from effective_flows
-                       where case_id=? and regexp_replace(payee_account,'[^0-9A-Za-z]','','g')=?""",
+                       where case_id=? and {sieve('payee_account')}=?""",
                     [case_id, key, case_id, key])
     return {row["n"] for row in rows if row["n"] and _key(row["a"]) == key}
 

@@ -131,3 +131,16 @@ def test_a_case_row_lists_the_number_its_note_writes_and_its_ledger(client, make
         assert numbers.external_numbers(cid, record) is None
     finally:
         trace_review._original_layout = layout
+
+
+def test_a_number_written_full_width_under_another_name_makes_it_reused(client, make_case):
+    from test_cross_source_support import register
+    from test_mirror_second_review import book
+
+    cid = make_case("SYN counterparty reused")
+    wide = "".join(chr(ord(digit) + 0xFEE0) for digit in THEIRS)
+    register(client, cid, book("ours.csv", [
+        _line("09:00:00", OURS, THEIRS, "贷", 100, 100),
+        [*_line("10:00:00", OURS, THIRD, "借", 43, 57)[:3], wide, "合成丁", *_line("10:00:00", OURS, THIRD, "借", 43, 57)[5:]]]))
+    assert numbers.reused(cid, THEIRS) is True
+    assert numbers.reused(cid, THIRD) is False
