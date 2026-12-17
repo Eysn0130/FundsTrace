@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import PurePosixPath
 import stat
+import struct
 import zipfile
 import zlib
 
@@ -514,6 +515,43 @@ def evidence_profile(source):
     finally:
         source.seek(0)
     return BANK_SOURCE_EVIDENCE_PROFILE
+
+
+# {member path: its display name} where the two differ (display_name); shown, never matched.
+MEMBER_NAMES_KEY = "_member_names"
+
+
+def display_name(info):
+    """The member name as its writer meant it, for display only; the member path stays the raw name.
+
+    A zip member without the UTF-8 flag (0x800) is decoded as cp437 by
+    zipfile. Its Info-ZIP Unicode path field (0x7075) wins where present;
+    otherwise the original bytes are decoded strictly as UTF-8, then GB18030.
+    Anything else, or a name that does not decode, is shown as read.
+    """
+    name = info.orig_filename
+    if not isinstance(info, zipfile.ZipInfo) or info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    extra = info.extra or b""
+    while len(extra) >= 4:
+        kind, size = struct.unpack("<HH", extra[:4])
+        field, extra = extra[4:4 + size], extra[4 + size:]
+        # Only a field written for this very header name (its CRC-32) names it.
+        if kind == 0x7075 and size >= 5 and field[0] == 1 and struct.unpack("<I", field[1:5])[0] == zlib.crc32(raw):
+            try:
+                return field[5:].decode("utf-8")
+            except UnicodeDecodeError:
+                break
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return name
 
 
 def _path(name):
@@ -2463,7 +2501,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                 plan["_plan_store"].member_note_encoded_bytes += details_pool._memory_bytes + details_pool._spool_bytes
                 details_pool.close()
 
-    def visit(stream, prefix="", depth=0):
+    def visit(stream, prefix="", depth=0, shown_prefix=""):
         try:
             # A nested archive arrives already decoded and verified (SpooledArchive).
             with (stream if isinstance(stream, rar_archive.SpooledArchive)
@@ -2486,6 +2524,10 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     if info.is_dir():
                         continue
                     path = f"{prefix}/{name}" if prefix else name
+                    shown = display_name(info).rstrip("/")
+                    shown_path = f"{shown_prefix}/{shown}" if shown_prefix else shown
+                    if shown_path != path:
+                        plan.setdefault(MEMBER_NAMES_KEY, {})[path] = shown_path
                     if path in seen:
                         raise table_import.TableImportError("反馈包成员来源位置冲突")
                     seen.add(path)
@@ -2537,7 +2579,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
                                 nested = None
                         if nested is not None:
-                            visit(nested, path, depth + 1)
+                            visit(nested, path, depth + 1, shown_path)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)

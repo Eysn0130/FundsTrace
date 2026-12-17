@@ -11988,6 +11988,13 @@
             "title": "Member Failures",
             "type": "array"
           },
+          "member_names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Member Names",
+            "type": "object"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/FeedbackMember"
