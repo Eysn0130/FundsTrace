@@ -197,7 +197,7 @@ def _cells(case_id, record):
     wanted = _COUNTER_FIELDS | _END_FIELDS.get(record.way, frozenset())
     columns = sorted({int(item["column_index"]) for item in evidence
                       if item.get("header_row") == entry["header_scope"] and item.get("field") in wanted})
-    return entry["source_row"], tuple(tuple(raw[column - 1]) for column in columns if column <= len(raw))
+    return entry, tuple(tuple(raw[column - 1]) for column in columns if column <= len(raw))
 
 
 def _cell(value):
@@ -230,10 +230,10 @@ def counterpart_cells(question, record):
     read = _cells(question.case_id, own)
     if read is None:
         raise Unavailable("source_unavailable")
-    row, cells = read
+    entry, cells = read
     ledger, mirrors = _mirrors(question.case_id, own, 1)
     name = "到账" if record == 0 else f"R{record}"
-    head = (f"{name}（原第{row}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
+    head = (f"{name}（成员{_show(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
             + ("" if cells else "（原件没有对端列）"))
     parts = [f"{'：' if index == 0 else '；'}列{column}{_show(heading) if heading is not None else '（无表头）'}={_cell(value)}"
              for index, (column, heading, value) in enumerate(cells)]
@@ -249,11 +249,13 @@ def counterpart_cells(question, record):
                "mirror_rows": len(mirrors)}
     if ledger is not None:
         numbers["counter_ledger_rows"] = ledger
-    cited = tuple(item.source for item in (own, *mirrors[:MAX_ITEMS]) if item.source)
+    # The cells read are cited by column; a mirror row by its record.
+    cited = (tuple((*own.source, column) for column, _heading, _value in cells) or (own.source,)) + tuple(
+        item.source for item in mirrors[:MAX_ITEMS] if item.source)
     return Finding(text, numbers, cited, cut)
 
 
-_SPANS = {"day": ("同一天", 0), "3days": ("前后2天内", 2), "7days": ("前后6天内", 6)}
+_SPANS = {"day": ("同一天", 0), "3days": ("前后2天内", 2), "7days": ("前后6天内", 6), "10days": ("前后9天内", 9)}
 
 
 def same_amount_rivals(question, record, window):
@@ -362,8 +364,8 @@ DESCRIPTIONS = {"balance_recount": "按本账同币种记录逐笔复算到账�
                                    "并数出其间另有几笔收入；不计算金额。",
                 "counterpart_cells": "回读一笔记录（0为到账，n为选项Rn）原件里写对方的各格原值，"
                                      "并查对方在本案自己的账本里前后一天内同金额反向的记录。",
-                "same_amount_rivals": "列出一笔记录（0为到账，n为选项Rn）所在日期前后所选时间窗内，本案各账本同币种同金额的记录，"
-                                      "分本账本、对方账本、其它账本，并标出本题已列的。"}
+                "same_amount_rivals": "列出一笔记录（0为到账，n为选项Rn）所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
+                                      "分本账本、对方账本、其它账本，并标出本题已列的；列表至多12笔可能不全，以计数为准。"}
 
 
 def schema(name, records=None):
@@ -375,7 +377,7 @@ def schema(name, records=None):
         properties["record"] = ({"type": "integer", "minimum": 0} if records is None
                                 else {"type": "integer", "enum": list(range(records))})
     if "window" in _TARGETS[name]:
-        properties["window"] = {"type": "string", "enum": list(WINDOWS)}
+        properties["window"] = {"type": "string", "enum": list(_SPANS if name in _ON_QUESTION else WINDOWS)}
     return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
             "properties": properties}
 
@@ -386,8 +388,9 @@ def check(name, target):
     fields = _TARGETS[name]
     if not isinstance(target, Mapping) or set(target) != set(fields):
         raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields)}。")
-    if "window" in fields and (not isinstance(target["window"], str) or target["window"] not in WINDOWS):
-        raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
+    windows = _SPANS if name in _ON_QUESTION else WINDOWS
+    if "window" in fields and (not isinstance(target["window"], str) or target["window"] not in windows):
+        raise ArgumentError(f"window 须是 {'、'.join(windows)} 之一。")
     if "record" in fields and (type(target["record"]) is not int or target["record"] < 0):
         raise ArgumentError("record 须是 0（到账）或选项 R 后的数字。")
     return dict(target)
