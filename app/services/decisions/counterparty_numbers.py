@@ -16,6 +16,10 @@ digits, standing alone (no letter, digit or decimal point against either end), w
 (yyyymmdd, yyyymmddhhmmss) is not a number. The own account, its other spellings and its cards are not
 external. A number written with holder names that cannot be one name is reused (``Number.reused``): it
 stays in the list, so a row with one reused number still counts one, and the check refuses it.
+
+Status in 0.2.1: not wired to any question and not used by any calibration; it is not part of this version's
+frozen tool set or framework digest. Path one stays off until it is wired, and until the own keys here also
+hold the other numbers of an adopted ledger identity (#342), with a test.
 """
 from datetime import datetime
 import re
