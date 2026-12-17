@@ -3893,6 +3893,13 @@ def _run(import_id, prepared=None, *, defer_events=False):
         with _unreported_lock:
             _unreported.pop(import_id, None)
         completing.close()
+        # Committed: the case's running background decision is cut and asked again (a no-op inside a re-read).
+        # A failure here is not the import's: it is recorded under its own name.
+        try:
+            from .decisions import queue as decision_queue
+            decision_queue.source_changed(session["case_id"])
+        except Exception as notifying:
+            diagnostics.record("import_decision_notice_failed", error=notifying, import_id=import_id)
     except Exception as error:
         # Only an upgrade re-read runs this job inside another transaction.
         # Let its owner roll back and record the reason before issuing more SQL.
@@ -4639,8 +4646,12 @@ def withdraw_source(case_id, source_id, expected_batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
-        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
-                **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+        result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
+                  **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
+    return result
 
 
 def withdraw_batch(case_id, batch_id):
@@ -4651,6 +4662,9 @@ def withdraw_batch(case_id, batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
+    # Committed: the case's running background decision is cut and asked again.
+    from .decisions import queue as decision_queue
+    decision_queue.source_changed(cid)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 

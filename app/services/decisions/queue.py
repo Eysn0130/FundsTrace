@@ -20,10 +20,11 @@ import logging
 import threading
 import time
 from types import MappingProxyType
+import weakref
 from typing import Any, NamedTuple
 
 from ... import db
-from ..desktop_model_trial import Choice, ProviderError
+from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
 
@@ -86,6 +87,10 @@ class Pending:
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
+    # Both first answers of this ticket's question, kept in memory only so that an attempt cut off
+    # after them (by the conversation, a large write or a source change) is asked again from the
+    # review on. Never part of a receipt; gone with the ticket.
+    kept_first: dict = field(default_factory=dict, init=False, repr=False)
 
     @property
     def key(self):
@@ -148,12 +153,23 @@ class _Refused(Exception):
         self.reason = reason
 
 
+_creation = threading.Lock()
+# Every live queue of this process, for writers that have no application at hand (`source_changed`).
+_queues = weakref.WeakSet()
+_queues_lock = threading.Lock()
+
+
 class DecisionQueue:
     def __init__(self, runtime: Callable[[], Any]):
+        with _queues_lock:
+            _queues.add(self)
         self._runtime = runtime
         self._items: "OrderedDict[tuple, Pending]" = OrderedDict()
         self._current: Pending | None = None
-        self._cancelled: set[tuple] = set()
+        # The running item's provider while it holds a lease: what a cut ends.
+        self._leased = None
+        # Keys whose running attempt no longer counts, with the reason it ends with.
+        self._cancelled: dict[tuple, str] = {}
         # One successor for a newer binding or a newly opened review card.
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
         # Items that gave way to the conversation, asked again when their turn ends.
@@ -194,6 +210,7 @@ class DecisionQueue:
                                     or settled["outcome"] == "failed" and not front):
             return False
         with self._cond:
+            provider = None
             active = self._items.get(item.key)
             if active is not None and item.review_owner is None:
                 return False
@@ -210,13 +227,33 @@ class DecisionQueue:
                     return False
                 item.snapshot, item.binding_sha256 = evidence, binding
                 self._follow[item.key] = (item, front)
-                return True
-            item.snapshot, item.binding_sha256 = evidence, binding
-            self._enqueue(item, front)
+                if active is self._current and binding != active.binding_sha256:
+                    # A newer question for this position: the running answer would be stale. Cut it now.
+                    provider = self._cut(active, "evidence_changed")
+            else:
+                item.snapshot, item.binding_sha256 = evidence, binding
+                self._enqueue(item, front)
+        self._end(provider)
         return True
 
+    def _cut(self, item, reason):
+        """Under self._cond: end `item`'s running attempt with `reason`. Returns the provider to preempt
+        (outside the lock), or None when the attempt holds no lease yet; it then ends at its next check."""
+        self._cancelled.setdefault(item.key, reason)
+        if self._leased is not None and self._leased[0] is item:
+            return self._leased[1]
+        return None
+
+    @staticmethod
+    def _end(provider):
+        # Cuts the connections in flight and ends the review host's run. Never waits.
+        if provider is not None:
+            preempt = getattr(provider, "preempt", None)
+            if preempt is not None:
+                preempt()
+
     def _enqueue(self, item, front):
-        self._cancelled.discard(item.key)
+        self._cancelled.pop(item.key, None)
         self._items[item.key] = item
         if front:
             self._items.move_to_end(item.key, last=False)
@@ -229,6 +266,7 @@ class DecisionQueue:
         """Discard a case's queued items and refuse the result of its running one
         (case switched or deleted)."""
         case_id = int(case_id)
+        provider = None
         with self._cond:
             for key in [key for key in self._items if key[0] == case_id]:
                 del self._items[key]
@@ -237,18 +275,39 @@ class DecisionQueue:
             for key in [key for key in self._again if key[0] == case_id]:
                 del self._again[key]
             if self._current is not None and self._current.key[0] == case_id:
-                self._cancelled.add(self._current.key)
+                provider = self._cut(self._current, "case_changed")
+        self._end(provider)
+
+    def source_changed(self, case_id):
+        """A write changed this case's sources (an import committed, withdrawn or read again). The running
+        attempt of this case is cut now and asked again: if its question is unchanged its first answers
+        are reused, otherwise its evidence check ends it as stale. Never waits and reads nothing."""
+        case_id = int(case_id)
+        provider = None
+        with self._cond:
+            current = self._current
+            if current is not None and current.key[0] == case_id and current.key not in self._cancelled:
+                provider = self._cut(current, "source_changed")
+                self._again[current.key] = current
+        self._end(provider)
 
     def state(self, case_id):
         """Runtime state for the status route: whether this case has work queued
-        or running, and at which positions."""
+        or running, at which positions, and what it waits for ("conversation": the
+        foreground conversation has the review model; "write": a large write holds the
+        models' memory; None: it is being worked on, or nothing is pending)."""
         case_id = int(case_id)
         with self._cond:
             items = [item for item in self._items.values() if item.key[0] == case_id]
             if self._current is not None and self._current.key[0] == case_id:
                 items.insert(0, self._current)
-            return {"busy": bool(items), "pending": [{"domain": item.domain, "position": item.position}
-                                                     for item in items]}
+        waiting = None
+        if items:
+            wait = getattr(self._runtime(), "background_wait", None)
+            waiting = wait() if wait is not None else None
+            waiting = waiting if waiting in ("conversation", "write") else None
+        return {"busy": bool(items), "waiting": waiting,
+                "pending": [{"domain": item.domain, "position": item.position} for item in items]}
 
     def wait_idle(self, timeout):
         deadline = time.monotonic() + timeout
@@ -266,9 +325,11 @@ class DecisionQueue:
             self._items.clear()
             self._follow.clear()
             self._again.clear()
+            provider = None
             if self._current is not None:
-                self._cancelled.add(self._current.key)
+                provider = self._cut(self._current, "case_changed")
             self._cond.notify_all()
+        self._end(provider)
 
     # -- worker
 
@@ -297,9 +358,10 @@ class DecisionQueue:
                     _log.error("2+1 receipt failed: %s", type(failure).__name__)
             finally:
                 with self._cond:
-                    cancelled = item.key in self._cancelled
-                    self._cancelled.discard(item.key)
+                    # A source change cuts an attempt to ask it again (in _again); any other cut ends it.
+                    cancelled = self._cancelled.pop(item.key, None) not in (None, "source_changed")
                     self._current = None
+                    self._leased = None
                     again = self._again.pop(item.key, None)
                     if (follow := self._follow.pop(item.key, None)) is not None and not self._closed:
                         self._enqueue(*follow)
@@ -312,7 +374,21 @@ class DecisionQueue:
         with self._cond:
             return self._closed or item.key in self._cancelled
 
+    def _cut_reason(self, item):
+        """Why the running attempt was cut, or None."""
+        with self._cond:
+            return "case_changed" if self._closed else self._cancelled.get(item.key)
+
+    def _ended_by(self, item, cut, revision=None):
+        """A cut attempt: a source change asks it again (no receipt); a closed case or a newer question
+        ends it as stale, never as a failure."""
+        if cut == "source_changed":
+            return None
+        return self._record(item, *_outcome(cut), revision=revision)
+
     def _record(self, item, outcome, reason, decision=None, revision=None):
+        # An attempt with a receipt is over: only one that was cut and is asked again reuses its first answers.
+        item.kept_first.clear()
         registry.record(item.case_id, item.domain, item.position, binding_sha256=item.binding_sha256,
                         outcome=outcome, reason=reason,
                         gate_passed=None if decision is None else (decision.review_gate or decision.gate).passed,
@@ -344,8 +420,8 @@ class DecisionQueue:
                 return
         while (db._busy or self._blocked()) and not self._cancelled_now(item):
             time.sleep(_YIELD_SECONDS)
-        if self._cancelled_now(item):
-            return self._record(item, "stale", "case_changed")
+        if (cut := self._cut_reason(item)) is not None:
+            return self._ended_by(item, cut)
         runtime = self._runtime()
         revision = runtime_revision(runtime)
         status = runtime.status()
@@ -357,12 +433,27 @@ class DecisionQueue:
         # One lease per item: the provider's time limit starts when its models are ready.
         provider = None
         try:
-            with runtime.lease(item.roles) as provider:
+            # Asked again after both first answers: from the review on, so only the review model loads.
+            roles = (_RECHECK,) if item.kept_first else item.roles
+            with runtime.lease(roles) as provider:
                 from ..official_review_gateway import OfficialReviewProvider
                 if isinstance(provider, OfficialReviewProvider):
                     provider.begin_decision()
-                decision = item.answer(provider, item.snapshot)
+                with self._cond:
+                    self._leased = (item, provider)
+                    cut = item.key in self._cancelled or self._closed
+                if cut:
+                    # Cut before the lease was published: end it the same way.
+                    self._end(provider)
+                try:
+                    with keeping_first_answers(item.kept_first, revision):
+                        decision = item.answer(provider, item.snapshot)
+                finally:
+                    with self._cond:
+                        self._leased = None
         except (ProviderError, TimeoutError, InterruptedError) as error:
+            if (cut := self._cut_reason(item)) is not None:
+                return self._ended_by(item, cut, revision)
             reason = getattr(error, "reason", None)
             # The native loopback provider signals its deadline with this fixed
             # exception, not a structured stage. Never store the exception text.
@@ -381,6 +472,9 @@ class DecisionQueue:
             if self._gave_way(runtime, item, reason):
                 return
             return self._record(item, *_outcome(reason), revision=revision)
+        if (cut := self._cut_reason(item)) is not None:
+            # Whatever it ended with, it ended because it was cut: no answer and no failure.
+            return self._ended_by(item, cut, revision)
         if isinstance(decision, str):
             outcome, reason = _outcome(decision)
             return self._record(item, outcome, reason, revision=revision)
@@ -396,8 +490,8 @@ class DecisionQueue:
         # rolls back whatever the domain wrote before refusing.
         try:
             with db.transaction():
-                if self._cancelled_now(item):
-                    raise _Refused("case_changed")
+                if (cut := self._cut_reason(item)) is not None:
+                    raise _Refused(cut)
                 if item.evidence() != item.snapshot:
                     raise _Refused("evidence_changed")
                 refused = item.adopt(decision, item.snapshot)
@@ -405,11 +499,10 @@ class DecisionQueue:
                     raise _Refused(refused)
                 self._record(item, "suggested" if item.suggestion_only else "adopted", None, decision, revision)
         except _Refused as refusal:
+            if refusal.reason == "source_changed":
+                return None  # asked again
             outcome, reason = _outcome(refusal.reason)
             self._record(item, outcome, reason, decision, revision)
-
-_creation = threading.Lock()
-
 
 def for_app(app):
     """The application's queue, reading its model runtime on each item."""
@@ -419,6 +512,21 @@ def for_app(app):
             queue = app.state.decision_queue = DecisionQueue(
                 lambda: getattr(app.state, "model_runtime", None) or _ABSENT)
         return queue
+
+
+def source_changed(case_id):
+    """For a writer, after its transaction has committed: this case's sources changed (an import written,
+    withdrawn or read again). The running decision of the case is cut and asked again (`DecisionQueue.
+    source_changed`). Never waits, reads nothing and may be called from any thread.
+
+    Inside a transaction nothing is committed yet, and it may still roll back: then this does nothing, and
+    the owner of that transaction says so once it has committed."""
+    if getattr(db._transaction_state, "depth", 0):
+        return
+    with _queues_lock:
+        queues = list(_queues)
+    for queue in queues:
+        queue.source_changed(case_id)
 
 
 class _Absent:
