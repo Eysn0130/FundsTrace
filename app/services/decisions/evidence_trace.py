@@ -391,8 +391,10 @@ class CounterpartyRow(NamedTuple):
     line: int
     place: tuple
     cells: list
-    # The column whose cell writes the number asked about.
+    # The column whose cell writes the number asked about, and the number as that cell writes it (the part of the
+    # cell the program enumerated; a cell such as a summary may write other digits too).
     candidate: int
+    number: str
     # The own account as the original writes it; the row's way ("in"/"out"), amount, currency and booking time
     # as written.
     own_number: object
@@ -423,13 +425,15 @@ def _cell_code(column):
 
 def counterparty_dossier(row, options=COUNTERPARTY_OPTIONS):
     """The counterparty question's dossier: the row's member, header row, physical line and every cell as written;
-    the cell of the number asked about; the own account as written; the row's way, amount, currency and time.
+    the cell of the number asked about and the number as written there; the own account as written; the row's way, amount, currency and time.
     Citations name cells ("C" and the column), each resolving to (source_id, record_no, column)."""
     head = {"成员": row.member, "表头行": row.header_row, "标出号码所在格": _cell_code(row.candidate),
+            "标出的号码": row.number,
             "本方账号原写法": row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
             "记账时刻": row.time, "引文写法": "C加列号，指本行该列的格"}
-    if not any(column == row.candidate for column, _heading, _value in row.cells):
-        raise ValueError("the number asked about is in a cell of the row")
+    if not row.number or not any(column == row.candidate and row.number in str(value or "")
+                                 for column, _heading, value in row.cells):
+        raise ValueError("the number asked about is written in its cell of the row")
     found = evidence.dossier(COUNTERPARTY_DOSSIER, head, {"R0": {"原行": row.line, "place": row.place,
                                                                  "cells": row.cells}},
                              counterparty_competition(row), options)
