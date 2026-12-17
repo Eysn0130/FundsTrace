@@ -206,7 +206,7 @@ def main():
                 engine_hits[query] = sorted(set(re.findall(r'chunk_id=\\?"([^"\\]+)', reply)))
                 live_hits[query] = sorted(hit["chunk"] for hit in lookup.search("7", query))
         stopped_hits = {query: sorted(hit["chunk"] for hit in lookup.search("7", query)) for query in queries}
-        report["lookup"] = {"hits": {q: len(engine_hits[q]) for q in queries}, "embeddings": models.embedded() - before}
+        report["lookup"] = {"hits": [len(engine_hits[q]) for q in queries], "embeddings": models.embedded() - before}
         if (not all(engine_hits.values()) or engine_hits != live_hits or engine_hits != stopped_hits
                 or report["lookup"]["embeddings"]):
             raise SystemExit("keyword lookup differs from the engine: " + json.dumps(
