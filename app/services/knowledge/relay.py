@@ -167,6 +167,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _forward(self, owner, role, params, event):
         batch = owner.priority == "batch"
+        if owner.model_failed:
+            # The task already failed on the model: the engine's further requests are answered at once
+            # instead of starting a model that keeps failing again.
+            event["code"] = 502
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         while True:
             with owner.serial:
                 try:
