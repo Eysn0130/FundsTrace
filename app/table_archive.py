@@ -532,19 +532,20 @@ def display_name(info):
     name = info.orig_filename
     if not isinstance(info, zipfile.ZipInfo) or info.flag_bits & 0x800:
         return name
-    extra = info.extra or b""
-    while len(extra) >= 4:
-        kind, size = struct.unpack("<HH", extra[:4])
-        field, extra = extra[4:4 + size], extra[4 + size:]
-        if kind == 0x7075 and size >= 5 and field[0] == 1:
-            try:
-                return field[5:].decode("utf-8")
-            except UnicodeDecodeError:
-                break
     try:
         raw = name.encode("cp437")
     except UnicodeEncodeError:
         return name
+    extra = info.extra or b""
+    while len(extra) >= 4:
+        kind, size = struct.unpack("<HH", extra[:4])
+        field, extra = extra[4:4 + size], extra[4 + size:]
+        # Only a field written for this very header name (its CRC-32) names it.
+        if kind == 0x7075 and size >= 5 and field[0] == 1 and struct.unpack("<I", field[1:5])[0] == zlib.crc32(raw):
+            try:
+                return field[5:].decode("utf-8")
+            except UnicodeDecodeError:
+                break
     for encoding in ("utf-8", "gb18030"):
         try:
             return raw.decode(encoding)
