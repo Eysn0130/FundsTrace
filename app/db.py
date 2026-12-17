@@ -16,6 +16,7 @@ DB_PATH = DATA_DIR / "fund.duckdb"
 
 _lock = threading.RLock()
 _con = None
+_closed = False  # set by close(): the process ends its database and no thread opens it again
 _transaction_state = threading.local()
 _read_state = threading.local()
 _read_ready = None
@@ -1120,8 +1121,9 @@ def close(timeout=10):
     no more (``account_identity.stop``)."""
     from . import account_identity
     account_identity.stop(timeout)
-    global _con
+    global _con, _closed
     with _lock:
+        _closed = True
         if _con is not None:
             _con.close()
             _con = None
@@ -1132,6 +1134,9 @@ def con():
     _require_writable()
     with _lock:
         if _con is None:
+            if _closed:
+                # A worker that outlived the wait in close() finds the database closed, not reopened.
+                raise RuntimeError("The database was closed")
             candidate = _connect(DB_PATH)
             try:
                 # Bound per-thread analytical buffers on interactive desktops.

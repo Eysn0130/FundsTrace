@@ -384,7 +384,40 @@ def test_a_stop_that_times_out_leaves_the_database_alone_and_the_case_not_failed
     go.set()
     worker.join(60)
     assert not worker.is_alive() and entered == [] and failed == []
-    monkeypatch.undo()
+    monkeypatch.setattr(account_identity, "refresh", refresh)
+    monkeypatch.setattr(db, "import_transaction", transaction)
+    assert account_identity.unread(cid) == "pending"
+    assert len(_read(cid)[0]) == 1
+
+
+def test_a_worker_that_outlives_close_finds_the_database_closed_not_reopened(client, make_case, monkeypatch):
+    """Advisor 2026-12-17: a worker past its check for a stop may wait for the writers' lock while the
+    database closes. Once it closed, the worker neither opens it again nor marks the case failed."""
+    cid = make_case("identity closed")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert len(_read(cid)[0]) == 1
+    reached, go, failed = threading.Event(), threading.Event(), []
+    headroom = db.memory_headroom
+
+    def held(*args, **kwargs):
+        if threading.current_thread() is account_identity._worker:
+            reached.set()
+            assert go.wait(60)
+        return headroom(*args, **kwargs)
+    monkeypatch.setattr(db, "memory_headroom", held)
+    monkeypatch.setattr(account_identity, "_failed", lambda case_id, error: failed.append(error))
+    with db.transaction():
+        db.x("delete from ledger_identity_state where case_id=?", [cid])
+        account_identity.read_later(cid)
+    assert reached.wait(60)
+    worker = account_identity._worker
+    db.close(0.05)
+    go.set()
+    worker.join(60)
+    assert not worker.is_alive() and db._con is None and failed == []
+    monkeypatch.setattr(db, "memory_headroom", headroom)
+    db._closed = False
     assert account_identity.unread(cid) == "pending"
     assert len(_read(cid)[0]) == 1
 
