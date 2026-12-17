@@ -18,9 +18,20 @@ question.
 
     python scripts/review_tier_probe.py --bank /path/test64.py --server /path/llama-server \\
         --model /path/Qwen3.5-9B-Q4_K_M.gguf --threads 4 --tier 0 --tier 256 --tier 2048 --out /path/out
+    python scripts/review_tier_probe.py --make-bundle /path/folder   # for a machine without the application
+
+The bank's dev questions are questions already seen: they choose a tier (and then a temperature), one factor at
+a time; the chosen setting is confirmed once on the held-out questions, which stay untouched until then. Answers
+are taken on the 16-core machine; the seconds and the final confirmation on the 8-core 16 GB acceptance machine
+with the product's thread count, where at least part of the questions is asked again to check the answers agree
+question by question (so a calibration must not sit at the edge). The rule is correctness first: fewer wrong
+answers and more correct ones, then fewer abstentions, then time; a tier whose reasoning is cut off every time
+is chosen only if its numbers are plainly better; of two tiers equally right the faster one.
 """
 import argparse
 import collections
+import hashlib
+import importlib
 from http.client import HTTPConnection
 import importlib.util
 import json
@@ -32,12 +43,50 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+HERE = Path(__file__).resolve().parent
+BUNDLE = "tier_bundle"
 
-from app.services import desktop_model_trial as models, model_runtime, official_review_wire as wire  # noqa: E402
-from app.services.official_review_gateway import _TEMPLATE_ALLOWANCE  # noqa: E402
 
-ROLE = models._RECHECK
+def _product():
+    """The product's wire module and the numbers the gate and the runtime use.
+
+    In a checkout they come from the application itself. On a measuring machine without the application's
+    dependencies they come from a bundle this script wrote beside itself (--make-bundle): the wire module
+    copied byte for byte (its SHA-256 is checked here against the one recorded when the bundle was made),
+    and the constants and server parameters read from the application when the bundle was made.
+    """
+    if (HERE / BUNDLE / "product.json").exists():
+        sys.path.insert(0, str(HERE))
+        fixed = json.loads((HERE / BUNDLE / "product.json").read_text())
+        source = (HERE / BUNDLE / "official_review_wire.py").read_bytes()
+        if hashlib.sha256(source).hexdigest() != fixed["wire_sha256"]:
+            raise SystemExit("the bundled wire module is not the one the bundle was made from")
+        wire = importlib.import_module(BUNDLE + ".official_review_wire")
+        return wire, fixed
+    sys.path.insert(0, str(ROOT))
+    from app.services import desktop_model_trial as models, model_runtime, official_review_wire as wire
+    from app.services.official_review_gateway import _TEMPLATE_ALLOWANCE
+    return wire, {"role": models._RECHECK, "context": models._CONTEXT, "predict": models._PREDICT,
+                  "template_allowance": _TEMPLATE_ALLOWANCE, "recheck_parameters": list(model_runtime.PARAMETERS["recheck"]),
+                  "seed": models._SEED, "thinking_off": models._THINKING_OFF,
+                  "wire_sha256": hashlib.sha256(Path(wire.__file__).read_bytes()).hexdigest(),
+                  "wire_path": wire.__file__}
+
+
+def _make_bundle(folder):
+    wire, fixed = _product()
+    target = Path(folder) / BUNDLE
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "__init__.py").write_text("")
+    (target / "official_review_wire.py").write_bytes(Path(fixed.pop("wire_path")).read_bytes())
+    # Only what the wire module imports from its sibling, with the application's own values.
+    (target / "desktop_model_trial.py").write_text(
+        "import json\n"
+        f"_PREDICT = {fixed['predict']!r}\n_RECHECK = {fixed['role']!r}\n_SEED = {fixed['seed']!r}\n"
+        f"_THINKING_OFF = {fixed['thinking_off']!r}\n"
+        "def _json(value):\n    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))\n")
+    (target / "product.json").write_text(json.dumps(fixed, ensure_ascii=False, indent=1))
+    (Path(folder) / Path(__file__).name).write_bytes(Path(__file__).read_bytes())
 
 
 def _bank(path):
@@ -70,11 +119,11 @@ def _post(port, route, body, timeout=3600):
 def _request(port, prompt, schema, tier):
     """The bytes the gate forwards for a review that offers no tool, and the measured allowances."""
     tokens = json.loads(_post(port, "/tokenize", {"content": prompt, "add_special": False, "parse_special": False}))["tokens"]
-    answer = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
-    if answer < models._PREDICT:
+    answer = FIXED["context"] - len(tokens) - FIXED["template_allowance"]
+    if answer < FIXED["predict"]:
         return None, len(tokens)
     # The pinned host's request, as the gate approves it (wire.approved_request) for a direct answer.
-    approved = {"model": ROLE, "stream": True, "store": False, "max_tokens": models._PREDICT,
+    approved = {"model": FIXED["role"], "stream": True, "store": False, "max_tokens": FIXED["predict"],
                 "messages": [{"role": "user", "content": prompt}]}
     body, _ = wire.forwarded_request(approved, wire.CHAT, prompt, schema, answer_budget=answer, reasoning_tokens=tier)
     return body, len(tokens)
@@ -97,6 +146,10 @@ def _classify(raw, options, gold):
 
 
 def main():
+    global wire, FIXED
+    if len(sys.argv) == 3 and sys.argv[1] == "--make-bundle":
+        return _make_bundle(sys.argv[2])
+    wire, FIXED = _product()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bank", required=True)
     parser.add_argument("--server", required=True)
@@ -114,8 +167,8 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     port = _port()
-    command = [args.server, "--model", args.model, "--alias", ROLE, "--port", str(port), "--threads", str(args.threads),
-               *model_runtime.PARAMETERS["recheck"]]
+    command = [args.server, "--model", args.model, "--alias", FIXED["role"], "--port", str(port), "--threads",
+               str(args.threads), *FIXED["recheck_parameters"]]
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     summary = {}
     try:
@@ -169,7 +222,10 @@ def main():
                       "theirs": theirs[digest]} for digest, row in ours.items()
                      if digest in theirs and theirs[digest] != row["status"]]
         compared[tier] = {"compared": len(set(ours) & set(theirs)), "differing": differing}
-    json.dump({"part": args.part, "tiers": summary, "compared": compared}, sys.stdout, indent=1)
+    wrong = {tier: [row["digest"][:12] for row in (json.loads(line) for line in (out / f"tier-{tier}.jsonl").read_text().splitlines())
+                    if row["status"] == "wrong"] for tier in summary}
+    json.dump({"part": args.part, "wire_sha256": FIXED["wire_sha256"], "tiers": summary, "wrong_digests": wrong,
+               "compared": compared}, sys.stdout, indent=1)
     sys.stdout.write("\n")
 
 
