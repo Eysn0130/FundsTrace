@@ -1,7 +1,9 @@
 """The desktop backend for a replay (scripts/review_replay.py), with what the replay asks of it and nothing else.
 
 Never packaged and never started by the product. It runs ``desktop_backend.main`` unchanged in this process
-after two optional changes, both made only here and only for this process:
+after these changes, all made only here and only for this process. It never starts the upgrade re-read
+(``hold_upgrade_reread``): the replayed records stay the snapshot's. It accepts a review staged as a folder
+(``accept_staged_review``). And, on request:
 
 * ``FT_REPLAY_OPEN_PATHS=1`` turns on the question paths the shipped product keeps off (the same-pair and
   trace switches of 2026-12-17), so a replay can show what the models would be asked. The checks, the
@@ -113,8 +115,20 @@ def accept_staged_review(backend):
     return valid
 
 
+def hold_upgrade_reread():
+    """Keep the snapshot's records as they were frozen: the upgrade re-read (P5) is not started. On a
+    snapshot written under an earlier ``REREAD_GENERATION`` it would read every original again in the
+    background and give the cases new records, so the questions' anchor ids would no longer be found and
+    two replays would not see the same input. A snapshot due for re-reading is re-read by the product
+    first, and frozen after."""
+    from app.services import upgrade_reread
+
+    upgrade_reread.start_background = lambda: False
+
+
 def main():
     sys.path.insert(0, str(ROOT))
+    hold_upgrade_reread()
     if os.environ.get("FT_REPLAY_OPEN_PATHS") == "1":
         print(json.dumps({"replay_open_paths": open_paths()}), file=sys.stderr, flush=True)
     if folder := os.environ.get("FT_REPLAY_CAPTURE"):

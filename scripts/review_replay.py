@@ -16,7 +16,9 @@ only, never cell text, model replies or tool findings.
         --questions questions.jsonl --runtime model-runtime.json --truth truth.json --label base --out r1.json
     .venv/bin/python scripts/review_replay.py compare r1.json r2.json
 
-Two options change what the backend does, in the replay's process only (scripts/review_replay_host.py):
+The backend runs through scripts/review_replay_host.py, which never starts the upgrade re-read, so the
+replayed records stay the snapshot's (re-read a due snapshot with the product first). Two options change
+what it does, in the replay's process only:
 ``--open-model-paths`` turns on the question paths the shipped product keeps off, so the replay shows what
 the models would be asked (their checks and gates unchanged); ``--capture DIR`` keeps every exchange with a
 model, request and reply as the model saw them, in ``DIR/<question id>/``. The capture holds the case's
@@ -109,14 +111,13 @@ class Backend:
         self.token = secrets.token_hex(32)
         bootstrap = {"protocol": PROTOCOL, "token": self.token, "dataDir": str(data_dir), "synthetic": synthetic,
                      **({} if runtime is None else {"modelRuntime": runtime})}
-        entry, env = ROOT / "desktop_backend.py", None
-        if open_paths or capture is not None:
-            entry = ROOT / "scripts" / "review_replay_host.py"
-            env = {key: value for key, value in os.environ.items() if not key.startswith("FT_REPLAY_")}
-            if open_paths:
-                env["FT_REPLAY_OPEN_PATHS"] = "1"
-            if capture is not None:
-                env["FT_REPLAY_CAPTURE"] = str(capture)
+        # Always through the replay host: it keeps the snapshot's records (no upgrade re-read).
+        entry = ROOT / "scripts" / "review_replay_host.py"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("FT_REPLAY_")}
+        if open_paths:
+            env["FT_REPLAY_OPEN_PATHS"] = "1"
+        if capture is not None:
+            env["FT_REPLAY_CAPTURE"] = str(capture)
         self.process = subprocess.Popen([python, str(entry)], cwd=ROOT, stdin=subprocess.PIPE, env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         self.process.stdin.write(json.dumps(bootstrap) + "\n")
