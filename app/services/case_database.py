@@ -278,6 +278,9 @@ def _load(connection, case_id):
 
 def _bound(connection, memory):
     """Before any data: one thread, the borrowed memory budget, no Python object read by its name."""
+    # One thread: rows that tie under a statement's own ORDER BY come back in the same order every time.
+    # tests/test_case_database_review.py (ties) checks the bytes repeat; on this data it did not turn red with
+    # eight threads either, so it does not guard this line on its own.
     connection.execute("set threads=1")
     connection.execute(f"set memory_limit='{int(memory)}B'")
     connection.execute("set python_enable_replacements=false")
@@ -387,6 +390,9 @@ class Result:
     tables: tuple
     digest: str
     clue: bool
+    # The (source_id, record_no) of the listed rows, each once in order of first appearance, when every row names
+    # a record of `ledger_rows`.
+    cited: tuple = ()
 
 
 def digest(sql):
@@ -406,8 +412,7 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
-def _render(columns, rows, total, more, *, char_limit, cell_limit):
-    keyed = "source_id" in columns and "record_no" in columns
+def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed):
     header = " | ".join(columns)
     lines, used = [header], len(header) + 1
     for row in rows:
@@ -451,6 +456,7 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
                     kept += batch[:row_limit - len(kept)]
                 total += len(batch)
             more = total > COUNT_LIMIT
+            known = _known_records(snap.connection, columns, kept)
         except duckdb.InterruptException:
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
         except duckdb.OutOfMemoryException:
@@ -465,8 +471,29 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
             timer.cancel()
             snap.used = time.monotonic()
     text, listed, clue = _render(columns, kept, min(total, COUNT_LIMIT), more,
-                                 char_limit=char_limit, cell_limit=cell_limit)
-    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue)
+                                 char_limit=char_limit, cell_limit=cell_limit, keyed=known is not None)
+    # Each record once, in the order it first appears.
+    cited = () if known is None else tuple(dict.fromkeys(known[:listed]))
+    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited)
+
+
+def _known_records(connection, columns, rows):
+    """The (source_id, record_no) of each row, or None unless the result has both columns and every row names a
+    record of the ledger: a statement may write any value under those names."""
+    if "source_id" not in columns or "record_no" not in columns:
+        return None
+    at = columns.index("source_id"), columns.index("record_no")
+    keys = [(row[at[0]], row[at[1]]) for row in rows]
+    if not all(type(source) is str and type(record) is int for source, record in keys):
+        return None
+    if keys:
+        found = connection.execute(
+            "select count(*) from (select distinct * from (select unnest(?::varchar[]) s, unnest(?::bigint[]) r)) k"
+            " join ledger_rows l on l.source_id = k.s and l.record_no = k.r",
+            [[key[0] for key in keys], [key[1] for key in keys]]).fetchone()[0]
+        if found != len(set(keys)):
+            return None
+    return keys
 
 
 def _log_path():

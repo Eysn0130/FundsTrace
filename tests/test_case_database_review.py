@@ -1,0 +1,129 @@
+"""The case database lent to the background review (app/services/case_database_review). Synthetic rows only."""
+import json
+
+import pytest
+
+from app.services import case_database, case_database_review as review, official_review_wire as wire
+from app.services.decisions import investigate
+from test_case_database import ROWS, cases  # noqa: F401  (fixture)
+
+KEYED = "select source_id, record_no, amount, summary from ledger_rows order by flow_no"
+
+
+def _lent(case_id):
+    tools = review.TOOLS
+    schemas = {name: tool.target_schema for name, tool in tools.items()}
+    return {tool.name: tool for tool in investigate.as_review_tools(tools, schemas, {"case_id": case_id})}
+
+
+def test_a_query_cites_every_listed_record_and_stays_within_the_review_limits(cases):
+    first, _ = cases
+    finding = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": KEYED})
+
+    assert len(finding.cited) == 3 and all(type(s) is str and type(r) is int for s, r in finding.cited)
+    assert finding.numbers == {"rows": 3, "listed": 3, "more": 0} and not finding.truncated
+    assert finding.text.splitlines()[1].startswith(f"[{finding.cited[0][0]}:{finding.cited[0][1]}] ")
+    assert len(finding.text) <= review.CHAR_LIMIT
+    # The same statement on the same case gives the same bytes.
+    assert review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": KEYED}) == finding
+
+
+def test_rows_past_the_row_limit_are_counted_not_listed(cases):
+    first, _ = cases
+    sql = ("select l.source_id, l.record_no from ledger_rows l, ledger_rows a, ledger_rows b, ledger_rows c"
+           " order by all")
+    finding = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": sql})
+
+    # The character limit lists fewer than the row limit; the records cited are those the listed rows name.
+    assert finding.numbers["rows"] == 81 and finding.numbers["listed"] <= review.ROW_LIMIT and finding.truncated
+    assert len(finding.text) <= review.CHAR_LIMIT
+    named = {line[1:line.index("]")] for line in finding.text.splitlines()[1:-1]}
+    assert {f"{s}:{r}" for s, r in finding.cited} == named and len(finding.cited) == len(named)
+    assert finding.text.endswith(f"共 81 行，已列 {finding.numbers['listed']} 行。")
+
+
+@pytest.mark.parametrize("sql", [
+    "select 'SYN' as source_id, 1 as record_no",
+    "select source_id, record_no + 1000 as record_no from ledger_rows",
+    "select source_id, cast(record_no as varchar) as record_no from ledger_rows",
+])
+def test_record_numbers_a_statement_writes_itself_are_not_cited(cases, sql):
+    first, _ = cases
+    finding = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": sql})
+
+    assert finding.cited == () and "只作线索" in finding.text and not finding.text.splitlines()[1].startswith("[")
+
+
+@pytest.mark.parametrize("sql, words", [
+    ("delete from ledger_rows", "SELECT"),
+    ("select nope from ledger_rows", "nope"),
+])
+def test_a_refused_statement_is_answered_so_the_model_can_write_another(cases, sql, words):
+    first, _ = cases
+    finding = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": sql})
+
+    assert finding.numbers == {"refused": 1} and finding.cited == () and finding.text
+
+
+def test_the_lent_query_is_served_by_the_gate_and_its_receipt_keeps_no_statement(cases):
+    first, _ = cases
+    lent = _lent(first)
+    wire.check_tools(lent.values())
+    sql = "select source_id, record_no from ledger_rows where summary like '%6222000011112222%'"
+    text, summary = lent[review.QUERY_TOOL].run({"sql": sql})
+
+    assert "[" in text and summary["target"] == {"sql": {"text_sha256": wire.recorded_target(
+        lent[review.QUERY_TOOL], {"sql": sql})["sql"]["text_sha256"], "text_chars": len(sql)}}
+    recorded = json.dumps(summary, ensure_ascii=False)
+    assert "6222000011112222" not in recorded and "select" not in recorded
+    assert len(summary["cited"]) == 1 and summary["numbers"] == {"rows": 1, "listed": 1, "more": 0}
+    assert lent[review.SCHEMA_TOOL].run({})[0].startswith("ledger_rows")
+
+
+@pytest.mark.parametrize("arguments", [{"sql": ""}, {"sql": "x" * (review.SQL_LIMIT + 1)}, {"sql": 1}, {},
+                                       {"sql": "select 1", "more": 1}])
+def test_a_statement_outside_its_rule_is_refused_before_it_runs(cases, arguments):
+    first, _ = cases
+    with pytest.raises(investigate.ReviewToolFailure) as refused:
+        _lent(first)[review.QUERY_TOOL].run(arguments)
+    assert refused.value.code == "target_invalid"
+
+
+def test_an_open_text_is_never_accepted_in_the_product_run_steps():
+    schema = review.TOOLS[review.QUERY_TOOL].target_schema
+    assert not investigate._fits({"sql": "select 1"}, schema)
+    assert investigate._fits({"sql": "select 1"}, schema, ("sql",))
+
+
+@pytest.mark.parametrize("value, fits", [("R2", True), ("R12", True), ("R", False), ("R123", False), ("Ｒ1", False),
+                                         (2, False)])
+def test_a_handle_is_read_by_its_anchored_pattern(value, fits):
+    schema = {"type": "object", "additionalProperties": False, "required": ["record"],
+              "properties": {"record": {"type": "string", "pattern": "^R[0-9]{1,2}$", "maxLength": 3}}}
+    assert investigate._fits({"record": value}, schema) is fits
+
+
+def test_a_case_the_question_is_not_bound_to_is_never_read():
+    with pytest.raises(investigate.ReviewToolFailure) as refused:
+        _lent(0)[review.QUERY_TOOL].run({"sql": "select 1"})
+    assert refused.value.code == "binding_invalid"
+
+
+def test_rows_that_tie_under_the_statements_own_order_come_back_in_the_same_order(cases):
+    # Every row has the same own_account, so the order among them is the engine's: one thread keeps it fixed.
+    first, _ = cases
+    sql = "select source_id, record_no, own_account from ledger_rows order by own_account"
+    runs = [review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": sql}) for _ in range(2)]
+
+    assert runs[0].text.encode() == runs[1].text.encode() and runs[0].cited == runs[1].cited
+
+
+def test_a_record_listed_twice_is_cited_once_in_order_of_first_appearance(cases):
+    first, _ = cases
+    sql = ("select l.source_id, l.record_no from ledger_rows l, ledger_rows a"
+           " order by l.flow_no desc, a.flow_no")
+    finding = review.TOOLS[review.QUERY_TOOL].run({"case_id": first}, {"sql": sql})
+
+    assert finding.numbers["listed"] == 9 and len(finding.cited) == 3
+    lines = finding.text.splitlines()[1:-1]
+    assert [line.split("]")[0] + "]" for line in lines[::3]] == [f"[{s}:{r}]" for s, r in finding.cited]
