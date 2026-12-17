@@ -32,7 +32,7 @@ decision and is never shown as a pending layout.
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
 - F80 (v8, 2026-12-17): a counterparty account or card written as this very
-  row's own account names no counterparty (a bank writes the account itself
+  row's own account or card (by the identity spelling key) names no counterparty (a bank writes the account itself
   for interest, wealth-product income or cash); the counterparty is then not
   given, so the row is never its own payer and payee. The direction stays the
   row's own. The original cell is kept as written.

@@ -49,3 +49,24 @@ def test_earlier_readings_replay_without_it():
         assert table_structure_reading.own_counterparty() and table_structure_reading.split_suffixes()
     finally:
         table_structure_reading._ACTIVE.reset(token)
+
+
+def test_a_quoted_or_formula_wrapped_own_account_is_no_counterparty(client, make_case):
+    rows = ("2026-01-01 10:00:00,100.00,进,1100.00,6222000011110001,'6222000011110001,合成收益\n"
+            "2026-01-01 11:00:00,5.00,进,1105.00,6222000011110001,\"=\"\"6222000011110001\"\"\",合成利息\n")
+    case = make_case("wrapped own counterparty")
+    view = preview(client, case, (HEADING + rows).encode())
+    complete(client, case, view, ready=True)
+    assert [(row["payer_account"], row["payee_account"]) for row in flows(client, case)] == [
+        ("", "6222000011110001"), ("", "6222000011110001")]
+
+
+def test_only_the_rows_own_numbers_match():
+    from app import table_import
+
+    same = table_import._same_account
+    assert same("6222-0000-1111-0001", ("6222000011110001",))
+    assert same("'6222000011110002", ("6222000011110001", "6222000011110002"))  # the row's own card
+    # Another number of the owner is a real counterparty, and a cell with no number never matches.
+    assert not same("6222000011110003", ("6222000011110001", "6222000011110002"))
+    assert not same("现金", ("现金",)) and not same("", ("6222000011110001",))

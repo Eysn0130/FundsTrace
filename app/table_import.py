@@ -5925,14 +5925,16 @@ def _amount_field(row, candidates, name, issues):
     return found[0] if found else None
 
 
-OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号，不作对手；按缺对手处理"
+OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
 
 
-def _same_account(first, second):
-    """Whether two written account numbers are one number (spaces and separators aside)."""
-    def core(value):
-        return re.sub(r"[\s\-_/]", "", unicodedata.normalize("NFKC", str(value))).casefold()
-    return bool(core(first)) and core(first) == core(second)
+def _same_account(counter, own):
+    """Whether a counterparty number is one of the row's own numbers, by the
+    identity spelling key (account_keys.spelling_key: spaces, hyphens, a
+    leading quote or ="..." aside); a number with no key is never the same."""
+    from .account_keys import spelling_key
+    key = spelling_key(counter)
+    return key is not None and key in {spelling_key(value) for value in own if value}
 
 
 def _reference_field(row, candidates, issues):
@@ -6934,9 +6936,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if (mode == "B" and fields["self_account"] and fields["counter_account"]
             and table_structure_reading.own_counterparty()
-            and _same_account(fields["counter_account"], fields["self_account"])):
-        # F80: the row's own account written as its counterparty names none
-        # (interest, wealth-product income, cash); never the row's own payer and payee.
+            and _same_account(fields["counter_account"], (fields["self_account"],
+                                                          *(identities.get("self_account") or ())))):
+        # F80: the row's own account or card written as its counterparty names
+        # none (interest, wealth-product income, cash); never the row's own
+        # payer and payee. Another number of the owner is a real counterparty.
         fields["counter_account"] = ""
         notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
     if mode == "B":
@@ -8230,6 +8234,8 @@ def _unmistakable_header(row, profile, layouts):
 # left without any candidate, in the one region they were decided for, and
 # then pass every guard a mapped column passes.
 MODEL_COLUMN_BASIS = "model_verified"
+# A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
+RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
 # The write entry issues this only for a complete summary proof. A basis
 # string on its own cannot lift the ordinary confirmation requirement.
@@ -8338,9 +8344,18 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                     or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
                 raise ModelColumnError("无法核证唯一的本笔交易摘要列")
             basis = "model_agreed"
+        elif basis == RULE_COLUMN_BASIS:
+            # Proved by the balance chain over the whole region, by value, not by heading:
+            # an amount, an income or expense amount and a balance under a plain unit,
+            # and the direction column whose markers read them.
+            if field == "direction":
+                pass
+            elif (field not in ("amount", "income_amt", "expense_amt", "balance")
+                    or _header_parts(headers[index], profile)[2] != "元/默认基础单位"):
+                raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
-        if field in _MODEL_CONFIRM_HEADINGS and (
+        if field in _MODEL_CONFIRM_HEADINGS and basis != RULE_COLUMN_BASIS and (
                 field not in _model_confirm_headings(_text(headers[index]), profile)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")

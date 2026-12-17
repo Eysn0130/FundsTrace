@@ -21,7 +21,7 @@ AWAIT_TRAIN = (
 class AwaitTrain(ValueError):
     """Every selected light check passed, but the full Python run was not requested."""
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
-PYTHON_SHARDS = 24
+PYTHON_SHARDS = 28
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",

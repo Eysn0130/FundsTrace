@@ -291,6 +291,9 @@ async function main() {
   const snapshotFile = path.join(args.fixture, 'snapshot.json'), packageFile = path.join(args.fixture, 'legacy.fundcase');
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(FUND_|FUNDS_TRACE_|PYTHON|NODE_OPTIONS$)/i.test(name)));
   const config = launchConfig({ packaged: true, resourcesPath: path.join(args.installRoot, 'resources'), dataDir, env });
+  // Seeding drives the prior release's backend as its own Main did: its bootstrap takes exactly protocol, token,
+  // dataDir and synthetic, so the knowledge base's optional paths (added in 0.2.1) stay out of it.
+  if (args.mode === 'seed') delete config.knowledge;
   const owned = []; let current;
   const boot = async () => {
     const instance = {};

@@ -1053,7 +1053,8 @@
           "basis": {
             "enum": [
               "model_header_choice",
-              "remembered_confirmation"
+              "remembered_confirmation",
+              "rule_balance_chain"
             ],
             "title": "Basis",
             "type": "string"
@@ -4272,6 +4273,7 @@
             "enum": [
               "model_verified",
               "model_agreed",
+              "rule_verified",
               "manual_override"
             ],
             "title": "Basis",
@@ -4284,7 +4286,8 @@
           "decided_by": {
             "enum": [
               "two_plus_one",
-              "user_memory"
+              "user_memory",
+              "rule"
             ],
             "title": "Decided By",
             "type": "string"
