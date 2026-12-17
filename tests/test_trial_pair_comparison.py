@@ -1214,7 +1214,12 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     # 120 s; the rival's payment at 10:08:05 is 240 s away), and every review answers it by that rule.
     # When a is also c's card, c's other entry at 10:04 joins a's ledger.
     # As with the broken balance variant, that statement no longer closes.
-    folded = variant not in {"other_account", "broken_balance", "account_also_card"}
+    # Since v32 (advisor ruling of 2026-12-16) the rival's payment, a lone record of the relation four minutes
+    # after the pair, may be either receipt's counterpart: the pair waits with it (lone_nearby).
+    folded = variant not in {"other_account", "broken_balance", "account_also_card", "rival"}
+    if variant == "rival":
+        from app import mirror_pairs
+        assert mirror_pairs.unproven_reasons(case)["lone_nearby"] == 1
     if variant in {"broken_balance", "account_also_card"}:
         from app import mirror_pairs
         assert mirror_pairs.unproven_reasons(case)["ledger_unclosed"] == 1
@@ -1222,7 +1227,8 @@ def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledg
     assert "observation_correspondence" not in result
     lead = result.get("account_pair_lead")
     if variant in {"reciprocal_accounts", "rival"}:
-        assert lead["kind"] == "reciprocal_accounts" and result["reason"] == "two_ledger_rule"
+        assert lead["kind"] == "reciprocal_accounts" and result["reason"] == (
+            "two_ledger_rule" if folded else "source_account_text_pending")
         assert [row["source_row"] for row in lead["observations"]] == [2, 6]
         assert [row["balance_witness_rows"] for row in lead["observations"]] == [[5, 7], [3, 4]]
         assert [row["whole_member_candidate_count"] for row in lead["observations"]] == [1, 2 if variant == "rival" else 1]
