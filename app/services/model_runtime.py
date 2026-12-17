@@ -726,7 +726,14 @@ class ModelRuntime:
                 self._stop(role)
             if reason := self._reason(role):
                 raise Unavailable(reason)
-            for other in self._other_group(role):
+            others = self._other_group(role)
+            # Batch requests on a model stopped to make room were cut by a higher tier: marked as such first,
+            # so they are sent again later rather than counted as a model that failed.
+            with self._state:
+                cut = [callback for other in others if other in (RECHECK, EMBED)
+                       for callback in self._front_yield[(other, "batch")]]
+            _call(cut)
+            for other in others:
                 self._stop(other)
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")

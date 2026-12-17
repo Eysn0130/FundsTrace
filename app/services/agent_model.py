@@ -285,6 +285,21 @@ def _handler(gateway):
                 # llama-server answers an empty 200 to a client that went away: after a cut, that is not an answer.
                 if flight.cut:
                     raise ConnectionAbortedError("cut before the answer")
+                if gateway.kind == "batch":
+                    # Batch work is used only whole, so its answer is read whole first: whatever ends it early is
+                    # answered before any header, and a cut (a higher tier took the model) tells itself apart from
+                    # a model process that ended on its own.
+                    data = response.read()
+                    if flight.cut:
+                        raise ConnectionAbortedError("cut")
+                    self.send_response(response.status)
+                    if response.getheader("Content-Type"):
+                        self.send_header("Content-Type", response.getheader("Content-Type"))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 self.send_response(response.status)
                 for name in ("Content-Type",):
                     if response.getheader(name):
@@ -304,7 +319,12 @@ def _handler(gateway):
                 # Cut for the background, or the model went away: end the client's connection with no
                 # normal end of the stream, so the client sees an interrupted response and retries.
                 self.close_connection = True
-                if not started:
+                if not started and gateway.kind == "batch" and not flight.cut:
+                    try:
+                        self._error(502, "model_failed", "The local model process ended during the request")
+                    except OSError:
+                        pass
+                elif not started:
                     try:
                         self._error(503, "interrupted", "The local model request was interrupted",
                                     BUSY_RETRY_SECONDS)

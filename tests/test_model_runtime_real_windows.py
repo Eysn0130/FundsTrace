@@ -162,10 +162,11 @@ def test_the_shipped_server_frees_its_slot_when_a_conversation_cuts_a_review_tur
 
 def test_the_shipped_server_frees_its_slot_when_a_review_takes_qwen_from_batch_work(tmp_path):
     # Batch work (the knowledge base's Wiki extraction) generating on Qwen through its own forwarder, cut when a
-    # 2+1 review takes Qwen: the batch request ends without a normal end, the review's turn is served at once,
-    # and a new batch request is told to come back while the review holds its lease.
-    from http.client import HTTPConnection, HTTPException
-    from threading import Event, Thread
+    # 2+1 review takes Qwen: the batch request is answered "interrupted" with Retry-After (sent again later, never
+    # counted as a failed model), the review's turn is served at once, and a new batch request is told to come
+    # back while the review holds its lease.
+    from http.client import HTTPConnection
+    from threading import Thread
     from types import SimpleNamespace
     import time
 
@@ -179,47 +180,35 @@ def test_the_shipped_server_frees_its_slot_when_a_review_takes_qwen_from_batch_w
     assert batch["available"]
     port = int(batch["baseUrl"].rsplit(":", 1)[1].split("/")[0])
     headers = {"Authorization": f"Bearer {batch['apiKey']}", "Content-Type": "application/json"}
-    long_turn = {"model": batch["model"], "stream": True, "max_tokens": 7000, "ignore_eos": True, "temperature": 0,
-                 "messages": [{"role": "user", "content": "Once upon a time"}]}
-    streaming, seen = Event(), {}
+    turn = {"model": batch["model"], "max_tokens": 4, "temperature": 0,
+            "messages": [{"role": "user", "content": "Once upon a time"}]}
 
-    def extract():
+    def post(body):
         connection = HTTPConnection("127.0.0.1", port, timeout=300)
-        try:
-            connection.request("POST", "/v1/chat/completions", body=json.dumps(long_turn), headers=headers)
-            response = connection.getresponse()
-            seen["status"] = response.status
-            text = b""
-            while chunk := response.read1(4096):
-                text += chunk
-                streaming.set()
-            seen["batch"] = "finished" if b"[DONE]" in text else "cut"
-        except (OSError, HTTPException):
-            seen["batch"] = "cut"
-        finally:
-            streaming.set()
-            connection.close()
+        connection.request("POST", "/v1/chat/completions", body=json.dumps(body), headers=headers)
+        response = connection.getresponse()
+        return response.status, response.getheader("Retry-After"), json.loads(response.read() or b"{}")
 
-    worker = Thread(target=extract, daemon=True)
+    seen = {}
+    worker = Thread(target=lambda: seen.update(zip(("status", "retry", "body"), post(
+        {**turn, "max_tokens": 7000, "ignore_eos": True}))), daemon=True)
     try:
+        assert post(turn)[0] == 200  # Qwen is loaded
         worker.start()
-        assert streaming.wait(180) and seen.get("status") == 200
-        time.sleep(2)  # the batch turn is generating
+        time.sleep(3)  # the batch turn is generating
+        assert worker.is_alive()
         started = time.perf_counter()
         with runtime.lease(("qwen35-9b",)) as provider:
             answer = provider._request("qwen35-9b", "/completion", {
                 "prompt": "Once upon a time", "n_predict": 4, "temperature": 0})
             served = time.perf_counter() - started
             worker.join(30)
-            refused = HTTPConnection("127.0.0.1", port, timeout=30)
-            refused.request("POST", "/v1/chat/completions", body=json.dumps({**long_turn, "max_tokens": 4}),
-                            headers=headers)
-            again = refused.getresponse()
-            again.read()
-        print(json.dumps({"review_served_s": round(served, 3), **seen}))
+            again = post(turn)
+        print(json.dumps({"review_served_s": round(served, 3), "batch": seen.get("status")}))
         assert answer.get("content") is not None and served < 20
-        assert seen["batch"] == "cut" and not worker.is_alive()
-        assert again.status == 429 and again.getheader("Retry-After")
+        assert not worker.is_alive() and seen["status"] == 503 and seen["retry"]
+        assert seen["body"]["error"]["type"] == "interrupted"
+        assert again[0] == 429 and again[1]
     finally:
         worker.join(30)
         agent_model.close(app)

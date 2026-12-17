@@ -25,9 +25,11 @@ PRIORITIES = ("foreground", "batch")
 class Yield(Exception):
     """The upstream refused or cut a request in favour of higher-priority work. Send it again later."""
 
-    def __init__(self, retry_after=2.0):
+    def __init__(self, retry_after=2.0, failed=False):
         super().__init__("upstream yielded")
         self.retry_after = max(0.1, float(retry_after))
+        # The model process ended on its own (no higher tier took it): counted, and the task fails after a few.
+        self.failed = failed
 
 
 class KnowledgeModels(Protocol):
@@ -132,6 +134,17 @@ def open_upstream(spec, priority):
                 response.read()
                 connection.close()
                 raise Yield(float(retry) if retry.isdigit() else 2.0)
+            if response.status == 502 and priority == "batch":
+                # The host's batch forwarder: the model process ended under this request with no higher tier
+                # taking it (a crash, not a cut).
+                try:
+                    failed = json.loads(response.read() or b"{}").get("error", {}).get("type") == "model_failed"
+                except ValueError:
+                    failed = False
+                connection.close()
+                if failed:
+                    raise Yield(2.0, failed=True)
+                raise HTTPException("upstream 502")
         except (OSError, HTTPException):
             connection.close()
             raise

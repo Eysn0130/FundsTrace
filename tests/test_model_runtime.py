@@ -962,3 +962,19 @@ def test_with_little_memory_a_search_keeps_the_background_waiting_for_the_grace(
     with large.embed(10):
         pass
     assert not large.background_blocked() and large.background_wait() is None
+
+
+def test_with_little_memory_batch_work_on_a_model_stopped_for_the_other_group_is_cut_first(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append((mr.RECHECK, len(runtime._processes))), kind="batch")
+    runtime.on_front_yield(lambda: cuts.append((mr.EMBED, len(runtime._processes))), kind="batch", role=mr.EMBED)
+    with runtime.front(10, kind="batch"):
+        pass
+    with runtime.embed(10, kind="batch"):
+        pass
+    assert set(lab.pids(runtime)) == {mr.RECHECK, mr.EMBED} and cuts == []
+    with runtime.lease(mr.FIRST):
+        assert set(lab.pids(runtime)) == set(mr.FIRST)
+    # Both were marked as cut while their processes were still up, before either was stopped.
+    assert sorted(cuts) == [(mr.EMBED, 2), (mr.RECHECK, 2)]

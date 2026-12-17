@@ -243,9 +243,9 @@ def test_wiki_work_cut_by_higher_tiers_is_sent_again_and_completes():
 
 
 @pytest.mark.parametrize("when", ["before_headers", "mid_stream"])
-def test_batch_work_whose_model_process_was_stopped_is_sent_again(when):
-    # With little memory, loading the first-answer models stops Qwen and the embedding model outright: the batch
-    # request in flight sees its model connection drop with no cut mark. That is a yield too, never a failure.
+def test_batch_work_whose_model_process_ended_once_is_sent_again(when):
+    # The model connection drops with no cut mark (the process ended on its own): sent again, counted as a
+    # failure, and the count starts over after the answer that follows.
     import socket
     from app.services.knowledge.models import open_upstream
     from app.services.knowledge.relay import Relay
@@ -304,4 +304,81 @@ def test_batch_work_whose_model_process_was_stopped_is_sent_again(when):
         model.server_close()
     assert response.status == 200 and b"whole" in body and b"part" not in body and len(answers) == 2
     [call] = [c for c in relay.calls if c["role"] == "wiki"]
-    assert call["held"] >= 1 and call["code"] == 200
+    assert call["held"] >= 1 and call["failed"] == 1 and call["code"] == 200
+    assert relay.failures == 0 and not relay.model_failed
+
+
+def test_a_model_that_keeps_failing_stops_the_batch_task_but_cuts_never_count():
+    import socket
+    from app.services.knowledge.models import open_upstream
+    from app.services.knowledge.relay import MODEL_FAILURES, Relay
+
+    plan = []  # per request: "crash", "cut" or "answer"
+
+    class Model(ThreadingHTTPServer):
+        daemon_threads = True
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            step = plan.pop(0)
+            if step == "cut":
+                cuts[("batch", model_runtime.RECHECK)]()  # a higher tier took the model
+            if step in ("crash", "cut"):
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
+            payload = b'{"choices":[{"message":{"content":"whole"}}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    model = Model(("127.0.0.1", 0), Handler)
+    Thread(target=model.serve_forever, daemon=True).start()
+    runtime = Tiers(model.server_port)
+    cuts = {}
+    runtime.on_front_yield = lambda callback, kind="chat", role=model_runtime.RECHECK: cuts.setdefault((kind, role), callback)
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    batch = agent_model.route(app, "batch")
+    port = int(batch["baseUrl"].rsplit(":", 1)[1].split("/")[0])
+    upstream = open_upstream({"kind": "loopback", "port": port, "key": batch["apiKey"]}, "batch")
+
+    def ask(relay):
+        connection = HTTPConnection("127.0.0.1", relay.port, timeout=60)
+        connection.request("POST", "/v1/chat/completions", body=json.dumps(
+            {"model": "qwen35-9b", "messages": [{"role": "user", "content": "合成"}]}),
+            headers={"Authorization": "Bearer engine-key", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    try:
+        with Relay(upstream, "engine-key", model="qwen35-9b", priority="batch") as relay:
+            # Cuts between failures neither count nor reset: two crashes, cuts, then the answer.
+            plan[:] = ["crash", "cut", "cut", "crash", "answer"]
+            assert ask(relay) == (200, b'{"choices":[{"message":{"content":"whole"}}]}')
+            assert relay.failures == 0 and not relay.model_failed
+            # The model fails on this input every time: the request ends at the limit, the task can stop.
+            plan[:] = ["crash"] * MODEL_FAILURES + ["answer"]
+            status, _ = ask(relay)
+            assert status == 502 and relay.model_failed and plan == ["answer"]
+    finally:
+        agent_model.close(app)
+        model.shutdown()
+        model.server_close()
+    [first, second] = [c for c in relay.calls if c["role"] == "wiki"]
+    assert first["failed"] == 2 and first["held"] == 4
+    assert second["failed"] == MODEL_FAILURES and second["code"] == 502
+
+
+def test_a_failed_model_ends_the_document_wait_with_its_own_reason():
+    from app.services.knowledge import library
+    provider = SimpleNamespace(model_failed=True)
+    with pytest.raises(RuntimeError, match="^Local model failed repeatedly"):
+        library.wait_document(None, "d", provider, lambda *a, **k: None)
