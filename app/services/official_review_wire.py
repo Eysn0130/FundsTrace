@@ -150,10 +150,14 @@ def offered_name(tool):
     return _PRODUCT_PREFIX + tool.name
 
 
-def _pattern(rule):
-    """A handle's pattern, compiled, or None unless it is anchored ASCII that refuses an empty handle."""
-    pattern = rule.get("pattern")
-    if (type(pattern) is not str or not 2 < len(pattern) <= _PATTERN_LIMIT or not pattern.isascii()
+def handle_pattern(rule):
+    """A short handle's rule, `{"type": "string", "pattern": "^…$", "maxLength": n}` with n at most
+    `HANDLE_LIMIT`, as its compiled pattern; None unless the rule is exactly that, its pattern anchored ASCII
+    that refuses an empty handle."""
+    pattern = rule.get("pattern") if type(rule) is dict else None
+    if (type(rule) is not dict or rule.keys() != {"type", "pattern", "maxLength"} or rule["type"] != "string"
+            or type(rule["maxLength"]) is not int or not 1 <= rule["maxLength"] <= HANDLE_LIMIT
+            or type(pattern) is not str or not 2 < len(pattern) <= _PATTERN_LIMIT or not pattern.isascii()
             or pattern[0] != "^" or pattern[-1] != "$"):
         return None
     try:
@@ -161,6 +165,14 @@ def _pattern(rule):
     except (re.error, RecursionError):
         return None
     return None if compiled.fullmatch("") else compiled
+
+
+def text_rule(rule):
+    """Whether `rule` is exactly an open text's: `{"type": "string", "minLength": 1, "maxLength": N}`, N at most
+    `TEXT_LIMIT`."""
+    return (type(rule) is dict and rule.keys() == {"type", "minLength", "maxLength"} and rule["type"] == "string"
+            and type(rule["minLength"]) is int and rule["minLength"] == 1
+            and type(rule["maxLength"]) is int and 1 <= rule["maxLength"] <= TEXT_LIMIT)
 
 
 def _closed_schema(schema, texts=()):
@@ -179,15 +191,11 @@ def _closed_schema(schema, texts=()):
         if type(key) is not str or not _KEY_NAME.fullmatch(key) or type(rule) is not dict:
             return False
         if key in texts:
-            if (rule.keys() != {"type", "minLength", "maxLength"} or rule["type"] != "string" or rule["minLength"] != 1
-                    or type(rule["minLength"]) is not int or type(rule["maxLength"]) is not int
-                    or not 1 <= rule["maxLength"] <= TEXT_LIMIT):
+            if not text_rule(rule):
                 return False
             continue
         if "pattern" in rule:
-            if (rule.keys() != {"type", "pattern", "maxLength"} or rule["type"] != "string"
-                    or type(rule["maxLength"]) is not int or not 1 <= rule["maxLength"] <= HANDLE_LIMIT
-                    or _pattern(rule) is None):
+            if handle_pattern(rule) is None:
                 return False
             continue
         if (rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
@@ -266,7 +274,7 @@ def fits(arguments, schema):
                 return False
         elif "pattern" in rule:
             if (type(value) is not str or len(value) > rule["maxLength"] or not value.isascii()
-                    or not _pattern(rule).fullmatch(value)):
+                    or not handle_pattern(rule).fullmatch(value)):
                 return False
         elif type(value) is not str or not rule["minLength"] <= len(value) <= rule["maxLength"]:
             return False
