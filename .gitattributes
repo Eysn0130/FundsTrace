@@ -20,3 +20,5 @@ desktop/harness/runtime/*.json -text
 desktop/harness/runtime/*.tsv -text
 # The review profile and its support files are registered by digest (official_review_runtime.py).
 desktop/review-runtime/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# Server-sent event streams end on a blank line by format.
+tests/fixtures/verdict_v2_trial/*.sse text eol=lf -whitespace
