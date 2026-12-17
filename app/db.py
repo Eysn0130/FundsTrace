@@ -1355,7 +1355,8 @@ def con():
                                    .replace("from source_effective_flows f", "from case_source_effective_flows(cid) f", 1)
                                    .replace("left join flow_source_card_projection c on",
                                             "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
-                assert case_projection.count("cid") == 3
+                if case_projection.count("cid") != 3:
+                    raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
                 candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
