@@ -16,6 +16,13 @@ only, never cell text, model replies or tool findings.
         --questions questions.jsonl --runtime model-runtime.json --truth truth.json --label base --out r1.json
     .venv/bin/python scripts/review_replay.py compare r1.json r2.json
 
+Two options change what the backend does, in the replay's process only (scripts/review_replay_host.py):
+``--open-model-paths`` turns on the question paths the shipped product keeps off, so the replay shows what
+the models would be asked (their checks and gates unchanged); ``--capture DIR`` keeps every exchange with a
+model, request and reply as the model saw them, in ``DIR/<question id>/``. The capture holds the case's
+original values and the models' replies: DIR must be on the authorised machine's isolated volume, never in
+the repository, a log or a report. The report itself stays codes and counts.
+
 questions.jsonl, one per line: {"id": "t001", "case_id": 1, "canvas_id": 0, "anchor_id": 123}
 model-runtime.json: the ``modelRuntime`` object of the desktop bootstrap (server, lowMemory, weights, review).
 Without ``--runtime`` the backend has no model runtime and opens no 2+1 question at all (every check is
@@ -33,6 +40,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -60,10 +68,12 @@ def read_questions(path):
             continue
         item = json.loads(line)
         if (type(item) is not dict or set(item) != {"id", "case_id", "canvas_id", "anchor_id"}
-                or type(item["id"]) is not str or not item["id"] or item["id"] in seen
+                or type(item["id"]) is not str or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", item["id"])
+                or item["id"] in (".", "..") or item["id"] in seen
                 or not all(type(item[key]) is int and item[key] >= 0 for key in ("case_id", "canvas_id", "anchor_id"))
                 or item["case_id"] < 1 or item["anchor_id"] < 1):
-            raise ValueError(f"questions line {number}: needs a new id and integer case_id, canvas_id, anchor_id")
+            raise ValueError(f"questions line {number}: needs a new id (letters, digits, . _ -) and integer case_id, "
+                             "canvas_id, anchor_id")
         seen.add(item["id"])
         questions.append(item)
     if not questions:
@@ -94,11 +104,19 @@ def read_truth(path, questions):
 class Backend:
     """The owned desktop backend on a copy, spoken to as Electron Main and its pages speak to it."""
 
-    def __init__(self, data_dir, runtime, *, python=sys.executable, synthetic=False):
+    def __init__(self, data_dir, runtime, *, python=sys.executable, synthetic=False, open_paths=False, capture=None):
         self.token = secrets.token_hex(32)
         bootstrap = {"protocol": PROTOCOL, "token": self.token, "dataDir": str(data_dir), "synthetic": synthetic,
                      **({} if runtime is None else {"modelRuntime": runtime})}
-        self.process = subprocess.Popen([python, str(ROOT / "desktop_backend.py")], cwd=ROOT, stdin=subprocess.PIPE,
+        entry, env = ROOT / "desktop_backend.py", None
+        if open_paths or capture is not None:
+            entry = ROOT / "scripts" / "review_replay_host.py"
+            env = {key: value for key, value in os.environ.items() if not key.startswith("FT_REPLAY_")}
+            if open_paths:
+                env["FT_REPLAY_OPEN_PATHS"] = "1"
+            if capture is not None:
+                env["FT_REPLAY_CAPTURE"] = str(capture)
+        self.process = subprocess.Popen([python, str(entry)], cwd=ROOT, stdin=subprocess.PIPE, env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         self.process.stdin.write(json.dumps(bootstrap) + "\n")
         self.process.stdin.flush()
@@ -180,6 +198,16 @@ def replay_one(backend, question, *, timeout, poll=5.0, clock=time.monotonic, sl
     return {"id": question["id"], "http": 200, "checks": [_kept(check) for check in checks],
             "seconds": round(clock() - started, 1),
             **({"timed_out": True} if any(check.get("state") == "pending" for check in checks) else {})}
+
+
+def file_capture(incoming, folder):
+    """Move the exchanges captured while one question ran into that question's own folder; their count."""
+    files = sorted(path for path in incoming.glob("*.json"))
+    if files:
+        folder.mkdir(parents=True, exist_ok=False)
+        for path in files:
+            path.replace(folder / path.name)
+    return len(files)
 
 
 # ---------------------------------------------------------------- receipts
@@ -312,12 +340,23 @@ def run(args):
         raise SystemExit("--snapshot must be a data root holding fund.duckdb")
     # desktop_backend requires the data root to be named data inside its own folder.
     data = work / "data"
+    capture = None
+    if args.capture is not None:
+        capture = Path(args.capture).resolve()
+        if capture.exists():
+            raise SystemExit("--capture must not exist: one folder per run")
+        if capture == ROOT or ROOT in capture.parents:
+            raise SystemExit("--capture must be outside the checkout: it holds the case's original values")
     shutil.copytree(snapshot, data, symlinks=False)
-    backend = Backend(data, runtime, python=args.python)
+    incoming = None if capture is None else capture / "_incoming"
+    backend = Backend(data, runtime, python=args.python, open_paths=args.open_model_paths, capture=incoming)
     replies = []
     try:
         for question in questions:
             replies.append(replay_one(backend, question, timeout=args.timeout, poll=args.poll))
+            if incoming is not None:
+                # Questions run one after another, each until its checks leave the queue.
+                replies[-1]["exchanges"] = file_capture(incoming, capture / question["id"])
             print(f"{question['id']}: " + ", ".join(f"{c['domain']}={c.get('state')}" for c in replies[-1]["checks"]),
                   file=sys.stderr, flush=True)
     finally:
@@ -344,7 +383,8 @@ def run(args):
                                    peer_before=before[(case, anchor)], peer_after=after[(case, anchor)], classes=classes)
         records.append({**reply, "attempts": listed, "judged": judged})
     report = {"label": args.label, **_commit(), "models": runtime is not None, "questions": records, "summary": summarize(records),
-              "truth_given": bool(truth)}
+              "truth_given": bool(truth), "open_model_paths": bool(args.open_model_paths),
+              "captured": capture is not None}
     Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     wrong = sum(code == "wrong" for record in records for code in record["judged"].values())
     if wrong:
@@ -367,6 +407,10 @@ def main(argv=None):
     replay.add_argument("--timeout", type=float, default=1800.0, help="seconds per question")
     replay.add_argument("--poll", type=float, default=5.0)
     replay.add_argument("--python", default=sys.executable)
+    replay.add_argument("--open-model-paths", action="store_true",
+                        help="turn on, in the replay's backend only, the question paths the shipped product keeps off")
+    replay.add_argument("--capture", help="new folder outside the checkout for every exchange with a model, by "
+                        "question; holds original values: keep it on the authorised machine only")
     pair = commands.add_parser("compare", help="compare two reports of the same question set")
     pair.add_argument("first")
     pair.add_argument("second")

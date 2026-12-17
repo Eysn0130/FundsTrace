@@ -157,3 +157,71 @@ def test_a_run_refuses_to_reuse_a_folder(tmp_path):
     with pytest.raises(SystemExit):
         replay.main(["run", "--snapshot", str(snapshot), "--work", str(work), "--questions", str(tmp_path / "q.jsonl"),
                      "--runtime", str(tmp_path / "rt.json"), "--out", str(tmp_path / "out.json")])
+
+
+def test_a_question_id_names_its_capture_folder_and_so_holds_no_path():
+    for bad in ("../t1", "a/b", "..", ""):
+        line = json.dumps({"id": bad, "case_id": 1, "canvas_id": 0, "anchor_id": 5})
+        path = Path(replay.__file__).parent.parent / "tests"  # any folder; the file is written below
+        with pytest.raises(ValueError):
+            replay.read_questions(_lines(path, line))
+
+
+def _lines(_folder, text):
+    import tempfile
+    handle = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8")
+    handle.write(text + "\n")
+    handle.close()
+    return handle.name
+
+
+def test_the_capture_must_be_new_and_outside_the_checkout(tmp_path):
+    snapshot = tmp_path / "snap"
+    snapshot.mkdir()
+    (snapshot / "fund.duckdb").write_bytes(b"")
+    (tmp_path / "q.jsonl").write_text('{"id":"t1","case_id":1,"canvas_id":0,"anchor_id":5}\n', encoding="utf-8")
+    inside = Path(replay.ROOT) / "capture-here"
+    for capture in (inside, tmp_path):
+        with pytest.raises(SystemExit):
+            replay.main(["run", "--snapshot", str(snapshot), "--work", str(tmp_path / "work"),
+                         "--questions", str(tmp_path / "q.jsonl"), "--capture", str(capture),
+                         "--out", str(tmp_path / "out.json")])
+    assert not inside.exists() and not (tmp_path / "work").exists()
+
+
+def test_each_question_takes_the_exchanges_captured_while_it_ran(tmp_path):
+    incoming = tmp_path / "cap" / "_incoming"
+    incoming.mkdir(parents=True)
+    for name in ("00001-first.json", "00002-first.json", "00003-review.json"):
+        (incoming / name).write_text("{}", encoding="utf-8")
+    (incoming / "00004-review.part").write_text("{", encoding="utf-8")  # still being written: stays
+    assert replay.file_capture(incoming, tmp_path / "cap" / "t1") == 3
+    assert sorted(path.name for path in (tmp_path / "cap" / "t1").iterdir()) == [
+        "00001-first.json", "00002-first.json", "00003-review.json"]
+    assert [path.name for path in incoming.iterdir()] == ["00004-review.part"]
+    assert replay.file_capture(incoming, tmp_path / "cap" / "t2") == 0 and not (tmp_path / "cap" / "t2").exists()
+
+
+def test_the_host_opens_only_the_switches_it_finds_and_records_each_exchange(tmp_path, monkeypatch):
+    import review_replay_host as host
+    from app.services import desktop_model_trial, official_review_gateway
+    from app.services.decisions import trace_route
+
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False, raising=False)
+    opened = host.open_paths()
+    assert "app.services.decisions.trace_route.MODEL_PATH" in opened and trace_route.MODEL_PATH is True
+
+    monkeypatch.setattr(desktop_model_trial._LoopbackProvider, "_request",
+                        lambda self, tag, route, payload, **_: {"answer": "R1", "tag": tag})
+    monkeypatch.setattr(official_review_gateway.OfficialReviewProvider, "_forward",
+                        lambda self, path, raw, **_: b"data: {}\n\n")
+    capture = host.Capture(tmp_path / "in")
+    host.install_capture(capture)
+    assert desktop_model_trial._LoopbackProvider._request(None, "d1-2b", "/v1/systemone", {"q": "原值"}) == {
+        "answer": "R1", "tag": "d1-2b"}
+    official_review_gateway.OfficialReviewProvider._forward(None, "/v1/chat", "请求".encode(), sending=None)
+    first, review = sorted((tmp_path / "in").iterdir())
+    assert first.name == "00001-first.json" and review.name == "00002-review.json"
+    assert json.loads(first.read_text(encoding="utf-8"))["request"] == {"q": "原值"}
+    recorded = json.loads(review.read_text(encoding="utf-8"))
+    assert recorded["request"] == "请求" and recorded["reply"].startswith("data:")
