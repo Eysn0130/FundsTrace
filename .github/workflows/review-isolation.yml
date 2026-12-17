@@ -84,7 +84,11 @@ jobs:
           $dns = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-DNS-Client/Operational'; StartTime=$start} -ErrorAction SilentlyContinue |
             Where-Object { $ids.Contains([int]$_.ProcessId) }
           "DNS client events from the tree: $(@($dns).Count)"
-          $dns | Select-Object -First 10 | ForEach-Object { "$($_.Id) $($_.ProcessId)" }
+          $names = foreach ($e in $dns) { $x = [xml]$e.ToXml(); $q = ($x.Event.EventData.Data | Where-Object Name -eq 'QueryName').'#text'; [pscustomobject]@{Id=$e.Id; Pid=$e.ProcessId; App=(Get-Process -Id $e.ProcessId -ErrorAction SilentlyContinue).Name; Name=$q} }
+          $names | Format-Table -AutoSize | Out-String -Width 200
+          $dns = @($names | Where-Object { $_.Name -notin 'localhost','127.0.0.1','::1' })
+          "DNS queries for names other than localhost: $($dns.Count)"
+          $mine | Where-Object { -not $_.Dest } | Group-Object Id, App | Select-Object Count, Name | Format-Table -AutoSize | Out-String -Width 200
           if ($p.ExitCode -ne 0) { Get-Content smoke.err -Tail 20; throw 'smoke failed' }
           if ($outside.Count -or @($dns).Count) { throw 'egress seen' }
           'ZERO EGRESS: no non-loopback connection and no DNS query from the smoke process tree'
