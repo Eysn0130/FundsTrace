@@ -567,7 +567,7 @@ def ensure_bank_projection():
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their policy mark commits with them).
         for row in stale:
-            with db.transaction():
+            with db.case_headroom("bank_projection_policy", row["case_id"]), db.transaction():
                 rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         with db._lock:

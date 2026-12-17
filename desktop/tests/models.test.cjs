@@ -114,11 +114,13 @@ test('the shipped manifest lists ModelScope first, then hf-mirror and Hugging Fa
     ['d1-2b', 'd1-2B-Q4_K_M.gguf', 1099629888, 'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b'],
     ['d3-nano', 'vllm-d3-nano-Q8_0.gguf', 2552358496, 'a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9'],
     ['qwen35-9b', 'Qwen3.5-9B-Q4_K_M.gguf', 5680522464, '03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8'],
+    ['qwen3-embedding-06b', 'Qwen3-Embedding-0.6B-Q8_0.gguf', 639150592, '06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439'],
   ]);
   for (const file of raw.files) {
     // A new source is added only after its own measurement.
     assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror', 'huggingface']);
-    const checks = file.id === 'qwen35-9b' ? Array(3).fill('Range 2026-12-15') : ['E0 v3', 'E0 v3', 'Range 2026-12-02'];
+    const checks = { 'qwen35-9b': Array(3).fill('Range 2026-12-15'), 'qwen3-embedding-06b': Array(3).fill('Range 2026-12-16') }[file.id]
+      ?? ['E0 v3', 'E0 v3', 'Range 2026-12-02'];
     assert.deepEqual(file.sources.map(source => source.check), checks);
     assert.deepEqual(file.sources.map(source => new URL(source.url).host), ['modelscope.cn', 'hf-mirror.com', 'huggingface.co']);
     assert.equal(new URL(file.sources[2].url).pathname, new URL(file.sources[1].url).pathname, 'Hugging Face uses the hf-mirror revision');
@@ -693,4 +695,24 @@ test('a disk failure remains the reported cause even when the stall timer fires 
   const failure = Object.assign(new Error('disk'), { code: 'EIO', fatal: true });
   await assert.rejects(models.transfer({ fetch: async () => response, url: 'https://example.invalid/x.gguf', start: 0, end: 15, bytes: 16,
     signal: new AbortController().signal, stallMs: 10, onData: async () => { await wait(40); throw failure; } }), error => error === failure);
+});
+
+test('a failing last file (the embedding model) leaves the review models ready and recorded for the backend', async t => {
+  const first = synthetic('first', 2 * CHUNK + 5), second = synthetic('second', CHUNK + 9), review = synthetic('review', 3 * CHUNK);
+  const embed = synthetic('embed', 2 * CHUNK + 1);
+  const files = Object.fromEntries([first, second, review, embed].map(item => [item.entry.name, item.bytes]));
+  // Only the embedding file is served corrupt: the server corrupts by source, so it has a source of its own.
+  const server = await serve(t, files, { bad: { corrupt: true } });
+  const list = models.readManifest({ schema: 1, files: [first, second, review, embed].map(item => ({ ...item.entry,
+    sources: [{ id: item === embed ? 'bad' : 'good', url: `${server.base}/${item === embed ? 'bad' : 'good'}/${item.entry.name}` }] })) },
+  { allowLoopback: true });
+  const { directory } = await workspace(t);
+  const { instance } = service(t, { manifest: list, directory });
+  await instance.init(); await finished(instance);
+  assert.deepEqual([instance.snapshot().phase, instance.snapshot().errorCode, instance.snapshot().ready, instance.snapshot().total],
+    ['error', 'CHECKSUM', 3, 4]);
+  // The backend reads verified.json per weight: the three review models are usable without the fourth.
+  const verified = JSON.parse(await fsp.readFile(path.join(directory, 'verified.json'), 'utf8'));
+  assert.deepEqual(Object.keys(verified.files).sort(), ['first.gguf', 'review.gguf', 'second.gguf']);
+  assert.ok(!fs.existsSync(path.join(directory, 'embed.gguf')));
 });

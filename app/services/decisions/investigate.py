@@ -343,6 +343,8 @@ class AgentResult(NamedTuple):
     confidence: float | None = None
     partial: tuple[int, int] = (0, 0)
     terminal_matched: bool = False
+    # The structured final answer, when the domain asked for one (`agent(..., verdict=spec)`).
+    verdict: "Verdict | None" = None
 
     @property
     def counts(self):
@@ -353,7 +355,8 @@ class AgentResult(NamedTuple):
                 "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
 
 
-def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False):
+def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
+          verdict=None):
     """Let the official host choose reads or answer directly, under one grant.
 
     The gateway checks every call, original result and following model turn.
@@ -373,6 +376,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         prompt += "同时提供 confidence，表示 0 至 1 之间的把握度。"
         schema["properties"]["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
         schema["required"].append("confidence")
+    if verdict is not None:
+        prompt += VERDICT_PROMPT
+        if verdict.abstain:
+            prompt += f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可，excluded 可为空。"
+        schema["properties"].update(verdict_schema(verdict))
+        schema["required"] += ["basis", "excluded"]
     lent = as_review_tools(tools, schemas, binding)
     if not lent:
         return AgentResult(None, "investigation_tool_failed")
@@ -410,8 +419,126 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
         return incomplete("investigation_unserved")
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
-    if (type(reply) is not dict or set(reply) != set(schema["required"])
+    allowed = set(schema["required"]) | ({"comment"} if verdict is not None and verdict.comment else set())
+    if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= allowed
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
         return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True)
+    read = None
+    if verdict is not None:
+        # A final answer that does not hold together is a malformed reply: it never reaches the domain's check.
+        read = read_verdict(reply, verdict)
+        if read is None:
+            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True, verdict=read)
+
+
+# --- the structured final answer ---------------------------------------------
+
+VERDICT = "verdict-v1"
+# Why a rival is excluded: codes only, shared by the domains; a code may be added, never change its meaning.
+# There is no code for an order that cannot be told: a rival whose order is unknown is not excluded.
+WHY = ("amount_differs", "currency_differs", "account_differs", "time_outside", "order_after", "balance_mismatch",
+       "balance_sufficient", "serial_differs", "already_two", "other_ledger", "not_in_original",
+       "window_outside_scan")
+COMMENT_CHARS = 40
+VERDICT_PROMPT = ("\n另给出 basis（结论所依据的记录号）和 excluded（逐项写出排除了竞争清单里的哪些代码、"
+                  "排除理由代码和所据记录号；先后分不出的竞争不能算排除，不要列）。")
+
+
+class VerdictSpec(NamedTuple):
+    """What a domain's final answer may name, from the question's dossier."""
+    # The dossier's record codes.
+    refs: tuple[str, ...]
+    # The dossier's competition codes.
+    rivals: tuple[str, ...]
+    # Option code -> the record codes its basis must include (an option that names records stands on them).
+    requires: Mapping[str, tuple[str, ...]]
+    # Whether the answer may carry a short plain comment (shown beside the trace card, never checked).
+    comment: bool = False
+    # The records an abstention may stand on alone (the trace arrival), named in the prompt so that a model that
+    # abstains does not cite records only to fill the form.
+    abstain: tuple[str, ...] = ()
+
+
+class Verdict(NamedTuple):
+    """A final answer read back as codes: the program checks positions and codes, never a model's words."""
+    basis: tuple[str, ...]
+    # (rival, why, refs) per excluded rival, in the order given.
+    excluded: tuple[tuple[str, str, tuple[str, ...]], ...]
+    comment: str | None = None
+    # How many exact repeats were read once (a record repeated in basis or refs, an excluded item repeated whole).
+    deduped: int = 0
+
+
+def verdict_schema(spec):
+    # No uniqueItems: the bundled server's grammar does not enforce it (seen repeating on the real server);
+    # read_verdict reads repeats once and refuses a rival named twice in different ways.
+    refs = {"type": "array", "items": {"type": "string", "enum": list(spec.refs)}}
+    properties = {
+        "basis": {**refs, "minItems": 1},
+        "excluded": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["rival", "why", "refs"],
+            "properties": {"rival": {"type": "string", "enum": list(spec.rivals)},
+                           "why": {"type": "string", "enum": list(WHY)}, "refs": {**refs, "minItems": 1}}}}}
+    if spec.comment:
+        properties["comment"] = {"type": "string", "maxLength": COMMENT_CHARS}
+    return properties
+
+
+def read_verdict(reply, spec):
+    """The reply's final answer as a `Verdict`, or None when it does not hold together: the answer's records are
+    in its basis, every record named is in the dossier, every rival is listed there and excluded one way only.
+    An exact repeat (a record twice, an excluded item twice whole) is read once and counted: the grammar of the
+    bundled server does not keep array items unique. A rival given with another reason or other records is
+    malformed."""
+    known = set(spec.refs)
+    repeats = 0
+
+    def codes(value):
+        nonlocal repeats
+        if type(value) is not list or not value or not all(type(item) is str and item in known for item in value):
+            return None
+        once = tuple(dict.fromkeys(value))
+        repeats += len(value) - len(once)
+        return once
+
+    basis = codes(reply.get("basis"))
+    answer = reply.get("answer")
+    if basis is None or not set(spec.requires.get(answer, ())) <= set(basis):
+        return None
+    excluded = {}
+    items = reply.get("excluded")
+    if type(items) is not list:
+        return None
+    for item in items:
+        if type(item) is not dict or set(item) != {"rival", "why", "refs"}:
+            return None
+        rival, why, refs = item["rival"], item["why"], codes(item["refs"])
+        if type(rival) is not str or rival not in spec.rivals or why not in WHY or refs is None:
+            return None
+        if rival in excluded:
+            # The same records in another order are the same item.
+            if excluded[rival][1] != why or set(excluded[rival][2]) != set(refs):
+                return None
+            repeats += 1
+            continue
+        excluded[rival] = (rival, why, refs)
+    comment = reply.get("comment")
+    if comment is not None and not (spec.comment and type(comment) is str and len(comment) <= COMMENT_CHARS):
+        return None
+    return Verdict(basis, tuple(excluded.values()), comment, repeats)
+
+
+def verdict_counts(verdict, verified):
+    """How a final answer meets the program's own check (`claims.Verified`), for the receipt only: never a gate.
+    matched: rivals both excluded; wrong: excluded by the model, standing for the program; missed: listed by the
+    program, not named by the model (the reports split questions without and with a miss)."""
+    if verdict is None or verified is None or verified.claim is None:
+        return {}
+    standing = {item.rival: item.excluded for item in verified.exclusions}
+    named = {rival for rival, _why, _refs in verdict.excluded}
+    return {"verdict_basis": len(verdict.basis), "verdict_excluded": len(named), "verdict_deduped": verdict.deduped,
+            "verdict_rivals_matched": sum(1 for rival in named if standing.get(rival) is True),
+            "verdict_rivals_wrong": sum(1 for rival in named if standing.get(rival) is False),
+            "verdict_rivals_missed": sum(1 for rival in standing if rival not in named)}

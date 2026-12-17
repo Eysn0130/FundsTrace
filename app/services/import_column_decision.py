@@ -41,6 +41,11 @@ DECIDED_BY = "two_plus_one"
 REMEMBERED = "remembered_confirmation"
 REMEMBERED_BY = "user_memory"
 VERIFIED = table_import.MODEL_COLUMN_BASIS
+# The import's balance-chain rule (decisions/import_queue.balance_rule): a rule's decision, not a model's.
+RULE = table_import.RULE_COLUMN_BASIS
+RULED = "rule_balance_chain"
+RULE_PROOF = "balance_chain_rule"
+RULE_BY = "rule"
 CONFIRMED = "manual_override"
 AGREED = import_agreement.AGREED
 
@@ -53,7 +58,7 @@ def frozen(request):
 def needs_proof(request):
     """Whether a frozen choice stands on a model proof, which a program update must not replay.
     A choice the user confirmed is the user's own, as a manual mapping is."""
-    return any(entry["basis"] in (VERIFIED, AGREED) for entry in frozen(request))
+    return any(entry["basis"] in (VERIFIED, AGREED, RULE) for entry in frozen(request))
 
 
 def regions(request):
@@ -217,6 +222,11 @@ def _staged(case_id, import_id, session, choice, revision):
             or staged.get("gate", {}).get("threshold_basis") == "summary_column_holdout"):
         if not _verify_summary(case_id, import_id, choice.receipt_id, staged, confirmed=choice.confirmed_by_user):
             raise ServiceError(422, "column_decision_unproven", "摘要列核证已失效，请重新预览")
+    elif staged.get("basis") == RULED:
+        # The balance-chain rule: proved again over the retained original now.
+        if not choice.rejected_by_user and not choice.confirmed_by_user and not _verify_rule(
+                case_id, import_id, session, staged):
+            raise ServiceError(422, "column_decision_unproven", "余额链认定已失效，请重新预览")
     elif staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
         from .decisions import import_columns
 
@@ -251,6 +261,18 @@ def _staged(case_id, import_id, session, choice, revision):
     return staged
 
 
+def _verify_rule(case_id, import_id, session, staged):
+    """The balance-chain rule proves the same column, with the same proof, on the retained original now."""
+    from . import imports
+    from .decisions import import_queue
+
+    region = import_queue._whole_region(case_id, import_id, staged["scope"])
+    if not region:
+        return False
+    chosen, proof = import_queue.balance_rule(region, staged["proof"].get("fields", ()), imports._table_profile(session))
+    return bool(proof) and chosen.get(staged["field"]) == staged["column"] and proof == staged["proof"]
+
+
 def _entry(choice, staged, rejected):
     scope = staged["scope"]
     remembered = staged["basis"] == REMEMBERED
@@ -263,13 +285,15 @@ def _entry(choice, staged, rejected):
         now = import_agreement.current(staged)
         kind = now["proof"]["kind"]
         if (now["admission"] != "auto" or choice.receipt_id in rejected
-                or kind not in (import_agreement.SUMMARY_KIND, *import_proofs.WHOLE_COLUMN_KINDS)):
+                or kind not in (import_agreement.SUMMARY_KIND, RULE_PROOF, *import_proofs.WHOLE_COLUMN_KINDS)
+                or (kind == RULE_PROOF) != (staged["basis"] == RULED)):
             raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
-        basis = AGREED if kind == import_agreement.SUMMARY_KIND else VERIFIED
+        basis = AGREED if kind == import_agreement.SUMMARY_KIND else RULE if kind == RULE_PROOF else VERIFIED
     return {"member_path": scope["member_path"], "header_row": scope["header_row"],
             "field": staged["field"], "column": staged["column"], "heading_sha256": staged["heading_sha256"],
             "basis": basis, "model_suggested": basis == CONFIRMED and not remembered,
-            "decided_by": REMEMBERED_BY if remembered else DECIDED_BY, "receipt_id": choice.receipt_id,
+            "decided_by": REMEMBERED_BY if remembered else RULE_BY if basis == RULE else DECIDED_BY,
+            "receipt_id": choice.receipt_id,
             "proof_kind": staged["proof"]["kind"] if basis != CONFIRMED else "none", "decision": staged}
 
 

@@ -49,7 +49,7 @@ def _gone(pid, seconds=10):
 
 
 class Lab:
-    """A runtime directory with the stub server and three synthetic weights."""
+    """A runtime directory with the stub server, three synthetic weights and the embedding model's."""
 
     def __init__(self, root):
         self.root = root
@@ -60,7 +60,7 @@ class Lab:
         self.server = self.bin / "llama-server.py"
         shutil.copyfile(STUB, self.server)
         self.weights, files = {}, {}
-        for index, role in enumerate(mr.ROLES):
+        for index, role in enumerate((*mr.ROLES, mr.EMBED)):
             path = self.models / f"{role}.gguf"
             data = f"synthetic weight {role}".encode() * (index + 1)
             path.write_bytes(data)
@@ -833,11 +833,11 @@ def test_with_little_memory_a_lease_that_gave_way_at_the_launcher_starts_nothing
         worker.start()
         time.sleep(0.5)
         with runtime._state:
-            runtime._front["chat"] += 1
+            runtime._front[(mr.RECHECK, "chat")] += 1
             runtime._preempted = runtime._lease
     worker.join(10)
     with runtime._state:
-        runtime._front["chat"] -= 1
+        runtime._front[(mr.RECHECK, "chat")] -= 1
     assert errors == [("model lease ended",)] and not entered.is_set() and lab.started("d1-2b") == []
 
 
@@ -852,7 +852,7 @@ def test_a_load_a_conversation_waits_for_is_not_stopped_by_a_write(lab, monkeypa
     with runtime.hold_for_write() as held:
         assert held is False and runtime.background_wait() == "conversation" and runtime.background_blocked()
     for _ in range(100):
-        if runtime._front_loading is None:
+        if not runtime._front_loading:
             break
         time.sleep(0.05)
     with runtime.front(10):
@@ -860,3 +860,91 @@ def test_a_load_a_conversation_waits_for_is_not_stopped_by_a_write(lab, monkeypa
     assert runtime._failed_starts == 0
     with runtime.hold_for_write() as held:
         assert held is True
+
+
+def test_the_embedding_model_is_ready_on_its_own(lab):
+    without = {role: weight for role, weight in lab.weights.items() if role != mr.EMBED}
+    runtime = lab.runtime(weights=without)
+    assert runtime.front_reason() is None
+    assert runtime.front_reason("chat", mr.EMBED) == "models_missing"
+    with pytest.raises(mr.Unavailable, match="models_missing"):
+        with runtime.embed(10):
+            pass
+    # A damaged embedding weight holds back neither the review nor the conversation.
+    Path(lab.weights[mr.EMBED]["path"]).write_bytes(b"damaged")
+    runtime = lab.runtime()
+    assert runtime.front_reason() is None and runtime.front_reason("batch", mr.EMBED) == "models_missing"
+    with runtime.lease(mr.FIRST):
+        pass
+    with pytest.raises(ValueError):
+        runtime.front_reason("chat", "d1-2b")
+
+
+def test_the_embedding_model_starts_with_its_own_parameters_and_stays_out_of_receipts(lab):
+    runtime = lab.runtime()
+    with runtime.embed(10) as port:
+        assert isinstance(port, int) and set(lab.pids(runtime)) == {mr.EMBED}
+    [entry] = lab.started(mr.EMBED)
+    argv = entry["argv"]
+    assert argv[argv.index("--model") + 1] == lab.weights[mr.EMBED]["path"]
+    assert argv[argv.index("--threads") + 1] == str(min(4, os.cpu_count() or 1))
+    assert argv[argv.index("--pooling") + 1] == "last" and "--embedding" in argv
+    assert argv[argv.index("--ubatch-size") + 1] == "2048" and argv[argv.index("--ctx-size") + 1] == str(mr.CONTEXT)
+    assert mr.EMBED not in runtime.facts()["weights"] and mr.EMBED not in mr.PARAMETERS
+    # With enough memory it sits beside a lease's models.
+    with runtime.lease(mr.FIRST) as provider:
+        provider.endpoints[mr.RECHECK]
+        with runtime.embed(10):
+            assert set(lab.pids(runtime)) == {*mr.ROLES, mr.EMBED} and not provider.preempted
+
+
+def test_with_little_memory_a_knowledge_search_takes_the_first_answers_memory_but_not_qwen(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    with runtime.lease(mr.FIRST) as provider:
+        first = lab.pids(runtime)
+        with runtime.embed(10):
+            assert set(lab.pids(runtime)) == {mr.EMBED} and provider.preempted
+            assert all(_gone(pid, 5) for pid in first.values())
+            assert runtime.background_blocked()
+            with pytest.raises(ProviderError, match="lease ended"):
+                provider.endpoints["d1-2b"]
+    assert runtime.take_preempted() and not runtime.background_blocked()
+    # A lease that has reached its review shares Qwen's memory group with the embedding model.
+    with runtime.lease(mr.FIRST) as provider:
+        provider.endpoints[mr.RECHECK]
+        with runtime.embed(10):
+            assert set(lab.pids(runtime)) == {mr.RECHECK, mr.EMBED} and not provider.preempted
+    # A first-answer lease never takes the memory from a search in flight.
+    with runtime.embed(10):
+        with pytest.raises(ProviderError, match="lease ended"):
+            with runtime.lease(("d1-2b",)):
+                pass
+
+
+def test_batch_embedding_is_the_lowest_tier(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    runtime = lab.runtime()
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append("embed"), kind="batch", role=mr.EMBED)
+    runtime.on_front_yield(lambda: cuts.append("qwen"), kind="batch")
+    with runtime.embed(10, kind="batch"):
+        with runtime.embed(10):
+            # A search cuts indexing in flight, never Qwen's batch work.
+            assert cuts == ["embed"]
+            with pytest.raises(mr.FrontBusy):
+                with runtime.embed(1, kind="batch"):
+                    pass
+    with runtime.lease(mr.FIRST):
+        with pytest.raises(mr.FrontBusy):
+            with runtime.embed(1, kind="batch"):
+                pass
+    with runtime.front(10):
+        with pytest.raises(mr.FrontBusy):
+            with runtime.embed(1, kind="batch"):
+                pass
+    with runtime.hold_for_write() as held:
+        assert held
+        for kind in mr.KINDS:
+            with pytest.raises(mr.FrontBusy):
+                with runtime.embed(1, kind=kind):
+                    pass

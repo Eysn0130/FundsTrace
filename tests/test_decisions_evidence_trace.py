@@ -152,3 +152,102 @@ def test_the_read_reaches_rows_another_offset_writes_a_day_past_the_window(clien
         {"window": "7days"})
 
     assert found.numbers["outflows"] == 1, found.text
+
+
+def _question_case(client, make_case):
+    cid = make_case("Synthetic trace question records")
+    register(client, cid, ledger("b.csv", [
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00",
+        "2026-01-01 11:00:00,SYN-B-0002,SYN-C-0003,借,100.00,500.00",
+        "2026-01-02 09:00:00,SYN-B-0002,SYN-D-0004,借,100.00,400.00"]))
+    register(client, cid, ledger("c.csv", [
+        "2026-01-01 11:00:00,SYN-C-0003,SYN-B-0002,贷,100.00,100.00",
+        "2026-01-09 11:00:00,SYN-C-0003,SYN-E-0005,借,100.00,0.00"]))
+    rows = {(row["self_account"], str(row["trade_time"])): str(row["id"]) for row in db.q_raw(
+        "select id,self_account,trade_time from effective_flows where case_id=?", [cid])}
+    binding = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid),
+               "anchor_id": rows["SYN-B-0002", "2026-01-01 10:00:00"],
+               "record_ids": [rows["SYN-B-0002", "2026-01-01 11:00:00"], rows["SYN-B-0002", "2026-01-02 09:00:00"]]}
+    return cid, rows, binding
+
+
+def test_counterpart_cells_reread_the_other_end_and_its_own_ledger(client, make_case):
+    _cid, rows, binding = _question_case(client, make_case)
+    tool = evidence_trace.RECORD_TOOLS["counterpart_cells"]
+
+    found = tool.run(binding, {"record": 1})
+
+    assert found == tool.run(binding, {"record": 1})
+    assert found.numbers == {"counter_columns": 1, "blank_cells": 0, "mirror_rows": 1, "counter_ledger_rows": 2}, \
+        found.text
+    assert '列3"对方账号"="SYN-C-0003"' in found.text and "原第3行" in found.text, found.text
+    assert found.cited[0][2] == 3 and len(found.cited) == 2
+    none = tool.run(binding, {"record": 2})
+    assert "counter_ledger_rows" in none.numbers and none.numbers["counter_ledger_rows"] == 0, none.text
+    assert "本案没有对方" in none.text
+    # Numbers and citations never carry an original value.
+    assert all(type(value) is int for value in found.numbers.values())
+    assert all(type(part) in (str, int) and "SYN-" not in str(part) for place in found.cited for part in place)
+
+
+def test_same_amount_rivals_sort_rows_by_ledger_and_mark_the_question(client, make_case):
+    _cid, rows, binding = _question_case(client, make_case)
+    tool = evidence_trace.RECORD_TOOLS["same_amount_rivals"]
+
+    day = tool.run(binding, {"record": 1, "window": "day"})
+    wide = tool.run(binding, {"record": 1, "window": "10days"})
+
+    assert day.numbers == {"rows": 2, "own_ledger": 1, "counter_ledger": 1, "other_ledgers": 0,
+                           "in_question": 1, "listed": 2}, day.text
+    assert "本账本（本题到账）" in day.text, day.text
+    assert (wide.numbers["rows"], wide.numbers["own_ledger"], wide.numbers["counter_ledger"],
+            wide.numbers["in_question"]) == (4, 2, 2, 2), wide.text
+    assert wide == tool.run(binding, {"record": 1, "window": "10days"})
+
+
+def test_record_tools_refuse_a_record_or_binding_outside_the_question(client, make_case):
+    _cid, rows, binding = _question_case(client, make_case)
+    tool = evidence_trace.RECORD_TOOLS["counterpart_cells"]
+    with pytest.raises(ArgumentError):
+        tool.run(binding, {"record": 3})
+    with pytest.raises(ArgumentError):
+        evidence_trace.RECORD_TOOLS["same_amount_rivals"].run(binding, {"record": 0, "window": "week"})
+    with pytest.raises(evidence.Unavailable) as raised:
+        tool.run({key: value for key, value in binding.items() if key != "record_ids"}, {"record": 0})
+    assert raised.value.args == ("binding_invalid",)
+    # A candidate of another ledger is not this question's.
+    other = rows["SYN-C-0003", "2026-01-09 11:00:00"]
+    with pytest.raises(evidence.Unavailable):
+        tool.run({**binding, "record_ids": [other]}, {"record": 1})
+    assert evidence_trace.schema("same_amount_rivals", 3)["properties"]["record"]["enum"] == [0, 1, 2]
+    assert set(evidence_trace.TOOLS) == {"window_outflows", "balance_recount"}
+
+
+def test_record_tools_show_numbers_as_written_never_internal_ledger_keys(client, make_case):
+    from test_event_import import csv_rows
+    from test_folder_evidence import accepted
+    from test_principal_network_api import own
+
+    cid = make_case("Synthetic trace typed entities")
+    accepted(client, cid, [("synthetic-network.csv", csv_rows([
+        own("SYN-B", "SYN-A", "SYN-B", "SYN-E1", 0, "100.00"),
+        own("SYN-B", "SYN-B", "SYN-C", "SYN-E2", 1, "0.00"),
+        own("SYN-C", "SYN-B", "SYN-C", "SYN-E2", 1, "100.00")]))], scope_bank=None)
+    rows = db.q_raw("""select id,raw_self_account,raw_payer_account,raw_payee_account,self_account
+        from effective_flows where case_id=? order by trade_time,id""", [cid])
+    arrival = next(row for row in rows if row["raw_self_account"] == "SYN-B" and row["raw_payer_account"] == "SYN-A")
+    outflow = next(row for row in rows if row["raw_self_account"] == "SYN-B" and row["raw_payee_account"] == "SYN-C")
+    assert arrival["self_account"].startswith("fte_")  # the ledger key is an internal identity key
+    binding = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid),
+               "anchor_id": str(arrival["id"]), "record_ids": [str(outflow["id"])]}
+
+    found = [evidence_trace.RECORD_TOOLS["counterpart_cells"].run(binding, {"record": 1}),
+             evidence_trace.RECORD_TOOLS["same_amount_rivals"].run(binding, {"record": 1, "window": "day"}),
+             evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "day"})]
+
+    assert found[0].numbers["counter_columns"] >= 1 and found[0].numbers["mirror_rows"] == 1, found[0].text
+    assert "\"收款账号\"=\"SYN-C\"" in found[0].text, found[0].text
+    assert '对方"SYN-C"自己的账本' in found[0].text
+    assert found[1].numbers["counter_ledger"] == 1 and '对方"SYN-' in found[1].text, found[1].text
+    assert '"SYN-B"于' in found[2].text and '去向"SYN-C"' in found[2].text, found[2].text
+    assert not any("fte_" in item.text for item in found)
