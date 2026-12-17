@@ -1,0 +1,119 @@
+"""One isolated admission, edit or question in its own process. The service owns publication, not this worker.
+
+The payload arrives as one JSON object on stdin; progress leaves as one JSON
+event per line on stdout. The last line is `candidate_done` (a staged edition the
+service may activate), `answer`, or `failed` with a code from KNOWN. Everything
+the worker needs (engine folder, workspace, relay port and key, model ids, the
+Harness locations) is in the payload; the workspace and its revision are checked
+again here.
+"""
+import base64
+import json
+from pathlib import Path
+import sys
+
+from .. import model_runtime
+from . import agent, library, notes, paths
+from .models import fixed_params, open_upstream
+from .relay import Relay
+
+# Failure messages raised below this worker, by prefix, and the code the service reports.
+KNOWN = {"Insufficient space": "capacity", "Stale review": "stale", "Changed source": "source",
+         "No evidence-backed DSH reply": "no_evidence", "DSH exit": "harness_exit",
+         "No generated Wiki page": "missing_wiki", "Manual note would change": "protected_note",
+         "Incomplete model request": "model_budget", "Ungraceful shutdown": "shutdown",
+         "Source exceeds trial context": "length", "PDF needs OCR": "ocr",
+         "Backlink not saved": "dangling_link", "Unexpected stored note": "note_changed"}
+
+phase = "starting"
+requests = []
+
+
+def send(event, **info):
+    global phase
+    phase = event
+    print(json.dumps({"event": event, **info}), flush=True)
+
+
+def _relay(payload, *, generation=True):
+    global requests
+    priority = "foreground" if payload["action"] == "ask" else "batch"
+    relay = Relay(open_upstream(payload["upstream"], priority), payload["relay"]["key"], payload["relay"]["port"],
+                  model=payload["chat_model"], embedding=payload.get("embedding_model"), generation=generation,
+                  priority=priority, params=fixed_params(payload.get("params")))
+    requests = relay.calls
+    return relay
+
+
+def review(payload, root, engine, before):
+    head, change = library.resolve_page(root, before, payload["page_id"], payload["resolved"], send,
+                                        engine=engine, operation=payload.get("operation"))
+    send("candidate_done", head=head, counts={"reviews": 1}, change=change)
+
+
+def note(payload, root, engine, before):
+    head, change = notes.save(root, before, payload["note"], send, engine=engine, model=payload["chat_model"],
+                              embedding=payload.get("embedding_model"), operation=payload.get("operation"))
+    send("candidate_done", head=head, counts={"changes": 1}, change=change)
+
+
+def upload(payload, root, engine, before):
+    fast = payload.get("index_only") is True
+    send("loading")
+    with _relay(payload, generation=not fast) as provider:
+        data = [(item["name"], base64.b64decode(item["data"], validate=True)) for item in payload["inputs"]]
+        scans = {item["sha256"]: item["scans"] for item in payload["inputs"]}
+        head = library.add(root, data, provider, send, before, publish=False, engine=engine,
+                           embedding=payload.get("embedding_model"), transcripts=scans, index_only=fast,
+                           operation=payload.get("operation"))
+        send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki")
+
+
+def compile_document(payload, root, engine, before):
+    send("loading")
+    with _relay(payload) as provider:
+        head = library.add(root, [], provider, send, before, publish=False, engine=engine,
+                           embedding=payload.get("embedding_model"), compile_id=payload["document"],
+                           operation=payload.get("operation"))
+        send("candidate_done", head=head, counts=provider.summarize(), mode="compile")
+
+
+def ask(payload, root, engine, before):
+    send("loading")
+    cli = agent.check_runtime(payload["harness"])
+    with _relay(payload) as provider:
+        send("retrieving")
+        with library.serve(root, before["head"], engine=engine) as store:
+            answer, trace = agent.ask(store, provider, payload["question"], harness=payload["harness"], cli=cli,
+                                      scratch=Path(payload["scratch"]), scope=payload["scope"])
+            send("answer", text=answer, ids=provider.verified_ids, positions=provider.positions, trace=trace)
+
+
+ACTIONS = {"review": review, "note": note, "upload": upload, "compile": compile_document, "ask": ask}
+
+
+def run(payload):
+    # Own this worker's descendants (engine, Harness) so a superseded task can be
+    # cancelled without touching other processes. A no-op outside Windows.
+    if not model_runtime._owned_job():
+        raise RuntimeError("Cannot own worker process group")
+    root = paths.check_workspace(Path(payload["root"]))
+    before = library.state(root)
+    if before != payload["base"]:
+        raise RuntimeError("Stale request")
+    ACTIONS[payload["action"]](payload, root, Path(payload["engine"]), before)
+
+
+def main():
+    try:
+        run(json.loads(sys.stdin.buffer.read()))
+    except Exception as error:
+        code = next((key for text, key in KNOWN.items() if str(error).startswith(text)), "other")
+        send("failed", reason=type(error).__name__, stage=phase, code=code,
+             requests=[{k: v for k, v in x.items() if k in ("role", "code", "finish", "ms", "tool_replies",
+                       "source_replies", "prompt_tokens", "completion_tokens")} for x in requests[-6:]])
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

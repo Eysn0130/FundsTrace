@@ -258,6 +258,14 @@ class ReviewHost:
             return ended.stage
         return None
 
+    def locations(self):
+        """The checked tree {"files", "node", "profile"} once a review has prepared it, else None. Starts nothing.
+
+        For a reader that runs the same Harness outside a review; it checks the tree again itself."""
+        if self._cli is None or self._failed is not None or not self._switched_on():
+            return None
+        return {"files": self._files, "node": self._node, "profile": self._profile}
+
     def prepare(self):
         """Unpack the packaged review tree if needed, check every file of it, and let the container read it.
 

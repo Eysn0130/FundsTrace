@@ -1,0 +1,67 @@
+name: Knowledge engine (Windows build)
+
+# Builds the knowledge-base engine (WeKnora Lite, locked in
+# scripts/knowledge/upstream.json) on a hosted Windows machine: pinned Go and
+# GCC by SHA-256, the locked upstream commit, Go's -overlay for the reviewed
+# file replacements, two builds compared by digest, and the license policy
+# (GPL/AGPL/LGPL or an unknown license fails). Not part of PR required.
+# The installer build calls it with workflow_call and checks the digest.
+on:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      sha256:
+        description: SHA-256 of the built engine
+        value: ${{ jobs.build.outputs.sha256 }}
+      artifact:
+        description: Name of the uploaded artifact
+        value: ${{ jobs.build.outputs.artifact }}
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/knowledge/**
+      - .github/workflows/knowledge-engine.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: knowledge-engine-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+      artifact: ${{ steps.build.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Build twice, check licenses and stage
+        id: build
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'kb-work'
+          $out = Join-Path $env:RUNNER_TEMP 'kb-engine'
+          $line = python -I scripts/knowledge/build_engine.py build --work $work --out $out --twice | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $line
+          $result = $line | ConvertFrom-Json
+          if ($result.secondBuildSha256 -ne $result.sha256) {
+            Write-Output "::warning::The two engine builds differ ($($result.sha256) vs $($result.secondBuildSha256)); the first build's digest is the candidate."
+          }
+          "sha256=$($result.sha256)" >> $env:GITHUB_OUTPUT
+          "artifact=knowledge-engine-${{ github.run_id }}" >> $env:GITHUB_OUTPUT
+          "Engine SHA-256 $($result.sha256), $($result.bytes) bytes, $($result.modules) Go modules" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: knowledge-engine-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/kb-engine/

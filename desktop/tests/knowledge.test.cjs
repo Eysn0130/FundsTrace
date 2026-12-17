@@ -1,0 +1,132 @@
+'use strict';
+// The knowledge base's desktop wiring: the staged engine, its bootstrap entry and the Agent panel's 知识库查证 route.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
+const { launchConfig } = require('../host-policy.cjs');
+const { bootstrapLine, BOOTSTRAP_LIMIT } = require('../backend.cjs');
+
+const sha = data => crypto.createHash('sha256').update(data).digest('hex');
+function engineFolder(root) {
+  const folder = path.join(root, 'engine');
+  fs.mkdirSync(path.join(folder, 'licenses'), { recursive: true });
+  const files = { 'fundstrace-kb.exe': 'synthetic engine', 'licenses/WeKnora-LICENSE.txt': 'synthetic licence' };
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(folder, name), text);
+  const receipt = { engine: { name: 'fundstrace-kb.exe', sha256: sha(files['fundstrace-kb.exe']) },
+    files: Object.fromEntries(Object.entries(files).map(([name, text]) => [name, { bytes: Buffer.byteLength(text), sha256: sha(text) }])) };
+  fs.writeFileSync(path.join(folder, 'receipt.json'), JSON.stringify(receipt));
+  return { folder, digest: receipt.engine.sha256 };
+}
+
+test('the installed app hands the backend the engine digest and the Harness Node; a source run only what is named', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-kb-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const resources = path.join(root, 'resources');
+  fs.mkdirSync(path.join(resources, 'backend'), { recursive: true });
+  fs.writeFileSync(path.join(resources, 'backend', 'build-manifest.json'), JSON.stringify({ protocol: 1, platform: 'win32', arch: 'x64' }));
+  fs.writeFileSync(path.join(resources, 'backend', 'funds-trace-backend.exe'), 'not executed');
+  const dataDir = path.join(root, 'data');
+  const packaged = () => launchConfig({ packaged: true, platform: 'win32', arch: 'x64', resourcesPath: resources, dataDir, env: {} });
+  assert.deepEqual(packaged().knowledge, { knowledgeNode: path.join(resources, 'harness-node', 'bin', 'node.exe') });
+  const { folder, digest } = engineFolder(root);
+  fs.cpSync(folder, path.join(resources, 'knowledge-engine'), { recursive: true });
+  assert.deepEqual(packaged().knowledge.knowledgeEngine, { path: path.join(resources, 'knowledge-engine'), sha256: digest });
+  const python = path.join(root, 'python'); fs.writeFileSync(python, 'not executed');
+  const source = env => launchConfig({ packaged: false, repoRoot: root, python, dataDir, env });
+  assert.equal(Object.hasOwn(source({}), 'knowledge'), false);
+  assert.deepEqual(source({ FT_KNOWLEDGE_ENGINE: folder, FT_KNOWLEDGE_ENGINE_SHA256: digest }).knowledge, { knowledgeEngine: { path: folder, sha256: digest } });
+  assert.equal(Object.hasOwn(source({ FT_KNOWLEDGE_ENGINE: folder, FT_KNOWLEDGE_ENGINE_SHA256: 'bad' }), 'knowledge'), false);
+});
+
+test('the bootstrap carries the knowledge paths only while the line fits', () => {
+  const base = { protocol: 1, token: 'a'.repeat(64), dataDir: 'C:\\data', synthetic: false };
+  const knowledge = { knowledgeNode: 'C:\\FundsTrace\\resources\\harness-node\\bin\\node.exe' };
+  assert.deepEqual(JSON.parse(bootstrapLine(base, undefined, knowledge)), { ...base, ...knowledge });
+  assert.equal(bootstrapLine(base, undefined, undefined), JSON.stringify(base));
+  const long = { knowledgeNode: 'C:\\' + '知'.repeat(BOOTSTRAP_LIMIT) };
+  assert.equal(bootstrapLine(base, undefined, long), JSON.stringify(base));
+});
+
+test('知识库查证 mounts without asking at Host start and checks the bound case and Qwen at each question', async t => {
+  const asked = [];
+  let catalog = { enabled: true, nine: true, case_key: '7-2026-12-01 08:00:00' };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      const parsed = JSON.parse(body);
+      asked.push({ path: req.url, owner: req.headers['x-ftkb-owner'], token: req.headers['x-fundstrace-desktop'], body: parsed });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(parsed.op === 'catalog' ? catalog
+        : { text: 'SYN answer', scope: 'case', revision: 1, caption: '引用原文', references: [] }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { homeRoute } = await import(pathToFileURL(path.join(__dirname, '../harness/knowledge/home-bridge.mjs')).href);
+  const options = { caseId: '7', caseKey: '7-2026-12-01 08:00:00', signal: new AbortController().signal };
+  const route = homeRoute(options, server.address().port, 'x-fundstrace-desktop', 'b'.repeat(64), 'http://127.0.0.1:1');
+  assert.deepEqual(asked, [], 'a Host start asks nothing');
+  assert.equal(route.entry.id, 'fundstrace-knowledge');
+  assert.equal(route.preset.config.name, '知识库查证');
+  assert.equal(Object.hasOwn(route, 'overlay'), false, 'the user keeps the default model and preset');
+  assert.deepEqual(route.preset.config.plugins[1].config[0].config.modelPolicies.map(row => row.model), ['qwen35-9b', 'general-qwen35-9b']);
+  assert.equal(homeRoute({ ...options, role: 'tools' }, 1, 'x', 'b', ''), undefined);
+
+  const { EventEmitter } = require('node:events');
+  const child = Object.assign(new EventEmitter(), { connected: true, sent: [], send(message) { this.sent.push(message); } });
+  route.attach(child);
+  let n = 0;
+  const query = async () => {
+    const id = `00000000-0000-0000-0000-${String(++n).padStart(12, '0')}`;
+    child.emit('message', { type: 'ftkb.query', id, question: 'SYN?', model: '9b', scope: 'case' });
+    for (let i = 0; i < 200 && !child.sent.some(m => m.id === id); i++) await new Promise(r => setTimeout(r, 5));
+    return child.sent.find(m => m.id === id).text;
+  };
+  assert.match(await query(), /SYN answer/);
+  assert.deepEqual(asked.slice(0, 2).map(row => row.body.op), ['catalog', 'start']);
+  assert.deepEqual(asked[0], { path: '/api/knowledge/home', owner: 'desktop-main', token: 'b'.repeat(64), body: { op: 'catalog', case: '7' } });
+  catalog = { enabled: true, nine: true, case_key: '7-other' };
+  assert.match(await query(), /案件已变更/);
+  catalog = { enabled: true, nine: false, case_key: options.caseKey };
+  assert.match(await query(), /尚未就绪/);
+  catalog = { enabled: false, text: '当前案件没有挂载知识库。' };
+  assert.match(await query(), /没有挂载知识库/);
+  assert.equal(asked.filter(row => row.body.op === 'start').length, 1, 'no question starts without the checks');
+});
+
+test('a knowledge page that never answers the draft check does not hold closing, quitting or reloading', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
+  const code = source.slice(source.indexOf('const KNOWLEDGE_DRAFT_WAIT_MS'), source.indexOf('// An open Agent file (frame) first'));
+  const waits = [];
+  const run = (answer, expire) => {
+    const contents = { isDestroyed: () => false, executeJavaScript: () => answer };
+    return vm.runInNewContext(code + ';knowledgeDraftReleased', {
+      workbenchPage: () => true, shells: new Map([['win', { contents }]]), dialog: {},
+      setTimeout: (fn, ms) => { waits.push(ms); if (expire) queueMicrotask(fn); return 1; }, clearTimeout: () => {},
+    })('win');
+  };
+  // Hung page: treated as having no draft once the wait is over.
+  assert.equal(await run(new Promise(() => {}), true), true);
+  assert.ok(waits[0] > 0 && waits[0] <= 3000);
+  // A page that answers in time is still obeyed.
+  assert.equal(await run(Promise.resolve(false)), false);
+});
+
+test('知识库查证 is offered only when the knowledge entry is open, as the workbench entry is', () => {
+  const { KNOWLEDGE_ENTRY } = require('../host-policy.cjs');
+  assert.equal(KNOWLEDGE_ENTRY, false, 'closed until the local embedding model is in place');
+  const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
+  // The bridge module is not even imported while closed: no Host gets the knowledge model or preset.
+  assert.match(source, /const \{ homeRoute \} = KNOWLEDGE_ENTRY && knowledgeInstalled && !fixture\r?\n\s+\? await import\(/);
+  assert.equal(source.match(/home-bridge\.mjs/g).length, 1);
+  // Nor is the removed-libraries folder created or watched.
+  assert.match(source, /if \(KNOWLEDGE_ENTRY && knowledgeDataDir\) watchRemovedKnowledge\(knowledgeDataDir\);/);
+  assert.equal(source.match(/watchRemovedKnowledge\(/g).length, 2, 'defined once, called once');
+});

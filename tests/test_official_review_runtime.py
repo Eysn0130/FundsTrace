@@ -49,8 +49,8 @@ def windows_review_switched_on(monkeypatch, request):
         # Leave real isolation verdicts and production receipts untouched.
         classify = isolation._probe_outcome
 
-        def observe(probe, *, dns=False):
-            result = classify(probe, dns=dns)
+        def observe(probe, *, dns=False, resolver=None):
+            result = classify(probe, dns=dns, resolver=resolver)
             if result == "error":
                 code = probe.get("code") if isinstance(probe, dict) else None
                 symbol = code if isinstance(code, str) and re.fullmatch(r"E[A-Z0-9_]{1,23}", code) else "unknown"
@@ -464,6 +464,8 @@ def test_relay_reports_probe_errors_and_rejects_an_unterminated_status_line():
         dns.lookup = (_host, cb) => cb({code: 'EAI_SYSTEM'});
         await import('./desktop/review-runtime/relay.mjs');
     """
+    if shutil.which("node") is None:
+        pytest.skip("needs a developer Node on PATH to run the relay with synthetic sockets")
     result = subprocess.run(["node", "--input-type=module", "-e", stub], cwd=ROOT, capture_output=True,
                             text=True, timeout=10, check=True)
     check = json.loads(next(line[6:] for line in result.stdout.splitlines() if line.startswith("CHECK ")))
@@ -705,36 +707,102 @@ def test_packaging_names_match_the_isolation_module():
     assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("configured, refusal", [
-    (None, None), ("other", None), ("global", "local_dumps_configured"),
-    ("review", "local_dumps_configured"), ("denied", "local_dumps_unknown"),
+@pytest.mark.parametrize("dns, resolver, expected", [
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "resolved"}, "refused"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, None, "error"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "error", "code": "ENOTFOUND"}, "error"),
+    ({"outcome": "error", "code": "ENOTFOUND"}, {"outcome": "resolved", "code": "X"}, "error"),
+    ({"outcome": "error", "code": "EAI_AGAIN"}, {"outcome": "resolved"}, "error"),
+    ({"outcome": "resolved"}, {"outcome": "resolved"}, "resolved"),
 ])
-def test_local_dump_policy_is_checked_separately_from_crash_reporting(monkeypatch, configured, refusal):
+def test_not_found_counts_as_refused_only_after_the_resolver_control(dns, resolver, expected):
+    """Server 2025 answers a contained lookup with ENOTFOUND; it proves the refusal only if a hosts name resolved."""
+    assert isolation._probe_outcome(dns, dns=True, resolver=resolver) == expected
+    # A TCP probe never takes the resolver into account.
+    assert isolation._probe_outcome({"outcome": "error", "code": "ENOTFOUND"}, resolver={"outcome": "resolved"}) == "error"
+
+
+@pytest.mark.parametrize("machine, own, outcome", [
+    (None, None, "absent"),
+    ({}, None, "local_folder"),                                   # the key alone: WER's default local folder
+    ({"DumpFolder": r"D:\dumps"}, None, "local_folder"),
+    ({"DumpFolder": r"\\SYN-host\share"}, None, "local_dumps_configured"),
+    ({"DumpFolder": r"N:\dumps"}, None, "local_dumps_configured"),  # a mapped network drive
+    ({"DumpFolder": "SYN relative"}, None, "local_dumps_configured"),
+    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpCount": 0}, "off_for_review"),
+    ({"DumpCount": 0}, None, "off_for_review"),
+    ({"DumpCount": 0}, {}, "local_folder"),                       # own subkey in force, no DumpCount there
+    ({}, {"DumpCount": 1}, "local_folder"),
+    ({}, {"DumpFolder": r"\\SYN-host\share"}, "local_dumps_configured"),
+    ({"DumpFolder": r"\\SYN-host\share"}, {"DumpFolder": r"C:\dumps"}, "local_dumps_configured"),  # every folder named
+    ("denied", None, "local_dumps_unknown"),
+])
+def test_local_dumps_stop_the_review_only_when_a_dump_could_leave_the_computer(monkeypatch, machine, own, outcome):
+    """W2 runner evidence: the key dumps every program, also with WER off by policy; DumpCount 0 for the
+    review's Node stops it. Read the least favourable way: only the layer in force switches the Node off,
+    and every folder named, plus WER's default one, must be local."""
     from contextlib import nullcontext
     base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+    keys = {base: machine, base + "\\" + isolation.NODE_NAME: own}
 
     def open_key(root, path):
         assert root == "HKLM"
-        if configured == "denied":
+        if machine == "denied":
             raise PermissionError("SYN path not for diagnostics")
-        if configured is None or path != base and path != base + "\\" + (
-                isolation.NODE_NAME if configured == "review" else "other.exe"):
+        if keys.get(path) is None:
             raise FileNotFoundError
         return nullcontext(path)
 
-    def value(path, key):
-        if configured == "global" and path == base and key == "DumpFolder":
-            return "SYN private path", 1
-        raise FileNotFoundError
+    def value(path, name):
+        if name not in keys[path]:
+            raise FileNotFoundError
+        return keys[path][name], 1
 
     monkeypatch.setitem(sys.modules, "winreg", SimpleNamespace(HKEY_LOCAL_MACHINE="HKLM", OpenKey=open_key,
                                                             QueryValueEx=value))
-    if refusal:
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\SYN\AppData\Local")
+    monkeypatch.setattr(isolation, "_resolve_local_folder",
+                        lambda folder: folder if folder[:2].upper() in ("C:", "D:") else None)
+    if outcome.startswith("local_dumps_"):
         with pytest.raises(isolation.Unavailable) as stopped:
             isolation._check_local_dumps()
-        assert stopped.value.reason == refusal and not stopped.value.facts
+        assert stopped.value.reason == outcome and not stopped.value.facts
     else:
-        isolation._check_local_dumps()
+        assert isolation._check_local_dumps() == outcome
+
+
+@pytest.mark.parametrize("folder, resolved, expected", [
+    (r"C:\dumps", r"C:\dumps", r"C:\dumps"),
+    (r"C:\link", r"\\?\D:\real", r"D:\real"),                # a junction to another local drive
+    (r"C:\link", r"\\?\UNC\SYN-host\share", None),            # a junction or link to a share
+    (r"C:\link", r"\\SYN-host\share", None),
+    (r"%SYN_UNSET%\dumps", None, None),                        # not a drive path at all
+    (r"E:\dumps", r"E:\dumps", None),                          # a removable or network drive
+])
+def test_dump_folders_are_resolved_through_links_before_the_drive_check(monkeypatch, folder, resolved, expected):
+    monkeypatch.setattr(isolation.os.path, "realpath", lambda path: resolved)
+    monkeypatch.setattr(isolation, "_on_fixed_local_drive", lambda path: path[:2].upper() in ("C:", "D:"))
+    assert isolation._resolve_local_folder(folder) == expected
+
+
+def test_review_dumps_are_cleared_from_the_default_folder_only(monkeypatch, tmp_path):
+    """Only the review Node's own dumps in %LOCALAPPDATA%\\CrashDumps go; anything else stays."""
+    folder = tmp_path / "CrashDumps"
+    folder.mkdir()
+    ours = [folder / f"{isolation.NODE_NAME}.{pid}.dmp" for pid in (12, 345)]
+    others = [folder / "node.exe.12.dmp", folder / f"{isolation.NODE_NAME}.12.txt", folder / "explorer.exe.7.dmp"]
+    for path in ours + others:
+        path.write_bytes(b"SYN")
+    (folder / f"{isolation.NODE_NAME}.9.dmp").mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert isolation.clear_review_dumps() == (2, 1)
+    assert not any(path.exists() for path in ours) and all(path.exists() for path in others)
+    monkeypatch.setenv("LOCALAPPDATA", "relative")
+    assert isolation.clear_review_dumps() == (0, 0)
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    (custom / f"{isolation.NODE_NAME}.7.dmp").write_bytes(b"SYN")
+    assert isolation.clear_review_dumps([str(custom), str(custom), str(tmp_path / "missing")]) == (1, 0)
 
 
 def test_failed_reprepare_cannot_reuse_old_access(monkeypatch):
@@ -822,7 +890,8 @@ def windows_container(monkeypatch, tmp_path):
                                   "local_dumps_configured", "local_dumps_unknown",
                                   "probe_missing", "probe_duplicate", "probe_port", "probe_extra",
                                   "probe_error", "probe_missing_code", "probe_dns_error", "probe_dns_missing_code",
-                                  "probe_dns_not_found", "probe_dns_temporary", "probe_dns_resolved",
+                                  "probe_dns_not_found", "probe_dns_not_found_resolver_failed",
+                                  "probe_dns_temporary", "probe_dns_resolved",
                                   "probe_bad_timeout", "probe_pipe_status", "probe_pipe_suffix"])
 def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, windows_container, stop):
     """A bad probe or a grant lost after preparation stops the Harness before it receives the task."""
@@ -860,6 +929,7 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
         assert "FUNDS_TRACE_REVIEW_PROBES=" + json.dumps(targets) + "\0" in args[2].raw.decode("utf-16-le")
         probes = [{**target, "outcome": "error", "code": "EACCES"} for target in targets]
         dns = {"outcome": "error", "code": "EACCES"}
+        resolver = None
         pipe = "HTTP/1.0 405"
         if stop == "probe_missing":
             probes.pop()
@@ -879,6 +949,9 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
             dns.pop("code")
         elif stop == "probe_dns_not_found":
             dns["code"] = "ENOTFOUND"
+        elif stop == "probe_dns_not_found_resolver_failed":
+            dns["code"] = "ENOTFOUND"
+            resolver = {"outcome": "error", "code": "ENOTFOUND"}
         elif stop == "probe_dns_temporary":
             dns["code"] = "EAI_AGAIN"
         elif stop == "probe_dns_resolved":
@@ -890,7 +963,8 @@ def test_windows_rechecks_the_grant_after_the_relay_self_check(monkeypatch, wind
         elif stop == "probe_pipe_suffix":
             pipe = "HTTP/1.1 405Bad"
         answers = {"READY": '{"port":12345}',
-                   "CHECK": json.dumps({"probes": probes, "pipe": pipe, "dns": dns})}
+                   "CHECK": json.dumps({"probes": probes, "pipe": pipe, "dns": dns,
+                                        **({"resolver": resolver} if resolver else {})})}
         return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
 
     def finish_check():
