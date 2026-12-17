@@ -335,14 +335,14 @@ test('installed caption journey requires the preview badge to hit HTCAPTION and 
   }
 });
 
-async function nativeFailureProjection(action,failureCode) {
+async function nativeFailureProjection(action,failureCode,failureDetail) {
   const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
-  const start=source.indexOf('async function nativeStartupWindow('),end=source.indexOf('async function nativeStartupBounds(',start);
+  const start=source.indexOf('const NATIVE_DETAIL_CODES'),end=source.indexOf('async function nativeStartupBounds(',start);
   assert.ok(start>=0 && end>start);
   const report={};
   const context=vm.createContext({assert,path,__dirname,report,execFile(){},
     promisify:()=>async()=>({stdout:JSON.stringify({schemaVersion:1,status:'failed',
-      failedCheck:'nativeCaptionInteraction',processBound:true,failureCode,
+      failedCheck:'nativeCaptionInteraction',processBound:true,failureCode,failureDetail,
       action:'https://SYN_PRIVATE_URL',message:'SYN_PRIVATE_TOKEN',command:'SYN_PRIVATE_COMMAND'})})});
   vm.runInContext(`${source.slice(start,end)};globalThis.nativeStartupWindow=nativeStartupWindow;`,context);
   await assert.rejects(context.nativeStartupWindow(path.resolve('SYN_INSTALL'),101,{action}),{code:'ERR_ASSERTION'});
@@ -358,4 +358,18 @@ test('the actual native wrapper keeps only allowlisted action and fixed failure 
   const unknown=await nativeFailureProjection('SYN_PRIVATE_ACTION','SYN_PRIVATE_CODE');
   assert.deepEqual(unknown,{action:'unknown',failedCheck:'nativeCaptionInteraction',processBound:true,failureCode:'NATIVE_WINDOW_FAILED'});
   assert.ok(!JSON.stringify(unknown).includes('SYN_PRIVATE'));
+});
+
+test('a native geometry failure keeps its own code, caption step and both window readings, and nothing else',async()=>{
+  const reading=(x,dpi)=>({window:{x,y:40,width:1040,height:700},client:{x:x+8,y:40,width:1024,height:692},dpi,title:'SYN_PRIVATE_TITLE'});
+  const changed=await nativeFailureProjection('CaptionProbe','NATIVE_GEOMETRY',
+    {code:'BOUNDS_CHANGED',step:'maximizeButton',first:reading(100,96),final:reading(124,96),path:'SYN_PRIVATE_PATH'});
+  assert.deepEqual(changed.detail,{code:'BOUNDS_CHANGED',step:'maximizeButton',
+    first:{window:{x:100,y:40,width:1040,height:700},client:{x:108,y:40,width:1024,height:692},dpi:96},
+    final:{window:{x:124,y:40,width:1040,height:700},client:{x:132,y:40,width:1024,height:692},dpi:96}});
+  const other=await nativeFailureProjection('CaptionProbe','NATIVE_GEOMETRY',
+    {code:'SYN_PRIVATE_CODE',step:'SYN_PRIVATE_STEP',first:{window:{x:'1',y:2,width:3,height:4.5}}});
+  assert.deepEqual(other.detail,{code:'other',step:'unknown',first:{window:null,client:null,dpi:null},final:null});
+  assert.equal((await nativeFailureProjection('CaptionProbe','CAPTION_HIT')).detail,undefined);
+  assert.ok(!JSON.stringify([changed,other]).includes('SYN_PRIVATE'));
 });

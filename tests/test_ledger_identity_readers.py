@@ -76,10 +76,10 @@ def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, 
         _two_exports(client, cid)
         assert account_identity.wait_idle(120)
         canvas = _canvas(client, cid)
-        assert canvas.pop("unread") == (None if state == "waiting" else state) and expected[0].pop("unread") is None
+        assert canvas.pop("unread") == ("pending" if state == "waiting" else state) and expected[0].pop("unread") is None
         assert (canvas, _totals(client, cid)) == expected and CARD in canvas["nodes"]
         assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
-    # The next start reads the case.
+    # The next start reads it again, one that ran short of memory included.
     account_identity.ensure_all()
     assert account_identity.wait_idle(120)
     canvas = _canvas(client, cid)
@@ -225,3 +225,314 @@ def test_the_records_behind_a_mark_are_listed_in_pairs(client, make_case):
     assert (one["self_account"], other["self_account"]) == (ACCOUNT, CARD)
     assert (one["amount"], one["balance"], one["trade_time"]) == (other["amount"], other["balance"], other["trade_time"])
     assert client.get("/api/graph/possible-repeats", params={"case_id": cid, "account": ACCOUNT}).json()["total"] == 0
+
+
+def test_identities_stored_but_not_taken_up_stand_for_no_reader(client, make_case):
+    """The identities are stored in one transaction and stand only once a second has derived the case
+    under them. Stored and waiting, or marked unread by a write in between, they count for nothing,
+    and the case is read again."""
+    cid = make_case("readers between")
+    _two_exports(client, cid)
+    joined = _canvas(client, cid), _totals(client, cid)
+    with db.transaction():
+        db.x("update ledger_identity_state set policy=? where case_id=?",
+             [account_identity.POLICY + account_identity._TAKING_UP, cid])
+    canvas = _canvas(client, cid)
+    assert CARD in canvas["nodes"] and canvas["unread"] == "pending"
+    with db.transaction():
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(120)
+    assert (_canvas(client, cid), _totals(client, cid)) == joined
+    assert db.q_raw("select policy from ledger_identity_state where case_id=?", [cid]) == [
+        {"policy": account_identity.POLICY}]
+
+
+def test_running_out_of_memory_while_taking_up_the_identities_leaves_the_case_as_written(client, make_case,
+                                                                                         monkeypatch):
+    """The second transaction fails: it rolls back whole, the stored identities stand for no reader,
+    every derived table is the one the write left, and the case says the memory ran short."""
+    from app import event_resolution
+    off, cid = make_case("readers short off"), make_case("readers short memory")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "off")
+        _two_exports(client, off)
+        expected = _canvas(client, off), _totals(client, off)
+    rebuild = event_resolution.rebuild
+
+    def short(case_id, **how):
+        if how.get("ledgers_read"):
+            rebuild(case_id, **how)
+            raise db.duckdb.OutOfMemoryException("synthetic")
+        return rebuild(case_id, **how)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(event_resolution, "rebuild", short)
+        _two_exports(client, cid)
+        assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas.pop("unread") == "memory" and expected[0].pop("unread") is None
+    assert (canvas, _totals(client, cid)) == expected
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=?", [cid]) == [{"n": 0}]
+    # Nothing stood through the write (the first export alone joins nothing): read and taken up in one
+    # transaction, the identities rolled back with the rest.
+    assert db.q_raw("select count(*) n from ledger_identities where case_id=?", [cid]) == [{"n": 0}]
+
+
+def test_a_restored_package_is_reported_done_once_its_ledgers_are_joined(client, make_case):
+    """The restore job settles after the identities are read: done means the canvas is joined."""
+    import time
+    cid = make_case("readers job")
+    _two_exports(client, cid)
+    started = client.post("/api/cases/import-jobs", files={
+        "file": ("ledgers.fundcase", client.get(f"/api/cases/{cid}/export").content)}).json()
+    for _ in range(1200):
+        job = client.get(f"/api/cases/import-jobs/{started['job_id']}").json()
+        if job["stage"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert job["stage"] == "done", job
+    new = int(job["case_id"])
+    assert account_identity.unread(new) is None
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [new]) == [{"n": 60}]
+
+
+def _elsewhere(rows=None):
+    """A ledger of another holder that names none of the case's numbers."""
+    from test_ledger_identity import THIRD
+    return _book("third.csv", "本方账号", THIRD, [
+        (stamp, f"62179999000{number:05d}", side, amount, balance, f"SYN-T-{number:03d}")
+        for number, (stamp, _, side, amount, balance, _) in enumerate(rows or _busy(12))], holder="王五")
+
+
+@pytest.mark.parametrize("touches", [False, True])
+def test_a_write_that_touches_no_joined_number_leaves_the_identities_standing(client, make_case, monkeypatch,
+                                                                              touches):
+    """A write whose records name no number joined or counted as one leg leaves those standing until
+    its read, which finds them unchanged and derives nothing again. One that names a joined number,
+    here a further export of the ledger, counts each record as written until its read."""
+    cid = make_case(f"readers touches {touches}")
+    _two_exports(client, cid)
+    joined = _canvas(client, cid)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        register(client, cid, _book("acc2.csv", "本方账号", ACCOUNT, _busy(70)[60:]) if touches else _elsewhere())
+        assert account_identity.wait_idle(120)
+        canvas = _canvas(client, cid)
+        assert canvas["unread"] == "pending" and (CARD in canvas["nodes"]) == touches
+        assert bool(db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])) != touches
+    taken = []
+    take_up = account_identity._take_up
+    monkeypatch.setattr(account_identity, "_take_up", lambda case_id: (taken.append(case_id), take_up(case_id)))
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas["unread"] is None and CARD not in canvas["nodes"] and taken == ([cid] if touches else [])
+    if not touches:
+        assert set(joined["nodes"]) < set(canvas["nodes"])
+
+
+def test_a_failed_read_after_an_untouched_write_leaves_the_identities_standing(client, make_case, monkeypatch):
+    """The read after a write that touched no joined number fails: the identities read before stand
+    on, and the case says why the records since are not joined."""
+    cid = make_case("readers untouched short")
+    _two_exports(client, cid)
+
+    tried = []
+
+    def short(case_id):
+        tried.append(case_id)
+        raise db.duckdb.OutOfMemoryException("synthetic")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_joined", short)
+        register(client, cid, _elsewhere())
+        assert account_identity.wait_idle(120)
+        canvas = _canvas(client, cid)
+        assert canvas["unread"] == "memory" and CARD not in canvas["nodes"]
+        # The next start tries it once more; short again, later starts leave it to the next write.
+        for _ in range(2):
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(120) and account_identity.unread(cid) == "memory"
+        assert tried == [cid, cid]
+    with db.transaction():
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    assert _canvas(client, cid)["nodes"] == canvas["nodes"]
+
+
+def test_identities_read_anew_after_an_untouched_write_stand_with_what_is_derived_under_them(client, make_case):
+    """Identities stood through the write; its read finds new ones (a second ledger exported twice) and
+    taking them up runs short. Rolled back together: the first ledger stays joined and counted once,
+    the second ledger's two exports count as written, and the case says why."""
+    from app import event_resolution
+    from test_ledger_identity import THIRD
+    other_card = "6222000099990002"
+    rows = [(stamp, f"62179999000{number:05d}", side, amount, balance, f"SYN-T-{number:03d}")
+            for number, (stamp, _, side, amount, balance, _) in enumerate(_busy(12))]
+    off, cid = make_case("readers anew off"), make_case("readers anew")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FUND_LEDGER_IDENTITY", "off")
+        _two_exports(client, off)
+        register(client, off, _book("third.csv", "本方账号", THIRD, rows, holder="王五"))
+        register(client, off, _book("third-card.csv", "本方卡号", other_card, rows, holder="王五"))
+        alone = _totals(client, off)
+    _two_exports(client, cid)
+    register(client, cid, _book("third.csv", "本方账号", THIRD, rows, holder="王五"))
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    rebuild = event_resolution.rebuild
+
+    def short(case_id, **how):
+        if how.get("ledgers_read"):
+            rebuild(case_id, **how)
+            raise db.duckdb.OutOfMemoryException("synthetic")
+        return rebuild(case_id, **how)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(event_resolution, "rebuild", short)
+        register(client, cid, _book("third-card.csv", "本方卡号", other_card, rows, holder="王五"))
+        assert account_identity.wait_idle(120)
+    canvas = _canvas(client, cid)
+    assert canvas["unread"] == "memory"
+    assert client.get("/api/graph/ledgers-unread", params={"case_id": cid}).json() == {
+        "ledgers_unread": "memory", "analysis_revision": client.get(
+            "/api/graph", params={"case_id": cid}).json()["analysis_revision"]}
+    assert CARD not in canvas["nodes"] and {THIRD, other_card} <= set(canvas["nodes"])
+    assert db.q_raw("select member from standing_ledger_identities where case_id=?", [cid]) == [{"member": CARD}]
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 60}]
+    count, observations, totals = _totals(client, cid)
+    assert observations == alone[1] and count["upper"] == alone[0]["upper"] - 60
+
+
+def test_a_card_an_answer_ties_to_an_account_reads_the_ledgers_again(client, make_case, monkeypatch):
+    """An answer that ties a card to an account changes the number the card's records are read as:
+    the identities read before stand no longer, what was derived under them is derived again with each
+    record as written, and the case is read anew under the new reading."""
+    from app import mirror_pairs
+    tied = "6230000000000999"
+    cid = make_case("readers alias")
+    _two_exports(client, cid)
+    assert account_identity.unread(cid) is None
+    judged = mirror_pairs._judged_cards
+
+    def answered(case_id):
+        if db.q_raw("select 1 from mirror_card_aliases where case_id=?", [case_id]):
+            return False
+        judged(case_id)
+        db.x("insert into mirror_card_aliases(case_id,card,account,decision_id) values (?,?,?,?)",
+             [case_id, CARD, tied, "synthetic"])
+        return True
+    monkeypatch.setattr(mirror_pairs, "_judged_cards", answered)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        with db.transaction():
+            assert mirror_pairs.rebuild(cid)
+        assert account_identity.wait_idle(120)
+        assert account_identity.unread(cid) == "pending"
+        assert not db.q_raw("select 1 from standing_ledger_identities where case_id=?", [cid])
+        assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id",
+                        [cid]) == [{"n": 0}]
+        assert tied in _canvas(client, cid)["nodes"]
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    canvas = _canvas(client, cid)
+    assert tied not in canvas["nodes"] and CARD not in canvas["nodes"]
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id",
+                    [cid]) == [{"n": 60}]
+
+
+def test_taking_up_the_identities_derives_the_events_of_their_sources_only(client, make_case, monkeypatch):
+    """Taking up identities derives again the events of the sources whose records read otherwise,
+    not every event of the case: a whole-case rebuild in that transaction is what a large case on a
+    machine short of memory cannot afford."""
+    from app import event_resolution
+    cid = make_case("readers delta")
+    register(client, cid, _elsewhere())
+    assert account_identity.wait_idle(120)
+    full, incremental = [], []
+    monkeypatch.setattr(event_resolution, "_full_rebuild",
+                        lambda case_id, _inner=event_resolution._full_rebuild, **how: (full.append(case_id),
+                                                                                         _inner(case_id, **how))[1])
+    monkeypatch.setattr(event_resolution, "_incremental",
+                        lambda case_id, sources, _inner=event_resolution._incremental: (
+                            incremental.append(sorted(sources)), _inner(case_id, sources))[1])
+    taken = []
+    take_up = account_identity._take_up
+    monkeypatch.setattr(account_identity, "_take_up",
+                        lambda case_id, *former: (taken.append(len(incremental)), take_up(case_id, *former)))
+    acc, card = _two_exports(client, cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None and taken
+    sources = {row["source_id"] for row in db.q_raw("select source_id from import_sources where case_id=?", [cid])}
+    assert len(sources) == 3
+    [during] = incremental[taken[-1]:]
+    assert len(during) == 2 and set(during) < sources
+
+
+def test_two_exports_each_with_a_typed_entity_are_one_node(client, make_case):
+    """Exports whose own endpoints resolve to typed entities (an account in one, a card in the other)
+    are joined on the keys the canvas reads: one node, each posting one payment."""
+    from test_folder_evidence import accepted, account, table, transaction
+    bank, number, card = "Synthetic bank", "SYN-TYPED-ACC-0001", "SYN-TYPED-CARD-0001"
+
+    def members(request, own, declared):
+        rows = [transaction(**own, 交易时间=f"{stamp:%Y-%m-%d %H:%M:%S}", 交易金额=f"{amount:.2f}",
+                            交易余额=f"{balance:.2f}", 收付标志="进" if side == "贷" else "出",
+                            交易对手账卡号=counter, 交易流水号=serial)
+                for stamp, counter, side, amount, balance, serial in _busy(12)]
+        return [(f"root/{request}/{bank}交易明细信息.csv", table("transaction", rows)),
+                ("manifest.csv", table("task", [{"请求单号": request, "银行名称": bank}])),
+                (f"root/{request}/{bank}账户信息.csv", table("account", [declared]))]
+    cid = make_case("readers typed")
+    accepted(client, cid, members("SYN-R1", {"交易账号": number, "交易卡号": ""},
+                                  account(number=number, card="", bank=bank)), zipped=True)
+    accepted(client, cid, members("SYN-R2", {"交易账号": "", "交易卡号": card},
+                                  account(number="", card=card, bank=bank)), zipped=True)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    own = {row["self_account"] for row in db.q_raw("select self_account from ledger_key_flows where case_id=?", [cid])}
+    assert len(own) == 2 and all(key.startswith("fte_") for key in own)
+    canvas = _canvas(client, cid)
+    assert len(own & set(canvas["nodes"])) == 1 and sum(edge[2] for edge in canvas["edges"]) == 12
+    assert db.q_raw("select count(*) n from same_side_folds where case_id=? and flow_id<>kept_id", [cid]) == [{"n": 12}]
+
+
+def test_taking_up_by_sources_derives_what_a_whole_case_rebuild_derives(client, make_case):
+    """The events and folds the take-up derives from the sources it touches are, row for row, those
+    a whole-case rebuild under the same identities derives."""
+    from app import event_resolution
+    cid = make_case("readers delta whole")
+    register(client, cid, _elsewhere())
+    _two_exports(client, cid)
+    assert account_identity.wait_idle(120) and account_identity.unread(cid) is None
+    tables = {"resolved_events": "event_id", "event_members": "event_id,flow_id",
+              "event_observation_cache": "source_id,record_no", "same_side_folds": "flow_id",
+              "mirror_pairs": "flow_id", "ledger_leg_folds": "flow_id"}
+
+    def rows():
+        return {table: db.q_raw(f"select * exclude(case_id) from {table} where case_id=? order by {order}", [cid])
+                for table, order in tables.items()}
+    taken = rows()
+    assert taken["same_side_folds"]
+    with db.transaction():
+        event_resolution.rebuild(cid, ledgers_read=True, force_full=True)
+    assert rows() == taken and account_identity.unread(cid) is None
+
+
+def test_the_account_cards_sheet_lists_the_numbers_joined_to_an_account(client, make_case):
+    """The workbook's account sheet lists, for an account, the number its other export writes once the
+    identities stand; while the case is being checked that column is empty."""
+    import io
+    from openpyxl import load_workbook
+
+    def sheet(cid):
+        _canvas(client, cid)
+        book = load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content),
+                             read_only=True)
+        if "账户卡号" not in book.sheetnames:
+            return {}
+        head, *rows = book["账户卡号"].values
+        assert head[-1] == "认定合并的其他号码"
+        return {row[0]: row[-1] for row in rows}
+    cid = make_case("readers sheet")
+    _two_exports(client, cid)
+    assert sheet(cid) == {ACCOUNT: CARD}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_read", lambda case_id: None)
+        register(client, cid, _elsewhere())
+        assert account_identity.wait_idle(120) and account_identity.unread(cid) == "pending"
+        assert ACCOUNT not in sheet(cid) or sheet(cid)[ACCOUNT] is None

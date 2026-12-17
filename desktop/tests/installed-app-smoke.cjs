@@ -40,6 +40,31 @@ let stage = 'ciSyntheticUser', reportPath, reportOwned = false, cdp, page, analy
   titlebarProbe, updateFixture, productionUpdate = false, presentationPreferences;
 let releaseStartupInspection = async () => {};
 let workspaceGraphObservationKey=null;
+// #290: below its docked width the Agent floats over the workspace by design. Checks of what lies under it
+// fold it first with the product's own entry, and reopen it once it can dock again or before closing.
+let agentFoldedByCheck=false;
+async function settleAgent(target=page) {
+  // A window without the Agent workbench has nothing to settle; one whose dock is still loading is waited for.
+  // Only the workbench shell mounts the dock; the separate analysis window has the same preload but no shell.
+  const read=`(() => { const shell=document.getElementById('appShell'),dock=document.getElementById('agentPreviewDock');
+    if(!shell)return null;
+    if(!dock||!window.FundsAgentPanel)return window.FundsAgentWorkbench?'loading':null;
+    return {overlay:shell.hasAttribute('data-agent-overlay'),hidden:dock.hidden,sliding:shell.hasAttribute('data-agent-sliding')}; })()`;
+  let state=await evaluate(read,target);
+  if(state==='loading')state=await until(async()=>{const now=await evaluate(read,target);return now!=='loading'&&now;},15000);
+  if(!state)return;
+  // The page is the truth: an open Agent (after a reload too) is no longer folded by a check.
+  if(!state.hidden)agentFoldedByCheck=false;
+  const fold=state.overlay&&!state.hidden, reopen=!state.overlay&&state.hidden&&agentFoldedByCheck;
+  const hidden=fold||state.hidden&&!reopen;
+  // toggle() is a no-op until the panel is bound; its result shows synchronously on the dock.
+  if(fold||reopen)await until(async()=>{
+    await evaluate(`window.FundsAgentPanel.toggle()`,target);
+    return (await evaluate(read,target)).hidden===hidden||(await new Promise(resolve=>setTimeout(resolve,300,false)));
+  },10000);
+  agentFoldedByCheck=fold||agentFoldedByCheck&&!reopen;
+  await until(async()=>{const now=await evaluate(read,target);return !now.sliding&&now.hidden===hidden;},10000);
+}
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function bounded(promise, ms) {
@@ -100,6 +125,28 @@ async function windowIcons(installRoot, processId, minimumWindows, taskbarScreen
   assert.ok(result.visibleWindowCount >= minimumWindows);
   return result;
 }
+// The helper's own code and caption step, and both window readings of a geometry mismatch:
+// fixed names and integers only, so a failure says what moved without carrying any other text.
+const NATIVE_DETAIL_CODES=['TWO_OWNED_WINDOWS_REQUIRED','UNIQUE_WINDOW_REQUIRED','WINDOW_ENUMERATION_FAILED','WINDOW_BINDING_FAILED',
+  'WINDOW_BINDING_CHANGED','OWNED_FOREGROUND_REQUIRED','NATIVE_CAPTION_BUTTON_HIT_MISSING','CAPTION_INPUT_HIT_MISMATCH',
+  'CAPTION_HIT_UNAVAILABLE','CAPTION_POINT_UNAVAILABLE','CAPTION_DRAG_PREVIEW_HIT_MISMATCH','CAPTION_EXPECTED_NORMAL_WINDOW',
+  'CAPTION_UNEXPECTED_WINDOW_STATE','WINDOW_STATE_CHANGED','CAPTION_DRAG_RESIZED_WINDOW','CAPTION_RESTORE_BOUNDS_FAILED',
+  'CAPTION_STATE_TIMEOUT','PROCESS_BINDING_FAILED','PATH_BINDING_FAILED','BOUNDS_UNAVAILABLE','BOUNDS_CHANGED',
+  'MIN_TRACK_UNAVAILABLE','FRAME_INSETS_UNAVAILABLE','WORK_AREA_UNAVAILABLE','DPI_UNAVAILABLE','DPI_CONTEXT_UNAVAILABLE',
+  'INPUT_POINT_UNAVAILABLE','INPUT_DESKTOP_UNAVAILABLE','INPUT_FOREGROUND_UNAVAILABLE','INPUT_KEYS_ALREADY_PRESSED',
+  'INPUT_INJECTION_FAILED','INPUT_CURSOR_UNAVAILABLE','other'];
+const NATIVE_DETAIL_STEPS=['','before','closeButton','moved','minimizeButton','maximizeButton','restoreButton','after'];
+function nativeFailureDetail(value) {
+  if(!value||typeof value!=='object')return null;
+  const rect=item=>item&&['x','y','width','height'].every(key=>Number.isSafeInteger(item[key]))
+    ?{x:item.x,y:item.y,width:item.width,height:item.height}:null;
+  const reading=item=>item&&typeof item==='object'
+    ?{window:rect(item.window),client:rect(item.client),dpi:Number.isSafeInteger(item.dpi)?item.dpi:null}:null;
+  const detail={code:NATIVE_DETAIL_CODES.includes(value.code)?value.code:'other',
+    step:NATIVE_DETAIL_STEPS.includes(value.step)?value.step:'unknown'};
+  if(value.first||value.final){detail.first=reading(value.first);detail.final=reading(value.final);}
+  return detail;
+}
 async function nativeStartupWindow(installRoot, processId, { action = 'Inspect', widthDip, heightDip, screenshotPath, dragXDip, menuXDip } = {}) {
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
     path.resolve(__dirname, '../../scripts/test-windows-startup-window.ps1'),
@@ -126,6 +173,8 @@ async function nativeStartupWindow(installRoot, processId, { action = 'Inspect',
     report.startupNativeFailure = { action:actions.includes(action) ? action : 'unknown',
       failedCheck:stages.includes(result.failedCheck) ? result.failedCheck : 'unknown', processBound:result.processBound === true,
       failureCode:codes.includes(result.failureCode) ? result.failureCode : action==='CaptionCloseForeground' ? 'NATIVE_CLOSE_FAILED' : 'NATIVE_WINDOW_FAILED' };
+    const detail = nativeFailureDetail(result.failureDetail);
+    if (detail) report.startupNativeFailure.detail = detail;
   }
   assert.equal(result.processBound, true);
   assert.ok(result.status === 'passed' || ['Capture','CaptionProbe','CaptionClose','CaptionCloseForeground','ZoomIn','ZoomReset'].includes(action) && result.status === 'unavailable');
@@ -532,6 +581,23 @@ function boot(executable, installRoot, env, debug) {
 
 // Only method names, result objects and session IDs stay in memory. Protocol errors
 // deliberately discard their messages, which can contain URLs or page contents.
+// Every change of the workbench page's viewport, set or cleared, here or inside a journey, settles
+// the Agent at once: a floating Agent is folded, and one this check folded is reopened once it can
+// dock. Checks that follow never meet an Agent left floating by an earlier viewport.
+function settleOnViewport(connection) {
+  const send = connection.send.bind(connection);
+  connection.send = async (method, params, sessionId, timeout) => {
+    const result = await send(method, params, sessionId, timeout);
+    // A page between documents (a reload in a journey) settles at its next viewport change or check.
+    if (/^Emulation\.(set|clear)DeviceMetricsOverride$/.test(method) && page && sessionId === page.sessionId
+      && await evaluate(`document.readyState === 'complete'`).catch(() => false)) {
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
+    }
+    return result;
+  };
+  return connection;
+}
 async function connect(url) {
   const socket = new WebSocket(url), pending = new Map();
   let sequence = 0, closed = false, listener = () => {};
@@ -660,8 +726,12 @@ async function viewportMatrix(name, target, inspect, controls, reachableControls
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor,
         mobile: false, screenWidth: width, screenHeight: height }, target.sessionId);
       await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`, target);
-      assert.equal(await evaluate(`innerWidth === ${width} && innerHeight === ${height}
-        && devicePixelRatio === ${deviceScaleFactor}&&document.documentElement.scrollWidth<=innerWidth+1`, target), true);
+      // The viewport, and no page overflow with the Agent as the product shows it (floating open), then folded.
+      const fits=`innerWidth === ${width} && innerHeight === ${height}
+        && devicePixelRatio === ${deviceScaleFactor}&&document.documentElement.scrollWidth<=innerWidth+1`;
+      assert.equal(await evaluate(fits, target), true);
+      await settleAgent(target);
+      assert.equal(await evaluate(fits, target), true);
       if(frame)assert.equal(await evaluate(`(() => {
         const frame=document.querySelector('#casesFrame'),r=frame.getBoundingClientRect(),slot=frame.parentElement.getBoundingClientRect();
         return r.left>=slot.left-1&&r.right<=slot.right+1&&r.top>=slot.top-1&&r.bottom<=slot.bottom+1
@@ -747,9 +817,9 @@ async function assertStartupData(userRoot, freshStartup) {
     const root = await fs.lstat(userRoot);
     assert.ok(root.isDirectory() && !root.isSymbolicLink(), 'FRESH_USER_ROOT');
     // lstat also rejects a dangling link: a fresh GUI must create its own state.
-    for (const relative of ['data', 'preferences.json'])
+    for (const relative of ['data-v2', 'preferences.json'])
       await assert.rejects(fs.lstat(path.join(userRoot, relative)), { code:'ENOENT' });
-  } else assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
+  } else assert.ok((await fs.stat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
 }
 async function readPresentationPreferences(userRoot) {
   // The lifecycle sentinel binds this path to the disposable CI user above.
@@ -892,7 +962,7 @@ async function restorePresentationPreferences(snapshot) {
     const debugUrl = await until(() => {
       assert.ok(!primary.done); return primary.debugUrl;
     }, 30000);
-    cdp = await connect(debugUrl);
+    cdp = settleOnViewport(await connect(debugUrl));
     let startupFrames;
     cdp.onEvent(message => {
       startupFrames?.(message);
@@ -1099,9 +1169,9 @@ async function restorePresentationPreferences(snapshot) {
     await check('backendReleasedAfterClose', waitForBackendRelease);
     await check('clientCreatedDefaultData', async () => {
       const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
-      assert.ok((await fs.stat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
+      assert.ok((await fs.stat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
       assert.ok((await fs.stat(path.join(userRoot, 'preferences.json'))).isFile());
-      await assert.rejects(fs.stat(path.join(userRoot, 'data', 'license.dat')), { code:'ENOENT' });
+      await assert.rejects(fs.stat(path.join(userRoot, 'data-v2', 'license.dat')), { code:'ENOENT' });
     });
     report.status = 'passed'; return;
   }
@@ -1190,10 +1260,13 @@ async function restorePresentationPreferences(snapshot) {
       } finally { if(value)samples.push({label,...value}); }
       assertWorkspaceTools(value,expected);
     };
+    // 1040 is the narrowest docked window of #290 (table 300, canvas 360, Agent 320).
     try {
-      for(const size of [null,[1280,688,1],[1440,808,1],[1024,648,1.5]]) {
+      for(const size of [null,[1040,688,1],[1280,688,1],[1440,808,1],[1024,648,1.5]]) {
         if(size) await cdp.send('Emulation.setDeviceMetricsOverride',{width:size[0],height:size[1],deviceScaleFactor:size[2],mobile:false},page.sessionId);
         else await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
+        await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+        await settleAgent();
         for(const tab of ['common','trace','style','view']) {
           await clickElement(`document.querySelector('#ribbonTab-${tab}')`);
           await inspect(`${size?size.join('x'):'native'}:${tab}`,{tab,collapsed:false});
@@ -1204,6 +1277,8 @@ async function restorePresentationPreferences(snapshot) {
       }
     } finally {
       await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
       await clickElement(`document.querySelector('#ribbonTab-common')`);
     }
   });
@@ -1227,6 +1302,7 @@ async function restorePresentationPreferences(snapshot) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 960, height: 500, deviceScaleFactor: 1,
       mobile: false, screenWidth: 960, screenHeight: 500 }, page.sessionId);
     await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    await settleAgent();
     if (config.screenshot) {
       const result = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false }, page.sessionId);
       assert.ok(typeof result.data === 'string' && result.data.length < 24 * 1024 * 1024);
@@ -1235,7 +1311,7 @@ async function restorePresentationPreferences(snapshot) {
       await fs.writeFile(config.screenshot, bytes, { flag: 'wx' });
     }
   });
-  await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check,
+  await runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, settleAgent,
     // test-windows-installer.ps1 seeds all four fields before the long journey.
     createdCase: CREATED_CASE, seedCase: SEED_CASE, seededLabels: true,
     captureGraph: config.screenshot ? () => check('installedGraphScreenshot', async () => {
@@ -1328,8 +1404,31 @@ async function restorePresentationPreferences(snapshot) {
     report.titlebar.embeddedAnalysis={sameCase:true,returnedToGraph:true,...await titlebarProbe.checkBody(page)};
   });
   await check('analysisLinkClicked', async () => {
+    // A floating Agent covers the right end of the toolbar (#290): settle it first, as after a viewport change.
+    await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    await settleAgent();
     await clickElement(`document.querySelector('#ribbonTab-trace')`);
-    await until(()=>evaluate(visibleControl(`document.querySelector('[data-analysis-algorithm="paths"]')`)),5000);
+    // #290 keeps the four algorithm links in the 追踪分析 menu. Record which step and why a control
+    // was not usable, without page text, so a timeout names its cause.
+    const why=selector=>`(() => { const node=document.querySelector(${JSON.stringify(selector)});
+      if(!node)return 'missing'; if(node.disabled)return 'disabled';
+      const r=node.getBoundingClientRect(),s=getComputedStyle(node);
+      if(s.visibility!=='visible'||s.display==='none'||Number(s.opacity)===0)return 'hidden';
+      if(r.width<16||r.height<16)return 'small';
+      if(r.left<-1||r.top<-1||r.right>innerWidth+1||r.bottom>innerHeight+1)return 'outside';
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return hit&&(hit===node||node.contains(hit))?'ok':'covered:'+(hit?.id||hit?.tagName||'none'); })()`;
+    const usable=async (step,selector)=>{
+      report.analysisLink={step};
+      await evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({block:'nearest',inline:'nearest'})`);
+      try { await until(()=>evaluate(visibleControl(`document.querySelector(${JSON.stringify(selector)})`)),5000); }
+      catch(error) { report.analysisLink={step,reason:await evaluate(why(selector)).catch(()=>'unreadable'),
+        menuOpen:await evaluate(`document.querySelector('#btnCaseAlgorithms')?.getAttribute('aria-expanded')`).catch(()=>null)}; throw error; }
+    };
+    await usable('menu-button','#btnCaseAlgorithms');
+    await clickElement(`document.querySelector('#btnCaseAlgorithms')`);
+    await usable('menu-item','[data-analysis-algorithm="paths"]');
+    report.analysisLink={step:'click'};
     // Ctrl is a real CDP pointer modifier (bit 2), preserving the product's
     // explicit external-window path instead of synthesizing window.open().
     await clickElement(`document.querySelector('[data-analysis-algorithm="paths"]')`,page,{modifiers:2});
@@ -1472,6 +1571,25 @@ async function restorePresentationPreferences(snapshot) {
     assertSavedPresentationWindow(persisted,rememberedPresentation.savedNormalBounds,true);
     report.presentationMemory.maximizedBeforeClose={native:maximized,caption,persistedNormalBoundsUnchanged:true};
   });
+  await check('floatingAgentReopens', async () => {
+    // At the installed minimum width the Agent floats; folded, its edge tab brings it back under a real pointer.
+    await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:676,deviceScaleFactor:1,mobile:false,screenWidth:1024,screenHeight:676},page.sessionId);
+    try {
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      // The Agent floats at this width while the query pane is open (its docked width counts the pane).
+      if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`))
+        await clickElement(`document.querySelector('#btnSidebarToggle')`);
+      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+      await settleAgent();
+      assert.equal(agentFoldedByCheck,true,'AGENT_NOT_FLOATING_AT_MINIMUM_WIDTH');
+      await clickElement(`document.querySelector('#agentPreviewReopen')`);
+      await until(()=>evaluate(`!document.getElementById('agentPreviewDock').hidden&&document.getElementById('appShell').hasAttribute('data-agent-overlay')
+        &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
+      assert.equal(await evaluate(`document.getElementById('agentPreviewDock').getBoundingClientRect().right<=innerWidth+1
+        &&document.documentElement.scrollWidth<=innerWidth+1`),true,'AGENT_OVERLAY_OUTSIDE_WINDOW');
+      agentFoldedByCheck=false;
+    } finally { await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId); }
+  });
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
   });
@@ -1508,7 +1626,7 @@ async function restorePresentationPreferences(snapshot) {
       cdp.close();
       const restarted = boot(executable, config.installRoot, env, true);
       const debugUrl = await until(() => { assert.ok(!restarted.done); return restarted.debugUrl; }, 30000);
-      cdp = await connect(debugUrl);
+      cdp = settleOnViewport(await connect(debugUrl));
       cdp.onEvent(message => {
         if (message.method === 'Runtime.exceptionThrown' || message.method === 'Inspector.targetCrashed'
           || message.method === 'Target.targetCrashed'

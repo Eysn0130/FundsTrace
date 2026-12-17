@@ -316,6 +316,7 @@ test('the actual embedded matrix measures the iframe slot rather than equating c
     const start=fixture.source.indexOf('async function viewportMatrix('),end=fixture.source.indexOf('async function portClosed(',start);
     assert.ok(start>=0&&end>start);
     context.VIEWPORTS=[[960,500]];context.DEVICE_SCALES=[1.25];context.check=async(_name,action)=>action();
+    context.settleAgent=async()=>{};
     context.cdp.send=async(_method,metrics)=>{
       Object.assign(context,{innerWidth:metrics.width,innerHeight:metrics.height,devicePixelRatio:metrics.deviceScaleFactor});
       document.documentElement.scrollWidth=metrics.width;
@@ -798,4 +799,56 @@ for (const collapsed of [true, false]) test(`installed sidebar drag waits for a 
   assert.equal(clicks, Number(collapsed));
   obscured = true;
   await assert.rejects(context.revealSidebarForResize(), /PRESENTATION_SEPARATOR_REACHABLE/);
+});
+
+test('a floating Agent is folded with the product entry before checks under it, and reopened once it can dock', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const start=source.indexOf('let agentFoldedByCheck=false;'),end=source.indexOf('\n}',source.indexOf('async function settleAgent('))+2;
+  const ui={overlay:true,hidden:false,sliding:false,present:true,workbench:true,bound:true},toggles=[];
+  const context=vm.createContext({page:{},setTimeout,until:async check=>{for(let i=0;i<5;i++){const value=await check();if(value)return value;}throw Error('TIMEOUT');},
+    evaluate:async expression=>{
+      if(expression.includes('FundsAgentPanel.toggle()')){if(!ui.bound){ui.bound=true;return;}toggles.push(ui.hidden?'open':'fold');ui.hidden=!ui.hidden;return;}
+      return ui.present?{overlay:ui.overlay,hidden:ui.hidden,sliding:ui.sliding}:ui.workbench?'loading':null;
+    }});
+  vm.runInContext(source.slice(start,end)+';globalThis.agent={settle:settleAgent,folded:()=>agentFoldedByCheck};',context);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold']); assert.equal(ui.hidden,true); assert.equal(context.agent.folded(),true);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold'],'already folded: nothing to do');
+  ui.overlay=false; await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'room to dock again: reopened');
+  assert.equal(ui.hidden,false); assert.equal(context.agent.folded(),false);
+  await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'a docked Agent is left as it is');
+  ui.hidden=true; await context.agent.settle(); assert.deepEqual(toggles,['fold','open'],'one the user closed stays closed');
+  // A panel not bound yet ignores the first toggle: it is tried again.
+  ui.hidden=false; ui.overlay=true; ui.bound=false; await context.agent.settle();
+  assert.deepEqual(toggles,['fold','open','fold']); assert.equal(ui.hidden,true);
+  // After a reload the open Agent is the truth, not a stale mark.
+  ui.hidden=false; ui.overlay=false; await context.agent.settle(); assert.equal(context.agent.folded(),false);
+  assert.deepEqual(toggles,['fold','open','fold']);
+  ui.present=false; ui.workbench=false; await context.agent.settle(); assert.deepEqual(toggles,['fold','open','fold'],'a window without the Agent is left alone');
+});
+
+test('the settle read tells the workbench shell, a loading dock and a window without the shell apart', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const read=source.slice(source.indexOf('const read=`',source.indexOf('async function settleAgent('))+12);
+  const expression=read.slice(0,read.indexOf('`;'));
+  const run=({shell,dock,panel,workbench})=>vm.runInNewContext(expression,{document:{getElementById:id=>({appShell:shell,agentPreviewDock:dock})[id]||null},
+    window:{...(panel?{FundsAgentPanel:{}}:{}),...(workbench?{FundsAgentWorkbench:{}}:{})}});
+  const shell={hasAttribute:name=>name==='data-agent-overlay'};
+  assert.equal(run({workbench:true}),null,'the analysis window has the preload but no shell');
+  assert.equal(run({shell,workbench:true}),'loading');
+  assert.deepEqual(JSON.parse(JSON.stringify(run({shell,dock:{hidden:false},panel:true,workbench:true}))),{overlay:true,hidden:false,sliding:false});
+});
+
+test('every viewport change of the workbench page settles the Agent, and no other session', async () => {
+  const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
+  const start=source.indexOf('function settleOnViewport('),end=source.indexOf('async function connect(',start);
+  const sent=[],settled=[];
+  const context=vm.createContext({page:{sessionId:'page'},settleAgent:async()=>settled.push(sent.length),
+    evaluate:async expression=>expression.includes('readyState')?true:undefined});
+  vm.runInContext(source.slice(start,end)+';globalThis.wrap=settleOnViewport;',context);
+  const cdp=context.wrap({send:async(method,params,session)=>{sent.push([method,session]);return {};}});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024},'page');
+  await cdp.send('Emulation.clearDeviceMetricsOverride',{},'page');
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width:960},'analysis');
+  await cdp.send('Runtime.evaluate',{},'page');
+  assert.deepEqual(settled,[1,2],'set and clear on the workbench page only');
 });

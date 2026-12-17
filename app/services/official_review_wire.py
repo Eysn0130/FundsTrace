@@ -3,12 +3,25 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import json
 import re
+from typing import NamedTuple
 
 from .desktop_model_trial import _PREDICT, _RECHECK, _SEED, _THINKING_OFF, _json
 
 
-# One absolute budget per decision, including the first answers and all MCP turns.
+# The allowance of one thinking review outside the decision queues.
 THINKING_SECONDS = 300
+# A background decision is given time by stage, not one short total: the review model on a CPU needs
+# 40 to 150 seconds a turn, and a decision cut off after its evidence was read has answered nothing.
+# Both first answers together; the review's own blind answer; the whole decision with every tool turn.
+FIRST_SECONDS = 180
+REVIEW_SECONDS = 360
+DECISION_SECONDS = 1800
+# Kept for the final answer: with less than one more turn and this left, no further tool is offered.
+TURN_SECONDS = 240
+FINAL_SECONDS = 180
+# The most reasoning one turn may be granted. The review's text and answer keep the 8192 tokens they
+# have without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
+REASONING_LIMIT = 24576
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"
@@ -42,6 +55,23 @@ _PROGRESS = {
     "response.content_part.added", "response.content_part.done", "response.output_text.delta",
     "response.output_text.done", "response.function_call_arguments.delta", "response.function_call_arguments.done",
 }
+
+
+class Reasoning(NamedTuple):
+    """Fixed reasoning allowances of one review, in tokens, for a turn that offers a tool and for a turn
+    that can only answer. 0 leaves reasoning off on those turns: they go to the model as they always did."""
+    tools: int
+    answer: int
+
+
+def check_reasoning(value):
+    """The allowances a review may be given, or None for a review without reasoning."""
+    if value is None:
+        return None
+    if (not isinstance(value, Reasoning)
+            or any(type(tokens) is not int or not 0 <= tokens <= REASONING_LIMIT for tokens in value)):
+        raise ValueError("Invalid review reasoning allowance")
+    return value if any(value) else None
 
 
 def _object(pairs):
@@ -274,7 +304,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
-                      direction_choice=False):
+                      reasoning_tokens=0, direction_choice=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -311,11 +341,21 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
         added.append("reasoning_budget_tokens")
         body["max_tokens"] = thinking_budget
         body["chat_template_kwargs"] = {"enable_thinking": True}
+    if reasoning_tokens:
+        # A fixed allowance for this turn, on top of what the answer already had: the same question
+        # reasons with the same allowance whatever else the conversation holds.
+        if (not is_chat or thinking_budget is not None or type(reasoning_tokens) is not int
+                or not 0 < reasoning_tokens <= REASONING_LIMIT):
+            raise ValueError("Invalid local reasoning allowance")
+        body["reasoning_budget_tokens"] = reasoning_tokens
+        added.append("reasoning_budget_tokens")
+        body["max_tokens"] += reasoning_tokens
+        body["chat_template_kwargs"] = {"enable_thinking": True}
     if schema is not None:
         body["json_schema"] = schema
         added.append("json_schema")
     if direction_choice:
-        if not is_chat or not schema or body.get("tools") or thinking_budget is not None:
+        if not is_chat or not schema or body.get("tools") or thinking_budget is not None or reasoning_tokens:
             raise ValueError("Invalid blind direction review")
         body["repeat_penalty"] = DIRECTION_REPEAT_PENALTY
         added.append("repeat_penalty")
@@ -328,7 +368,13 @@ def without_reasoning(raw):
     Keep every frame (including its model ID, tool fragments and finish reason)
     for the ordinary complete-stream checks. Never turn reasoning into content.
     """
-    frames = []
+    return split_reasoning(raw)[0]
+
+
+def split_reasoning(raw):
+    """The stream without its private deltas (`without_reasoning`), and how many deltas carried reasoning.
+    The count is all that is kept of them: the model server streams about one token a delta."""
+    frames, private = [], 0
     for line in raw.splitlines():
         # llama-server sends an empty SSE comment while a long turn runs.
         # It carries no response, tool argument, model identity or completion.
@@ -343,9 +389,10 @@ def without_reasoning(raw):
                 reasoning = choice["delta"].pop("reasoning_content", None)
                 if reasoning is not None and type(reasoning) is not str:
                     raise ValueError("Invalid reasoning delta")
+                private += bool(reasoning)
             data = _json(frame).encode()
         frames.append(b"data: " + data + b"\n\n")
-    return b"".join(frames)
+    return b"".join(frames), private
 
 
 def _chat_terminal(raw):

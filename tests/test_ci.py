@@ -196,6 +196,32 @@ class GitDiffTests(unittest.TestCase):
             cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
 
+    def test_links_leaving_the_repository_are_found_and_stop_the_plan(self):
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-links-") as temporary:
+            root = Path(temporary)
+            self.git(root, "init", "-q")
+            self.git(root, "config", "user.name", "Synthetic CI Test")
+            self.git(root, "config", "user.email", "synthetic@example.invalid")
+            self.git(root, "config", "core.symlinks", "true")
+            (root / "docs").mkdir()
+            (root / "docs" / "note.md").write_text("synthetic\n", encoding="utf-8")
+            os.symlink("note.md", root / "docs" / "inside")
+            os.symlink("../docs/note.md", root / "docs" / "up-and-back")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "-qm", "Synthetic links inside")
+            inside = self.git(root, "rev-parse", "HEAD")
+            self.assertEqual(ci.outside_links(inside, root), [])
+            os.symlink("/synthetic/shared/venv", root / ".venv")
+            os.symlink("../../outside", root / "docs" / "escape")
+            self.git(root, "add", "-f", ".venv", "docs/escape")
+            self.git(root, "commit", "-qm", "Synthetic links outside")
+            outside = self.git(root, "rev-parse", "HEAD")
+            self.assertEqual(sorted(ci.outside_links(outside, root)), [".venv", "docs/escape"])
+            with patch.object(ci.Path, "resolve", return_value=root / "scripts" / "ci.py"), \
+                    redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(ci.main(["plan", "--base", inside, "--head", outside, "--full", "false"]), 1)
+            self.assertIn(".venv", errors.getvalue())
+
     def test_invalid_revisions_are_rejected_before_git(self):
         with patch.object(ci.subprocess, "run") as run:
             for invalid in ("HEAD", "a" * 39, "g" * 40, "a" * 40 + ";echo unsafe"):
@@ -372,7 +398,7 @@ class CommandTests(unittest.TestCase):
             stdout = io.StringIO()
             with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), patch.object(
                 ci, "changed_paths", return_value=["frontend/src/App.tsx"]
-            ) as changed, redirect_stdout(stdout):
+            ) as changed, patch.object(ci, "outside_links", return_value=[]), redirect_stdout(stdout):
                 result = ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40, "--full", "false"])
             self.assertEqual(result, 0)
             self.assertEqual(output.read_text(encoding="utf-8"),

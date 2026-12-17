@@ -466,3 +466,18 @@ def test_two_issued_debits_or_a_row_apart_do_not_join_without_the_bar():
     extra = legs + [legs[-1]._replace(serial="SYN-X", clock=balance_chain.clock(START + timedelta(days=11, hours=1)),
                                       balance=legs[-1].balance - legs[-1].direction * legs[-1].amount)]
     assert account_identity.copies(legs, extra)[0] == "open"
+
+
+def test_an_export_of_a_shorter_period_is_one_ledger_with_the_longer():
+    """Advisor ruling: one export covers a part of the other's days, the rows of those days alike."""
+    legs = _export(_busy(40))
+    joined = account_identity.copies(legs[10:22], legs)
+    assert joined[:2] == ("same", None) and joined.detail.endswith(" bar=issued")
+
+
+def test_exports_cut_at_a_time_of_their_common_day_do_not_join_without_the_bar():
+    """Two exports overlap on one day, each cut at a time of it: one holds rows of that day the other
+    lacks, so the rows of the common days are not alike."""
+    legs = _export(_busy(40), step=timedelta(hours=6))
+    cut = account_identity.copies(legs[:22], legs[21:])
+    assert cut[0] == "open" and not cut.detail.endswith(" bar=issued")

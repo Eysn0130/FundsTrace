@@ -427,11 +427,14 @@ def time_window(client, cid, **window):
 
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_each_playback_frame_holds_exactly_the_transfers_timed_up_to_it(client, make_case, payee_first):
-    """B's ledger credits A's payment at 10:00:00, A's ledger records it at 10:01:00, and B pays C at 10:00:30."""
+    """B's ledger credits A's payment at 10:00:00, A's ledger records it at 10:00:25, and B pays C at 10:00:10 between.
+
+    (Since mirror pairs v31 a number proves the pair only when the receipt is booked at most 30 seconds before
+    the payment; with the payment a minute after the receipt the two records count apart.)"""
     cid = make_case("Synthetic playback frames")
-    payer = ledger("payer.csv", [f"2026-01-02 10:01:00,{ZA},{ZB},借,100.00,900.00"], numbered=True)
+    payer = ledger("payer.csv", [f"2026-01-02 10:00:25,{ZA},{ZB},借,100.00,900.00"], numbered=True)
     payee = ledger("payee.csv", [f"2026-01-02 10:00:00,{ZB},{ZA},贷,100.00,600.00",
-                                 f"2026-01-02 10:00:30,{ZB},{ZC},借,60.00,540.00"], numbered=True)
+                                 f"2026-01-02 10:00:10,{ZB},{ZC},借,60.00,540.00"], numbered=True)
     for carrier in ((payee, payer) if payee_first else (payer, payee)):
         register(client, cid, carrier)
     records = {item["trade_time"]: item["id"] for item in listing(client, cid)["items"]}
@@ -441,7 +444,7 @@ def test_each_playback_frame_holds_exactly_the_transfers_timed_up_to_it(client, 
     assert base["transaction_count"] == 2
     # A point is when the cumulative window first holds a transfer: its earliest record.
     points = [(item["time"], item["funds"]["count"]["upper"]) for item in base["timeline"]]
-    assert points == [("2026-01-02 10:00:00", 1), ("2026-01-02 10:00:30", 1)]
+    assert points == [("2026-01-02 10:00:00", 1), ("2026-01-02 10:00:10", 1)]
     held = 0
     for stamp, count in points:
         held += count
@@ -451,7 +454,7 @@ def test_each_playback_frame_holds_exactly_the_transfers_timed_up_to_it(client, 
     def listed(value):
         return next((flow["trade_time"], flow["trade_time_entry_id"]) for flow in value["flows"] if flow["source"] != flow["target"]
                     and records["2026-01-02 10:00:00"] in flow["original_ids"])
-    assert listed(base) == ("2026-01-02 10:01:00", records["2026-01-02 10:01:00"])
+    assert listed(base) == ("2026-01-02 10:00:25", records["2026-01-02 10:00:25"])
     assert listed(time_window(client, cid, end="2026-01-02 10:00:00", include_undated=False)) == (
         "2026-01-02 10:00:00", records["2026-01-02 10:00:00"])
 

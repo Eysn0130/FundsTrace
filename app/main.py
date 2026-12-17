@@ -198,15 +198,15 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    with db._lock:
+    # Borrow write headroom for a large case's projections (see services.cases.stats).
+    with db.memory_headroom("case_stats"), db._lock:
         from . import funds_projection
-        result = db.q(funds_projection.cte("select * from effective_flows where case_id=?") + """
+        # Accounts are counted below (account_count); the facts need only these columns.
+        result = db.q(funds_projection.cte(
+            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
             select
               (select count(*) from ordinary_facts) as flows,
-              (select count(distinct a) from (
-                  select payer_account as a from ordinary_facts
-                  union all select payee_account as a from ordinary_facts
-               ) where a is not null and a <> '') as accounts,
+              0 as accounts,
               (select count(*) from batches where case_id = ?) as batches
         """, [case_id, case_id])[0]
         result["import_coverage"] = import_coverage(case_id)
@@ -1088,6 +1088,17 @@ def graph_possible_repeats(case_id: int, account: str, other: Optional[str] = No
         require_case(case_id)
         return {"analysis_revision": analysis_snapshot.revision(case_id),
                 **account_identity.repeats(case_id, account, other, offset=offset, limit=limit)}
+
+
+@app.get("/api/graph/ledgers-unread")
+def graph_ledgers_unread(case_id: int) -> dict:
+    """The case's ``ledgers_unread`` and analysis revision alone, for a canvas to poll while its
+    ledgers are being checked: it fetches the graph again once either changes."""
+    from . import account_identity, analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(case_id):
+        require_case(case_id)
+        return {"ledgers_unread": account_identity.unread(case_id),
+                "analysis_revision": analysis_snapshot.revision(case_id)}
 
 
 class FocusIn(BaseModel):
@@ -3052,6 +3063,29 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             if column in pending:
                 pending[column] = pending[column].map(timestamp_text)
         pending.to_excel(w, index=False, sheet_name="待调取账号")
+        # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
+        from . import account_identity
+        joined = {}
+        if account_identity.unread(case_id) is None:
+            for row in db.q_raw("""select i.ledger,i.member,
+                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
+                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
+        cards = []
+        for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
+            listed = [str(card) for card in item.get("cards") or [] if card]
+            others = joined.get(item.get("account"), set())
+            if not listed and not others:
+                continue
+            shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
+            cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
+                          "显示卡号": shown if listed else "",
+                          "其余卡号": "\n".join(sorted({card for card in listed if card != shown})),
+                          "认定合并的其他号码": "\n".join(sorted(others))})
+        if cards:
+            pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
         if snapshot:
             events = snapshot.get("case_event_summary")
             pd.DataFrame([
@@ -3192,6 +3226,32 @@ def export_case(case_id: int):
 async def import_case(file: UploadFile = File(...)):
     """Validate a supported package, then atomically import new IDs and photos."""
     return await run_in_threadpool(import_package, file.file)
+
+
+@app.post("/api/cases/import-jobs", status_code=202)
+async def start_case_import(file: UploadFile = File(...)):
+    """Restore a package as /api/cases/import does, in the background (stage and elapsed time)."""
+    from .services import case_package_jobs
+    return await run_in_threadpool(case_package_jobs.start, file.file)
+
+
+@app.get("/api/cases/import-jobs")
+def case_import_jobs():
+    from .services import case_package_jobs
+    return case_package_jobs.status()
+
+
+@app.get("/api/cases/import-jobs/{job_id}")
+def case_import_job(job_id: str):
+    from .services import case_package_jobs
+    return case_package_jobs.status(job_id)
+
+
+@app.delete("/api/cases/import-jobs/{job_id}")
+def dismiss_case_import_job(job_id: str):
+    """The user has seen this finished restore's outcome: GET no longer reports it as last."""
+    from .services import case_package_jobs
+    return case_package_jobs.dismiss(job_id)
 
 
 # Windows MIME registrations can classify ES modules as non-executable content.

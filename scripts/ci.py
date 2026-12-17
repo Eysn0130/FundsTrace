@@ -131,6 +131,45 @@ def check_python_shards(outputs):
             raise ValueError(f"{name} did not run its own share of the collected tests")
 
 
+def outside_links(head, root):
+    """Symbolic links in the head tree whose target is absolute or leaves the repository.
+
+    Working copies may share an environment through a link such as .venv; a committed
+    link of that kind points into one machine and must never enter the repository.
+    """
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", head):
+        raise ValueError("head must be a full 40-character commit SHA")
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "--full-tree", head],
+        cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ).stdout
+    found = []
+    for record in listing.split(b"\0"):
+        if not record.startswith(b"120000 "):
+            continue
+        meta, path = record.split(b"\t", 1)
+        target = subprocess.run(
+            ["git", "cat-file", "blob", meta.split()[2].decode()],
+            cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ).stdout.decode("utf-8", "replace").replace("\\", "/")
+        name = os.fsdecode(path)
+        parts = []
+        escaped = target.startswith("/") or re.match(r"[A-Za-z]:", target) is not None
+        for part in [*PurePosixPath(name).parent.parts, *target.split("/")]:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not parts:
+                    escaped = True
+                    break
+                parts.pop()
+            else:
+                parts.append(part)
+        if escaped:
+            found.append(name)
+    return found
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,7 +182,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            paths = changed_paths(args.base, args.head, Path(__file__).resolve().parents[1])
+            root = Path(__file__).resolve().parents[1]
+            links = outside_links(args.head, root)
+            if links:
+                raise ValueError("symbolic links leave the repository: " + ", ".join(links))
+            paths = changed_paths(args.base, args.head, root)
             outputs = {**classify(paths), "full": args.full}
             output_file = os.environ.get("GITHUB_OUTPUT")
             if output_file:

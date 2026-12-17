@@ -628,7 +628,7 @@ const GRAPH_PROBE = `(() => {
     }) };
 })()`;
 
-async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph, seededLabels = false }) {
+async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, until, check, createdCase, seedCase, captureGraph, seededLabels = false, settleAgent = async () => {} }) {
   let step = null, flowIds;
   let cloneTypeFailure=null,cloneFailureSnapshot=null,clonePreClone=null;
   const key = async (name, code, virtual, modifiers = 0) => {
@@ -1148,6 +1148,8 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
     // Match the other viewport journeys: shell zoom/layout settles on RAF.
     // Do not aim a real pointer at coordinates from the preceding viewport.
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    // At 1600 the Agent docks again: reopen it if a narrower check folded it.
+    await settleAgent();
     await check('installedGraphModulesLoaded', async () => {
       assert.equal(await evaluate(`typeof FundsGraphSelection?.create === 'function'
         && !!state.graphSelection && !state.graphSelection.status().destroyed
@@ -1286,6 +1288,10 @@ async function runInstalledGraphJourney({ cdp, page, evaluate, clickElement, unt
       await clickElement(`document.querySelector('#ribbonTab-style')`);
       step = 'annotation-style-reset';
       await clickElement(`document.querySelector('[data-ribbon-command="styleReset"]')`);
+      // #290 asks before a reset also removes custom annotations.
+      const accept = `[...document.querySelectorAll('dialog.feedback-confirm[open] button')].find(button => button.textContent.trim() === '重置并移除标注')`;
+      await until(() => evaluate(`!!(${accept})`), 10000);
+      await clickElement(accept);
       await annotation(null);
       step = 'annotation-undo';
       await key('z', 'KeyZ', 90, 2); await annotation(ANNOTATION);
