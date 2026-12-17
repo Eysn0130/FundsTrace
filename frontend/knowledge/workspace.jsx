@@ -60,7 +60,32 @@ function Progress({task,stop}){
   </div>
 }
 
-export function Workspace({data,b,api,name,run,task,say}){
+// Until the local embedding model is in, the page shows the desktop download's own progress (the rail entry's
+// snapshot: phase and percent of all model files) and asks again as soon as the download is complete.
+function ModelPending({recheck}){
+  const bridge=/** @type {any} */(window).FundsDesktopModels
+  const [state,setState]=useState(/** @type {any} */(null))
+  useEffect(()=>{
+    if(!bridge)return
+    let live=true
+    const unsubscribe=bridge.subscribe?.((/** @type {any} */value)=>{if(live)setState(value)})
+    Promise.resolve().then(()=>bridge.state?.()).then((/** @type {any} */value)=>{if(live)setState(current=>current??value)}).catch(()=>{})
+    return ()=>{live=false;unsubscribe?.()}
+  },[bridge])
+  const phase=state?.phase
+  useEffect(()=>{if(phase==='ready')recheck()},[phase])
+  const percent=Math.floor(Math.max(0,Math.min(100,Number(state?.percent)||0)))
+  const open=()=>/** @type {HTMLElement|null} */(document.querySelector('funds-desktop-models .funds-model-button'))?.click()
+  const text=phase==='downloading'?'正在下载本机模型 '+percent+'%':phase==='paused'?'本机模型下载已暂停 '+percent+'%':
+    phase==='verifying'||phase==='importing'||phase==='ready'?'正在核对本机模型':'本机检索模型尚未下载'
+  return <div className="work-progress">
+    {(phase==='downloading'||phase==='paused')&&<progress max={100} value={percent} aria-label="本机模型下载进度"/>}
+    <span role="status">{text}，完成后可导入资料和写笔记</span>
+    {bridge&&phase!=='ready'&&<button type="button" onClick={open}>查看下载</button>}
+  </div>
+}
+
+export function Workspace({data,b,api,name,run,task,say,recheck}){
   const book=useMemo(()=>prepare(data.view),[data.view])
   const [desk,setDesk]=useState(data.desk)
   const originDocument=book.documents.find(d=>d.id===data.source)||(!book.pages.length?book.documents[0]:null)
@@ -219,8 +244,17 @@ export function Workspace({data,b,api,name,run,task,say}){
   const versions=()=>modal('versions')
   const enlarge=doc=>modal('source',{doc})
   const editTags=()=>modal('tags')
+  // The engine indexes everything with the local embedding model; until it is downloaded nothing can be added.
+  function modelMissing(){
+    if(data.embedding!==false)return false
+    const download=/** @type {HTMLElement|null} */(document.querySelector('funds-desktop-models .funds-model-button'))
+    say('本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。','info',download?
+      {actions:[{id:'models',label:'去下载模型',run:()=>download.click()}]}:{detail:'请在桌面版左下角的模型下载中完成下载。'})
+    return true
+  }
   function edit(value=noteSeed(),comparison=source){
     if(busy)return say('请等待本次任务完成。','info')
+    if(modelMissing())return
     if(draft&&value!==draft){modal('resume',{value});return}
     if(!value.id&&value!==draft&&Array.from(value.content).length>24000)
       return say('这段原文超过单篇笔记的容量。请选取较短的文字，再记入笔记。','warning')
@@ -272,11 +306,12 @@ export function Workspace({data,b,api,name,run,task,say}){
     })
   }
   function add(){
+    if(modelMissing())return
     if(draft)return say('请先保存或放弃当前笔记草稿。','info')
     if(!busy)picker.current?.click()
   }
   function stage(files){
-    if(!files.length)return
+    if(!files.length||modelMissing())return
     if(busy||draft)return say('请先处理笔记草稿或等待当前任务完成。','info')
     if(files.length>12)return say('每批最多选择 12 份资料，请分批添加。','warning')
     setWiki(appearance.model)
@@ -443,6 +478,7 @@ export function Workspace({data,b,api,name,run,task,say}){
         organized={desk.organized.includes(id)} onOrganize={afterEdit(()=>batch('organized',!desk.organized.includes(id),[id]))}/>
     </div>}
     {busy&&!(editing&&task.action==='note')&&<Progress task={task} stop={stop}/>}
+    {!busy&&data.embedding===false&&<ModelPending recheck={recheck}/>}
     {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone" aria-hidden/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
     {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'} commands={commands} book={book} desk={desk} close={close}
       choose={(p,term)=>{select(p);if(term&&(p.label+' '+p.summary).toLocaleLowerCase().includes(term.toLocaleLowerCase()))setFind({page:p,term})}}

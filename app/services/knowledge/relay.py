@@ -21,6 +21,9 @@ MAX_BODY = 4 * 1024 * 1024
 # the number of Harness requests one question may make.
 FINAL_AFTER = 2
 DSH_REQUESTS = 3
+# Model process failures in a row (no cut by a higher tier) after which a batch task stops instead of
+# reloading the model and sending the same request again.
+MODEL_FAILURES = 3
 
 
 class Relay:
@@ -35,6 +38,9 @@ class Relay:
         self.priority = priority
         self.params = params or fixed_params()
         self.calls = []
+        # Consecutive model process failures; set to fail the task at MODEL_FAILURES.
+        self.failures = 0
+        self.model_failed = False
         self.tool_evidence = []
         self.verified_ids = []
         self.positions = {}
@@ -173,12 +179,24 @@ class _Handler(BaseHTTPRequestHandler):
                             # Nothing reaches the engine until the whole answer is in, so a
                             # cut answer can be requested again with the same body.
                             body = list(body)
+                        owner.failures = 0
                         self._reply(event, res.status, kind, body, stream)
                     finally:
                         getattr(res, "close", lambda: None)()
                     return
                 except Yield as yielded:
                     wait = yielded.retry_after
+                    if yielded.failed:
+                        owner.failures += 1
+                        event["failed"] = event.get("failed", 0) + 1
+                        if owner.failures >= MODEL_FAILURES:
+                            owner.model_failed = True
+                            event["code"] = 502
+                            self.send_response(502)
+                            self.send_header("Content-Length", "0")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            return
             if "code" in event:
                 # A foreground answer cut after it started: the connection ends without a normal end.
                 event["cut"] = True

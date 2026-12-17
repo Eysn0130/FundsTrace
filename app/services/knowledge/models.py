@@ -25,9 +25,11 @@ PRIORITIES = ("foreground", "batch")
 class Yield(Exception):
     """The upstream refused or cut a request in favour of higher-priority work. Send it again later."""
 
-    def __init__(self, retry_after=2.0):
+    def __init__(self, retry_after=2.0, failed=False):
         super().__init__("upstream yielded")
         self.retry_after = max(0.1, float(retry_after))
+        # The model process ended on its own (no higher tier took it): counted, and the task fails after a few.
+        self.failed = failed
 
 
 class KnowledgeModels(Protocol):
@@ -50,8 +52,9 @@ class KnowledgeModels(Protocol):
     def chat_models(self) -> Mapping[str, str]:
         """The user's choices (0.2.1: only "9b") mapped to model ids, preferred first. Only installed models."""
 
-    def upstream_spec(self, priority: str) -> dict:
-        """A JSON-able description `open_upstream` turns into a callable inside the worker."""
+    def upstream_spec(self, priority: str, embedding_only: bool = False) -> dict:
+        """A JSON-able description `open_upstream` turns into a callable inside the worker. `embedding_only`:
+        indexing alone, which needs only the embedding model."""
 
 
 def fixed_params(table=None):
@@ -90,6 +93,11 @@ class _Response:
             self._cut()
 
     def __iter__(self):
+        if self._priority == "batch":
+            # Line iteration ends quietly at a stream cut between chunks; read() raises for it. Batch answers are
+            # collected whole before the engine sees them anyway (relay), so nothing is lost by reading at once.
+            yield from self.read().splitlines(keepends=True)
+            return
         try:
             yield from self._response
         except (IncompleteRead, OSError, HTTPException):
@@ -112,9 +120,8 @@ def open_upstream(spec, priority):
         raise ValueError("Unknown model upstream")
     port, key = spec["port"], spec["key"]
 
-    # TODO(model_runtime): send `priority` to the forwarder once model_runtime has priority
-    # classes: questions are foreground, Wiki synthesis and embeddings are a preemptible
-    # "batch" class whose requests the runtime may refuse or cut for the 2+1 lease.
+    # The host hands out one forwarder per tier (questions "foreground", indexing and Wiki "batch"); the header
+    # only labels the request.
     def upstream(role, path, body):
         connection = HTTPConnection(LOOP, port, timeout=21600)
         try:
@@ -127,6 +134,17 @@ def open_upstream(spec, priority):
                 response.read()
                 connection.close()
                 raise Yield(float(retry) if retry.isdigit() else 2.0)
+            if response.status == 502 and priority == "batch":
+                # The host's batch forwarder: the model process ended under this request with no higher tier
+                # taking it (a crash, not a cut).
+                try:
+                    failed = json.loads(response.read() or b"{}").get("error", {}).get("type") == "model_failed"
+                except ValueError:
+                    failed = False
+                connection.close()
+                if failed:
+                    raise Yield(2.0, failed=True)
+                raise HTTPException("upstream 502")
         except (OSError, HTTPException):
             connection.close()
             raise

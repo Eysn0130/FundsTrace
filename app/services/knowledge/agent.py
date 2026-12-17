@@ -28,6 +28,14 @@ _MODEL = model_runtime.RECHECK
 _TOKENS = "maxTokens: 256"
 
 
+def vectors_used(calls, tool_names):
+    """Whether every query embedding of this question was answered, and a search had one at all."""
+    embeddings = [call for call in calls if call["role"] == "embedding"]
+    if any(call.get("code", 0) != 200 or call.get("cut") or "ms" not in call for call in embeddings):
+        return False
+    return bool(embeddings) or not any(name.endswith("search_knowledge") for name in tool_names)
+
+
 def check_runtime(harness):
     """The verified Harness entry for {"files", "node", "profile"}; raises if anything differs."""
     try:
@@ -95,6 +103,12 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
              "output_chars": len(answer), "output_sha256": hashlib.sha256(result.stdout).hexdigest()}
     if not answer or not stats["tool_replies"]:
         raise RuntimeError("No evidence-backed DSH reply")
+    if not vectors_used(provider.calls[pos:], stats["tool_names"]):
+        # The engine's hybrid search falls back to keywords alone when the query could not be embedded. That
+        # silent fallback can miss a source written in other words, so the answer is not shown as complete.
+        stats.update(source_guard=True, verified_sources=0, guard_reason="embedding_unavailable")
+        provider.verified_ids, provider.positions = [], {}
+        return "本机检索模型这次没有响应，检索只用了关键词，可能漏掉用词不同的资料。请稍后重试。", stats
     # A search result may echo the query even when no document names
     # that identifier. Check the registered source blocks separately.
     documents = visible["documents"]

@@ -726,7 +726,14 @@ class ModelRuntime:
                 self._stop(role)
             if reason := self._reason(role):
                 raise Unavailable(reason)
-            for other in self._other_group(role):
+            others = self._other_group(role)
+            # Batch requests on a model stopped to make room were cut by a higher tier: marked as such first,
+            # so they are sent again later rather than counted as a model that failed.
+            with self._state:
+                cut = [callback for other in others if other in (RECHECK, EMBED)
+                       for callback in self._front_yield[(other, "batch")]]
+            _call(cut)
+            for other in others:
                 self._stop(other)
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
@@ -949,7 +956,9 @@ class ModelRuntime:
             with self._state:
                 self._front_active -= 1
                 self._front[(role, kind)] -= 1
-                if kind == "chat" and role == RECHECK:
+                # A search with little memory displaced the first answers: the same grace keeps a run of searches
+                # from loading and unloading the two groups in turn.
+                if kind == "chat" and (role == RECHECK or self._split):
                     self._chat_until = monotonic() + CHAT_GRACE_SECONDS
                 if self._lease is None:
                     self._arm_idle()

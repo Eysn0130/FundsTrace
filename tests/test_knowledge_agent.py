@@ -24,3 +24,18 @@ def test_a_changed_profile_is_refused():
 def test_unverified_harness_is_refused(tmp_path):
     with pytest.raises(RuntimeError, match="DSH inventory verification failed"):
         agent.check_runtime({"files": tmp_path, "node": tmp_path / "node", "profile": tmp_path})
+
+
+def test_an_answer_whose_search_lost_its_vectors_is_not_shown_as_complete():
+    from app.services.knowledge.agent import vectors_used
+    ok = {"role": "embedding", "code": 200, "ms": 12}
+    dsh = {"role": "dsh", "code": 200, "ms": 900}
+    assert vectors_used([ok, dsh], ["mcp__fundstrace__search_knowledge"])
+    # The engine fell back to keywords: the query embedding failed, was cut, or never came back.
+    assert not vectors_used([{**ok, "code": 503}, dsh], ["mcp__fundstrace__search_knowledge"])
+    assert not vectors_used([{**ok, "cut": True}, dsh], ["mcp__fundstrace__search_knowledge"])
+    assert not vectors_used([{"role": "embedding"}, dsh], ["mcp__fundstrace__search_knowledge"])
+    # A search with no query embedding at all ran on keywords alone.
+    assert not vectors_used([dsh], ["mcp__fundstrace__search_knowledge"])
+    # Reading a Wiki page needs no embedding.
+    assert vectors_used([dsh], ["mcp__fundstrace__read_wiki"])

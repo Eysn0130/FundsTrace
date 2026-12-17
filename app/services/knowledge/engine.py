@@ -199,7 +199,9 @@ class WeKnora:
         if 'host: "127.0.0.1"' not in config.read_text("utf8"):
             raise RuntimeError("Missing local-only server configuration")
         env = self.environment(keys, register=register)
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW if os.name == "nt" else 0
+        # The worker's own hidden console, shared: CTRL_BREAK reaches only a process on the sender's console,
+        # so CREATE_NO_WINDOW (a console apart) would make every stop ungraceful and fail the task.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         with (self.root / "server.log").open("ab") as f:
             self.proc = subprocess.Popen([str(self.engine / EXECUTABLE)], cwd=self.root, env=env, stdout=f,
                                          stderr=subprocess.STDOUT, creationflags=flags)
