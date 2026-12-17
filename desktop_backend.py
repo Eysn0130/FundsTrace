@@ -70,17 +70,19 @@ def read_bootstrap(stream):
 
 
 _MODEL_ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
+# The knowledge base's embedding model, when the manifest lists it.
+_EMBED_ROLE = "qwen3-embedding-06b"
 
 
 def _valid_model_runtime(value):
-    """The shape Main sends: one server, three expected weights, the memory verdict."""
+    """The shape Main sends: one server, three expected weights (and the embedding model's), the memory verdict."""
     def absolute(path):
         return type(path) is str and Path(path).is_absolute()
 
     if (type(value) is not dict or not {"server", "lowMemory", "weights"} <= value.keys()
             <= {"server", "lowMemory", "weights", "review"} or not absolute(value["server"])
             or type(value["lowMemory"]) is not bool or type(value["weights"]) is not dict
-            or set(value["weights"]) != set(_MODEL_ROLES)):
+            or set(value["weights"]) - {_EMBED_ROLE} != set(_MODEL_ROLES)):
         return False
     review = value.get("review")
     # The packaged review: its archive, the folder the backend unpacks it into, and its Node.
