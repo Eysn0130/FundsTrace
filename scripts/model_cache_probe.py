@@ -19,7 +19,13 @@ argument set is fit for the product only if they agree. --only limits the run to
 With --conversation-cache the conversation between prompts is asked as the Agent panel would ask it with its
 prompt cache on: `cache_prompt` true, every turn opening with the same long fixed prefix (as the panel's system
 prompt and tool definitions are the same from turn to turn) and ending in a different question. The review
-prompts are still sent with `cache_prompt` false. The answers must then still agree four ways.
+prompts are still sent with `cache_prompt` false. The answers must then still agree four ways. Each such turn's
+`timings.prompt_n` is reported, so that the run itself shows the cache was used (from the second turn only the
+question is evaluated), and the process memory after every prompt of the "between" order.
+
+--review-form product asks the review prompts in the product's review form: reasoning on with a budget of 2048
+tokens, the answer held to a JSON schema, and 2048 more tokens of allowance. The default, plain, is the form
+the probe has always used.
 
 With --first the model is a first-answer model (d1-2B, D3-nano): those servers answer only the product's
 /v1/systemone route, so each prompt is sent as the product sends a single-choice question (`state` the
@@ -115,19 +121,31 @@ def _systemone(port, state, question):
     return json.dumps(json.loads(data).get("answers"), sort_keys=True, ensure_ascii=False)
 
 
-def _ask(port, messages, answer, first=False, cache=False):
+_ANSWER_SCHEMA = {"type": "object", "properties": {"debit_rows": {"type": "integer"}}, "required": ["debit_rows"],
+                  "additionalProperties": False}
+_REASONING = 2048
+
+
+def _ask(port, messages, answer, first=False, cache=False, form="plain", timings=None):
     if first:
         text = "\n".join(message["content"] for message in messages if message["role"] == "user")
         return _systemone(port, text, "借方行数是否超过一半？")
     body = {"model": "probe", "temperature": 0, "seed": SEED, "cache_prompt": cache, "max_tokens": answer,
             "chat_template_kwargs": {"enable_thinking": False}, "messages": messages}
+    if form == "product":
+        # As official_review_wire sends a review turn with reasoning and a schema-held answer.
+        body.update({"chat_template_kwargs": {"enable_thinking": True}, "reasoning_budget_tokens": _REASONING,
+                     "json_schema": _ANSWER_SCHEMA, "max_tokens": answer + _REASONING})
     connection = HTTPConnection("127.0.0.1", port, timeout=1800)
     connection.request("POST", "/v1/chat/completions", body=json.dumps(body), headers={"Content-Type": "application/json"})
     response = connection.getresponse()
     data = response.read()
     if response.status != 200:
         raise SystemExit(f"a request answered {response.status}")
-    return json.loads(data)["choices"][0]["message"].get("content") or ""
+    reply = json.loads(data)
+    if timings is not None:
+        timings.append({key: reply.get("timings", {}).get(key) for key in ("prompt_n", "prompt_ms", "cache_n")})
+    return reply["choices"][0]["message"].get("content") or ""
 
 
 def _run(args, extra, prompts, *, between=False):
@@ -155,19 +173,20 @@ def _run(args, extra, prompts, *, between=False):
             if process.poll() is not None or time.monotonic() > deadline:
                 raise SystemExit("the server did not start with: " + " ".join(extra))
             time.sleep(0.5)
-        memory, digests, seconds = [_memory(process.pid)], [], []
+        memory, digests, seconds, conversation = [_memory(process.pid)], [], [], []
         for position, index in enumerate(order):
             if between and position:
                 if args.conversation_cache:
-                    _ask(port, _cached_conversation(index), 64, args.first, cache=True)
+                    _ask(port, _cached_conversation(index), 64, args.first, cache=True, timings=conversation)
                 else:
                     _ask(port, _conversation(index), 64, args.first)
             started = time.monotonic()
-            content = _ask(port, [{"role": "user", "content": _prompt(index, args.rows)}], args.answer, args.first)
+            content = _ask(port, [{"role": "user", "content": _prompt(index, args.rows)}], args.answer, args.first,
+                           form=args.review_form)
             digests.append(sha256(content.encode()).hexdigest())
             seconds.append(round(time.monotonic() - started, 1))
             memory.append(_memory(process.pid))
-        return memory, digests, seconds
+        return memory, digests, seconds, conversation
     finally:
         process.kill()
         process.wait(30)
@@ -178,10 +197,10 @@ def _history(args, extra):
     in order with a long conversation request between every two prompts."""
     indexes = _indexes(args)
     fresh = [_run(args, extra, [index])[1][0] for index in indexes]
-    forward_memory, forward, _ = _run(args, extra, indexes)
-    _, backward, _ = _run(args, extra, indexes[::-1])
+    forward_memory, forward, _, _ = _run(args, extra, indexes)
+    _, backward, _, _ = _run(args, extra, indexes[::-1])
     backward = backward[::-1]
-    _, between, _ = _run(args, extra, indexes, between=True)
+    between_memory, between, _, conversation = _run(args, extra, indexes, between=True)
     ways = {"fresh": fresh, "forward": forward, "backward": backward, "between": between}
     differing = [index for position, index in enumerate(indexes)
                  if len({answers[position] for answers in ways.values()}) != 1]
@@ -189,6 +208,7 @@ def _history(args, extra):
                 for name, answers in ways.items() if name != "fresh"}
     return {"arguments": list(extra), "prompts": indexes, "independent_of_history": not differing,
             "prompts_differing": differing, **compared, "memory_mib_forward": forward_memory,
+            "memory_mib_between": between_memory, "conversation_timings": conversation,
             "answers_sha256_fresh": fresh}
 
 
@@ -219,6 +239,8 @@ def main():
     parser.add_argument("--conversation-cache", action="store_true",
                         help="with --history, ask the conversation between prompts as the Agent panel would with its prompt "
                              "cache on (cache_prompt true, the same long prefix every turn); review prompts keep it off")
+    parser.add_argument("--review-form", choices=("plain", "product"), default="plain",
+                        help="product: review prompts with reasoning (budget 2048), a JSON-schema answer and 2048 more tokens")
     parser.add_argument("--history", action="store_true",
                         help="check that each answer is the same from a fresh process, in order, in reverse order and in "
                              "order with a long conversation request between every two prompts")
@@ -231,16 +253,21 @@ def main():
         for name, extra in sets:
             report[name] = _history(args, extra)
         fresh = {name: run["answers_sha256_fresh"] for name, run in report.items()}
-        summary = {"prompts": _indexes(args), "conversation_cache": args.conversation_cache, "independent_of_history": {name: run["independent_of_history"] for name, run in report.items()},
+        # The cache was used only if, after the first turn, a conversation evaluated little more than its question.
+        cache_used = {name: (lambda turns: bool(turns) and len(turns) > 1 and all(
+            (turn["prompt_n"] or 0) * 4 < (turns[0]["prompt_n"] or 0) for turn in turns[1:]))(run["conversation_timings"])
+            for name, run in report.items()} if args.conversation_cache else None
+        summary = {"prompts": _indexes(args), "conversation_cache": args.conversation_cache, "review_form": args.review_form, "conversation_cache_used": cache_used, "independent_of_history": {name: run["independent_of_history"] for name, run in report.items()},
                    "prompts_differing": {name: run["prompts_differing"] for name, run in report.items()},
                    "fresh_answers_differing_from_after": {name: sum(a != b for a, b in zip(fresh["after"], digests))
                                                           for name, digests in fresh.items() if name != "after"}}
         json.dump({"summary": summary, "runs": report}, sys.stdout, indent=1)
         sys.stdout.write("\n")
-        return 0 if all(summary["independent_of_history"].values()) else 1
+        return 0 if all(summary["independent_of_history"].values()) and cache_used is None or all((cache_used or {}).values()) \
+            and all(summary["independent_of_history"].values()) else 1
     variants = [("before", BEFORE), ("after", AFTER)] + [(text, (*BEFORE, *text.split())) for text in args.variant]
     for name, extra in variants:
-        memory, digests, seconds = _run(args, extra, args.prompts)
+        memory, digests, seconds, _ = _run(args, extra, args.prompts)
         report[name] = {"arguments": list(extra), "memory_mib_after_load": memory[0], "memory_mib_after_each": memory[1:],
                         "memory_mib_growth": memory[-1] - memory[0], "memory_mib_peak": max(memory),
                         "seconds_each": seconds, "answers_sha256": digests}
