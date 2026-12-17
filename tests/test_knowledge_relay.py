@@ -201,3 +201,9 @@ def test_the_servers_own_prefill_and_generation_times_are_kept():
         assert post(relay, "/v1/chat/completions", chat(), "k")[0] == 200
     [call] = relay.calls
     assert (call["prompt_ms"], call["predicted_ms"]) == (1235, 56) and "prompt_n" not in call
+    # A value that is not a finite number is left out rather than failing the request.
+    odd = Reply({"choices": [{"finish_reason": "stop"}], "timings": {"prompt_ms": float("nan"),
+                                                                    "predicted_ms": float("inf")}})
+    with Relay(Upstream(odd), "k", model="m", priority="batch") as relay:
+        assert post(relay, "/v1/chat/completions", chat(), "k")[0] == 200
+    assert "prompt_ms" not in relay.calls[0] and "predicted_ms" not in relay.calls[0]

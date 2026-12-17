@@ -96,7 +96,7 @@ while ($true) {
 - 开着一个合成案件、在 Agent 面板对话中做知识检索时，9B、检索模型和 FundsTrace 自身（主进程、后端、引擎）的内存合计，与 9B 单独运行时（约 8.7 GiB）对照。
 - 第 5、6 步同时进行时的内存峰值，即 9B 对话加检索模型加引擎建索引。按进程分开报，并报总和和当时系统可用内存。
 - 后台复核查本案知识库（第二段）进行中：9B 复核在跑，同一案件的知识库开着引擎（前台检索刚用过），复核用 `lookup` 做关键词检索和取 wiki 页。此时检索模型不应出现，`lookup` 不另起进程。按进程分开报峰值和总和。
-- `remote` 列只看得到 TCP，作参考。零外联只针对后端、`fundstrace-kb`、`funds-trace-llama-server` 和 `node`：这些进程出现外部地址就记下时间和进程名并停止验收。FundsTrace 主进程连 `analytix.top` 检查更新（只取 `latest.yml`，不带数据）是已知例外，记下即可，不停止。含 DNS 和 UDP 的完整零外联证据在 GitHub 托管 Windows 机器上取：W2 抓包模式下运行 `scripts/knowledge/smoke_engine.py`（上传、建索引、检索、查证、导出走真实服务、worker 和中转）。
+- `remote` 列只看得到 TCP，作参考。零外联只针对后端、`fundstrace-kb`、`funds-trace-llama-server` 和 `node`：这些进程出现外部地址就记下时间和进程名并停止验收。主进程只允许访问更新地址 analytix.top 的 latest.yml（经其 CDN），以及用户点了更新之后的安装包下载；主进程其它任何外联仍判不通过。抓包时按主机名和路径核对，不按 IP 判（CDN 的 IP 会变）。含 DNS 和 UDP 的完整零外联证据在 GitHub 托管 Windows 机器上取：W2 抓包模式下运行 `scripts/knowledge/smoke_engine.py`（上传、建索引、检索、查证、导出走真实服务、worker 和中转）。
 
 ## 9. 交回
 
