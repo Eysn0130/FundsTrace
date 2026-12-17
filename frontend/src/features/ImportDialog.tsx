@@ -337,7 +337,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   };
   const fileDropEvents = canAppend ? { onDragEnter: dragEnter, onDragOver: dragOver, onDragLeave: dragLeave, onDrop: dropFiles } : {};
   const fileHeading = item && <div className="ft-inspector-title"><ImportIcon name={importIcon(selected?.name || item.filename, selected?.kind)} className="ft-file-icon" />
-    <div className="ft-file-title-copy"><h3><ImportFileName name={selected?.name || item.filename} path={selected?.path} /></h3>
+    <div className="ft-file-title-copy"><h3><ImportFileName name={selected?.name || item.filename} path={selected?.displayPath || selected?.path} /></h3>
       <div className="ft-file-outcomes" aria-label="当前文件导入结果">
         {item.job?.withdrawn ? <span>已撤回导入</span> : attachmentStatus ? <span data-tone={attachmentStatus.tone}>{attachmentStatus.label}</span> : countsKnown ? <>
           <span>已导入 {(imported ?? 0).toLocaleString('zh-CN')} 行</span><span>重复 {(duplicates ?? 0).toLocaleString('zh-CN')} 行</span><span data-tone={needsReview ? 'warning' : undefined}>待核对 {needsReview.toLocaleString('zh-CN')} {unacceptedUnit}</span>{others > 0 && <span>未计入 {others.toLocaleString('zh-CN')} {unacceptedUnit}</span>}{counts.removed ? <span>已移除 {counts.removed.toLocaleString('zh-CN')} 行</span> : null}

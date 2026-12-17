@@ -1,0 +1,151 @@
+"""The final-answer tool (verdict-v2): handed in through one call, read by the gate, answered by its closing turn."""
+import json
+import sys
+
+import pytest
+
+from app.services import official_review_host as host, official_review_wire as wire
+from app.services.official_review_gateway import OfficialReviewProvider
+from app.services.decisions import investigate
+import test_official_review_mcp as gate
+from test_official_review_tools import FILES, GROUP, NODE, PROFILE, _review, _tool, calls
+
+SPEC = investigate.VerdictSpec(("R0", "R1", "R2"), ("row:R1", "row:R2", "opening:balance"),
+                               {"R1": ("R1",), "R2": ("R2",)})
+SUBMISSION = investigate.Submission(("R1", "R2", "DEFER"), SPEC)
+GOOD = {"answer": "R1", "confidence": 0.8, "basis": ["R1", "R0", "R1"],
+        "excluded": [{"rival": "row:R2", "why": "amount_differs", "refs": ["R2"]}]}
+ACCEPTED = {"answer": "R1", "basis": ["R0", "R1"], "excluded": [{"rival": "row:R2", "why": "amount_differs",
+                                                                  "refs": ["R2"]}], "confidence": 0.8}
+
+
+def _submit(schema=None, submission=SUBMISSION):
+    return wire.ReviewTool(wire.SUBMIT, investigate.SUBMIT_DESCRIPTION,
+                           investigate.submission_schema(submission) if schema is None else schema,
+                           investigate._never, submission=submission)
+
+
+def test_an_accepted_answer_ends_the_review_on_the_gates_own_closing_turn():
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2")], (tool, _submit()))
+
+    assert (answer, ran, provider.last_review_stage) == (ACCEPTED, ["G1"], "terminal_matched")
+    # Two model turns: the closing turn is the gate's, no request reaches the model for it.
+    assert len(seen) == 2
+    receipt = provider.official_review_receipt
+    assert receipt["terminal_tool"] is True and receipt["verdict_refused"] == 0 and receipt["verdict_deduped"] == 1
+    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED))
+    assert [turn.get("synthetic", False) for turn in receipt["native_turns"]] == [False, False, True]
+    assert receipt["tool_count"] == 2 and receipt["tool_calls"][1]["summary"] == {"accepted": True}
+    assert "verdict_first_refusal" not in receipt
+
+
+def test_a_refused_answer_is_told_which_kind_of_item_failed_and_may_come_once_more():
+    bad = {**GOOD, "basis": ["R0"]}
+    answer, provider, seen = _review([calls(wire.SUBMIT, bad), calls(wire.SUBMIT, GOOD, "call_2")], (_submit(),))
+
+    assert answer == ACCEPTED
+    assert seen[1]["messages"][-1] == {"role": "tool", "content": investigate.REFUSALS["contradiction"],
+                                       "tool_call_id": "call_1"}
+    receipt = provider.official_review_receipt
+    assert (receipt["verdict_refused"], receipt["verdict_first_refusal"]) == (1, "contradiction")
+
+
+def test_a_second_refusal_closes_the_review():
+    bad = {**GOOD, "answer": "R9"}
+    answer, provider, _ = _review([calls(wire.SUBMIT, bad), calls(wire.SUBMIT, bad, "call_2"),
+                                   gate.says(ACCEPTED)], (_submit(),))
+    assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
+
+
+def test_the_last_turn_keeps_only_the_final_answer_tool_and_it_is_outside_the_budget():
+    tool, _ = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2")], (tool, _submit()),
+                                     tool_budget=1)
+    assert answer == ACCEPTED
+    assert [item["function"]["name"] for item in seen[1]["tools"]] == ["mcp__fundstrace__" + wire.SUBMIT]
+    assert "json_schema" not in seen[1]
+    # The last turn must call it (the setting tried on the bundled server); an ordinary turn may not be forced.
+    assert seen[1]["tool_choice"] == "required" and "tool_choice" not in seen[0]
+    assert "tool_choice" in provider.official_review_receipt["native_turns"][1]["added_fields"]
+
+
+def test_a_text_answer_is_recorded_as_not_handed_in():
+    answer, provider, _ = _review([gate.says(ACCEPTED)], (_submit(),))
+    assert answer == ACCEPTED and provider.official_review_receipt["terminal_tool"] is False
+
+
+@pytest.mark.parametrize("tools", [
+    # Only the final-answer tool takes structured arguments.
+    lambda: (_tool(schema=investigate.submission_schema(SUBMISSION))[0],),
+    # Its schema must be the one its specification generates, key for key.
+    lambda: (_submit(schema={**investigate.submission_schema(SUBMISSION), "required": ["answer"]}),),
+    lambda: (_submit(submission=None, schema=investigate.submission_schema(SUBMISSION)),),
+    # One a question.
+    lambda: (_submit(), _submit()),
+])
+def test_tools_the_gate_cannot_serve_exactly_are_refused(tools):
+    with pytest.raises(ValueError):
+        wire.check_tools(tools())
+
+
+@pytest.mark.parametrize("protocol", [wire.CHAT, wire.RESPONSES])
+def test_the_closing_turn_is_a_completed_stream_of_the_answer(protocol):
+    assert wire.terminal(wire.closing(protocol, ACCEPTED), protocol) == ACCEPTED
+
+
+def _both(*parts):
+    return gate._stream(gate._chunk({"role": "assistant", "content": None, "tool_calls": [
+        {"index": index, "id": f"call_{index}", "type": "function",
+         "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(arguments)}}
+        for index, (name, arguments) in enumerate(parts)]}), gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
+
+
+def test_a_submission_beside_another_call_ends_the_review_under_its_own_stage():
+    tool, ran = _tool()
+    answer, provider, _ = _review([_both((GROUP, {"target": "G1"}), (wire.SUBMIT, GOOD)), gate.says(ACCEPTED)],
+                                  (tool, _submit()))
+    assert (answer, ran, provider.last_review_stage) == (None, [], "native_parallel_calls")
+
+
+def test_the_responses_stream_names_a_second_call_the_same_way():
+    call = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "mcp__fundstrace__x", "arguments": "{}"}
+    frames = [("response.created", {"type": "response.created", "response": {"id": "r", "model": wire._RECHECK,
+                                                                              "status": "in_progress", "output": []}}),
+              ("response.output_item.done", {"type": "response.output_item.done", "output_index": 0, "item": call}),
+              ("response.output_item.done", {"type": "response.output_item.done", "output_index": 1,
+                                             "item": {**call, "id": "fc_2"}})]
+    raw = b"".join(f"event: {kind}\n".encode() + b"data: " + wire._json(frame).encode() + b"\n\n" for kind, frame in frames)
+    with pytest.raises(wire.TerminalFailure) as failed:
+        wire.terminal(raw, wire.RESPONSES)
+    assert failed.value.stage == "native_parallel_calls"
+
+
+# The reviewed Harness itself (same switch as the other contract tests): after the accepted call it asks for one
+# more turn, takes the gate's closing turn as its final text and stops; the model sees two requests only.
+@pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                    reason="needs the reviewed Harness installation")
+@pytest.mark.parametrize("budget", [None, 1])
+def test_the_real_harness_ends_on_the_gates_closing_turn(monkeypatch, budget):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2"), gate.says(ACCEPTED)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
+                                          wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool, _submit()),
+                                              tool_budget=budget)
+
+    assert (answer, provider.last_review_stage, ran) == (ACCEPTED, "terminal_matched", ["G1"])
+    assert len(seen) == 2
+    receipt = provider.official_review_receipt
+    assert receipt["terminal_tool"] is True and receipt["native_turns"][-1].get("synthetic") is True
+
+
+def test_a_comment_that_does_not_fit_is_dropped_and_receipted_not_handed_back():
+    spec = SPEC._replace(comment=True)
+    submission = investigate.Submission(("R1", "R2", "DEFER"), spec)
+    long = {**GOOD, "comment": "长" * (investigate.COMMENT_CHARS + 1)}
+    answer, provider, seen = _review([calls(wire.SUBMIT, long)], (_submit(submission=submission),))
+    assert answer == ACCEPTED and len(seen) == 1
+    receipt = provider.official_review_receipt
+    assert receipt["comment_dropped"] is True and receipt["verdict_refused"] == 0

@@ -1,0 +1,218 @@
+"""The import's balance-chain rule at the preview: columns it proves are mapped
+before any question, with no model. Synthetic originals only."""
+import json
+
+import pytest
+from decimal import Decimal
+
+from app import db
+from test_automatic_table_import import preview
+from test_folder_evidence import complete
+
+AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77", "250.00", "19.99", "61.30", "5.05", "13.40")
+
+
+def ledger(heading="交易时间,交易金额,标记,账号,对方,余额", rows=24, *, flags=("收", "付"), balance=Decimal("1000.00"),
+           reverse=False, account="SYN-A", extra=None):
+    """A ledger whose balance closes with its amounts read by the 收/付 flags."""
+    lines = []
+    for n in range(rows):
+        amount = Decimal(AMOUNTS[n % len(AMOUNTS)])
+        side = flags[n % 3 == 2]
+        balance += amount if side == flags[0] else -amount
+        cells = [f"2026-01-01 10:{n:02d}:00", str(amount), side, account, f"SYN-{n % 5}", str(balance)]
+        if extra:
+            cells += extra(n, amount, side, balance)
+        lines.append(",".join(cells))
+    if reverse:
+        lines.reverse()
+    return (heading + "\n" + "\n".join(lines) + "\n").encode()
+
+
+def evidence(view, field):
+    return [(int(item["column_index"]), item["basis"]) for item in view["table_summary"]["mapping_evidence"]
+            if item["field"] == field]
+
+
+def frozen(view):
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])
+    return [(entry["field"], entry["column"], entry["basis"], entry["decided_by"])
+            for entry in request.get("_column_decision_v1", {}).get("decisions", ())]
+
+
+OPEN_BALANCE = "交易时间,交易金额,收付标志,账号,对方,本次余额"
+OPEN_DIRECTION = "交易时间,交易金额,标记,账号,对方,余额"
+
+
+def test_the_one_closing_balance_column_is_mapped_by_the_rule(client, make_case):
+    view = preview(client, make_case("open balance"), ledger(OPEN_BALANCE))
+    assert evidence(view, "balance") == [(6, "rule_verified")]
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 24}
+    # A rule asks nothing of the user.
+    assert view["automatic"] is True
+
+
+def test_the_one_flag_column_whose_reading_closes_is_the_direction(client, make_case):
+    view = preview(client, make_case("open direction"), ledger(OPEN_DIRECTION))
+    assert frozen(view) == [("direction", 3, "rule_verified", "rule")]
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 24}
+    job = complete(client, make_case_id(view), view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 24
+    flows = client.get(f"/api/v1/cases/{view['case_id']}/flows?granularity=observations").json()["items"]
+    # Every third row is the 付 side: the account pays.
+    assert sum(row["payer_account"] == "SYN-A" for row in flows) == 8
+
+
+def make_case_id(view):
+    return view["case_id"]
+
+
+def test_a_too_short_ledger_decides_nothing(client, make_case):
+    view = preview(client, make_case("short"), ledger(OPEN_DIRECTION, rows=20))
+    assert frozen(view) == []
+    assert "missing_direction" in view["table_summary"]["reason_counts"]
+
+
+def test_one_way_movements_decide_nothing(client, make_case):
+    content = ledger(OPEN_DIRECTION, flags=("收", "收"))
+    view = preview(client, make_case("one way"), content)
+    assert frozen(view) == []
+
+
+def test_two_closing_balance_columns_decide_nothing(client, make_case):
+    content = ledger(OPEN_BALANCE + ",核对值", extra=lambda n, amount, side, balance: [str(balance)])
+    view = preview(client, make_case("two balances"), content)
+    assert evidence(view, "balance") == [] and frozen(view) == []
+
+
+def test_reverse_physical_order_closes_too(client, make_case):
+    view = preview(client, make_case("reverse"), ledger(OPEN_BALANCE, reverse=True))
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+
+
+def test_each_own_account_closes_on_its_own(client, make_case):
+    first, second = (ledger(OPEN_BALANCE, account=account, balance=Decimal(start)).decode().splitlines()
+                     for account, start in (("SYN-A", "1000.00"), ("SYN-B", "50000.00")))
+    lines = [line for pair in zip(first[1:], second[1:]) for line in pair]
+    content = (first[0] + "\n" + "\n".join(lines) + "\n").encode()
+    view = preview(client, make_case("two accounts"), content)
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+
+
+def test_a_blank_balance_carries_its_movement_to_the_next(client, make_case):
+    lines = ledger(OPEN_BALANCE).decode().splitlines()
+    for n in (5, 9, 14):
+        lines[n] = lines[n].rsplit(",", 1)[0] + ","
+    view = preview(client, make_case("blank balance"), ("\n".join(lines) + "\n").encode())
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+
+
+@pytest.mark.parametrize("heading", ["可用余额", "交易前余额", "上笔余额", "期初余额"])
+def test_a_balance_other_than_the_book_balance_after_never_feeds_the_chain(client, make_case, heading):
+    # The book-balance heading holds other values; only the excluded column closes.
+    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},本次余额",
+                     extra=lambda n, amount, side, balance: [str(balance + 7)]).decode().splitlines()
+    content = [line.rsplit(",", 2) for line in content]
+    swapped = [f"{head},{right},{left}" if n else f"{head},{left},{right}" for n, (head, left, right) in enumerate(content)]
+    lines = [line.split(",") for line in swapped]
+    for n in range(1, len(lines)):
+        lines[n][6] = str(Decimal(lines[n][6]) + n)
+    view = preview(client, make_case(f"excluded {heading}"), ("\n".join(",".join(line) for line in lines) + "\n").encode())
+    assert evidence(view, "balance") == [] and frozen(view) == []
+
+
+def test_a_fee_is_never_pieced_into_the_movement(client, make_case):
+    # The balance moves by the amount and its fee: no single column closes it.
+    fee = Decimal("0.50")
+    lines, balance = [], Decimal("1000.00")
+    for n in range(24):
+        amount = Decimal(AMOUNTS[n % len(AMOUNTS)])
+        side = "付" if n % 3 == 2 else "收"
+        balance += amount if side == "收" else -(amount + fee)
+        lines.append(f"2026-01-01 10:{n:02d}:00,{amount},{side},SYN-A,SYN-{n % 5},{fee if side == '付' else '0.00'},{balance}")
+    content = (OPEN_BALANCE.replace(",本次余额", ",手续费,本次余额") + "\n" + "\n".join(lines) + "\n").encode()
+    view = preview(client, make_case("fee"), content)
+    assert frozen(view) == []
+
+
+def test_the_user_remapping_wins_and_a_repreview_keeps_the_rule(client, make_case):
+    case = make_case("remap")
+    view = preview(client, case, ledger(OPEN_BALANCE))
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
+    revision = view["ready_evidence"]["revision"]
+    same = client.post(url, json={"mode": view["mode"], "mapping": view["mapping"],
+                                  "ready_revision": revision}).raise_for_status().json()
+    assert frozen(same) == [("balance", 6, "rule_verified", "rule")]
+    assert same["table_summary"]["reason_counts"] == view["table_summary"]["reason_counts"]
+    mapping = {field: column for field, column in view["mapping"].items() if field != "balance"}
+    remapped = client.post(url, json={"mode": view["mode"], "mapping": mapping,
+                                      "ready_revision": same["ready_evidence"]["revision"]}).raise_for_status().json()
+    assert frozen(remapped) == [] and evidence(remapped, "balance") == []
+
+
+def test_a_package_the_entry_refuses_keeps_no_rule_suggestion(client, make_case):
+    import io
+    import zipfile
+
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("ledger.csv", ledger(OPEN_BALANCE))
+    view = preview(client, make_case("package"), packed.getvalue(), filename="synthetic.zip")
+    assert frozen(view) == []
+    assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
+
+
+def committed_by_a_stopped_process(client, case, monkeypatch):
+    """A rule-decided import committed by a worker that never ran, as a stopped process leaves it."""
+    from app.services import imports
+
+    view = preview(client, case, ledger(OPEN_BALANCE))
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
+                    json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
+                          "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status()
+    db.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+    return view["import_id"]
+
+
+def test_an_interrupted_rule_import_on_the_same_version_commits_as_proved(client, make_case, monkeypatch):
+    from app.services import imports
+    from test_import_column_decision import finished
+
+    case = make_case("redo same")
+    import_id = committed_by_a_stopped_process(client, case, monkeypatch)
+    assert imports.recover_interrupted()["resumed"] == 1
+    job = finished(client, case, import_id)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 24)
+    assert [(item["field"], item["basis"], item["decided_by"]) for item in job["result"]["model_mapping"]] == [
+        ("balance", "rule_verified", "rule")]
+
+
+def test_an_interrupted_rule_import_after_a_program_update_waits_with_nothing_written(client, make_case, monkeypatch):
+    from app.services import imports
+    from test_import_column_decision import finished
+
+    case = make_case("redo updated")
+    import_id = committed_by_a_stopped_process(client, case, monkeypatch)
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [import_id])[0]["request_json"])
+    request[imports._CODE_IDENTITY_KEY] = "0" * 32
+    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), import_id])
+    imports.recover_interrupted()
+    job = finished(client, case, import_id)
+    assert job["stage"] == "error"
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+def test_an_upgrade_re_read_leaves_a_rule_import_for_review(client, make_case):
+    from app.services import import_column_decision, imports
+
+    view = preview(client, make_case("re-read"), ledger(OPEN_BALANCE))
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])
+    # A rule decision stands on its proof: a newer program never replays it, as for a model's proof.
+    assert import_column_decision.needs_proof(request)
+    assert not imports._fresh_upload_reproduces({"surface": "v1", "filename": "synthetic.csv"}, request)

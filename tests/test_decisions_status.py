@@ -135,7 +135,7 @@ def test_every_reason_code_has_one_class(client):
 
     classes = client.get("/api/v1/decisions/reason-classes").raise_for_status().json()["classes"]
     assert classes["window_empty"] == "undecidable" and classes["mixed_basis"] == "improvable"
-    assert classes["counts_unequal"] == "unfinished" and classes["heading_not_single_line"] == "improvable"
+    assert classes["counts_unequal"] == "improvable" and classes["heading_not_single_line"] == "improvable"
     # The codes the graph gives today for trace steps all have a class.
     from app.services import tracing
     assert {tracing.JUDGMENT_GONE, "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",

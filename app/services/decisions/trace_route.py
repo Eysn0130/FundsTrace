@@ -17,11 +17,15 @@ from ... import event_resolution, source_ledger, table_financial, table_import, 
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
-from . import card_queue, evidence_trace, import_queue, registry
+from . import card_queue, claims, evidence_trace, import_queue, investigate, registry
 
 
 POLICY = "trace-balance-route-v1"
 _REVIEW_VERSION = "trace-window-evidence-v3"
+# Whether a model's answer could ever be adopted here. Its check (_assess) is the rule's own proof, so a
+# window still pending fails it whatever a model answers: no question is asked (ruling of 2026-12-17). The
+# model's own path (pointing at the counterparty's cell) comes with a check of its own.
+MODEL_PATH = False
 _SESSION = uuid4().hex
 _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
@@ -712,7 +716,11 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         if len(positions) > 1:
             options["ALL"] = f"原第{cited}行的全部出账均来自本笔"
         options["RANGE"] = f"原第{cited}行只能给出条件区间，不认定唯一去向"
+    # The candidates' flow ids in the options' order (R1..Rk); a tool's record k is the option's Rk, 0 the receipt.
+    candidates = [str(row["id"]) for row in window.rows[1:]]
     scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id)}
+    if len(candidates) == len(positions):
+        scope["record_ids"] = candidates
 
     def active():
         with db._lock:
@@ -752,6 +760,13 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
                 return "insufficient"
         return "supported"
 
+    def verify(code):
+        # The domain's check as a claim: a destination (R1, ALL) or a conditional interval (RANGE).
+        status = check(code)
+        claim = "TRACE-INTERVAL" if code == "RANGE" else "TRACE-DESTINATION"
+        return claims.Verified(status, claim=claim,
+                               reason=None if status == "supported" else "proof_failed")
+
     tools = {**evidence_trace.TOOLS, "route_bounds": evidence_trace.route_bounds(reread)}
     # A fresh tracking operation cannot inherit an earlier operation's
     # terminal outcome after the user has removed and re-added the anchor.
@@ -761,5 +776,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
         _review_material(material, options), _QUESTION, options, tools,
         {name: tool.target_schema for name, tool in tools.items()}, scope,
-        check, lambda code: check(code, publish=True) == "supported",
-        check_only=check_only, review_owner=owner, validate=active)
+        verify, lambda code: check(code, publish=True) == "supported",
+        check_only=check_only, review_owner=owner, validate=active,
+        versions=(evidence_trace.VERSION, investigate.VERSION),
+        model_path=MODEL_PATH, pending_reason=ticket["reason"])

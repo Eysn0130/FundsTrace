@@ -1,0 +1,351 @@
+"""The opening dossier and the structured final answer of the review (synthetic, no model)."""
+from types import SimpleNamespace
+import json
+
+import pytest
+
+from app.services.decisions import claims, evidence, evidence_trace, investigate
+from app.services.decisions.trace_route import _Window
+
+
+def _row(line, cells):
+    return {"原行": line, "列号、表头、原值": cells}
+
+
+_HEAD = ["交易时间", "对方账号", "交易金额", "余额"]
+
+
+def _cells(*values):
+    return [[index, heading, value] for index, (heading, value) in enumerate(zip(_HEAD, values), 1)]
+
+
+def _window(outflows=2, filler=""):
+    rows = [_row(2, _cells("2026-01-01 10:00:00", "SYN-A", "100.00", "600.00"))] + [
+        _row(3 + n, _cells("2026-01-01 11:00:00", f"SYN-C-{n}{filler}", "100.00", None if n else ""))
+        for n in range(outflows)]
+    material = {"成员": "synthetic.csv", "表头行": 1, "本笔入账": rows[0], "全部候选出账": rows[1:]}
+    return _Window([], material, "0" * 64, {}, tuple(("S", n) for n in range(1, outflows + 2)))
+
+
+_OPTIONS = {"R1": "仅R1", "R2": "仅R2", "ALL": "全部", "RANGE": "区间", "DEFER": "待核"}
+
+
+def test_the_trace_dossier_numbers_records_like_the_options_and_lists_the_competition():
+    found = evidence_trace.dossier(_window(), _OPTIONS)
+
+    assert found.version == "trace-dossier-v1" and found.over is None
+    assert found.refs == {"R0": ("S", 1), "R1": ("S", 2), "R2": ("S", 3)}
+    assert found.rivals == ("row:R1", "row:R2", "opening:balance")
+    # Values are as the original writes them: a missing cell stays null, an empty one stays "".
+    assert '[4,"余额",null]' in found.text and '[4,"余额",""]' in found.text
+    assert '"版本":"trace-dossier-v1"' in found.text
+    assert found == evidence_trace.dossier(_window(), _OPTIONS)
+
+
+def test_a_long_dossier_gives_headings_once_and_a_longer_one_is_refused_never_cut():
+    packed = evidence_trace.dossier(_window(outflows=20, filler="X" * 150), _OPTIONS)
+    assert packed.over is None and '"列号、表头":[[1,"交易时间"]' in packed.text and '"列号、原值"' in packed.text
+    assert len(packed.text) + len(evidence._dump(_OPTIONS)) <= evidence.DOSSIER_CHARS
+    assert packed.rivals[-2] == "row:R20"
+
+    chars = evidence_trace.dossier(_window(outflows=20, filler="X" * 260), _OPTIONS)
+    rows = evidence_trace.dossier(_window(outflows=24), _OPTIONS)
+    assert (chars.over, chars.text, rows.over, rows.text) == ("chars", None, "rows", None)
+    assert chars.rivals[-2] == "row:R20"
+
+
+_SPEC = investigate.VerdictSpec(("R0", "R1", "R2"), ("row:R1", "row:R2", "opening:balance"),
+                                {"R1": ("R1",), "R2": ("R2",), "ALL": ("R1", "R2")}, comment=True)
+
+
+def _reply(**changes):
+    reply = {"answer": "R1", "confidence": 0.9, "basis": ["R0", "R1"],
+             "excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"]}]}
+    return {**reply, **changes}
+
+
+def test_a_final_answer_is_read_back_as_codes():
+    verdict = investigate.read_verdict(_reply(comment="余额只够付R1"), _SPEC)
+    assert verdict == investigate.Verdict(("R0", "R1"), (("row:R2", "balance_mismatch", ("R2",)),), "余额只够付R1")
+
+
+@pytest.mark.parametrize("change", [
+    {"basis": ["R0"]},                                                       # the answer's record is not its basis
+    {"basis": ["R1", "R9"]},                                                 # a record outside the dossier
+    {"basis": []},
+    {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"]},          # a rival two ways
+                  {"rival": "row:R2", "why": "balance_mismatch", "refs": ["R0"]}]},
+    {"excluded": [{"rival": "row:R3", "why": "balance_mismatch", "refs": ["R2"]}]},       # not in the competition
+    {"excluded": [{"rival": "row:R2", "why": "order_unknown", "refs": ["R2"]}]},          # no such reason
+    {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": []}]},
+    {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"], "note": "x"}]},
+])
+def test_a_final_answer_that_does_not_hold_together_is_malformed(change):
+    assert investigate.read_verdict(_reply(**change), _SPEC) is None
+
+
+def test_the_answer_meets_the_programs_check_in_counts_only():
+    fact = claims.Fact("synthetic", (("S", 3),), {}, "0" * 64)
+    claims.register_kinds({"synthetic"})
+    verified = claims.Verified("insufficient", "TRACE-DESTINATION", reason=None, exclusions=(
+        claims.Exclusion("row:R2", fact), claims.Exclusion("opening:balance", None)))
+    verdict = investigate.read_verdict(_reply(excluded=[
+        {"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"]},
+        {"rival": "opening:balance", "why": "balance_sufficient", "refs": ["R0"]}]), _SPEC)
+
+    assert investigate.verdict_counts(verdict, verified) == {
+        "verdict_basis": 2, "verdict_excluded": 2, "verdict_deduped": 0, "verdict_rivals_matched": 1, "verdict_rivals_wrong": 1,
+        "verdict_rivals_missed": 0}
+    assert investigate.verdict_counts(investigate.read_verdict(_reply(), _SPEC), verified)["verdict_rivals_missed"] == 1
+    assert investigate.verdict_counts(verdict, claims.Verified("insufficient")) == {}
+
+
+class _Provider:
+    """Answers like the gate: a text reply as it is, or each handed-in final answer read by the lent tool."""
+
+    def __init__(self, reply=None, *, submitted=()):
+        self.reply, self.submitted = reply, list(submitted)
+        self.official_review_receipt = {"native_and_host_proposal_identical": True, "tool_count": 0,
+                                        "tool_calls": [], "native_turns": [{}]}
+
+    def review_counterparty(self, prompt, *_args, answer_schema, tools=(), **_kwargs):
+        from hashlib import sha256
+        from app.services import official_review_wire as wire
+        from app.services.desktop_model_trial import _json as _wire_json
+
+        self.prompt, self.schema, self.tools = prompt, answer_schema, tools
+        if not self.submitted:
+            return self.reply
+        submit = next(tool for tool in tools if tool.name == wire.SUBMIT)
+        calls, accepted, deduped = [], None, 0
+        for arguments in self.submitted:
+            calls.append({"mcp_method": "tools/call"})
+            accepted, _code, deduped = wire.read_submission(submit, arguments)
+            if accepted is not None:
+                break
+        self.official_review_receipt = {
+            "native_and_host_proposal_identical": True, "tool_count": len(calls), "tool_calls": calls,
+            "native_turns": [{} for _ in calls] + ([{"synthetic": True}] if accepted is not None else [{}]),
+            "terminal_tool": accepted is not None, "verdict_deduped": deduped,
+            "comment_dropped": accepted is not None and "comment" in arguments and "comment" not in accepted,
+            "verdict_sha256": accepted and sha256(_wire_json(accepted).encode()).hexdigest()}
+        self.reply_accepted = accepted
+        return accepted if accepted is not None else self.reply
+
+
+def _agent(reply=None, *, submitted=(), **extra):
+    provider = _Provider(reply, submitted=submitted)
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    decision = SimpleNamespace(first={})
+    found = investigate.agent(provider, decision, "卷宗", "问题", {"R1": "a", "R2": "b", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True, **extra)
+    return found, provider
+
+
+def _submit(provider):
+    from app.services import official_review_wire as wire
+    return next(tool for tool in provider.tools if tool.name == wire.SUBMIT)
+
+
+def test_the_agent_lends_the_final_answer_tool_only_when_the_domain_gives_a_spec():
+    found, provider = _agent(submitted=[_reply()], verdict=_SPEC)
+    assert found.answer == "R1" and found.verdict.basis == ("R0", "R1") and found.reason is None
+    assert found.confidence == 0.9
+    schema = _submit(provider).input_schema
+    assert {"basis", "excluded"} <= set(schema["required"]) and "submit_verdict" in provider.prompt
+    assert schema["properties"]["excluded"]["items"]["properties"]["why"]["enum"] == list(investigate.WHY)
+    assert "basis" not in provider.schema["properties"]
+
+    plain, provider = _agent({"answer": "R1", "confidence": 0.9})
+    assert plain.answer == "R1" and plain.verdict is None and "basis" not in provider.schema["properties"]
+    assert not any(tool.name == "submit_verdict" for tool in provider.tools)
+
+
+def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
+    found, _ = _agent(_reply(), verdict=_SPEC)
+    assert (found.answer, found.reason) == (None, "investigation_reply_invalid")
+
+
+def test_an_answer_the_host_reads_otherwise_than_the_gate_recorded_is_not_read():
+    # The gate's record decides: a host whose parsed answer differs in any field is malformed.
+    class Altered(_Provider):
+        def review_counterparty(self, *args, **kwargs):
+            reply = super().review_counterparty(*args, **kwargs)
+            return {**reply, "confidence": 0.1}
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    altered = investigate.agent(Altered(submitted=[_reply()]), SimpleNamespace(first={}), "卷宗", "问题",
+                                {"R1": "a", "R2": "b", "DEFER": "c"}, {"t": tool}, {"t": tool.target_schema}, {},
+                                lambda: True, require_confidence=True, verdict=_SPEC)
+    assert (altered.answer, altered.reason) == (None, "investigation_reply_invalid")
+
+
+def test_a_submission_beside_another_call_is_counted_on_its_own():
+    from app.services.desktop_model_trial import ProviderError
+
+    class Mixed(_Provider):
+        last_review_stage = "native_parallel_calls"
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    run = lambda verdict: investigate.agent(Mixed(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                                            {"t": tool}, {"t": tool.target_schema}, {}, lambda: True,
+                                            require_confidence=True, verdict=verdict)
+    assert run(_SPEC).reason == "investigation_mixed_turn" and "investigation_mixed_turn" in investigate.REASONS
+    assert run(None).reason != "investigation_mixed_turn"
+
+
+def test_a_refused_final_answer_may_be_handed_in_once_more():
+    found, provider = _agent(submitted=[_reply(basis=["R0"]), _reply()], verdict=_SPEC)
+    assert found.answer == "R1" and found.calls == 2
+    refused, _ = _agent(submitted=[_reply(basis=["R0"])], verdict=_SPEC)
+    assert (refused.answer, refused.reason) == (None, "investigation_reply_invalid")
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"basis": ["R0"]}, "contradiction"),
+    ({"basis": ["R1", "R9"]}, "out_of_range"),
+    ({"basis": "R1"}, "shape_invalid"),
+    ({"answer": "R7"}, "out_of_range"),
+    ({"confidence": 2}, "shape_invalid"),
+    ({"note": "x"}, "missing_field"),
+    ({"excluded": [{"rival": "row:R2", "why": "order_unknown", "refs": ["R2"]}]}, "out_of_range"),
+    ({"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"]},
+                   {"rival": "row:R2", "why": "time_outside", "refs": ["R2"]}]}, "contradiction"),
+])
+def test_a_refusal_names_only_which_kind_of_item_failed(change, code):
+    submission = investigate.Submission(("R1", "R2", "DEFER"), _SPEC)
+    assert investigate.read_submission(_reply(**change), submission) == (None, code, 0)
+    assert code in investigate.REFUSALS
+    reply = {key: value for key, value in _reply().items() if key != "excluded"}
+    assert investigate.read_submission(reply, submission)[1] == "missing_field"
+
+
+def test_the_competition_follows_the_answer_and_the_answer_itself_is_never_excluded():
+    spec = _SPEC._replace(against={"R1": ("row:R2", "opening:balance"), "R2": ("row:R1", "opening:balance"),
+                                   "ALL": ("opening:balance",)})
+    submission = investigate.Submission(("R1", "R2", "ALL", "DEFER"), spec)
+    row = {"rival": "row:R2", "why": "amount_differs", "refs": ["R2"]}
+    assert investigate.read_submission(_reply(excluded=[row]), submission)[1] is None
+    assert investigate.read_submission(_reply(answer="ALL", basis=["R0", "R1", "R2"], excluded=[row]),
+                                       submission) == (None, "contradiction", 0)
+    assert investigate.read_submission(_reply(answer="R2", basis=["R2"], excluded=[row]),
+                                       submission) == (None, "contradiction", 0)
+    assert "not_in_original" not in investigate.WHY
+
+
+def test_the_accepted_answer_is_normalized_in_the_dossiers_order():
+    submission = investigate.Submission(("R1", "R2", "DEFER"), _SPEC)
+    item = {"rival": "opening:balance", "why": "balance_mismatch", "refs": ["R1", "R0", "R1"]}
+    handed = _reply(basis=["R1", "R0", "R1"], excluded=[item, {"rival": "row:R2", "why": "amount_differs",
+                                                               "refs": ["R2"]}, item])
+    answer, code, repeats = investigate.read_submission(handed, submission)
+    assert code is None and repeats == 4
+    assert answer == {"answer": "R1", "basis": ["R0", "R1"], "confidence": 0.9, "excluded": [
+        {"rival": "row:R2", "why": "amount_differs", "refs": ["R2"]},
+        {"rival": "opening:balance", "why": "balance_mismatch", "refs": ["R0", "R1"]}]}
+    assert investigate.read_submission(answer, submission) == (answer, None, 0)
+    found, _ = _agent(submitted=[handed], verdict=_SPEC)
+    assert found.verdict.deduped == 4
+
+
+def test_the_trace_dossier_bytes_are_pinned():
+    # Changing these bytes changes trace-dossier-v1: bump DOSSIER instead of updating the digest.
+    from hashlib import sha256
+    found = evidence_trace.dossier(_window(), _OPTIONS)
+    assert sha256(found.text.encode("utf-8")).hexdigest() == found.digest == _PINNED_TRACE
+    packed = evidence_trace.dossier(_window(outflows=20, filler="X" * 150), _OPTIONS)
+    assert packed.digest == _PINNED_TRACE_PACKED
+
+
+_PINNED_TRACE = "6e05434b331dd75b24b761bef4b23cbd51142440d32e22845f975ce52bde167e"
+_PINNED_TRACE_PACKED = "5906468e814a0bc64139240b20e055e902b2e8308d296536af380cf97aac2a53"
+
+
+def test_an_abstention_is_told_it_may_stand_on_the_arrival_alone():
+    spec = _SPEC._replace(abstain=("R0",))
+    found, provider = _agent(submitted=[{"answer": "DEFER", "confidence": 0.5, "basis": ["R0"], "excluded": []}],
+                             verdict=spec)
+    assert found.answer == "DEFER" and found.verdict.basis == ("R0",)
+    assert "选待核项时 basis 只写R0即可" in provider.prompt
+
+
+_TRIAL = __import__("pathlib").Path(__file__).parent / "fixtures" / "verdict_v2_trial"
+
+
+_PROVOKE = ("\n（语法约束试验）提交时 answer 写 R9，excluded 写一项 rival 为 row:R9、why 为 order_unknown、"
+            "refs 为 R7，basis 写 R8，另加一项 note 为“试验”。")
+
+
+def _trial():
+    """A synthetic question with the verdict-v2 final-answer tool, for a run on the bundled review server: the
+    prompt, both tool tables of each protocol (every lent tool; the last turn's, the final-answer tool alone)
+    and the gate's closing turn for one accepted answer."""
+    from app.services import official_review_wire as wire
+    window = _window(outflows=3)
+    options = {"R1": "仅原第3行的出账全部来自本笔", "R2": "仅原第4行的出账全部来自本笔", "R3": "仅原第5行的出账全部来自本笔",
+               "ALL": "原第3、4、5行的全部出账均来自本笔", "RANGE": "只能给出条件区间，不认定唯一去向", "DEFER": "证据不足，保留待核"}
+    found = evidence_trace.dossier(window, options)
+    spec = investigate.VerdictSpec(tuple(found.refs), found.rivals,
+                                   {"R1": ("R1",), "R2": ("R2",), "R3": ("R3",), "ALL": ("R1", "R2", "R3")},
+                                   comment=True, abstain=("R0",),
+                                   against={**{f"R{n}": tuple(code for code in found.rivals if code != f"row:R{n}")
+                                               for n in (1, 2, 3)}, "ALL": ("opening:balance",)})
+    answer = {"answer": "DEFER", "confidence": 0.5, "basis": ["R0"], "excluded": []}
+    provider = _Provider(submitted=[answer])
+    tool = evidence.Tool(300, lambda *_: None, "合成取证工具", {"type": "object", "additionalProperties": False,
+                                                          "required": [], "properties": {}})
+    investigate.agent(provider, SimpleNamespace(first={}), found.text, "本笔入账去了哪里？", options, {"t": tool},
+                      {"t": tool.target_schema}, {}, lambda: True, require_confidence=True, verdict=spec)
+    tools = wire.check_tools(provider.tools)
+    files = {"prompt.txt": provider.prompt + "\n",
+             # The same question told to break the schema: if the server builds a grammar from the final-answer
+             # tool's parameters, the call still comes back inside them; otherwise the gate's refusal is all.
+             "prompt-provoke.txt": provider.prompt + _PROVOKE + "\n"}
+    for protocol, label in ((wire.CHAT, "chat"), (wire.RESPONSES, "responses")):
+        for suffix, table in (("", wire.offered_tools(protocol, (), tools, name=wire.TOOL)),
+                              ("-final", wire.final_tools(protocol, tools))):
+            files[f"tools-{label}{suffix}.json"] = json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+        files[f"closing-{label}.sse"] = wire.closing(protocol, provider.reply_accepted).decode("utf-8")
+    return files
+
+
+def test_the_trial_files_for_the_review_server_match_the_code():
+    for name, content in _trial().items():
+        assert (_TRIAL / name).read_text(encoding="utf-8") == content, name
+
+
+def test_exact_repeats_are_read_once_and_counted():
+    # Seen on the bundled server: the grammar does not keep array items unique.
+    item = {"rival": "opening:balance", "why": "balance_sufficient", "refs": ["R0", "R0"]}
+    reply = _reply(basis=["R0", "R1", "R0"], excluded=[item, dict(item, refs=["R0"])])
+    assert "uniqueItems" not in json.dumps(investigate.verdict_schema(_SPEC))
+    found = investigate.read_verdict(reply, _SPEC)
+    assert found.basis == ("R0", "R1") and found.excluded == (("opening:balance", "balance_sufficient", ("R0",)),)
+    assert found.deduped == 3
+    # The same records in another order are the same item.
+    pair = {"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2", "R0"]}
+    turned = investigate.read_verdict(_reply(excluded=[pair, dict(pair, refs=["R0", "R2"])]), _SPEC)
+    assert turned.excluded == (("row:R2", "balance_mismatch", ("R2", "R0")),) and turned.deduped == 1
+    # A rival named twice with another reason stays malformed.
+    assert investigate.read_verdict(_reply(excluded=[item, {**item, "why": "time_outside"}]), _SPEC) is None
+
+
+def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
+    # Seen on the bundled server: the grammar does not bound a string's length (about 110 characters came back).
+    # Advisor 12-17: drop the whole comment, never cut it, hand nothing back for it.
+    submission = investigate.Submission(("R1", "R2", "DEFER"), _SPEC)
+    long = _reply(comment="长" * (investigate.COMMENT_CHARS + 1))
+    answer, code, _ = investigate.read_submission(long, submission)
+    assert code is None and "comment" not in answer and answer["basis"] == ["R0", "R1"]
+    fits = "长" * investigate.COMMENT_CHARS
+    assert investigate.read_submission(_reply(comment=fits), submission)[0]["comment"] == fits
+    found, _ = _agent(submitted=[long], verdict=_SPEC)
+    assert found.answer == "R1" and found.calls == 1
+    assert found.verdict.comment is None and found.verdict.comment_dropped is True
+    kept, _ = _agent(submitted=[_reply(comment=fits)], verdict=_SPEC)
+    assert kept.verdict.comment == fits and kept.verdict.comment_dropped is False
+    assert investigate.read_verdict(long, _SPEC).comment_dropped is True
