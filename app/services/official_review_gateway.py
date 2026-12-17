@@ -75,6 +75,14 @@ class _ReviewExchange:
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
+        # The final-answer tool, when the domain lends one: its accepted arguments are the answer, and calls
+        # it refused (malformed, one more allowed) are counted.
+        self.submit = next((tool for tool in self.tools if tool.name == wire.SUBMIT), None)
+        self.verdict = None
+        self.verdict_refused = 0
+        self.verdict_refusal = None
+        self.verdict_deduped = 0
+        self.comment_dropped = False
         # Unless the calling domain grants otherwise, the total number of reads and
         # tool calls is the number of registered pages and lent tools plus one.
         if tool_budget is None:
@@ -241,6 +249,16 @@ class _ReviewExchange:
                     break
         if approved is None:
             raise ValueError("Unapproved native review body")
+        if self.verdict is not None:
+            # The turn after an accepted final answer: the gate answers it with that answer; the model is not
+            # asked and nothing it might say is taken.
+            self._check_active()
+            body = wire.closing(self.provider.protocol, self.verdict)
+            # The accepted answer's result was delivered with this turn.
+            self._sent()
+            self.requests.append({"request_sha256": _digest(raw), "synthetic": True, "response_sha256": _digest(body)})
+            self.answer = wire.terminal(body, self.provider.protocol)
+            return body
         # The host's bytes end here. The model receives the gate's own
         # serialization of the approved body with the registered fields appended.
         # With lent tools, the turn after the last call the budget allows carries
@@ -248,7 +266,11 @@ class _ReviewExchange:
         withdrawn = bool(self.tools and approved.get("tools") and self.call is not None
                          and (len(self.rounds) + 1 >= self.tool_budget or self._short_of_time()))
         if withdrawn:
+            # With a final-answer tool, the last turn keeps that one tool: the answer is handed in through it.
+            kept = wire.final_tools(self.provider.protocol, self.tools)
             approved = {key: value for key, value in approved.items() if key != "tools"}
+            if kept:
+                approved["tools"] = kept
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
         reasoning = 0
@@ -257,7 +279,8 @@ class _ReviewExchange:
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice,
+                                                  require_call=withdrawn and bool(approved.get("tools")))
         self._check_active()
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
@@ -298,7 +321,8 @@ class _ReviewExchange:
                 tool = self.product.get(result.name)
                 if tool is None:
                     self._refuse("native_stream_rejected", "Review tool this review did not lend")
-                if not wire.fits(result.target, tool.input_schema):
+                # A final answer's arguments are read when it runs: a malformed one is answered as such.
+                if tool is not self.submit and not wire.fits(result.target, tool.input_schema):
                     raise ValueError("Review tool outside its original scope")
             else:
                 if self.pages and result.name != self.tool:
@@ -307,12 +331,16 @@ class _ReviewExchange:
                 # even when the call is also beyond the budget.
                 if result.page not in self.pages or self.read is None:
                     raise ValueError("Review tool outside its original scope")
-            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
+            # The final answer is outside the budget of reads (its refusals are bounded on their own).
+            final = self.submit is not None and result.name == wire.offered_name(self.submit)
+            if not final and len(self.rounds) + (self.call is not None) >= self.tool_budget:
                 self._refuse("tool_budget_exceeded", "Review tool outside its budget")
             if self.call is not None:
                 self.rounds.append((self.call, self.witness, self.tool_receipt))
             self.call, self.witness, self.read_attempted, self.tool_receipt = result, None, False, None
         else:
+            # With a final-answer tool lent, a text answer is still recorded (the host's own terminal must
+            # match it), but the receipt says it was not handed in through the tool.
             self.answer = result
         return body
 
@@ -390,7 +418,8 @@ class _ReviewExchange:
             # The call answers the model's open call of this tool, with exactly its arguments.
             arguments = params.get("arguments", {})
             if (self.call is None or self.call.target is None or self.call.name != wire.offered_name(tool)
-                    or not wire.fits(arguments, tool.input_schema) or arguments != self.call.target):
+                    or tool is not self.submit and not wire.fits(arguments, tool.input_schema)
+                    or arguments != self.call.target):
                 raise ValueError("No matching native tool call")
             text = self._run(tool)
             self.tool_receipt["mcp_method"] = method
@@ -448,6 +477,8 @@ class _ReviewExchange:
             raise ValueError("No matching native tool call")
         self.read_attempted = True
         self._check_active()
+        if tool is self.submit:
+            return self._submit()
         started = monotonic()
         try:
             outcome = tool.run(dict(self.call.target))
@@ -485,6 +516,37 @@ class _ReviewExchange:
                              "summary": kept, "seconds": seconds,
                              # Its place among all the review's calls, page reads included.
                              "sequence": len(self.rounds) + 1}
+        return text
+
+    def _submit(self):
+        """The final-answer call: accepted once, refused (and answered with its fixed code text) once more at
+        most. The text depends only on what was handed in and the question's own structure."""
+        from .decisions import investigate
+
+        arguments = dict(self.call.target)
+        answer, code, repeats = wire.read_submission(self.submit, arguments)
+        if answer is not None:
+            self.verdict, self.verdict_deduped = answer, repeats
+            # A comment that did not fit is dropped from the accepted answer (never handed back).
+            self.comment_dropped = "comment" in arguments and "comment" not in answer
+            text = wire.SUBMIT_RESULT
+        else:
+            self.verdict_refused += 1
+            self.verdict_refusal = self.verdict_refusal or code
+            if self.verdict_refused > 1:
+                self._refuse("verdict_invalid", "Final answer refused twice")
+            text = investigate.REFUSALS[code]
+        with self._socket_guard:
+            if not self.closed:
+                self.tools_executed += 1
+        data = text.encode()
+        self._fit_witness(text)
+        self.tool_receipt = {"tool": self.submit.name,
+                             "target": {"submitted_sha256": _digest(models._json(arguments).encode())},
+                             "call_id_sha256": _digest(self.call.call_id.encode()),
+                             "result_sha256": _digest(data), "result_chars": len(text),
+                             "summary": {"accepted": answer is not None, **({"refusal": code} if code else {})},
+                             "seconds": 0.0, "sequence": len(self.rounds) + 1}
         return text
 
     def estimate(self):
@@ -565,6 +627,16 @@ class _ReviewExchange:
         if self.tools:
             proof["tools_lent"] = [tool.name for tool in self.tools]
             proof["tool_calls"] = [item for item in receipts if "target" in item]
+        if self.submit is not None:
+            # Whether the answer was handed in through the final-answer tool, its digest, and the refused calls.
+            proof["terminal_tool"] = self.verdict is not None
+            proof["verdict_refused"] = self.verdict_refused
+            if self.verdict_refusal is not None:
+                proof["verdict_first_refusal"] = self.verdict_refusal
+            if self.verdict is not None:
+                proof["verdict_sha256"] = _digest(models._json(self.verdict).encode())
+                proof["verdict_deduped"] = self.verdict_deduped
+                proof["comment_dropped"] = self.comment_dropped
         if self.mcp_methods:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
