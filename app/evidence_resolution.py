@@ -1171,7 +1171,8 @@ def ensure_card_projection():
                 same_side = same_side_pairs.rebuild(case_id)
                 if mirror_pairs.rebuild(case_id) or same_side or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-        db.con().execute("checkpoint")
+        with db._lock:
+            db.con().execute("checkpoint")
 
 
 def summary(case_id):

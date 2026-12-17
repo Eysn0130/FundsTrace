@@ -570,7 +570,8 @@ def ensure_bank_projection():
             with db.transaction():
                 rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
-        db.con().execute("checkpoint")
+        with db._lock:
+            db.con().execute("checkpoint")
 
 
 def summary(case_id):

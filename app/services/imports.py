@@ -898,6 +898,12 @@ def _ordinary_csv_member(profile, source, member):
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+    # The history is read through a cursor on the shared connection, drained under the writers' lock.
+    with db._lock:
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+
+
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two

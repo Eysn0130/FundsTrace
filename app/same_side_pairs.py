@@ -1120,7 +1120,8 @@ def ensure():
                 if rebuild(row["case_id"]):
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        db.con().execute("checkpoint")
+        with db._lock:
+            db.con().execute("checkpoint")
 
 
 def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
