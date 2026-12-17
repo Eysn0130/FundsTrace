@@ -1013,9 +1013,12 @@ public static class FundsTraceUpdateWindowState {
         ) -TimeoutSeconds 180
     } finally {
         # Keep the helper's own report (check names only) beside this report, so a failure shows which check it was.
-        if (Test-Path -LiteralPath $StartupClosePath) {
-            Copy-Item -LiteralPath $StartupClosePath (Join-Path (Split-Path -Parent $ReportPath) 'startup-close.json') -Force
-        }
+        # A failed copy must neither hide the step's own error nor fail a step that passed.
+        try {
+            if (Test-Path -LiteralPath $StartupClosePath) {
+                Copy-Item -LiteralPath $StartupClosePath (Join-Path (Split-Path -Parent $ReportPath) 'startup-close.json') -Force
+            }
+        } catch { }
     }
     $StartupCloseHelper = $StartupCloseJson | ConvertFrom-Json
     if ($StartupCloseHelper.status -cne 'passed') { throw 'Installed startup close did not complete.' }
