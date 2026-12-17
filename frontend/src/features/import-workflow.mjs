@@ -188,10 +188,13 @@ export function createImportWorkflow(options) {
           const job = await options.client.job(previewId, controller.signal);
           if (!controller.signal.aborted && current(item, token) && job.stage === 'previewing'
             && job.import_id === previewId && job.case_id === options.target.caseId) {
-            // Before any row is read the server may say why the preview waits (a startup redo).
-            const note = !job.done && job.message && job.message !== '正在识别文件…' ? job.message : undefined;
-            if (job.done > (item.rowsRead ?? 0) || note !== item.previewNote) {
-              item.rowsRead = Math.max(job.done, item.rowsRead ?? 0) || undefined; item.previewNote = note; publish();
+            // Before any row is read the server may say why the preview waits (a startup redo);
+            // once every row is read it says the preview is summarizing.
+            const note = (!job.done || job.message === '正在汇总') && job.message && job.message !== '正在识别文件…' ? job.message : undefined;
+            const percent = typeof job.percent === 'number' ? Math.max(job.percent, item.previewPercent ?? 0) : item.previewPercent;
+            if (job.done > (item.rowsRead ?? 0) || note !== item.previewNote || percent !== item.previewPercent) {
+              item.rowsRead = Math.max(job.done, item.rowsRead ?? 0) || undefined; item.previewNote = note;
+              item.previewPercent = percent; publish();
             }
           }
         } catch { /* Not reading yet, or already finished: the preview itself reports. */ }
@@ -297,7 +300,7 @@ export function createImportWorkflow(options) {
           continue;
         }
         const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
-        update(item, { phase: 'uploading', rowsRead: undefined, previewNote: undefined });
+        update(item, { phase: 'uploading', rowsRead: undefined, previewNote: undefined, previewPercent: undefined });
         const previewId = !prepared && options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
         const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
         try {
@@ -365,7 +368,10 @@ export function createImportWorkflow(options) {
       ?? (item.resume?.replaces_source_id ? item.resume.request?.ready_revision : undefined) : undefined;
     item.timed = true; item.processingMs = 0; item.clockStart = null;
     columnWatches.delete(item);
-    update(item, { phase: 'previewing', error: '', job: null, dirty: true, ...clearedColumns });
+    update(item, { phase: 'previewing', error: '', job: null, dirty: true, rowsRead: undefined, previewNote: undefined,
+      previewPercent: undefined, ...clearedColumns });
+    const previewId = options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
+    const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
     try {
       const referenceChanged = item.preview?.reference_policy_available
         && item.referencePolicy !== (item.preview.reference_policy === 'transaction-reference-v1');
@@ -374,7 +380,10 @@ export function createImportWorkflow(options) {
         ...(revision ? { ready_revision: revision } : {}),
         ...(choices ? { column_decisions: choices } : {}),
         ...(referenceChanged ? { reference_policy: item.referencePolicy ? 'transaction-reference-v1' : null } : {}) };
-      const value = await options.client.repreview(item.importId, body, lifetime.signal);
+      let value;
+      try {
+        value = await options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
+      } finally { unwatch(); }
       if (current(item, token)) accept(item, value);
     } catch (failure) { if (current(item, token)) update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message }); }
   }
