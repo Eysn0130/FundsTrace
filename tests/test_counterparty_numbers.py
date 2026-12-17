@@ -39,6 +39,27 @@ def test_several_numbers_in_one_row_are_all_listed_in_column_and_text_order():
     assert [(item.column, item.start) for item in found] == [(4, 3), (4, 18), (2, 0)]
 
 
+def test_an_area_without_any_mapping_is_not_read():
+    assert numbers.scanned([], 1) is None
+    assert numbers.scanned([{"header_row": 2, "column_index": 1, "field": "summary"}], 1) is None
+
+
+def test_a_row_without_numbers_lists_none():
+    assert numbers.numbers_in([(1, "工资"), (2, ""), (3, None)], _all, frozenset()) == ()
+
+
+def test_one_number_under_two_ledgers_is_refused(monkeypatch):
+    from app import db
+    answers = iter([[{"self_account": "3333-0000444"}, {"self_account": "33330000444"}], []])
+    monkeypatch.setattr(db, "q_raw", lambda *_args, **_kw: next(answers))
+    try:
+        numbers.ledger_key(1, "33330000444")
+    except ValueError as error:
+        assert str(error) == "number_ambiguous"
+    else:
+        raise AssertionError("two ledgers under one number must be refused")
+
+
 def test_a_reused_number_stays_listed_and_marked():
     [found] = numbers.numbers_in([(1, "11112222333")], _all, frozenset(), lambda key: key == "11112222333")
     assert found.reused is True
@@ -102,3 +123,11 @@ def test_a_case_row_lists_the_number_its_note_writes_and_its_ledger(client, make
     # The own number written in a note is not external; the other end's own column is.
     own_row = next(item for item in ledger.rows if item.id == str(ours["rows"][4]["flow_id"]))
     assert [item.column for item in numbers.external_numbers(cid, own_row)] == [4]
+    # Without the import's mapping of the area no column's use is known: the row is not read.
+    from app.services import trace_review
+    layout = trace_review._original_layout
+    trace_review._original_layout = lambda *args: (layout(*args)[0], [])
+    try:
+        assert numbers.external_numbers(cid, record) is None
+    finally:
+        trace_review._original_layout = layout

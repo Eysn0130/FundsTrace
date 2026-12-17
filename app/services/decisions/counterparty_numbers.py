@@ -71,11 +71,15 @@ def runs(text):
 
 
 def scanned(evidence, header_row):
-    """Whether a column of one table area is read, by the import's mapping: a test on its column number."""
+    """Whether a column of one table area is read, by the import's mapping: a test on its column number. None
+    when the area has no mapping at all: then no column's use is known (a serial number or a time could read as
+    a number), and the row is not read."""
     mapped = {}
     for item in evidence:
         if item.get("header_row") == header_row and item.get("column_index") is not None:
             mapped.setdefault(int(item["column_index"]), set()).add(item.get("field"))
+    if not mapped:
+        return None
     return lambda column: (column not in mapped or bool(mapped[column] & (OTHER_END | FREE_TEXT)))
 
 
@@ -109,6 +113,8 @@ def own_numbers(case_id, record):
             if pair & keys:
                 keys |= {key for key in pair if key}
     # Spellings of one number share its key (account_keys.spelling_key), so the keys cover them.
+    # Pending (#342): the other numbers an adopted ledger identity holds as the same book join here, and so
+    # in names_us; whichever of #342 and this module reaches main later adds them, with a test.
     return frozenset(keys)
 
 
@@ -116,10 +122,13 @@ def _holders(case_id, key):
     """The holder names written with a number, as either end, across the case."""
     from ... import db
 
-    rows = db.q_raw("""select payer_account a,payer_name n from effective_flows where case_id=? and payer_account is not null
+    # The SQL keeps the letters and digits only, as a first sieve; the key decides.
+    rows = db.q_raw("""select payer_account a,payer_name n from effective_flows
+                       where case_id=? and regexp_replace(payer_account,'[^0-9A-Za-z]','','g')=?
                        union all
-                       select payee_account,payee_name from effective_flows where case_id=? and payee_account is not null""",
-                    [case_id, case_id])
+                       select payee_account,payee_name from effective_flows
+                       where case_id=? and regexp_replace(payee_account,'[^0-9A-Za-z]','','g')=?""",
+                    [case_id, key, case_id, key])
     return {row["n"] for row in rows if row["n"] and _key(row["a"]) == key}
 
 
@@ -141,9 +150,12 @@ def external_numbers(case_id, record):
         return None
     entry, _cells, raw = found[int(record.id)]
     _document, evidence = trace_review._original_layout(case_id, entry)
+    read = scanned(evidence, entry["header_scope"])
+    if read is None:
+        return None
     cells = [(column, value) for column, _heading, value in raw]
     own = own_numbers(case_id, record)
-    return numbers_in(cells, scanned(evidence, entry["header_scope"]), own, lambda key: reused(case_id, key))
+    return numbers_in(cells, read, own, lambda key: reused(case_id, key))
 
 
 def ledger_key(case_id, number):
