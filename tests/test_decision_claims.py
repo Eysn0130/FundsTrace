@@ -132,3 +132,16 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
     counts = json.loads(row["counts_json"])
     assert (counts["claim_rivals"], counts["claim_excluded"], counts["claim_facts"]) == (1, 1, 1)
     assert not db.q_raw("select 1 from model_attempts where case_id=? and counts_json like '%synthetic_sole_row%'", [cid])
+
+
+def test_the_question_version_names_every_part_it_depends_on_in_order():
+    from app.services.decisions import card_queue
+
+    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v4"
+    assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
+            == "trace-v3:card-v4|trace-dossier-v1|evidence-trace-v3|verdict-v1")
+    # Another tool set is another question.
+    assert card_queue.question_version("p", "a", "b") != card_queue.question_version("p", "a", "c")
+    for bad in ("", "a|b", 3):
+        with pytest.raises(ValueError):
+            card_queue.question_version("p", bad)

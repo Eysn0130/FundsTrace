@@ -106,8 +106,18 @@ registry.register_reasons({NO_MODEL_PATH}, kind="improvable")
 PAIR_MODEL_PATH = False
 
 
+def question_version(policy, *parts):
+    """The question's version: the policy, the card form and each named version the answer depends on
+    (the material's format, the tool set, the answer's structure), joined in that order. It binds the
+    question and keys its calibration (`calibration.Entry.question`): a change of any part is another
+    question, and no calibration of the earlier one applies to it."""
+    if not all(type(part) is str and part and "|" not in part for part in parts):
+        raise ValueError("question version parts are non-empty strings without '|'")
+    return "|".join((policy + ":card-v4", *parts))
+
+
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None,
+              tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None, versions=(),
               model_path=True, pending_reason=None):
     """`model_path` False: the domain has no check that could accept a model's answer here (its checks
     coincide with its rules); nothing is queued. The position ends at once: its reason is still the rule's
@@ -128,7 +138,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     text = _json(material)
     options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
-    version = policy + ":card-v4"
+    version = question_version(policy, *versions)
     calibration = _CALIBRATION.get(policy)
     binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
                "packet_version": version, "question_version": version, "threshold": str(calibration or (_THRESHOLD, "unmeasured")),
