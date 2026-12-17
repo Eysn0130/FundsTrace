@@ -373,7 +373,8 @@ def test_model_runtime_bootstrap_shape(tmp_path):
     good = _model_runtime_value(tmp_path)
     reviewed = dict(good, review={"archive": str(tmp_path / "review-runtime.tar"), "unpackRoot": str(tmp_path / "r"),
                                   "node": str(tmp_path / "node")})
-    for value in (good, reviewed, dict(good, lowMemory=True)):
+    embedded = dict(good, weights=dict(good["weights"], **{"qwen3-embedding-06b": dict(good["weights"]["d1-2b"])}))
+    for value in (good, reviewed, dict(good, lowMemory=True), embedded):
         assert read_bootstrap(io.StringIO(json.dumps(dict(base, modelRuntime=value)) + "\n"))["modelRuntime"] == value
 
     def bad(**change):
@@ -428,7 +429,7 @@ def test_model_runtime_from_the_installed_host_is_what_the_backend_accepts(monke
     monkeypatch.setattr(desktop_backend, "Path", PureWindowsPath)
     short, longest, past, unc, rootless, drive_relative, relative = (read_bootstrap(io.StringIO(line + "\n")) for line in lines)
     assert short["modelRuntime"]["server"] == r"C:\Program Files\FundsTrace\resources\llama\funds-trace-llama-server.exe"
-    assert set(short["modelRuntime"]["weights"]) == set(desktop_backend._MODEL_ROLES)
+    assert set(short["modelRuntime"]["weights"]) == {*desktop_backend._MODEL_ROLES, desktop_backend._EMBED_ROLE}
     assert len(lines[1] + "\n") <= 4096 and len(lines[1] + "\n") > 4096 - 3 and "modelRuntime" in longest
     assert "modelRuntime" not in past
     # Main offers exactly the roots the backend accepts: drive or UNC, never rooted-without-drive or relative.

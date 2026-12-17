@@ -76,6 +76,9 @@ function downloadAllowed(url, origin) {
 // Either a well-formed description or nothing: a problem here leaves the models off (runtime_absent), never the app.
 const LLAMA_SERVER = 'funds-trace-llama-server.exe';
 const MODEL_ROLES = ['d1-2b', 'd3-nano', 'qwen35-9b'];
+// The knowledge base's embedding model: described when the manifest lists it, and ready on its own (a missing or
+// failing fourth file never holds the review models back).
+const EMBED_ROLE = 'qwen3-embedding-06b';
 // Fully qualified: a drive (C:\) or UNC (\\server\share\) root, as the backend's PureWindowsPath.is_absolute() requires.
 const fullyQualified = value => typeof value === 'string' && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/])/.test(value);
 // The background review. The installer ships its tree as one archive (files/, profile/ and the support files) and its
@@ -96,7 +99,8 @@ function modelRuntimeConfig({ resourcesPath, localModels }) {
     if (!fullyQualified(server) || !fullyQualified(directory)) return undefined;
     const files = new Map(loadManifest(manifestFile).files.map(file => [file.id, file]));
     if (!MODEL_ROLES.every(role => files.has(role))) return undefined;
-    const weights = Object.fromEntries(MODEL_ROLES.map(role => {
+    const roles = files.has(EMBED_ROLE) ? [...MODEL_ROLES, EMBED_ROLE] : MODEL_ROLES;
+    const weights = Object.fromEntries(roles.map(role => {
       const { name, bytes, sha256 } = files.get(role);
       return [role, { path: path.win32.join(directory, name), bytes, sha256 }];
     }));
