@@ -1,6 +1,7 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from hashlib import sha256
 import json
 import re
 from typing import NamedTuple
@@ -49,6 +50,12 @@ _KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _PRODUCT_PREFIX = f"mcp__{MCP_SERVER}__"
 PRODUCT_DESCRIPTION_LIMIT = 400
 PRODUCT_TARGET_LIMIT = 96
+# Two kinds of argument besides an enumerated one, each declared and each with its own exact rule:
+# a short handle the question names (a record number such as "R2"), bound by a pattern and recorded as
+# given, and an open text the tool reads (a query), bound in length and recorded only by its digest.
+HANDLE_LIMIT = 16
+_PATTERN_LIMIT = 96
+TEXT_LIMIT = 8000
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
 _FENCE = re.compile(r"\x60\x60\x60(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60", re.I)
 _PROGRESS = {
@@ -110,10 +117,12 @@ class ReviewTool:
     """A read-only evidence tool the calling domain lends one review.
 
     `input_schema` is closed by the caller for this one question: an object whose every
-    property is required and is an integer or a string from its own `enum`; a tool without
-    arguments has no properties. `run(arguments)` returns `(text, summary)`: the text goes to
-    the model, the small summary into the receipt; the summary and the arguments are recorded,
-    so neither may carry an original value. `run` is called synchronously on the gate's request
+    property is required and is an integer or a string from its own `enum`, a short ASCII
+    handle under an anchored `pattern` (at most `HANDLE_LIMIT` characters), or one of the
+    declared `texts`; a tool without arguments has no properties. `run(arguments)` returns
+    `(text, summary)`: the text goes to the model, the small summary into the receipt. The
+    summary, the enumerated values and the handles are recorded as given, so none may carry an
+    original value; an open text is recorded only by its digest and length. `run` is called synchronously on the gate's request
     thread, outside the review container: it must return well before the review's deadline and
     must not wait for a lock its caller holds while the review runs. Any object with these four
     attributes serves.
@@ -125,6 +134,9 @@ class ReviewTool:
     # Only for the final-answer tool (`SUBMIT`): the question's `investigate.Submission`, from which its
     # schema is generated and its arguments are read. Every other tool has none.
     submission: object = field(default=None, compare=False, repr=False)
+    # The arguments that are open texts. Each is `{"type": "string", "minLength": 1, "maxLength": N}` in the
+    # schema, and only its digest and length are recorded. Every other argument is recorded as given.
+    texts: tuple = ()
 
 
 # The one tool by which a review with lent tools hands in its final answer. Its call is the answer: the gate
@@ -138,17 +150,47 @@ def offered_name(tool):
     return _PRODUCT_PREFIX + tool.name
 
 
-def _closed_schema(schema):
-    """Whether `schema` is a closed object of enumerated integers and strings, every key required."""
+def _pattern(rule):
+    """A handle's pattern, compiled, or None unless it is anchored ASCII that refuses an empty handle."""
+    pattern = rule.get("pattern")
+    if (type(pattern) is not str or not 2 < len(pattern) <= _PATTERN_LIMIT or not pattern.isascii()
+            or pattern[0] != "^" or pattern[-1] != "$"):
+        return None
+    try:
+        compiled = re.compile(pattern)
+    except (re.error, RecursionError):
+        return None
+    return None if compiled.fullmatch("") else compiled
+
+
+def _closed_schema(schema, texts=()):
+    """Whether `schema` is a closed object, every key required, of enumerated integers and strings, pattern-bound
+    handles and the declared open `texts`, each argument under exactly the rule of its kind."""
     if (type(schema) is not dict or schema.keys() != {"type", "additionalProperties", "required", "properties"}
             or schema["type"] != "object" or schema["additionalProperties"] is not False
             or type(schema["properties"]) is not dict or type(schema["required"]) is not list
             or len(set(schema["required"])) != len(schema["required"])
             or set(schema["required"]) != schema["properties"].keys()):
         return False
+    if (type(texts) is not tuple or len(set(texts)) != len(texts)
+            or not all(type(key) is str and key in schema["properties"] for key in texts)):
+        return False
     for key, rule in schema["properties"].items():
-        if (type(key) is not str or not _KEY_NAME.fullmatch(key) or type(rule) is not dict
-                or rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
+        if type(key) is not str or not _KEY_NAME.fullmatch(key) or type(rule) is not dict:
+            return False
+        if key in texts:
+            if (rule.keys() != {"type", "minLength", "maxLength"} or rule["type"] != "string" or rule["minLength"] != 1
+                    or type(rule["minLength"]) is not int or type(rule["maxLength"]) is not int
+                    or not 1 <= rule["maxLength"] <= TEXT_LIMIT):
+                return False
+            continue
+        if "pattern" in rule:
+            if (rule.keys() != {"type", "pattern", "maxLength"} or rule["type"] != "string"
+                    or type(rule["maxLength"]) is not int or not 1 <= rule["maxLength"] <= HANDLE_LIMIT
+                    or _pattern(rule) is None):
+                return False
+            continue
+        if (rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
                 or type(rule["enum"]) is not list or not rule["enum"]):
             return False
         kind = int if rule["type"] == "integer" else str
@@ -213,14 +255,30 @@ def closing(protocol, answer):
 
 
 def fits(arguments, schema):
-    """Whether a call's arguments are exactly one choice of the closed schema."""
+    """Whether a call's arguments are exactly one choice of the closed schema: an enumerated value, a handle its
+    pattern matches, or an open text within its length."""
     if type(arguments) is not dict or arguments.keys() != set(schema["required"]):
         return False
     for key, value in arguments.items():
         rule = schema["properties"][key]
-        if type(value) is not (int if rule["type"] == "integer" else str) or value not in rule["enum"]:
+        if "enum" in rule:
+            if type(value) is not (int if rule["type"] == "integer" else str) or value not in rule["enum"]:
+                return False
+        elif "pattern" in rule:
+            if (type(value) is not str or len(value) > rule["maxLength"] or not value.isascii()
+                    or not _pattern(rule).fullmatch(value)):
+                return False
+        elif type(value) is not str or not rule["minLength"] <= len(value) <= rule["maxLength"]:
             return False
     return True
+
+
+def recorded_target(tool, arguments):
+    """The arguments of a call as its receipt keeps them: each open text as the digest of its compact JSON (the
+    string as given, not normalized) and its length; every other argument as given."""
+    texts = getattr(tool, "texts", ())
+    return {key: {"text_sha256": sha256(_json(value).encode()).hexdigest(), "text_chars": len(value)}
+            if key in texts else value for key, value in arguments.items()}
 
 
 def check_tools(tools):
@@ -232,8 +290,10 @@ def check_tools(tools):
             submission = getattr(tool, "submission", None)
             # Only the final-answer tool takes structured arguments, and only under the schema the answer's
             # own specification generates.
-            shaped = (_final_schema(tool, submission) if tool.name == SUBMIT
-                      else submission is None and _closed_schema(tool.input_schema))
+            # The final-answer tool declares no open text: its own rules read and record what is handed in.
+            texts = getattr(tool, "texts", ())
+            shaped = (_final_schema(tool, submission) and texts == () if tool.name == SUBMIT
+                      else submission is None and _closed_schema(tool.input_schema, texts))
             if (type(tool.name) is not str or not _PRODUCT_NAME.fullmatch(tool.name) or tool.name == TOOL
                     or not callable(tool.run) or type(tool.description) is not str
                     or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT or not shaped):
