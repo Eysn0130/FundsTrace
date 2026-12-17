@@ -24,6 +24,15 @@ import { ImportColumnMappings } from './ImportColumnMappings';
 const empty: ImportState = { items: [], selectedId: null, reading: false, running: false, stopped: false, error: '', dataVersion: 0, withdrawing: false };
 const idleSnapshot = () => empty;
 const idleSubscribe = () => () => {};
+/** The inspector's line while a file is read: rows read and the estimated share, or the preview's note. */
+function busyText(item: ImportItem) {
+  if (item.phase !== 'uploading' && item.phase !== 'previewing') return '正在识别与核对';
+  if (item.previewNote) return item.previewNote;
+  const parts = ['正在识别与核对'];
+  if (item.previewPercent != null) parts.push(`${item.previewPercent}%`);
+  if (item.rowsRead) parts.push(`已读 ${item.rowsRead.toLocaleString('zh-CN')} 行`);
+  return parts.join(' · ');
+}
 function findNode(nodes: ImportTreeNode[], id?: string): ImportTreeNode | undefined {
   if (!id) return;
   for (const node of nodes) { if (node.id === id) return node; const found = findNode(node.children, id); if (found) return found; }
@@ -341,7 +350,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       <div className="ft-file-outcomes" aria-label="当前文件导入结果">
         {item.job?.withdrawn ? <span>已撤回导入</span> : attachmentStatus ? <span data-tone={attachmentStatus.tone}>{attachmentStatus.label}</span> : countsKnown ? <>
           <span>已导入 {(imported ?? 0).toLocaleString('zh-CN')} 行</span><span>重复 {(duplicates ?? 0).toLocaleString('zh-CN')} 行</span><span data-tone={needsReview ? 'warning' : undefined}>待核对 {needsReview.toLocaleString('zh-CN')} {unacceptedUnit}</span>{others > 0 && <span>未计入 {others.toLocaleString('zh-CN')} {unacceptedUnit}</span>}{counts.removed ? <span>已移除 {counts.removed.toLocaleString('zh-CN')} 行</span> : null}
-        </> : <span>{busy ? '正在识别与核对' : item.phase === 'failed' ? '导入失败' : item.phase === 'skipped' ? '已跳过' : item.loadingMembers ? '读取回执中' : complete || unknown ? '处置待核对' : preview ? '预览待确认' : '等待识别'}</span>}
+        </> : <span>{busy ? busyText(item) : item.phase === 'failed' ? '导入失败' : item.phase === 'skipped' ? '已跳过' : item.loadingMembers ? '读取回执中' : complete || unknown ? '处置待核对' : preview ? '预览待确认' : '等待识别'}</span>}
       </div>
     </div>{directOriginal && actions?.sourceCopy && result?.source_id && originalAvailable && <button type="button" className="button secondary ft-open-copy" disabled={!!downloading} onClick={() => selectedFileAction('open')}><img src={nativeIcon || `/static/ui-icons/${importIcon(item.filename)}.svg`} width="18" height="18" alt="" />打开副本</button>}{selected && <button ref={moreButton} type="button" className="ft-more icon-button" aria-label="文件操作" aria-haspopup="menu"
       aria-expanded={menu?.anchor.trigger === moreButton.current && !!menu} aria-controls={menu ? menuId : undefined}

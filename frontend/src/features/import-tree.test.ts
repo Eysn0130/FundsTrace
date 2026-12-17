@@ -148,3 +148,14 @@ it('says how many documents were kept when none could be read as transactions', 
   render(createElement(TableSummary, { summary }));
   expect(screen.getByRole('status').textContent).toBe('已收下 2 份资料，暂不能读取为流水。');
 });
+it('says how far a running preview has read, its share or that it is summarizing', async () => {
+  const { previewProgress } = await import('./ImportTree');
+  const item = { ...workbook(true), phase: 'uploading' } as ImportItem;
+  expect(previewProgress(item)).toBe('');
+  expect(previewProgress({ ...item, rowsRead: 25384 })).toBe('识别中 · 已读 25,384 行');
+  expect(previewProgress({ ...item, rowsRead: 25384, previewPercent: 48 })).toBe('识别中 · 48%');
+  expect(previewProgress({ ...item, rowsRead: 50768, previewPercent: 99, previewNote: '正在汇总' })).toBe('正在汇总');
+  // A repreview from the import records reports the same way.
+  expect(previewProgress({ ...item, phase: 'previewing', previewPercent: 12 })).toBe('识别中 · 12%');
+  expect(previewProgress({ ...item, phase: 'ready', previewPercent: 12 })).toBe('');
+});

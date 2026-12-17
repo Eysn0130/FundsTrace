@@ -2469,6 +2469,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             with (stream if isinstance(stream, rar_archive.SpooledArchive)
                   else rar_archive.open_archive(stream, decoded_limit=max(expanded_limit - budget["bytes"], 0))) as archive:
                 local = set()
+                if not depth:
+                    import_progress.expect(sum(info.file_size for info in archive.infolist() if not info.is_dir()), archive=True)
                 for info in archive.infolist():
                     budget["members"] += 1
                     if budget["members"] > member_limit:
@@ -2511,7 +2513,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # The complete, size-checked payload owns these bytes now.
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
-                    import_progress.next_member()
+                    import_progress.next_member(0 if depth else size)
                     if member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):

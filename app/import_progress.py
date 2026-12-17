@@ -40,20 +40,40 @@ def write_message(session):
 
 
 class Rows:
-    """Rows read so far: finished members plus the furthest row of the current one."""
+    """Rows read so far: finished members plus the furthest row of the current one.
+
+    Also an estimate of how much of the upload has been interpreted, by bytes:
+    the finished members' sizes plus the current member's size times the share
+    of its rows interpreted, over the expected total (the expanded sizes of an
+    archive's members, or the file's size). Once every member is read the
+    preview is ``summarizing``: binding, checking and the summary remain.
+    """
 
     def __init__(self):
         self.finished, self.current = 0, 0
+        self.bytes_total = self.bytes_finished = self.member_bytes = 0
+        self.member_share = 0.0
+        self.summarizing = False
 
     @property
     def total(self):
         return self.finished + self.current
 
+    @property
+    def percent(self):
+        """0-99 while reading, None before any size is known; never 100 before the preview returns."""
+        if not self.bytes_total:
+            return None
+        done = self.bytes_finished + self.member_bytes * self.member_share
+        return max(0, min(99, int(100 * done / self.bytes_total)))
+
     def at(self, position):
         self.current = max(self.current, position)
 
-    def next_member(self):
+    def next_member(self, size=None):
         self.finished, self.current = self.finished + self.current, 0
+        self.bytes_finished += self.member_bytes
+        self.member_bytes, self.member_share = size or 0, 0.0
 
 
 def rows_read(position):
@@ -63,10 +83,37 @@ def rows_read(position):
         sink.at(position)
 
 
-def next_member():
+def next_member(size=None):
+    """An archive moves to its next member, of ``size`` expanded bytes."""
     sink = getattr(_local, "sink", None)
     if sink is not None:
-        sink.next_member()
+        sink.next_member(size)
+
+
+def expect(size, *, archive=False):
+    """The bytes this preview will interpret: a file's size, or (``archive``) its members' expanded sizes."""
+    sink = getattr(_local, "sink", None)
+    if sink is not None and size and (archive or not sink.bytes_total):
+        sink.bytes_total = size
+        if archive:
+            # The archive's own bytes are not interpreted; its members are, one by one.
+            sink.bytes_finished, sink.member_bytes, sink.member_share = 0, 0, 0.0
+        elif not sink.member_bytes:
+            sink.member_bytes = size
+
+
+def rows_interpreted(index, count):
+    """The current table's rows have been interpreted up to ``index`` of ``count``."""
+    sink = getattr(_local, "sink", None)
+    if sink is not None and count:
+        sink.member_share = min(1.0, index / count)
+
+
+def summarizing():
+    """Every member is read; the preview binds, checks and summarizes."""
+    sink = getattr(_local, "sink", None)
+    if sink is not None:
+        sink.summarizing, sink.member_share = True, 1.0
 
 
 @contextmanager

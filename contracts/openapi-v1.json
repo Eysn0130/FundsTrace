@@ -3625,6 +3625,17 @@
             "title": "Message",
             "type": "string"
           },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
           "recoverable": {
             "default": false,
             "title": "Recoverable",
