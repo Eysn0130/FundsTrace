@@ -57,6 +57,7 @@ DOMAINS = ("pair", "trace")
 ENDED = {"verified", "unresolved", "unavailable"}
 START_SECONDS = 300
 STOP_SECONDS = 60
+EMBED_ROLE = "qwen3-embedding-06b"
 
 
 # ---------------------------------------------------------------- inputs
@@ -332,6 +333,8 @@ def make_runtime(models, server, review_files, node, folder):
     entries, weights = {}, {}
     for item in manifest:
         real = Path(models) / item["name"]
+        if item["id"] == EMBED_ROLE and not real.exists():
+            continue  # The embedding model is optional to the runtime; reviews do not use it.
         if not real.is_file() or real.stat().st_size != item["bytes"]:
             raise SystemExit(f"{item['name']}: missing or of another size in {models}")
         digest = hashlib.sha256()
