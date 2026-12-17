@@ -51,7 +51,7 @@ $Report = [ordered]@{
         upgradedPresentationPreferences = 'not-run'
         upgradedExistingCaseData = 'not-run'; legacyCasePackageCompatible = 'not-run'
         upgradedAnalysisAndAtomicCanvas = 'not-run'
-        sameVersionReinstalled = 'not-run'; reinstalledResourceIntegrity = 'not-run'
+        sameVersionReinstalled = 'not-run'; runningAppReplacedInOneRun = 'not-run'; reinstalledResourceIntegrity = 'not-run'
         reinstalledDataFilesUnchanged = 'not-run'; reinstalledExistingCaseData = 'not-run'
         reinstalledPresentationPreferences = 'not-run'
         installedBackendWithoutActivation = 'not-run'; installedBackendAuthentication = 'not-run'
@@ -1116,6 +1116,33 @@ public static class FundsTraceUpdateWindowState {
         throw 'No live installed Agent Host was confirmed on the later start.'
     }
     $Report.checks.agentHostCleanup = 'passed'
+
+    $Stage = 'runningAppReplacedInOneRun'
+    # A user updating with FundsTrace open: one silent run of the installer must close the app and replace the
+    # installation (a marker inside it is gone), not only close it and leave the old files for a second run.
+    $RunningApp = [Diagnostics.Process]::Start([Diagnostics.ProcessStartInfo]@{ FileName = (Join-Path $InstallRoot 'FundsTrace.exe'); WorkingDirectory = $InstallRoot; UseShellExecute = $false })
+    try {
+        $Watch = [Diagnostics.Stopwatch]::StartNew()
+        # Fully started, as a user's open app is: the window and its Agent Host up.
+        while (-not $RunningApp.HasExited -and $Watch.Elapsed.TotalSeconds -lt 120 -and
+            -not @(Get-InstalledAgentNodes | Where-Object { $_.ParentProcessId -eq $RunningApp.Id }).Count) { Start-Sleep -Milliseconds 500 }
+        Start-Sleep -Seconds 5
+        if ($RunningApp.HasExited) { throw 'The installed app ended before it was replaced while running.' }
+        $RunningMarker = Join-Path $InstallRoot 'resources/running-replacement-marker.txt'
+        [IO.File]::WriteAllText($RunningMarker, 'replace me')
+        $Watch.Restart()
+        try { Invoke-Nsis 'replacement over the running app' $InstallerPath '/S' }
+        catch { $Report.runningReplacement = [ordered]@{ seconds = [math]::Round($Watch.Elapsed.TotalSeconds, 1); markerKept = (Test-Path -LiteralPath $RunningMarker); appExited = $RunningApp.HasExited }; throw 'One silent run over the running app did not replace the installation.' }
+        $Report.runningReplacement = [ordered]@{ seconds = [math]::Round($Watch.Elapsed.TotalSeconds, 1); markerKept = (Test-Path -LiteralPath $RunningMarker); appExited = $RunningApp.HasExited }
+        if ($Report.runningReplacement.markerKept) { throw 'One silent run over the running app left the old installation in place.' }
+        if (-not $RunningApp.WaitForExit(30000)) { throw 'The running app did not close for its replacement.' }
+    } finally {
+        if (-not $RunningApp.HasExited) { $script:TimedOutProcesses.Add($RunningApp); [void]$RunningApp.CloseMainWindow() }
+    }
+    Assert-Installed $CurrentVersion
+    Assert-InstalledResources
+    Assert-Sentinel
+    $Report.checks.runningAppReplacedInOneRun = 'passed'
 
     $Stage = 'installedApplicationStarted'
     $AppReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app-smoke.json'
