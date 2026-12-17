@@ -188,6 +188,14 @@ def main():
         if "预付款返还" not in found or not report["query_embeddings"]:
             raise SystemExit("retrieval did not use the embedding model or missed the source: "
                              + json.dumps(report, ensure_ascii=False) + found[:300])
+        # The background review's keyword lookup on the database the engine just built: same chunk as the
+        # engine's search, and not one embedding asked for.
+        from app.services.knowledge import lookup
+        before = models.embedded()
+        hits = lookup.search("7", "预付款返还")
+        report["lookup"] = {"hits": len(hits), "embeddings": models.embedded() - before}
+        if not hits or "预付款返还" not in hits[0]["text"] or hits[0]["chunk"] not in found or report["lookup"]["embeddings"]:
+            raise SystemExit("keyword lookup differs from the engine: " + json.dumps(report, ensure_ascii=False))
         vault = call("export", {"case": "7", "session": bound["session"], "seq": seq})
         reader = call("export", {"case": "7", "session": bound["session"], "seq": seq, "reader": True})
         report["export"] = {"markdown_pages": vault["count"], "reader_files": reader["files"]}
