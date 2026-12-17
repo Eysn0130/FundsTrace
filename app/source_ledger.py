@@ -202,7 +202,8 @@ def install_source_views(connection):
     # each source role/account and every card, rather than max(card) per flow.
     columns = {row[0] for row in connection.execute("""select column_name from information_schema.columns
         where table_schema='main' and table_name='flow_source_cards'""").fetchall()}
-    if columns and not {"role", "own_account"} <= columns:
+    dropped = bool(columns) and not {"role", "own_account"} <= columns
+    if dropped:
         connection.execute("drop table flow_source_cards")
     connection.execute("""create table if not exists flow_source_cards (
         case_id bigint not null,flow_id bigint not null,role varchar not null,
@@ -232,6 +233,9 @@ def install_source_views(connection):
         case_id bigint not null,source_id varchar not null,logic_version varchar not null,
         schema_version varchar not null,generation integer not null,program varchar not null,
         fingerprint varchar not null,primary key(case_id,source_id))""")
+    if dropped:
+        # The cards of every source went with the old table: no mark stands for them.
+        connection.execute("delete from source_index_refreshes")
     refresh_stale(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
