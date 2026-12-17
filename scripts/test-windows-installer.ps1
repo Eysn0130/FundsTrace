@@ -318,24 +318,30 @@ function Assert-Sentinel {
 # Windows Error Reporting. The application prepares them on first use; here they are made directly.
 $ReviewContainerMappings = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
 $ReviewCrashExclusions = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications'
+$ReviewDumpFolder = Join-Path $env:LOCALAPPDATA 'CrashDumps'
 function New-ReviewTraces {
     $Code = 'import sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
         'sid = w.container_sid()[1]; assert w.exclude_from_crash_reports(w.NODE_NAME); print(sid)'
     $Sid = (Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60).Trim()
     if ($Sid -notmatch '\AS-1-15-2(-\d+){7}\z') { throw 'The review container could not be created for the uninstall check.' }
+    # A crash dump of the review's Node as a fail-fast crash would leave it (synthetic bytes).
+    [void](New-Item -ItemType Directory -Force -Path $ReviewDumpFolder)
+    [IO.File]::WriteAllBytes((Join-Path $ReviewDumpFolder 'fundstrace-review-node.exe.4242.dmp'), [byte[]](1, 2, 3))
     return $Sid
 }
 function Test-ReviewTraces([string]$Sid) {
     $Excluded = $null -ne (Get-ItemProperty -LiteralPath $ReviewCrashExclusions -Name 'fundstrace-review-node.exe' -ErrorAction SilentlyContinue)
-    return [ordered]@{ container = (Test-Path -LiteralPath (Join-Path $ReviewContainerMappings $Sid)); crashExclusion = $Excluded }
+    $Dumps = @(Get-ChildItem -LiteralPath $ReviewDumpFolder -Filter 'fundstrace-review-node.exe.*.dmp' -File -ErrorAction SilentlyContinue).Count
+    return [ordered]@{ container = (Test-Path -LiteralPath (Join-Path $ReviewContainerMappings $Sid)); crashExclusion = $Excluded
+        crashDumps = $Dumps -gt 0 }
 }
 function Remove-ReviewTraces([string]$Sid) {
     # Only after the uninstaller failed to: the test's own traces must not outlive it.
     $Code = 'import ctypes, sys; sys.path.insert(0, sys.argv[1]); from app.services import review_isolation_win as w; ' +
-        'w.delete_container(); ctypes.WinDLL("wer").WerRemoveExcludedApplication(w.NODE_NAME, 0)'
+        'w.delete_container(); ctypes.WinDLL("wer").WerRemoveExcludedApplication(w.NODE_NAME, 0); w.clear_review_dumps()'
     [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $Code, $ProjectRoot) -Environment $PythonEnvironment -TimeoutSeconds 60)
     $Traces = Test-ReviewTraces $Sid
-    if ($Traces.container -or $Traces.crashExclusion) { throw 'The review traces of this test remain.' }
+    if ($Traces.container -or $Traces.crashExclusion -or $Traces.crashDumps) { throw 'The review traces of this test remain.' }
 }
 function Assert-InstalledResources {
     foreach ($Relative in @('FundsTrace.exe', 'resources/app.asar', 'resources/backend/funds-trace-backend.exe',
@@ -936,7 +942,7 @@ public static class FundsTraceUpdateWindowState {
     $Stage = 'reviewTracesMade'
     $ReviewSid = New-ReviewTraces
     $Traces = Test-ReviewTraces $ReviewSid
-    if (-not ($Traces.container -and $Traces.crashExclusion)) { throw 'The review traces were not made.' }
+    if (-not ($Traces.container -and $Traces.crashExclusion -and $Traces.crashDumps)) { throw 'The review traces were not made.' }
     $Stage = 'sameVersionReinstalled'
     $ReinstallDatabaseSha256 = Get-Sha256 (Join-Path $DataDirectory 'fund.duckdb')
     # Started from inside the installation, as the in-app update starts it (it inherits the app's working directory).
@@ -1197,7 +1203,7 @@ public static class FundsTraceUpdateWindowState {
     $Report.checks.installedExecutableRemoved = 'passed'
     $Stage = 'reviewTracesRemoved'
     $Traces = Test-ReviewTraces $ReviewSid
-    if ($Traces.container -or $Traces.crashExclusion) { throw 'Uninstall left the review container or its crash-report exclusion.' }
+    if ($Traces.container -or $Traces.crashExclusion -or $Traces.crashDumps) { throw 'Uninstall left the review container, its crash-report exclusion or its crash dumps.' }
     $Report.checks.reviewTracesRemoved = 'passed'
     $Stage = 'syntheticDataRetained'
     Assert-Sentinel
