@@ -347,6 +347,55 @@ def test_writes_of_a_waiting_case_are_read_once_and_a_stop_leaves_the_case_unrea
     assert len(_read(cid)[0]) == 1 and reads == [cid, cid]
 
 
+@pytest.mark.parametrize("how", ["stored", "raised"])
+def test_a_stop_that_times_out_leaves_the_database_alone_and_the_case_not_failed(client, make_case, monkeypatch, how):
+    """The application closes the database after waiting ten seconds for the worker (advisor
+    2026-12-17). A worker past that wait touches the database no more, in particular not to take
+    up what it stored or to record a failure: an error from a database closing under it is no failure."""
+    cid = make_case(f"identity stop timeout {how}")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert len(_read(cid)[0]) == 1
+    started, go, entered = threading.Event(), threading.Event(), []
+    refresh, transaction, failed = account_identity.refresh, db.import_transaction, []
+
+    def slow(case_id):
+        # Stored whole before the stop, or failing as the database closes under it.
+        stored = refresh(case_id) if how == "stored" else None
+        started.set()
+        assert go.wait(60)
+        if how == "raised":
+            raise RuntimeError("synthetic: the connection closed")
+        return stored
+
+    def counted(**kwargs):
+        if account_identity._cancel.is_set() and threading.current_thread() is account_identity._worker:
+            entered.append(1)
+        return transaction(**kwargs)
+    monkeypatch.setattr(account_identity, "refresh", slow)
+    monkeypatch.setattr(db, "import_transaction", counted)
+    monkeypatch.setattr(account_identity, "_failed", lambda case_id, error: failed.append(error))
+    with db.transaction():
+        db.x("delete from ledger_identity_state where case_id=?", [cid])
+        account_identity.read_later(cid)
+    assert started.wait(60)
+    worker = account_identity._worker
+    assert account_identity.stop(0.05) is False
+    go.set()
+    worker.join(60)
+    assert not worker.is_alive() and entered == [] and failed == []
+    monkeypatch.undo()
+    assert account_identity.unread(cid) == "pending"
+    assert len(_read(cid)[0]) == 1
+
+
+def test_the_worker_is_not_awaited_within_a_transaction():
+    with db.transaction(), pytest.raises(RuntimeError):
+        account_identity.wait_idle(0)
+    with db.transaction(), pytest.raises(RuntimeError):
+        account_identity.stop(0)
+
+
 def test_a_case_written_before_the_policy_is_read_after_start(client, make_case):
     cid = make_case("identity ensure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))

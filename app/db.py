@@ -1114,6 +1114,19 @@ def _interactive_gib(engine_bytes):
     return 2 if engine_bytes >= 6 * 1024**3 else 1
 
 
+def close(timeout=10):
+    """End the process's database: the background reading of ledger identities first, then the
+    connection under the writers' lock. A worker still running past ``timeout`` touches the database
+    no more (``account_identity.stop``)."""
+    from . import account_identity
+    account_identity.stop(timeout)
+    global _con
+    with _lock:
+        if _con is not None:
+            _con.close()
+            _con = None
+
+
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()

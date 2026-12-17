@@ -1192,6 +1192,8 @@ def _read(case_id):
     """
     from . import db
     from .services import upgrade_reread
+    # Asked to stop, the worker touches the database no more: it may be closing (``stop``).
+    _step()
     # As much memory as the import that wrote the case: a large case has the local models make way.
     budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
         "ledger_identity", relieve=upgrade_reread.large_write(case_id))
@@ -1217,6 +1219,7 @@ def _read(case_id):
                 return
         if mode() != "on":
             return
+        _step()
         with db.import_transaction(single_thread=True):
             _step()
             if _taking_up(case_id):
@@ -1337,7 +1340,13 @@ def _work():
             with _guard:
                 _tried.discard(case_id)
         except Exception as error:  # noqa: BLE001 - the case stays unread; the next write or start tries again
-            _failed(case_id, error)
+            if _cancel.is_set():
+                # Stopped: the database may have closed under the read. Nothing failed, and nothing
+                # is written to a database that may be closed.
+                with _guard:
+                    _tried.discard(case_id)
+            else:
+                _failed(case_id, error)
 
 
 def _queue(case_ids):
@@ -1514,8 +1523,16 @@ def read_now(case_id):
         _failed(case_id, error)
 
 
+def _outside_transaction():
+    from . import db
+    if getattr(db._transaction_state, "depth", 0):
+        # The worker waits for this transaction to end: waiting for the worker in it waits for ever.
+        raise RuntimeError("The ledger identity worker cannot be awaited within a transaction")
+
+
 def wait_idle(timeout=None):
     """Wait for the worker to have read what waits; True when none is left running."""
+    _outside_transaction()
     worker = _worker
     if worker is not None:
         worker.join(timeout)
@@ -1525,6 +1542,7 @@ def wait_idle(timeout=None):
 def stop(timeout=None):
     """Before the database closes: drop the cases that wait, end the one being read at its next step
     (it stays unread) and wait for the worker; True when none is left running."""
+    _outside_transaction()
     with _guard:
         _pending.clear()
         _tried.clear()
