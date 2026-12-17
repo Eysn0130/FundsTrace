@@ -42,7 +42,9 @@ function closeFlow(counts, ports, mode = 'startup') {
       for (let i = 0; i < 3; ++i) { const value = await check(); if (value) return value; }
       throw new Error('TIMEOUT');
     },
-    nativeStartupWindow:async () => {
+    nativeStartupWindow:async (_root, _pid, { action = 'Inspect' } = {}) => {
+      // The close check first reads that the process shows exactly one window.
+      if (action === 'Inspect') return {status:'passed'};
       calls.push('close'); primary.done = true;
       return {status:'passed', interaction:{CloseButtonClicked:true, WindowClosedObserved:true}};
     },
