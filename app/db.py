@@ -1176,8 +1176,11 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
-                candidate.execute(f"""create or replace view source_effective_flows as
-                    with recursive {table_cancellation_links.ctes()},
+                def source_effective_sql(case=None):
+                    """The source-effective flows; with ``case`` (a SQL expression) only that case's,
+                    every lookup started from that case's rows (the same rows as filtering the whole)."""
+                    scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1186,7 +1189,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1241,6 +1244,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
+                        {scope('c')}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
@@ -1254,12 +1258,16 @@ def con():
                     ), nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join flows f
                         on l.case_id=f.case_id and l.flow_id=f.id
-                      where f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')=''
+                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from flows f
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
-                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id""")
+                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
+                    {"where f.case_id=" + case if case is not None else ""}"""
+                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
+                                  + source_effective_sql("cid"))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1339,6 +1347,16 @@ def con():
                     {endpoint_joins}
                     {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
+                # One case's effective flows, computed from that case's rows alone: a reader of one case
+                # passes it here instead of filtering effective_flows, whose lookups run over every case.
+                case_projection = (effective_projection
+                                   .replace("(select * from card_account_aliases)",
+                                            "(select * from card_account_aliases where case_id=cid)", 1)
+                                   .replace("from source_effective_flows f", "from case_source_effective_flows(cid) f", 1)
+                                   .replace("left join flow_source_card_projection c on",
+                                            "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
+                assert case_projection.count("cid") == 3
+                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
@@ -1501,6 +1519,16 @@ def q(sql, params=None):
         if "trade_time" in row and row.get("trade_time_original"):
             row.update(transaction_time.public(row))
     return clean(rows)
+
+
+def case_flows(case_id):
+    """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
+    return f"case_effective_flows({int(case_id)})"
+
+
+def case_source_flows(case_id):
+    """``source_effective_flows`` of one case, computed from that case's rows alone."""
+    return f"case_source_effective_flows({int(case_id)})"
 
 
 def q_raw(sql, params=None):

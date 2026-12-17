@@ -133,7 +133,7 @@ def _candidates(case_id, summary_scope=None):
                 amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
                 coalesce(self_account,''),coalesce(self_name,''))>1)
         select f.id,{fields} from flows f join dup d on d.id=f.id
-        where f.case_id=? and f.id in (select id from source_effective_flows where case_id=? and id in (select id from dup))
+        where f.case_id=? and f.id in (select id from {db.case_source_flows(case_id)} where case_id=? and id in (select id from dup))
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
@@ -146,10 +146,10 @@ def _candidates(case_id, summary_scope=None):
     # the other columns aside (``import_posting_overlap.held_rows``): a row it
     # leaves pending there is pending here too, so such flows group by those
     # fields alone (ruling 2026-12-04, item 1).
-    special = db.q_raw("""with coarse as materialized (
+    special = db.q_raw(f"""with coarse as materialized (
             select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
                    coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
-            from flows where case_id=? and id in (select id from source_effective_flows where case_id=?)
+            from flows where case_id=? and id in (select id from {db.case_source_flows(case_id)} where case_id=?)
             qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
         flagged as (select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
@@ -310,7 +310,7 @@ def _links(case_id):
         return set(), set(), {}
     # Flows holding an active row with such a cell, registered under the
     # row's own source or under another source of the same member bytes.
-    linked = [row["flow_id"] for row in db.q_raw("""
+    linked = [row["flow_id"] for row in db.q_raw(f"""
             select distinct fs.flow_id from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
@@ -320,11 +320,11 @@ def _links(case_id):
               and c.member_path=cm.member_path and c.source_row=r.source_row
             where fs.case_id=? and r.disposition in ('imported','duplicate')
               and c.heading in (select unnest(?::varchar[]))
-              and fs.flow_id in (select id from source_effective_flows where case_id=?)""",
+              and fs.flow_id in (select id from {db.case_source_flows(case_id)} where case_id=?)""",
                                                               [case_id, headings, case_id])]
     if not linked:
         return set(), set(), {}
-    flows = {row["id"]: row for row in db.q_raw("""
+    flows = {row["id"]: row for row in db.q_raw(f"""
             with linked as materialized (
               select * from flows where case_id=? and id in (select unnest(?::bigint[])))
             select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
@@ -333,7 +333,7 @@ def _links(case_id):
               and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
               and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
               and coalesce(f.self_account,'')=coalesce(l.self_account,'')
-            where f.id in (select id from source_effective_flows where case_id=?)""", [case_id, linked, case_id])}
+            where f.id in (select id from {db.case_source_flows(case_id)} where case_id=?)""", [case_id, linked, case_id])}
     rows = _rows(case_id, list(flows))
     confirmed = _confirmed(case_id, list(flows))
     own, related, scopes = defaultdict(set), defaultdict(set), defaultdict(set)
