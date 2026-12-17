@@ -188,6 +188,8 @@ def _current_limit(c):
     return memory_bytes(text)
 
 
+# The thread holding the current loan (memory_headroom), None without one.
+_headroom_thread = None
 # A context factory that releases other local memory for one long write
 # (the local models: model_runtime.hold_for_write); it yields True once released.
 _memory_relief = None
@@ -225,7 +227,9 @@ def memory_headroom(reason: str, *, relieve=False):
     # (at most 5 for each process, model_runtime.hold_for_write), and readers
     # are not kept waiting for it. Ordinary writes never ask: the background
     # review would reload.
-    if (relieve and _memory_relief is not None and _active_headroom is None
+    # Only this thread's own loan makes it nested: another thread's loan, read
+    # outside the lock, says nothing of the budget this write will find.
+    if (relieve and _memory_relief is not None and _headroom_thread != threading.get_ident()
             and not getattr(_transaction_state, "depth", 0)):
         resting = _memory_limit or 0
         if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
@@ -256,7 +260,7 @@ def memory_headroom(reason: str, *, relieve=False):
 @contextmanager
 def _headroom(reason):
     """memory_headroom's loan, under the lock; see there."""
-    global _active_headroom, _headroom_text
+    global _active_headroom, _headroom_text, _headroom_thread
     c = con()
     with _read_admission:
         text = _limit_text(c)
@@ -276,11 +280,11 @@ def _headroom(reason):
             # increase. Restore before this write uses the old high limit.
             _set_memory_limit(c, previous)
             _headroom_text = None
-    _active_headroom = target, workers
+    _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     try:
         yield target
     finally:
-        _active_headroom = None
+        _active_headroom = _headroom_thread = None
         if target != previous:
             raised_text = None
             try:

@@ -68,3 +68,43 @@ def test_a_large_case_decision_gets_the_loan_and_asks_the_models_before_the_lock
     with db.case_headroom("pair_decision", cid):
         pass
     assert held == []
+
+
+def test_another_threads_loan_does_not_stop_a_large_write_asking_the_models(database, make_case, monkeypatch):
+    import threading
+    from contextlib import contextmanager
+
+    GiB = 1024**3
+    cid = make_case("Synthetic concurrent loan")
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**6)
+    asked, loaned, release = [], threading.Event(), threading.Event()
+
+    @contextmanager
+    def hold():
+        asked.append(threading.get_ident())
+        yield True
+
+    monkeypatch.setattr(db, "_memory_relief", hold)
+
+    def import_in_progress():
+        with db.memory_headroom("import"):
+            loaned.set()
+            release.wait(10)
+
+    other = threading.Thread(target=import_in_progress)
+    other.start()
+    assert loaned.wait(10)
+    result = []
+    decision = threading.Thread(target=lambda: result.append(db.case_headroom("pair_decision", cid).__enter__()))
+    decision.start()
+    for _ in range(100):
+        if asked:
+            break
+        threading.Event().wait(0.05)
+    assert asked and asked[0] == decision.ident  # asked before queueing on the lock
+    release.set()
+    other.join(10)
+    decision.join(10)
