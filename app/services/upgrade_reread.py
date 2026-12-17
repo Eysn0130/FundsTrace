@@ -104,27 +104,39 @@ from .cases import ServiceError
 #      placeholder read as blank for keys (counterparty.is_placeholder); an
 #      endpoint whose account cell is blank or a placeholder keyed by its
 #      card (P1); blank own cells the balance chain carries filled (S8); each
-#      row's identity cells registered (import_identity_cells).
-REREAD_GENERATION = 22
+#      row's identity cells registered (import_identity_cells); one plainly
+#      labelled account and one plainly labelled card stated in full above
+#      the header are the owner's account and its card (H1); a bank's query
+#      feedback without query annotations is told by its branch and voucher
+#      fields beside a query account and read by the same-class reading.
+#  23  cancellation-reference-v2: a placeholder transaction number ("-",
+#      N/A, 无 ...; import_posting_overlap.is_placeholder) is no reference, so it
+#      no longer pairs a strict cancellation; such a row reads as having no
+#      number (trade_no_basis "none", an empty trade_no) in every reference role.
+#      posting-identity-v10: "nan" alone is such a placeholder too. Also covers
+#      the two readings added to generation 22 after it reached main (the
+#      account and card above the header; a bank's query feedback).
+REREAD_GENERATION = 23
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {22: "29403f9d43338cdc311d80a74d0c7f8b"}
+READINGS_PINNED = {23: "b317401beab09bc8c4d820ab7fe08870"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
-    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution
+    from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
     readings = {"profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
                                     *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
-                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION],
+                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
+                             table_cancellations.REFERENCE_READING],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})

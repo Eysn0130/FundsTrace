@@ -198,15 +198,15 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    with db._lock:
+    # Borrow write headroom for a large case's projections (see services.cases.stats).
+    with db.memory_headroom("case_stats"), db._lock:
         from . import funds_projection
-        result = db.q(funds_projection.cte("select * from effective_flows where case_id=?") + """
+        # Accounts are counted below (account_count); the facts need only these columns.
+        result = db.q(funds_projection.cte(
+            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
             select
               (select count(*) from ordinary_facts) as flows,
-              (select count(distinct a) from (
-                  select payer_account as a from ordinary_facts
-                  union all select payee_account as a from ordinary_facts
-               ) where a is not null and a <> '') as accounts,
+              0 as accounts,
               (select count(*) from batches where case_id = ?) as batches
         """, [case_id, case_id])[0]
         result["import_coverage"] = import_coverage(case_id)

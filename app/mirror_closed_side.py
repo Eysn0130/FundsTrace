@@ -61,8 +61,10 @@ POLICY = "mirror-closed-side-v1"
 HORIZON = mirror_pairs.RULE_DAYS
 # Any record that could compete within this range refuses the proof, closed or not.
 SCAN = mirror_pairs.PENDING_DAYS
-# How far a receipt's clock may run ahead of its payment's.
-SKEW = timedelta(seconds=30)
+# How far a receipt's clock may run ahead of its payment's: the rules' own allowance (axiom C,
+# mirror_pairs.posting_order). prove() refuses coarse clocks, so on the records it orders, forward()
+# below reads as posting_order() does.
+SKEW = mirror_pairs.AHEAD
 MOST = mirror_pairs.GROUP_LIMIT
 
 

@@ -88,32 +88,23 @@ def test_full_stats_dto_matches_frozen_account_sql(client, database, make_case, 
     assert actual.json()['accounts'] == len(expected_accounts)
 
 
-def test_visible_accounts_expand_once_and_materialize_only_four_columns(database, make_case, monkeypatch):
+def test_account_sets_are_read_one_after_the_other_with_narrow_rows(database, make_case, monkeypatch):
+    """A large case's fact projection and visible records do not fit the budget at once (P5)."""
     cid, expected = account_case(database, make_case)
     original, statements = database.q_raw, []
 
     def query(sql, params=None):
-        if 'count(distinct account) accounts' in sql and 'effective_visible_flows' in sql:
+        if 'account' in sql and ('ordinary_facts' in sql or 'effective_visible_flows' in sql):
             statements.append((sql, params))
         return original(sql, params)
 
     monkeypatch.setattr(database, 'q_raw', query)
     assert cases.account_count(cid) == len(expected)
-    assert len(statements) == 1
-    sql, params = statements[0]
-    assert sql.count('effective_visible_flows') == 1
-    assert params == [cid, cid]
-    plan = json.loads(original('explain (format json) ' + sql, params)[0]['explain_value'])
-
-    def walk(nodes):
-        for node in nodes:
-            yield node
-            yield from walk(node.get('children', []))
-
-    materialized = [node for node in walk(plan) if node.get('extra_info', {}).get('CTE Name') == '_stats_visible_accounts']
-    assert len(materialized) == 1
-    projections = materialized[0]['children'][0]['extra_info']['Projections']
-    assert projections == ['payer_account', 'payee_account', 'self_account', 'source_counter_id']
+    facts, visible = statements
+    assert 'effective_visible_flows' not in facts[0] and facts[1] == [cid]
+    assert 'select case_id,id,amount,currency,balance,payer_account,payee_account' in ' '.join(facts[0].split())
+    assert visible[0].count('effective_visible_flows') == 1 and 'ordinary_facts' not in visible[0]
+    assert visible[1] == [cid]
 
 
 @pytest.mark.parametrize('private', [False, True], ids=['shared-lock', 'private-snapshot'])
