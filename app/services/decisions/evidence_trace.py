@@ -22,6 +22,7 @@ from collections import Counter
 from datetime import timedelta
 from typing import Mapping, NamedTuple
 
+from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
 from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show,
                             _span, _valid_id, _when, _written)
@@ -304,6 +305,28 @@ def _pick(question, record):
     if type(record) is not int or not 0 <= record < len(question.records):
         raise ArgumentError(f"record 须是 0（到账）到 {len(question.records) - 1} 之间的整数（选项 R 后的数字）。")
     return question.records[record]
+
+
+# --- the opening dossier ------------------------------------------------------
+
+DOSSIER = "trace-dossier-v1"
+
+
+def dossier(window, options):
+    """The trace question's dossier from its verified window (`trace_route._read`): R0 the arrival, Rn the n-th
+    candidate outflow (the options' numbers), each with its physical row and the cells as the original writes
+    them; and the competition the program checks: each other candidate, and a balance held before the arrival."""
+    material = window.material
+    rows = [material["本笔入账"], *material["全部候选出账"]]
+    if len(window.cited) != len(rows):
+        raise ValueError("every row of the window cites its registered place")
+    records = {f"R{index}": {"原行": row["原行"], "place": place, "cells": row["列号、表头、原值"]}
+               for index, (row, place) in enumerate(zip(rows, window.cited))}
+    rivals = {f"row:R{index}": f"R{index}的出账才是本笔的去向" for index in range(1, len(rows))}
+    rivals["opening:balance"] = "出账由入账前已有的余额支付，不来自本笔"
+    head = {"成员": material["成员"], "表头行": material["表头行"], "本笔入账": "R0",
+            "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
+    return evidence.dossier(DOSSIER, head, records, rivals, options)
 
 
 # --- reading a bound arrival from the case ----------------------------------
