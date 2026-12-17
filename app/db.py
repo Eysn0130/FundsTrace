@@ -3,6 +3,8 @@
 import datetime
 import decimal
 import json
+import os
+import sys
 import threading
 from contextlib import ExitStack, contextmanager
 
@@ -14,7 +16,63 @@ from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "fund.duckdb"
 
-_lock = threading.RLock()
+LOCK_CHECKS = os.environ.get("FUND_DB_LOCK_CHECKS") in ("raise", "report")
+lock_violations = []  # (kind, site) seen under LOCK_CHECKS; the test run fails on any
+_reported = set()
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _violation(kind, *, product_only=False):
+    """A database use that can wait on itself: tests fail on it, the product records it once a site.
+    With ``product_only``, only a use from the application's own code counts (a test may use the
+    connection of its own single thread directly)."""
+    # The nearest caller outside this module (and contextlib): cheap, since a use the product
+    # already recorded returns here on every call.
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_code.co_filename == __file__
+                                 or frame.f_code.co_filename.endswith("contextlib.py")):
+        frame = frame.f_back
+    filename = frame.f_code.co_filename if frame is not None else "?"
+    if product_only and not filename.startswith(_APP_DIR):
+        return
+    site = f"{os.path.basename(filename)}:{frame.f_lineno if frame is not None else 0}"
+    if LOCK_CHECKS:
+        lock_violations.append((kind, site))
+        if os.environ.get("FUND_DB_LOCK_CHECKS") == "raise":
+            raise RuntimeError(f"{kind} at {site}")
+        return
+    if (kind, site) not in _reported:
+        _reported.add((kind, site))
+        from . import diagnostics
+        diagnostics.record("database_lock_order", code=kind, site=site)
+
+
+class _WritersLock:
+    """The writers' lock. Taken within a read snapshot it waits for a writer that waits for the snapshot
+    to end (``read_snapshot`` holds ``_read_admission``, which a writer takes after this lock)."""
+
+    def __init__(self):
+        self._inner = threading.RLock()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if in_read_snapshot():
+            _violation("writers_lock_in_read_snapshot")
+        return self._inner.acquire(blocking, timeout)
+
+    def release(self):
+        self._inner.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def _is_owned(self):
+        return self._inner._is_owned()
+
+
+_lock = _WritersLock()
 _con = None
 _transaction_state = threading.local()
 _read_state = threading.local()
@@ -71,7 +129,8 @@ def read_snapshot():
     _require_snapshot_entry()
     ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
-        con()  # Initialize before admission: writers acquire _lock first.
+        with _lock:  # Initialize before admission: writers acquire _lock first.
+            con()
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
@@ -1137,6 +1196,10 @@ def _interactive_gib(engine_bytes):
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    if not _lock._is_owned():
+        # The shared connection is used after this returns: without the lock another thread's
+        # transaction may be open on it.
+        _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
         if _con is None:
             candidate = _connect(DB_PATH)

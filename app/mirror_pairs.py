@@ -4325,7 +4325,8 @@ def ensure():
                 # Only a case whose counts actually change gets a new revision.
                 if rebuild(row["case_id"]):
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        db.con().execute("checkpoint")
+        with db._lock:
+            db.con().execute("checkpoint")
 
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,

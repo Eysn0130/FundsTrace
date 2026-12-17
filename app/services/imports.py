@@ -898,6 +898,12 @@ def _ordinary_csv_member(profile, source, member):
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+    # The history is read through a cursor on the shared connection, drained under the writers' lock.
+    with db._lock:
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+
+
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -4569,7 +4575,7 @@ def _source_available(session):
 
 
 def _source_session(case_id, source_id):
-    with db._lock:
+    with db.read_lock():
         cid = _cid(case_id)
         rows = db.q_raw("select * from import_sources where case_id=? and source_id=? and origin='upload'", [cid, source_id])
         sessions = db.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, source_id])
@@ -4735,7 +4741,9 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
 
 
 def get_source_file(case_id, source_id):
-    with db._lock:
+    # Within a read snapshot (intake) the snapshot is the read: taking the writers' lock there waits
+    # for a writer that itself waits for the snapshot to end.
+    with db.read_lock():
         session = _source_session(case_id, source_id)
         return _source(session, snapshot=True), session["filename"]
 
