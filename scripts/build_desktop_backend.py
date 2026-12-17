@@ -89,6 +89,9 @@ def resource_files() -> list[tuple[Path, str]]:
         if not isinstance(key, Ed25519PublicKey):
             raise SystemExit("Only an Ed25519 activation public key is supported")
         resources.append((public_key, "activation-public-key.pem"))
+    # The review's investigation procedures, read by the host and checked against their registered digests.
+    resources += [(source, str(source.relative_to(ROOT)))
+                  for source in sorted((ROOT / "resources" / "review-skills").glob("*/SKILL.md"))]
     dist = ROOT / "frontend" / "dist"
     if not (dist / "index.html").is_file():
         raise SystemExit("Build frontend/dist before packaging the desktop backend")
