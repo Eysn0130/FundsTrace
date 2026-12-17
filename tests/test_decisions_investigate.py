@@ -376,3 +376,4 @@ def test_gateway_interruption_only_reports_timeout_when_the_deadline_has_expired
     assert _run(host, tools, fixed("declarations")).reason == "investigation_interrupted"
     host.deadline = 0
     assert _run(host, tools, fixed("declarations")).reason == "investigation_timeout"
+
