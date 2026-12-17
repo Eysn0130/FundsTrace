@@ -406,3 +406,17 @@ def test_a_row_its_sources_put_before_the_arrival_at_its_instant_is_not_after_it
 
     assert found.arrival.tie == "stated"
     assert window_outflows(found, "day").numbers["outflows"] == 0
+
+
+def test_a_row_its_sources_put_after_the_arrival_at_its_instant_is_counted_and_marked(client, make_case):
+    # One 10:00 instant, exported newest first; the balances put the outflow after the arrival.
+    cid, found = _tied_case(client, make_case, [
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-C-0003,借,100.00,1900.00",
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,1000.00,2000.00",
+        "2026-01-01 09:00:00,SYN-B-0002,SYN-E-0005,贷,1000.00,1000.00"], arrival="balance=2000")
+
+    listed = window_outflows(found, "day")
+    assert (listed.numbers["outflows"], listed.numbers["stated_after"], listed.numbers["same_instant"]) == (1, 1, 0)
+    assert "（同一时刻，原件写明在到账之后）" in listed.text, listed.text
+    recount = evidence_trace.balance_recount(cid, found, "day")
+    assert (recount.numbers["matches"], recount.numbers["unknown"]) == (1, 0), recount.text
