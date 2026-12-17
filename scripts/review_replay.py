@@ -107,7 +107,8 @@ def read_truth(path, questions):
 class Backend:
     """The owned desktop backend on a copy, spoken to as Electron Main and its pages speak to it."""
 
-    def __init__(self, data_dir, runtime, *, python=sys.executable, synthetic=False, open_paths=False, capture=None):
+    def __init__(self, data_dir, runtime, *, python=sys.executable, synthetic=False, open_paths=False, capture=None,
+                 reasoning=None):
         self.token = secrets.token_hex(32)
         bootstrap = {"protocol": PROTOCOL, "token": self.token, "dataDir": str(data_dir), "synthetic": synthetic,
                      **({} if runtime is None else {"modelRuntime": runtime})}
@@ -121,6 +122,8 @@ class Backend:
             env["FT_REPLAY_OPEN_PATHS"] = "1"
         if capture is not None:
             env["FT_REPLAY_CAPTURE"] = str(capture)
+        if reasoning is not None:
+            env["FT_REPLAY_REASONING"] = str(int(reasoning))
         self.process = subprocess.Popen([python, str(entry)], cwd=ROOT, stdin=subprocess.PIPE, env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
         self.process.stdin.write(json.dumps(bootstrap) + "\n")
@@ -460,7 +463,8 @@ def run(args):
             raise SystemExit("--capture must be outside the checkout: it holds the case's original values")
     shutil.copytree(snapshot, data, symlinks=False)
     incoming = None if capture is None else capture / "_incoming"
-    backend = Backend(data, runtime, python=args.python, open_paths=args.open_model_paths, capture=incoming)
+    backend = Backend(data, runtime, python=args.python, open_paths=args.open_model_paths, capture=incoming,
+                      reasoning=args.reasoning)
     replies = []
     try:
         for question in questions:
@@ -499,6 +503,7 @@ def run(args):
                         **({"trace_gate": gates[question["id"]]} if question["id"] in gates else {})})
     report = {"label": args.label, **_commit(), "models": runtime is not None, "questions": records, "summary": summarize(records),
               "trace_gates": dict(sorted(Counter(gates.values()).items())), "tracked": bool(args.track),
+              "reasoning": args.reasoning,
               "truth_given": bool(truth), "open_model_paths": bool(args.open_model_paths),
               "captured": capture is not None}
     Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -526,6 +531,8 @@ def main(argv=None):
     replay.add_argument("--track", action="store_true",
                         help="trace each anchor's destination first, as the user's 流向追踪 (POST /api/track/bulk), "
                         "and report the gate each trace question stopped at")
+    replay.add_argument("--reasoning", type=int, help="reasoning tokens for every review turn in this run (0 for none); "
+                        "the checkout's own allowances when left out")
     replay.add_argument("--open-model-paths", action="store_true",
                         help="turn on, in the replay's backend only, the question paths the shipped product keeps off")
     replay.add_argument("--capture", help="new folder outside the checkout for every exchange with a model, by "

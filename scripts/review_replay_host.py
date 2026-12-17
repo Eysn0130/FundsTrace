@@ -9,6 +9,8 @@ after these changes, all made only here and only for this process. It never star
   trace switches of 2026-12-17), so a replay can show what the models would be asked. The checks, the
   calibration gates and the write-back stay as they are: an answer the program cannot prove is still not
   adopted.
+* ``FT_REPLAY_REASONING=<tokens>`` gives every review turn that reasoning allowance (0 for none), so two
+  allowances can be compared on the same questions and checkout.
 * ``FT_REPLAY_CAPTURE=<folder>`` writes every exchange with a model to that folder, one JSON file each, in
   order: the two first answers (the request body and the reply), and each turn of the review as the gate
   forwarded it to the review model (the request bytes the model received, its tool results included, and
@@ -19,6 +21,7 @@ after these changes, all made only here and only for this process. It never star
 import itertools
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import threading
@@ -128,9 +131,22 @@ def hold_upgrade_reread():
     upgrade_reread.start_background = lambda: False
 
 
+def set_reasoning(tokens):
+    """One reasoning allowance for every turn of the review (decisions.review), its name following, as a
+    reviewer of another allowance. For comparing allowances on the same questions only."""
+    from app.services.decisions import review
+
+    review.BLIND_REASONING = review.TOOL_TURN_REASONING = review.FINAL_REASONING = tokens
+    review.REVIEW_VERSION = re.sub(r"reasoning-\d+-\d+-\d+", f"reasoning-{tokens}-{tokens}-{tokens}",
+                                   review.REVIEW_VERSION)
+    return review.REVIEW_VERSION
+
+
 def main():
     sys.path.insert(0, str(ROOT))
     hold_upgrade_reread()
+    if (tokens := os.environ.get("FT_REPLAY_REASONING")) is not None:
+        print(json.dumps({"replay_reasoning": set_reasoning(int(tokens))}), file=sys.stderr, flush=True)
     if os.environ.get("FT_REPLAY_OPEN_PATHS") == "1":
         print(json.dumps({"replay_open_paths": open_paths()}), file=sys.stderr, flush=True)
     if folder := os.environ.get("FT_REPLAY_CAPTURE"):

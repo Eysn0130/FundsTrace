@@ -300,3 +300,14 @@ def test_the_next_question_waits_for_the_case_queue_to_be_idle():
     assert replay.wait_idle(Busy(), 3, timeout=60, clock=clock, sleep=sleep) is True
     stuck = type("Stuck", (), {"request": lambda self, *a, **k: (200, {"busy": True, "pending": []})})()
     assert replay.wait_idle(stuck, 3, timeout=12, poll=5, clock=clock, sleep=sleep) is False
+
+
+def test_the_host_sets_one_reasoning_allowance_and_names_the_reviewer_after_it(monkeypatch):
+    import review_replay_host as host
+    from app.services.decisions import review
+
+    for name in ("BLIND_REASONING", "TOOL_TURN_REASONING", "FINAL_REASONING", "REVIEW_VERSION"):
+        monkeypatch.setattr(review, name, getattr(review, name))
+    name = host.set_reasoning(0)
+    assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
+    assert "reasoning-0-0-0" in name == review.REVIEW_VERSION
