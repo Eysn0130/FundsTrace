@@ -533,7 +533,7 @@ class KnowledgeService:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],
                                 counts=result["counts"], model=payload["model"], seq=payload["base"]["sequence"] + 1,
-                                elapsed=round(time.monotonic() - started, 1))
+                                elapsed=round(time.monotonic() - started, 1), requests=result.get("requests"))
                 else:
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
                                       "blocked": result["trace"]["source_guard"], "model": payload["model"]}
