@@ -17,7 +17,7 @@ questions and "batch" for indexing and Wiki extraction, below the 2+1 review (ki
 `POST /v1/embeddings` from the embed role. Each has its own port and key.
 """
 from http.client import HTTPConnection, HTTPException
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 import secrets
@@ -27,6 +27,7 @@ import sys
 from threading import Event, Lock, Thread
 
 from . import model_runtime
+from .loopback_http import LoopbackHTTPServer
 
 MODEL = model_runtime.RECHECK
 EMBED_MODEL = model_runtime.EMBED
@@ -41,14 +42,8 @@ UPSTREAM_TIMEOUT = 600
 UNAVAILABLE = ("models_missing", "insufficient_memory", "runtime_absent", "runtime_failed")
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(LoopbackHTTPServer):
     daemon_threads = True
-
-    def server_bind(self):
-        # No reverse lookup of the host name (slow on some machines); loopback only.
-        socket.socket.bind(self.socket, self.server_address)
-        self.server_address = self.socket.getsockname()
-        self.server_name, self.server_port = "127.0.0.1", self.server_address[1]
 
     def handle_error(self, request, client_address):
         # A client that drops its connection is normal here; nothing about requests goes to the logs.

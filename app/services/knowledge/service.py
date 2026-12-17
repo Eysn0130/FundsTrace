@@ -771,6 +771,18 @@ class KnowledgeService:
     # -- the regular Agent's questions, through Electron Main
 
     def home(self, body):
+        # A refusal is answered as text: the Agent panel shows it in place of a generic failure, and the local
+        # task journal keeps which step refused (op, status and the user-facing reason, never the question).
+        try:
+            return self._home(body)
+        except HTTPException as refused:
+            self.record("home_refused", op=body.get("op"), status=refused.status_code, reason=refused.detail)
+            return {"text": refused.detail}
+        except Exception as error:
+            self.record("home_failed", op=body.get("op"), error=type(error).__name__, detail=str(error)[:300])
+            raise
+
+    def _home(self, body):
         with self.lock:
             op = body.get("op")
             case = self.active["case"]

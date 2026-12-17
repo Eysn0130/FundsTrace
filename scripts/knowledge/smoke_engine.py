@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 import sys
 import tempfile
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,12 @@ def _vector(text):
 
 class _Models(ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):
+        # As the product's LoopbackHTTPServer: no getfqdn, whose PTR query would show in the egress capture.
+        socket.socket.bind(self.socket, self.server_address)
+        self.server_address = self.socket.getsockname()
+        self.server_name, self.server_port = self.server_address[0], self.server_address[1]
 
     def __init__(self):
         self.calls = []
