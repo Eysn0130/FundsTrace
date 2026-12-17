@@ -199,8 +199,12 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # Borrow write headroom for a large case's projections (see services.cases.stats).
-    with db.memory_headroom("case_stats"), db._lock:
+    # One committed view, as the graph reads it: a write in progress (a background reading of the
+    # ledgers, a re-read, an interrupted import done again) does not keep the first screen waiting.
+    from . import analysis_snapshot
+    with db.read_snapshot():
+        known = bool(db.q_raw("select 1 from cases where id=?", [case_id]))
+    with analysis_snapshot.case_read_snapshot(case_id) if known else db.read_snapshot():
         from . import funds_projection
         # Accounts are counted below (account_count); the facts need only these columns.
         result = db.q(funds_projection.cte(
@@ -234,9 +238,11 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
-                    [books.canvas_id, books.case_id])
-    return db.q("select id, name, created_at from cases order by id")
+        with db.read_snapshot():
+            return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
+                        [books.canvas_id, books.case_id])
+    with db.read_snapshot():
+        return db.q("select id, name, created_at from cases order by id")
 
 
 @contextmanager
