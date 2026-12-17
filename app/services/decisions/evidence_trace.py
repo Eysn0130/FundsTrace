@@ -227,13 +227,16 @@ def _mirrors(case_id, record, days):
 
 def counterpart_cells(question, record):
     """What the record's original writes about its other end, and the rows that end's own ledger books for it."""
-    own = _pick(question, record)
-    read = _cells(question.case_id, own)
+    return counterpart(question.case_id, _pick(question, record), "到账" if record == 0 else f"R{record}")
+
+
+def counterpart(case_id, own, name):
+    """`counterpart_cells` of one stored record, named `name` in the text (shared with the same-pair tools)."""
+    read = _cells(case_id, own)
     if read is None:
         raise Unavailable("source_unavailable")
     entry, cells = read
-    ledger, mirrors = _mirrors(question.case_id, own, 1)
-    name = "到账" if record == 0 else f"R{record}"
+    ledger, mirrors = _mirrors(case_id, own, 1)
     head = (f"{name}（成员{_show(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
             + ("" if cells else "（原件没有对端列）"))
     parts = [f"{'：' if index == 0 else '；'}列{column}{_show(heading) if heading is not None else '（无表头）'}={_cell(value)}"
@@ -261,9 +264,15 @@ _SPANS = {"day": ("同一天", 0), "3days": ("前后2天内", 2), "7days": ("前
 
 def same_amount_rivals(question, record, window):
     """The case's rows of the record's currency and amount within the window around its day, by ledger."""
+    shown = {item.id: "本题到账" if number == 0 else f"本题R{number}" for number, item in enumerate(question.records)}
+    return same_amount(question.case_id, _pick(question, record), "到账" if record == 0 else f"R{record}", shown,
+                       window)
+
+
+def same_amount(case_id, own, name, shown, window):
+    """`same_amount_rivals` of one stored record; `shown` labels the rows the question already shows, by id."""
     from ... import db
 
-    own = _pick(question, record)
     if not isinstance(window, str) or window not in _SPANS:
         raise ArgumentError(f"window 须是 {'、'.join(_SPANS)} 之一。")
     label, days = _SPANS[window]
@@ -272,22 +281,20 @@ def same_amount_rivals(question, record, window):
     found = db.q_raw(_ROW_SQL + """and f.currency=? and f.amount=cast(? as decimal(18,2)) and f.id<>?
         and abs(datediff('day', cast(coalesce(f.trade_time,f.trade_time_utc) as date), cast(? as date))) <= ?
         order by coalesce(f.trade_time,f.trade_time_utc),f.id limit ?""",
-                     [question.case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
+                     [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
     if len(found) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    shown = {item.id: number for number, item in enumerate(question.records)}
-    rows = sorted(_records(question.case_id, found, _ENDS), key=_order)
+    rows = sorted(_records(case_id, found, _ENDS), key=_order)
     kind = lambda item: ("own" if item.account == own.account else "counter" if item.account == own.counterpart
                          else "other")
     counts = Counter(kind(item) for item in rows)
     inside = sum(item.id in shown for item in rows)
-    name = "到账" if record == 0 else f"R{record}"
     head = (f"{name}（{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）{label}本案另有同币种同金额{len(rows)}笔："
             + "，".join(f"{_LEDGER[key]}{counts[key]}笔" for key in _LEDGER)
             + f"；其中本题已列{inside}笔")
     parts = [f"；{_LEDGER[kind(item)]}"
              + (_show(item.account) if kind(item) == "other" else "")
-             + (f"（本题{'到账' if shown[item.id] == 0 else 'R' + str(shown[item.id])}）" if item.id in shown else "")
+             + (f"（{shown[item.id]}）" if item.id in shown else "")
              + f" {_line(item)}"
              + (f" 对方{_show(item.counterpart)}" if item.counterpart else "")
              for item in rows]
