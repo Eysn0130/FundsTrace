@@ -353,8 +353,8 @@ def _counterparty_row(**changes):
     row = evidence_trace.CounterpartyRow(
         "synthetic.csv", 1, 5, ("S", 4),
         [[1, "交易时间", "2026-01-01 10:00:00"], [2, "交易金额", "100.00"], [3, "对方账号", ""],
-         [4, "摘要", "转SYN-C-0003"], [5, "对方户名", None]],
-        4, "SYN-C-0003", "SYN-B-0002", "out", "100.00", "CNY", "2026-01-01 10:00:00")
+         [4, "摘要", "转SYN-C-0003 于SYN-C-0007"], [5, "对方户名", None]],
+        4, 1, 11, "SYN-B-0002", "out", "100.00", "CNY", "2026-01-01 10:00:00")
     return row._replace(**changes)
 
 
@@ -373,8 +373,13 @@ def test_the_counterparty_question_lists_the_competition_the_check_enumerates():
     assert tuple(two) == ("own:self", "number:N1")
     with pytest.raises(ValueError):
         evidence_trace.counterparty_dossier(row._replace(candidate=9))
-    with pytest.raises(ValueError):
-        evidence_trace.counterparty_dossier(row._replace(number="SYN-C-0004"))
+    # The number is cut from its cell at the enumerated place: a cell writing two numbers shows the one asked.
+    other = evidence_trace.counterparty_dossier(row._replace(start=13, end=23))
+    assert '"标出的号码":"SYN-C-0007"' in other.text and other.digest != found.digest
+    for place in ({"start": 11, "end": 11}, {"start": 13, "end": 24}, {"start": -1, "end": 3},
+                  {"candidate": 5, "start": 0, "end": 1}):
+        with pytest.raises(ValueError):
+            evidence_trace.counterparty_dossier(row._replace(**place))
 
 
 def test_the_counterparty_answer_stands_on_the_numbers_cell_and_only_yes_excludes():
@@ -396,4 +401,4 @@ def test_the_counterparty_dossier_bytes_are_pinned():
     assert evidence_trace.counterparty_dossier(_counterparty_row()).digest == _PINNED_COUNTERPARTY
 
 
-_PINNED_COUNTERPARTY = "c1bf7f4b887533ac685df5182ec8ebea4335939b9260a1ec961a21bb4b797ae2"
+_PINNED_COUNTERPARTY = "1e6bec074050471ee35905f4db2dbd7475ec99a1c5db7f1948b20da96639df04"
