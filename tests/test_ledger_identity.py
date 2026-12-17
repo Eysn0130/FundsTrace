@@ -386,3 +386,18 @@ def test_two_ledgers_paid_alike_are_not_joined_without_issued_debit_serials(clie
     register(client, cid, _book("card.csv", "本方卡号", CARD, theirs, serial=how != "no_serials"))
     joined, held, _ = _read(cid)
     assert joined == {} and len(held) == 1
+
+
+def test_a_round_trip_repeated_at_one_instant_is_two_postings_not_one_printed_twice(client, make_case):
+    """One table states in, out, in, out of one amount at one instant, each with its own counterparty.
+    Other records of the instant may run between the two alike: the instant shows no order, so nothing
+    shows one posting printed twice. They are held, each counted as written (test_balance_chain_review
+    mid4)."""
+    cid = make_case("identity round trip")
+    stamp = START
+    rows = [(stamp, counter, side, Decimal(100), Decimal(balance), None)
+            for counter, side, balance in ((PAYER, "贷", 100), (THIRD, "借", 0),
+                                           (COUNTERS[1], "贷", 100), (COUNTERS[2], "借", 0))]
+    register(client, cid, _book("trip.csv", "本方账号", ACCOUNT, rows, serial=False))
+    assert _read(cid)[2] == {"records": 4, "legs": 2, "held": 4}
+    assert not db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id", [cid])

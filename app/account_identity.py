@@ -862,7 +862,7 @@ def _leg_folds(case_id, joined, links=()):
                 for flow_id, (leg, held, ledger) in _linked(found, links, written).items()}
     groups = []
 
-    def close(ledger, instants, stated):
+    def close(ledger, instants, stated, counts):
         """The repeated legs of one ledger and currency: ``(records, first instant, runs in, runs out, ledger)``."""
         _step()
         ordered = None
@@ -873,10 +873,14 @@ def _leg_folds(case_id, joined, links=()):
             ordered = ordered or sorted(instants)
             at = bisect_left(ordered, stamp)
             before, after = ordered[at - 1] if at else None, ordered[at + 1] if at + 1 < len(ordered) else None
+            # Records of the instant other than these may run before or after them: the instant
+            # itself shows no order, and only the instants around it can show the ledger run through.
+            alone = counts[stamp] <= len(records)
             groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
                            any(balance - direction * amount in instants[instant][0]
-                               for instant in (before, stamp) if instant is not None),
-                           any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None),
+                               for instant in (before, stamp if alone else None) if instant is not None),
+                           any(balance in instants[instant][1]
+                               for instant in (after, stamp if alone else None) if instant is not None),
                            ledger))
 
     aside = {aside for *_, aside in links if aside is not None}
@@ -893,12 +897,13 @@ def _leg_folds(case_id, joined, links=()):
         order by k,currency""", [[row["h"] for row in repeated], linked, *scope,
                                  sorted({row["book"] for row in repeated})]) as rows:
         # Kept of a ledger: the balances its records leave and start from at each instant, and its repeated legs.
-        book, instants, stated = None, {}, {}
+        book, instants, stated, counts = None, {}, {}, Counter()
         for row in rows:
             if (row["k"], row["currency"]) != book:
-                close(book and book[0], instants, stated)
-                book, instants, stated = (row["k"], row["currency"]), {}, {}
+                close(book and book[0], instants, stated, counts)
+                book, instants, stated, counts = (row["k"], row["currency"]), {}, {}, Counter()
             if row["id"] not in aside:
+                counts[row["trade_time"]] += 1
                 ends, starts = instants.setdefault(row["trade_time"], (set(), set()))
                 ends.add(row["balance"])
                 if row["dir"] is not None and row["balance"] is not None:
@@ -909,7 +914,7 @@ def _leg_folds(case_id, joined, links=()):
             if row["hit"]:
                 stated.setdefault((row["serial"], row["trade_time"], row["utc"], row["amount"], row["balance"],
                                    row["dir"]), []).append((row["id"], row["raw_k"], row["counter"], row["member"]))
-        close(book and book[0], instants, stated)
+        close(book and book[0], instants, stated, counts)
     del repeated
     tables = {}
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
