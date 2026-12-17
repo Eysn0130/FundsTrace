@@ -1420,8 +1420,9 @@ def reread_case(case_id):
                  **({} if appending else {"code_identity": imports.code_identity()}))
         _drain_folders()
         # Committed: the case's running background decision is cut and asked again.
-        from .decisions import queue as decision_queue
+        from .decisions import pair_group, queue as decision_queue
         decision_queue.source_changed(case_id)
+        pair_group.enqueue_pending(case_id)
         return "current"
     except _Unchanged as unchanged:
         # The cells file lives in the staging folder _discard queues for deletion: read it first.
@@ -1894,8 +1895,9 @@ def revert(case_id):
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,
              mapping_file=None)
     # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
+    from .decisions import pair_group, queue as decision_queue
     decision_queue.source_changed(case_id)
+    pair_group.enqueue_pending(case_id)
     _drain_folders()
     return status(case_id)
 

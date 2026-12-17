@@ -3896,8 +3896,9 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # Committed: the case's running background decision is cut and asked again (a no-op inside a re-read).
         # A failure here is not the import's: it is recorded under its own name.
         try:
-            from .decisions import queue as decision_queue
+            from .decisions import pair_group, queue as decision_queue
             decision_queue.source_changed(session["case_id"])
+            pair_group.enqueue_pending(session["case_id"])
         except Exception as notifying:
             diagnostics.record("import_decision_notice_failed", error=notifying, import_id=import_id)
     except Exception as error:
@@ -4649,8 +4650,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
         result = {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
                   **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
     # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
+    from .decisions import pair_group, queue as decision_queue
     decision_queue.source_changed(cid)
+    pair_group.enqueue_pending(cid)
     return result
 
 
@@ -4663,8 +4665,9 @@ def withdraw_batch(case_id, batch_id):
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
     # Committed: the case's running background decision is cut and asked again.
-    from .decisions import queue as decision_queue
+    from .decisions import pair_group, queue as decision_queue
     decision_queue.source_changed(cid)
+    pair_group.enqueue_pending(cid)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
