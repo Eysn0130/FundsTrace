@@ -353,13 +353,17 @@ def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
 
 @pytest.mark.parametrize("stage,reason", [
     ("proposal_unparseable", "investigation_reply_invalid"),
-    ("host_terminal_mismatch", "investigation_reply_invalid"),
+    ("proposal_shape_invalid", "investigation_reply_invalid"),
+    ("native_stream_rejected", "investigation_reply_invalid"),
+    # The host's or protocol's side: open, to be asked again once it is fixed.
+    ("host_terminal_mismatch", "investigation_unserved"),
+    ("mcp_request_unregistered", "investigation_unserved"),
     ("review_isolation_unavailable", "investigation_unserved"),
 ])
 def test_a_refused_reply_is_a_bad_answer_and_each_receipt_names_the_gateway_stage(stage, reason):
-    """Without a structured answer (no verdict spec): a reply the gateway refused was served and answered badly;
-    asked again on the same input the model would answer the same. Only an exchange that reached no answer is
-    unserved. Either way the receipt names the stage, as a count."""
+    """Without a structured answer (no verdict spec): a refusal of what the model produced is a bad answer, which
+    the same model would give again on the same input. A refusal on the host's or protocol's side, or an exchange
+    that reached no answer, is unserved. Either way the receipt names the stage, as a count."""
     from app.services.desktop_model_trial import ProviderError
 
     class Stopped(_Provider):

@@ -227,10 +227,12 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             raise
         except (ProviderError, TimeoutError, InterruptedError) as error:
             reason = review.failure_reason(provider, error)
-            receipt["reply"] = "invalid" if reason == "review_invalid" else "unserved"
-            # As in `agent`: a reply the gateway refused was served, and answered badly.
+            refused = reason == "review_invalid" and review.refused_answer(provider)
+            receipt["reply"] = "invalid" if refused else "unserved"
+            # As in `agent`: only a refusal of what the model produced is a bad answer.
+            if refused:
+                return ended("investigation_reply_invalid")
             return ended({"review_timeout": "investigation_timeout", "review_interrupted": "investigation_interrupted",
-                          "review_invalid": "investigation_reply_invalid",
                           "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
                 and reply["answer"] in held
@@ -437,12 +439,13 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                 return incomplete(failure)
             return incomplete("investigation_tool_failed")
         reason = review.failure_reason(provider, error)
-        # A reply the gateway refused (unparseable, of the wrong shape, a host's final text that is not the
-        # answer) was served: the model answered badly. It is not asked again on the same input, where the
-        # same model would answer the same; only an exchange that never reached an answer is unserved.
+        # A refusal of what the model produced (review.MODEL_REFUSALS) was served: the model answered badly, and
+        # on the same input would answer the same, so it is not asked again. A refusal on the host's or
+        # protocol's side, like an exchange that never reached an answer, stays unserved.
+        if reason == "review_invalid" and review.refused_answer(provider):
+            return incomplete("investigation_reply_invalid")
         return incomplete({"review_timeout": "investigation_timeout",
                            "review_interrupted": "investigation_interrupted",
-                           "review_invalid": "investigation_reply_invalid",
                            "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
     if not active():
         return incomplete("stale")
