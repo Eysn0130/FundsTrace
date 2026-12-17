@@ -1120,6 +1120,11 @@ def _print(case_id):
     in any role, under the number it is read as: a write that leaves it unchanged touched none of them
     (``read_later``). Records added, removed or read under another number all change it."""
     from . import db
+    if not db.q_raw("""select 1 from ledger_identities where case_id=?
+            union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
+                    [case_id, case_id]):
+        # Nothing joined or counted as one leg: no record names such a number (the digest of none).
+        return "0:None"
     rows = db.q_raw("""with marked as (
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
