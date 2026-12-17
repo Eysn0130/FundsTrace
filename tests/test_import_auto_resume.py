@@ -55,6 +55,9 @@ for _ in range(2000):
         break
     time.sleep(.005)
 print(json.dumps({'stage':job['stage'],'ok':job['result']['ok'] if job['result'] else None}))
+# As the application's shutdown does: the background reading ends before the database closes.
+from app import account_identity
+account_identity.stop(10)
 db._con.close()
 db._con=None
 '''
@@ -87,6 +90,9 @@ counts={table:db.q(f'select count(*) n from {table}')[0]['n'] for table in ('flo
 amounts=sorted(row['amount'] for row in db.q_raw('select cast(amount as varchar) amount from flows'))
 print(json.dumps({'stage':job['stage'],'error_code':job.get('error_code'),'ok':job['result']['ok'] if job.get('result') else None,
                   'attempt':item['attempt'],'resumed':item.get('resumed_after_restart'),'counts':counts,'amounts':amounts}))
+# As the application's shutdown does: the background reading ends before the database closes.
+from app import account_identity
+account_identity.stop(10)
 db._con.close()
 db._con=None
 '''

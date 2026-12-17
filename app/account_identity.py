@@ -1327,6 +1327,9 @@ def _work():
                 return
             case_id = next(iter(_pending))
             del _pending[case_id]
+            if case_id in _tried:
+                # Its writer read it once its write committed (read_now).
+                continue
         try:
             # A write of the case holds the database until it has committed: the read starts after it.
             _read(case_id)
