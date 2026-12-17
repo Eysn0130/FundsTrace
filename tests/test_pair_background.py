@@ -173,3 +173,43 @@ def test_a_failed_round_is_recorded_and_never_reaches_the_writer(client, make_ca
     _until(lambda: "pair_background_failed" in recorded)
     monkeypatch.setattr(apps, "served", lambda: 1 / 0)
     assert pair_group.enqueue_pending(cid) is None and recorded.count("pair_background_failed") == 2
+
+
+def test_a_trigger_just_after_a_round_decides_to_end_is_not_lost(client, monkeypatch):
+    """The trigger lands right after the round released the lock it decided to end under."""
+    import threading
+
+    monkeypatch.setattr(apps, "_running", {})
+    monkeypatch.setattr(apps, "_again", set())
+    released, go, rounds = threading.Event(), threading.Event(), []
+    worker = {}
+
+    class Gate:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.armed = False
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+            if self.armed and threading.current_thread() is worker.get("thread"):
+                self.armed = False
+                released.set()
+                assert go.wait(10)
+
+    gate = Gate()
+    monkeypatch.setattr(apps, "_lock", gate)
+
+    def work(case_id):
+        rounds.append(case_id)
+        if len(rounds) == 1:
+            worker["thread"] = threading.current_thread()
+            gate.armed = True
+
+    apps.start(7, work, "test-round")
+    assert released.wait(10)
+    apps.start(7, work, "test-round")
+    go.set()
+    _until(lambda: len(rounds) == 2 and not apps._running)

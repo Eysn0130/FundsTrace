@@ -52,14 +52,18 @@ def start(case_id, work, name):
             try:
                 while not _stopping.is_set():
                     work(case_id)
+                    # Deciding to end and leaving the registry are one step: a trigger arriving after it
+                    # starts a new thread, one arriving before it adds a round here.
                     with _lock:
                         if case_id not in _again:
+                            _running.pop(case_id, None)
                             return
                         _again.discard(case_id)
             finally:
+                # Only an error or a stop reaches here still registered.
                 with _lock:
-                    _running.pop(case_id, None)
-                    _again.discard(case_id)
+                    if _running.get(case_id) is threading.current_thread():
+                        del _running[case_id]
 
         thread = _running[case_id] = threading.Thread(target=run, name=name, daemon=True)
         thread.start()
