@@ -513,7 +513,8 @@ class KnowledgeService:
                         if event == "failed":
                             work["reason"] = message.get("code")
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
-                                        reason_code=message.get("code"), requests=message.get("requests"))
+                                        reason_code=message.get("code"), requests=message.get("requests"),
+                                        detail=message.get("detail"), engine_log=message.get("engine_log"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
             with self.lock:
