@@ -860,3 +860,35 @@ def test_a_load_a_conversation_waits_for_is_not_stopped_by_a_write(lab, monkeypa
     assert runtime._failed_starts == 0
     with runtime.hold_for_write() as held:
         assert held is True
+
+
+def test_two_writers_holding_in_turn_keep_the_memory_until_the_last_ends(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    runtime = lab.runtime()
+    first_in, second_in, first_out, second_out = (threading.Event() for _ in range(4))
+    held = {}
+
+    def writer(name, entered, leave):
+        with runtime.hold_for_write() as got:
+            held[name] = got
+            entered.set()
+            assert leave.wait(10)
+
+    first = threading.Thread(target=writer, args=("first", first_in, first_out))
+    second = threading.Thread(target=writer, args=("second", second_in, second_out))
+    first.start()
+    assert first_in.wait(10)
+    second.start()
+    assert second_in.wait(10) and held == {"first": True, "second": True}
+    # The first writer ends while the second still holds: models stay away, leases wait.
+    first_out.set()
+    first.join(10)
+    assert runtime.background_blocked() and runtime.background_wait() == "write"
+    with pytest.raises(mr.FrontBusy):
+        with runtime.front(1):
+            pass
+    second_out.set()
+    second.join(10)
+    assert not runtime.background_blocked()
+    with runtime.lease(("d1-2b",)):
+        assert "d1-2b" in runtime._processes
