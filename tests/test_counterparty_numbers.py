@@ -144,3 +144,8 @@ def test_a_number_written_full_width_under_another_name_makes_it_reused(client, 
         [*_line("10:00:00", OURS, THIRD, "借", 43, 57)[:3], wide, "合成丁", *_line("10:00:00", OURS, THIRD, "借", 43, 57)[5:]]]))
     assert numbers.reused(cid, THEIRS) is True
     assert numbers.reused(cid, THIRD) is False
+    # A compatibility digit (③ reads as 3) passes the sieve too.
+    register(client, cid, book("more.csv", [
+        _line("10:30:00", OURS, THIRD, "借", 2, 55),
+        [*_line("11:00:00", OURS, THEIRS, "借", 1, 56)[:3], "⑤" + THIRD[1:], "合成戊", *_line("11:00:00", OURS, THEIRS, "借", 1, 56)[5:]]]))
+    assert numbers.reused(cid, THIRD) is True

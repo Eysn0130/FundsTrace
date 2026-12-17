@@ -125,13 +125,15 @@ def _holders(case_id, key):
     from ... import db
 
     # A first sieve in SQL: full-width letters and digits made narrow (as NFKC does), then letters and digits
-    # only. Stored numbers keep their original writing; the key decides.
-    sieve = lambda column: f"regexp_replace(translate({column},'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')"
+    # only; any number with a character beyond ASCII passes too (NFKC reads ① or Ⅱ as digits and letters the
+    # sieve would drop). Stored numbers keep their original writing; the key decides.
+    sieve = lambda column: (f"(regexp_replace(translate({column},'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')=?"
+                            f" or regexp_matches({column},'[^\\x00-\\x7f]'))")
     rows = db.q_raw(f"""select payer_account a,payer_name n from effective_flows
-                       where case_id=? and {sieve('payer_account')}=?
+                       where case_id=? and {sieve('payer_account')}
                        union all
                        select payee_account,payee_name from effective_flows
-                       where case_id=? and {sieve('payee_account')}=?""",
+                       where case_id=? and {sieve('payee_account')}""",
                     [case_id, key, case_id, key])
     return {row["n"] for row in rows if row["n"] and _key(row["a"]) == key}
 
