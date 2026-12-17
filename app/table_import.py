@@ -478,6 +478,7 @@ FINANCIAL_VALIDATION_ISSUES = frozenset((
     "missing_time", "invalid_time", "conflicting_time", "missing_amount", "invalid_amount",
     "amount_precision", "amount_overflow", "conflicting_amount", "unknown_unit", "conflicting_unit",
     "invalid_direction", "conflicting_direction", "conflicting_income_expense", "invalid_balance",
+    table_amount_sign.FLAG_INVERTED,
     "currency_unit_conflict", "invalid_currency", "unknown_status", "formula_value",
     "balance_amount_conflict", "balance_direction_conflict", "invalid_cell_type",
 ))
@@ -561,6 +562,7 @@ REASONS = {
     "invalid_direction": "方向枚举尚未适配，未计入资金统计",
     DIRECTION_POSTING_REVIEW_REASON: "字段用途已核，资金待核。请补充独立入账依据。",
     "conflicting_direction": "方向与金额或收支分列矛盾，未计入资金统计",
+    table_amount_sign.FLAG_INVERTED: table_amount_sign.FLAG_INVERTED_REASON + "，本行余额链未闭合，方向待核，未计入资金统计",
     "conflicting_income_expense": "收入与支出同时非零，未计入资金统计",
     "missing_identity": "缺少必要的本方或双边身份，未计入资金统计",
     "conflicting_field": "同一字段的多个候选列不一致，未计入资金统计",
@@ -6793,7 +6795,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # A flag against its 收入/支出 column keeps the established code.
         # The strict reversal pairing of a registered archive reads its
         # negatives first: there a sign conflict keeps the code it reads.
-        held = (("conflicting_direction" if sign["column"] or sign.get("claim") else
+        held = (table_amount_sign.FLAG_INVERTED if sign.get("forced") == table_amount_sign.FLAG_INVERTED else
+                ("conflicting_direction" if sign["column"] or sign.get("claim") else
                  "negative_amount" if reading.get("pairing") and sign_negative else table_amount_sign.CONFLICT)
                 if sign["status"] == table_amount_sign.CONFLICT_STATUS
                 else "negative_amount" if sign_negative else None)
@@ -7207,6 +7210,7 @@ def _reversal_mark_columns(headers, _cache={}):
 
 
 _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_direction", "negative_amount",
+                                   table_amount_sign.FLAG_INVERTED,
                                    "missing_direction", "balance_direction_conflict", "unknown_status"))
 
 
@@ -7276,7 +7280,8 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
             if "index" in item:
                 cells.append({"role": role, "column": item["index"] + 1, "heading": item.get("source_name", ""),
                               "raw": _text(_value(row, item))})
-    reason = ((table_amount_sign.FLAG_COLUMN_REASON if sign["column"] else table_amount_sign.CONFLICT_REASON)
+    reason = (table_amount_sign.FLAG_INVERTED_REASON if sign.get("forced") == table_amount_sign.FLAG_INVERTED
+              else (table_amount_sign.FLAG_COLUMN_REASON if sign["column"] else table_amount_sign.CONFLICT_REASON)
               if sign["status"] == table_amount_sign.CONFLICT_STATUS
               else table_amount_sign.COLUMN_REASON if sign["column"] else table_amount_sign.UNDECIDED_REASON)
     notes[table_amount_sign.QUESTION] = table_amount_sign.question(sign["candidates"], cells, reason)
