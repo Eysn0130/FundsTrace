@@ -150,3 +150,26 @@ def test_index_rows_left_for_a_case_without_sources_are_removed(database, make_c
     assert refreshed == [foreign]
     assert not any(row["case_id"] == foreign for rows in projection(database).values() for row in rows)
     assert database.q_raw("select count(*) n from source_index_refreshes where case_id=?", [foreign])[0]["n"] == 0
+
+
+def test_a_rebuild_cut_short_outside_a_transaction_leaves_its_case_stale(database, make_case, monkeypatch):
+    """A caller that holds no transaction (analysis_snapshot.invalidate): a rebuild that fails half way
+    leaves the case's index part deleted, and the next start must rebuild it."""
+    cid, foreign = card_sources(database, make_case)
+    restart(database)
+    assert source_ledger.stale_cases(database.con())[0] == []
+
+    def fail_after_the_index(connection, case_id=None, source_id=None):
+        raise RuntimeError("SYN cut short")
+
+    monkeypatch.setattr(source_ledger, "refresh_cards", fail_after_the_index)
+    with pytest.raises(RuntimeError, match="SYN cut short"):
+        source_ledger.refresh_index(database.con(), cid)
+    assert source_ledger.stale_cases(database.con())[0] == [cid]
+
+
+def test_a_deleted_case_leaves_no_marks(client, database, make_case):
+    cid, foreign = card_sources(database, make_case)
+    restart(database)
+    assert client.delete(f"/api/cases/{foreign}").status_code == 200
+    assert database.q_raw("select count(*) n from source_index_refreshes where case_id=?", [foreign])[0]["n"] == 0

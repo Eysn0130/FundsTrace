@@ -409,10 +409,16 @@ def refresh_stale(connection):
 def refresh_index(connection, case_id=None, source_id=None):
     """Rebuild by default; a source scope only adds immutable source support.
 
-    The sources' fingerprints are read before the rebuild and stored after it, in
-    the caller's transaction: a write in between leaves an older fingerprint, which
-    the next start sees as stale and rebuilds."""
+    The scope's marks are removed first and stored again only after the rebuild:
+    a rebuild cut short outside a transaction leaves those sources unmarked, which
+    the next start rebuilds. The fingerprints are read before the rebuild: a write in
+    between leaves an older fingerprint, which the next start sees as stale."""
     fingerprints = _source_fingerprints(connection, case_id, source_id)
+    if source_id is not None:
+        connection.execute("delete from source_index_refreshes where case_id=? and source_id=?", [case_id, source_id])
+    else:
+        scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+        connection.execute("delete from source_index_refreshes" + scope, parameters)
     _refresh_index(connection, case_id, source_id)
     _mark(connection, fingerprints, case_id, source_id)
 
