@@ -60,38 +60,42 @@ def create_case(name):
 
 
 def account_count(case_id):
-    """Count the original ordinary/source account set in one read view."""
+    """Count the original ordinary/source account set in one read view.
+
+    The two account sets are read one after the other and joined here: the
+    fact projection and the visible records at once do not fit a large case's
+    budget, which may not spill.
+    """
     from app import funds_projection
     with db.read_lock():
-        return raw_query(funds_projection.cte("select * from effective_flows where case_id=?") + """,
-            _stats_visible_accounts as materialized (
-                select case when l.flow_id is not null then f.payer_account end payer_account,
-                    case when l.flow_id is not null then f.payee_account end payee_account,
-                    case when l.flow_id is not null then f.self_account end self_account,
-                    f.source_counter_id
+        accounts = {row["account"] for row in raw_query(funds_projection.cte(
+            """select case_id,id,amount,currency,balance,payer_account,payee_account
+               from (select * from effective_flows where case_id=?) _funds_input""") + """
+            select distinct account from (select unnest([payer_account,payee_account]) account from ordinary_facts)
+            where coalesce(account,'')<>''""", [case_id])}
+        accounts.update(row["account"] for row in raw_query("""
+            select distinct account from (
+                select unnest([case when l.flow_id is not null then f.payer_account end,
+                               case when l.flow_id is not null then f.payee_account end,
+                               case when l.flow_id is not null then f.self_account end,
+                               f.source_counter_id]) account
                 from effective_visible_flows f left join source_ledger_index l
-                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?
-            ) select count(distinct account) accounts from (
-                select unnest([payer_account,payee_account]) account from ordinary_facts
-                union all
-                select unnest([payer_account,payee_account,self_account,source_counter_id]) account
-                from _stats_visible_accounts
-            ) where coalesce(account,'')<>''""", [case_id, case_id])[0]["accounts"]
+                  on l.case_id=f.case_id and l.flow_id=f.id where f.case_id=?)
+            where coalesce(account,'')<>''""", [case_id]))
+        return len(accounts)
 
 
 def stats(case_id):
     from app import analysis_snapshot, evidence_resolution, event_resolution, funds_projection
-    with db._lock:
+    # A large case's projections need more than the resting budget, which may
+    # not spill: borrow write headroom as a long write does (never the models').
+    with db.memory_headroom("case_stats"), db._lock:
         cid = require_case(case_id)
         source = "select * from effective_flows where case_id=?"
         funds = funds_projection.summary(source, [cid])
         fields = funds_projection.summary(source, [cid], selected=True)
-        rows = raw_query(funds_projection.cte(source) + """select
-            (select count(distinct account) from (
-                select payer_account account from ordinary_facts union all select payee_account from ordinary_facts
-            ) where account is not null and account<>'') accounts,
-            (select count(*) from batches where case_id=?) batches,
-            (select count(*) from flows where case_id=?) raw_flows""", [cid,cid,cid])
+        rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
+            (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
         row = rows[0]
         row["flows"] = fields["cnt"]
         from app import source_ledger

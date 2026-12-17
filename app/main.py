@@ -198,15 +198,15 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    with db._lock:
+    # Borrow write headroom for a large case's projections (see services.cases.stats).
+    with db.memory_headroom("case_stats"), db._lock:
         from . import funds_projection
-        result = db.q(funds_projection.cte("select * from effective_flows where case_id=?") + """
+        # Accounts are counted below (account_count); the facts need only these columns.
+        result = db.q(funds_projection.cte(
+            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
             select
               (select count(*) from ordinary_facts) as flows,
-              (select count(distinct a) from (
-                  select payer_account as a from ordinary_facts
-                  union all select payee_account as a from ordinary_facts
-               ) where a is not null and a <> '') as accounts,
+              0 as accounts,
               (select count(*) from batches where case_id = ?) as batches
         """, [case_id, case_id])[0]
         result["import_coverage"] = import_coverage(case_id)
@@ -3063,6 +3063,17 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
             if column in pending:
                 pending[column] = pending[column].map(timestamp_text)
         pending.to_excel(w, index=False, sheet_name="待调取账号")
+        # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
+        cards = []
+        for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
+            listed = [str(card) for card in item.get("cards") or [] if card]
+            if not listed:
+                continue
+            shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
+            cards.append({"账号": item.get("account_number") or item.get("account"), "户名": "、".join(item.get("names") or []),
+                          "显示卡号": shown, "其余卡号": "\n".join(sorted({card for card in listed if card != shown}))})
+        if cards:
+            pd.DataFrame(cards).to_excel(w, index=False, sheet_name="账户卡号")
         if snapshot:
             events = snapshot.get("case_event_summary")
             pd.DataFrame([

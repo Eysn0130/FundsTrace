@@ -442,6 +442,119 @@ def test_malformed_reasoning_never_becomes_an_answer(reasoning):
     assert provider.official_review_receipt is None
 
 
+_PRIVATE = "SYN-private-reasoning"
+_THOUGHT = gate._stream(gate._chunk({"reasoning_content": _PRIVATE}))
+
+
+def _investigation(reasoning, *, thinks=None):
+    """A background investigation of two tool turns and a final answer. The stub model reasons on
+    the turns `thinks` names (by default the turns the allowance covers)."""
+    tools_turn, final_turn = thinks or (bool(reasoning and reasoning.tools), bool(reasoning and reasoning.answer))
+    tool, ran = _tool()
+    replies = [(_THOUGHT if tools_turn else b"") + calls(GROUP, "G1"),
+               (_THOUGHT if tools_turn else b"") + calls(GROUP, "G2", "call_2"),
+               (_THOUGHT if final_turn else b"") + gate.says(gate.ANSWER)]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        provider.begin_decision()
+        try:
+            answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool,),
+                                                  tool_budget=2, reasoning=reasoning)
+        except models.ProviderError:
+            answer = None
+    return answer, provider, seen, ran
+
+
+def test_fixed_reasoning_is_granted_by_turn_on_top_of_the_answer_and_never_leaves_the_gate():
+    answer, plain, unreasoned, _ = _investigation(None)
+    assert answer == gate.ANSWER
+    answer, provider, seen, ran = _investigation(wire.Reasoning(512, 1024))
+    assert answer == gate.ANSWER and ran == ["G1", "G2"] and len(seen) == 3
+    assert "tools" in seen[1] and "tools" not in seen[2]
+    # The same allowance on every turn of its kind, whatever the conversation already holds.
+    assert [turn["reasoning_budget_tokens"] for turn in seen] == [512, 512, 1024]
+    # The answer keeps what it had without reasoning: the text a review may send does not shrink.
+    assert [turn["max_tokens"] for turn in seen] == [
+        before["max_tokens"] + granted for before, granted in zip(unreasoned, (512, 512, 1024), strict=True)]
+    assert all(turn["chat_template_kwargs"] == {"enable_thinking": True} for turn in seen)
+    # No later turn carries the reasoning of an earlier one, and the receipt holds counts only.
+    assert all(_PRIVATE.encode() not in raw for raw in seen.raw)
+    receipt = provider.official_review_receipt
+    assert _PRIVATE not in repr(receipt)
+    assert receipt["forwarding"]["reasoning"] == {"tools": 512, "answer": 1024}
+    assert [turn["reasoning_deltas"] for turn in receipt["native_turns"]] == [1, 1, 1]
+    assert "chat_template_kwargs" not in receipt["forwarding"]["fixed_fields"]
+    for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
+        assert recorded["reasoning_budget_tokens"] == sent["reasoning_budget_tokens"]
+        assert recorded["max_tokens"] == sent["max_tokens"]
+        assert "reasoning_budget_tokens" in recorded["added_fields"]
+    assert "reasoning" not in plain.official_review_receipt["forwarding"]
+
+
+def test_a_turn_without_an_allowance_is_sent_as_a_review_without_reasoning_sends_it():
+    _, plain, unreasoned, _ = _investigation(None)
+    answer, provider, seen, _ = _investigation(wire.Reasoning(0, 1024))
+    assert answer == gate.ANSWER
+    assert seen.raw[:2] == unreasoned.raw[:2] and seen.raw[2] != unreasoned.raw[2]
+    assert seen[2]["reasoning_budget_tokens"] == 1024
+    turns = provider.official_review_receipt["native_turns"]
+    assert [turn["reasoning_budget_tokens"] for turn in turns] == [0, 0, 1024]
+    assert ["reasoning_deltas" in turn for turn in turns] == [False, False, True]
+    assert all("reasoning_budget_tokens" not in turn["added_fields"] for turn in turns[:2])
+    # No allowance at all is no reasoning: the requests and the receipt's account of them are the old ones.
+    answer, provider, seen, _ = _investigation(wire.Reasoning(0, 0))
+    assert answer == gate.ANSWER and seen.raw == unreasoned.raw
+    assert provider.official_review_receipt["forwarding"] == plain.official_review_receipt["forwarding"]
+    assert all("reasoning_budget_tokens" not in turn for turn in provider.official_review_receipt["native_turns"])
+
+
+def test_reasoning_on_a_turn_that_was_granted_none_is_refused():
+    answer, provider, _, _ = _investigation(wire.Reasoning(512, 0), thinks=(True, True))
+    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert provider.official_review_receipt is None
+
+
+def test_a_long_private_stream_fits_only_the_reply_of_a_reasoning_turn():
+    long = gate._stream(*[gate._chunk({"reasoning_content": "SYN" * 64})] * (models._MAX_BYTES // 256 + 1))
+    assert len(long) > models._MAX_BYTES
+    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=8192,
+                                  reasoning=wire.Reasoning(0, 2048))
+    assert answer == gate.ANSWER and provider.last_review_stage == "terminal_matched"
+    answer, provider, _ = _review([long + gate.says(gate.ANSWER)], (), window=8192)
+    assert answer is None
+
+
+@pytest.mark.parametrize("allowance", [
+    (0, 1024), 2048, wire.Reasoning(-1, 0), wire.Reasoning(True, 0), wire.Reasoning(0, 1.5),
+    wire.Reasoning(0, wire.REASONING_LIMIT + 1)])
+def test_an_allowance_outside_the_registered_range_is_refused_before_anything_is_sent(allowance):
+    with pytest.raises(ValueError):
+        wire.check_reasoning(allowance)
+    with gate._model([gate.says(gate.ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)},
+                                          gate.Host(gate.Session.review, context_window=8192), wire.CHAT)
+        with pytest.raises(ValueError):
+            provider.review_counterparty(gate.PROMPT, {}, None, None, None, reasoning=allowance)
+    assert not seen and not seen.tokenized
+
+
+def test_fixed_reasoning_excludes_the_whole_context_mode_and_the_responses_protocol():
+    for protocol, options in ((wire.CHAT, {"thinking": True}), (wire.RESPONSES, {})):
+        provider = OfficialReviewProvider({}, gate.Host(gate.Session.review, context_window=8192), protocol)
+        with pytest.raises(ValueError):
+            provider.review_counterparty(gate.PROMPT, {}, None, None, None, reasoning=wire.Reasoning(0, 1024),
+                                         **options)
+
+
+def test_the_largest_allowance_fits_the_context_the_review_server_is_started_with():
+    from app.services import model_runtime
+
+    assert models._CONTEXT + wire.REASONING_LIMIT == model_runtime.AGENT_CONTEXT
+    assert ("--ctx-size", str(model_runtime.AGENT_CONTEXT)) in zip(
+        model_runtime.PARAMETERS["recheck"], model_runtime.PARAMETERS["recheck"][1:])
+
+
 def agent_review(runtime, replies, prompt, offers, read, fresh, binding, **kwargs):
     """Play one product investigation through the real loopback MCP gateway."""
     assert kwargs["tools"] and kwargs["thinking"] is False

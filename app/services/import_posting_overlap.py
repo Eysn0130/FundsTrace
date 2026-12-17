@@ -592,7 +592,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v8: register F75 support with the old flow's adopted facts. A longer
 # export may repeat the new observation after its older support is gone.
 # v9: Check optional summary readings and the issuer’s 交易唯一编码.
-POSTING_IDENTITY_VERSION = 9
+# v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
+POSTING_IDENTITY_VERSION = 10
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -846,7 +847,7 @@ def _run_kind(run):
 # Texts a cell writes where it states no number (review of 8d51757 by the
 # external recheck, item C): one rule for the import, the startup backfill and
 # the same-side analysis, all of which read cells through ``_number_reading``.
-_PLACEHOLDERS = frozenset({"n/a", "na", "null", "none", "no", "nil", "无", "空", "无编号", "暂无"})
+_PLACEHOLDERS = frozenset({"n/a", "na", "nan", "null", "none", "no", "nil", "无", "空", "无编号", "暂无"})
 
 
 def is_placeholder(text):

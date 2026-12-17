@@ -7,7 +7,8 @@ folds and trace scores can be read back against the truth without reading serial
 
 World axioms the program may rely on (coordinator 2026-12-11): W2 a declared serial or scoped reference is
 unique to one transfer; W3/W3t the two sides of a transfer are booked within 120 seconds (cross-day entries
-up to ten days); W5 a closed balance chain has no missing rows, unless another imported original shows one
+up to ten days); C the payee books no earlier than 30 seconds before the payer (advisor 2026-12-16, read
+only where both sides write seconds on one time basis); W5 a closed balance chain has no missing rows, unless another imported original shows one
 may be missing. A cell that breaks an axiom carries the axiom's name in `outside`; its violations are reported
 separately and fail the same gate as every other wrong pairing.
 """
@@ -26,7 +27,8 @@ BASE = datetime(2041, 3, 2, 10, 0, 0)
 # Each dimension's first value is its "off" value.
 DIMENSIONS = {
     "count": (1, 2, 3),                       # transfers 甲 -> 乙 of the same amount
-    "delay": ("near", "same", "edge120", "over120ms", "over121", "cross", "days", "far"),
+    "delay": ("near", "same", "edge120", "over120ms", "over121", "cross", "days", "far", "early30", "early31",
+              "early_days"),
     "spacing": ("apart", "close", "same_second"),
     "precision": ("sec", "ms", "min", "date", "zero", "mixed"),
     "basis": ("bare", "offset", "far_offset"),
@@ -39,9 +41,10 @@ DIMENSIONS = {
     "balance": ("yes", "no"),
     "bookends": ("yes", "no"),
     "other_currency": ("no", "ends"),
+    "reuse": ("none", "early", "late", "inside", "relation"),   # a ledger writing one serial on other postings
 }
 NEAR_DELAYS = {"near": (3, 60), "same": (0, 0), "edge120": (120, 120), "over120ms": (120.8, 120.8),
-               "over121": (121, 121)}
+               "over121": (121, 121), "early30": (-30, -1), "early31": (-90, -31)}
 
 
 @dataclass
@@ -110,6 +113,8 @@ def build(number, values, rng):
             seconds = rng.uniform(0, 110) if index else 110
         elif delay == "days":
             seconds = 86400 * rng.choice((1, 2, 3)) + rng.uniform(-3600, 3600)
+        elif delay == "early_days":
+            seconds = -86400 * rng.choice((1, 2, 3)) + rng.uniform(-3600, 3600)
         else:
             seconds = 86400 * rng.choice((4, 6, 9))
         received = paid + timedelta(seconds=seconds)
@@ -122,6 +127,7 @@ def build(number, values, rng):
         cell.rows.append(Row(a, b, "借", amount, "CNY", paid, payer_serial, payer_note, index, "payer"))
         cell.rows.append(Row(b, a, "贷", amount, "CNY", received, payee_serial, payee_note, index, "payee"))
     _witness(cell, values, serials)
+    _reuse(cell, values, rng)
     # Bookends a day before and after on each ledger, so a balance chain can close around the transfers.
     first = min(t[1] for t in cell.transfers) - timedelta(days=1)
     last = max(t[2] for t in cell.transfers) + timedelta(days=1)
@@ -157,6 +163,8 @@ def _ordered(rows):
 
 
 def _axioms(cell):
+    if any((paid - received).total_seconds() > 30 for _, paid, received in cell.transfers):
+        cell.outside.add("C")
     if any(abs((received - paid).total_seconds()) > 120 and (received - paid).days < 1 for _, paid, received in cell.transfers):
         cell.outside.add("W3")
     """W5: a run of hidden rows between two shown rows of one ledger and currency nets to zero, so the
@@ -248,6 +256,34 @@ def _witness(cell, values, serials):
     elif mode == "reused":
         cell.rows.append(Row(cell.account("A"), cell.account("Z"), "借", Decimal("3.00"), "CNY",
                              cell.transfers[0][1] - timedelta(hours=2), payee[0].serial or "SYN-REUSED"))
+
+
+def _reuse(cell, values, rng):
+    """乙's ledger (and for ``relation`` both) writes the serial of the first transfer again on other postings
+    (outside W2): a receipt from 丙 of the same amount 40 days before or after (``early``, ``late``); a true
+    transfer of 甲 50 seconds after the first, its receipt writing the first receipt's serial (``inside``);
+    ten more true transfers on the relation, 45 days apart, each side writing the first transfer's serials."""
+    mode = values.get("reuse", "none")
+    if mode == "none":
+        return
+    a, b, z = cell.account("A"), cell.account("B"), cell.account("Z")
+    first = {row.side: row for row in cell.rows if row.transfer == 0}
+    payee_serial = first["payee"].serial or f"SYN-{cell.number:05d}-REUSED"
+    first["payee"].serial = payee_serial
+    paid = cell.transfers[0][1]
+    if mode in {"early", "late"}:
+        when = paid + timedelta(days=-40 if mode == "early" else 40, seconds=rng.uniform(-60, 60))
+        cell.rows.append(Row(b, z, "贷", Decimal("100.00"), "CNY", when, payee_serial))
+        return
+    extra = [(50, payee_serial, f"SYN-{cell.number:05d}-X1")] if mode == "inside" else [
+        (86400 * 45 * k, payee_serial, first["payer"].serial or f"SYN-{cell.number:05d}-RP") for k in range(1, 11)]
+    for offset, receipt, payment in extra:
+        index = len(cell.transfers)
+        sent = paid + timedelta(seconds=offset)
+        received = sent + timedelta(seconds=30)
+        cell.transfers.append((index, sent, received))
+        cell.rows.append(Row(a, b, "借", Decimal("100.00"), "CNY", sent, payment, "", index, "payer"))
+        cell.rows.append(Row(b, a, "贷", Decimal("100.00"), "CNY", received, receipt, "", index, "payee"))
 
 
 def _omit(cell, values, rng):

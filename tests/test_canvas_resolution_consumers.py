@@ -318,3 +318,26 @@ def test_tracked_export_does_not_enumerate_unrelated_case_entities(
         assert "UNRELATED" not in contents
     finally:
         workbook.close()
+
+
+def test_tracked_workbook_lists_each_account_card_and_its_other_cards(client, database, make_case):
+    cid = make_case("Synthetic account cards sheet")
+    payer, payee = ["fte_" + digit * 32 for digit in "cd"]
+    entity(database, cid, payer, "SYN-ACCOUNT-C", "SYN-CARD-NEW", cards=("SYN-CARD-OLD", "SYN-CARD-NEW"))
+    entity(database, cid, payee, "SYN-ACCOUNT-D", "SYN-ACCOUNT-D")
+    revision(database, cid)
+    flow_id = flow(database, cid, payer, payee)
+    # The canvas label shows the card of the latest confirmed transaction; the sheet follows it.
+    database.x("update resolved_endpoints set endpoint_card='SYN-CARD-NEW',card_state='confirmed' "
+               "where case_id=? and flow_id=? and role='payer'", [cid, flow_id])
+    response = client.get("/api/export/tracked.xlsx", params={"case_id": cid})
+    assert response.status_code == 200, response.text
+    workbook = openpyxl.load_workbook(io.BytesIO(response.content), data_only=False)
+    try:
+        values = list(workbook["账户卡号"].values)
+        assert values[0] == ("账号", "户名", "显示卡号", "其余卡号")
+        rows = {row[0]: row for row in values[1:]}
+        assert set(rows) == {"SYN-ACCOUNT-C"}, "an account without cards has no row"
+        assert rows["SYN-ACCOUNT-C"][2:] == ("SYN-CARD-NEW", "SYN-CARD-OLD")
+    finally:
+        workbook.close()

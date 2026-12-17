@@ -2295,11 +2295,36 @@ def _query_feedback_header(headers):
         name in _IDENTITY_TIERS or name in _COUNTER_ACCOUNT_HEADINGS or name in _STRICT_COUNTER_ACCOUNT_HEADINGS
         or name in _QUERY_TEMPLATE_NAMES or table_source_roles.query_condition(text))
         for text, name in zip(texts, names))
+    if table_structure_reading.own_identity_headings():
+        # v6 (coordinator, 2026-12-16): a bank's query feedback without query
+        # annotations is told by its branch and voucher fields beside a query
+        # account; a payment platform's table names none of them.
+        counter_fields = len(_BANK_COUNTER_HEADINGS.intersection(names))
+        bank = len(_BANK_OFFICE_HEADINGS.intersection(names))
+        queried = _QUERY_OWNER_HEADINGS.keys() & set(names)
+        unknown_account = any(_account_like(name) and not (
+            name in _IDENTITY_TIERS or name in _COUNTER_ACCOUNT_HEADINGS or name in _STRICT_COUNTER_ACCOUNT_HEADINGS
+            or name in _QUERY_TEMPLATE_NAMES or name in _BANK_QUERY_COUNTER_HEADINGS
+            or name in _BANK_OFFICE_HEADINGS or table_source_roles.query_condition(text))
+            for text, name in zip(texts, names))
+        if (counter_fields >= 2 and bank >= 3 and queried and not payment and not unknown_account
+                and (_STRICT_COUNTER_ACCOUNT_HEADINGS | _BANK_QUERY_COUNTER_HEADINGS).intersection(names)):
+            return True
     return (sum(1 for text in texts if table_source_roles.query_condition(text)) >= 2
             and bool(own) and not payment and not unknown_account
             and bool(_STRICT_COUNTER_ACCOUNT_HEADINGS.intersection(names)))
 
 
+# v6: fields only a bank's counter system writes (branch, journal, teller, cash flag); they
+# count towards telling a bank's query feedback. The other bank fields are only known columns.
+_BANK_COUNTER_HEADINGS = frozenset(_norm(name) for name in (
+    "交易网点名称", "交易网点代码", "交易网点", "网点名称", "网点代码", "传票号", "交易柜员号", "柜员号", "日志号", "现金标志"))
+_BANK_OFFICE_HEADINGS = _BANK_COUNTER_HEADINGS | frozenset(_norm(name) for name in (
+    "凭证号", "凭证种类", "账号开户行", "交易对方账号开户行", "对方开户行", "序号"))
+# v6: columns a bank's query feedback writes besides its template (branch, voucher, bank).
+_BANK_QUERY_KNOWN = _BANK_OFFICE_HEADINGS | frozenset(_norm(name) for name in ("银行", "银行名称", "客户名称"))
+# v6: a joined counterparty account/card heading of a bank query feedback.
+_BANK_QUERY_COUNTER_HEADINGS = frozenset(_norm(name) for name in ("对方账号卡号", "对方账卡号", "交易对方账号卡号"))
 _NOT_ACCOUNT_WORDS = ("流水", "凭证", "传票", "日志", "柜员", "网点", "证件", "订单", "商户单")
 
 
@@ -2409,7 +2434,9 @@ def _same_class_roles(names, found, *, family=False):
     # The relaxation is confined to the registered query-feedback families
     # (review of f5ba202a, Z-2): an ordinary table keeps the full guard.
     counterparty = family and bool(found.get("counter_account") or found.get("counter_card")
-                                   or _COUNTER_ACCOUNT_HEADINGS.intersection(names))
+                                   or _COUNTER_ACCOUNT_HEADINGS.intersection(names)
+                                   or table_structure_reading.own_identity_headings()
+                                   and _BANK_QUERY_COUNTER_HEADINGS.intersection(names))
     if _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names) or (
             not counterparty and _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
         return False
@@ -2460,6 +2487,7 @@ def _same_class_roles(names, found, *, family=False):
     merchant_columns = tuple(index for index, name in enumerate(names) if counterparty and (
         "商户" in name or "终端" in name
         or name and index not in mapped and index not in present and name not in _QUERY_TEMPLATE_NAMES
+        and not (table_structure_reading.own_identity_headings() and name in _BANK_QUERY_KNOWN)
         and not name.startswith("unnamed") and not table_source_roles.query_condition(name)))
     if merchant and 1 not in tiers:
         # Only tiers 2 and 3: the former reading decides (B2).
@@ -3460,6 +3488,10 @@ def _own_account_above(preamble, candidates, profile, headers):
     found = {"self_account": [{**common, "source_component": cell["value"],
                                "identity_kind": "card" if "卡" in cell["label"] and "账" not in cell["label"]
                                and "帐" not in cell["label"] else "account"}]}
+    if stated.get("card"):
+        # v6 (H1): the card stated beside the account, cited from its own cell.
+        found["self_card"] = [{**common, "source_component": stated["card"]["value"], "identity_kind": "card",
+                               "source_name": table_structure_reading.cited(stated["card"])}]
     if stated["name"] and not candidates.get("self_name"):
         found["self_name"] = [{**common, "source_component": stated["name"]["value"],
                                "source_name": table_structure_reading.cited(stated["name"])}]
@@ -5884,20 +5916,18 @@ def _reference_field(row, candidates, issues):
     references = candidates.get("trade_no", [])
     primary = [item for item in references if item.get("reference_role") == "source_transaction_id"]
     vouchers = [item for item in references if item.get("reference_role") == "independent_voucher_reference"]
-    closed_missing = any(item.get("reference_profile") in {BANK_FEEDBACK_28_REFERENCE_PROFILE, OPTIONAL_FEEDBACK_REFERENCE_PROFILE, FEEDBACK_31_REFERENCE_PROFILE, BANK_FEEDBACK_31_REFERENCE_PROFILE,
-                                                          UNIFORM_FEEDBACK_37_REFERENCE_PROFILE,
-                                                          UNIFORM_FEEDBACK_35_REFERENCE_PROFILE} for item in references)
     blank_indices = {index for item in references for index in item.get("reference_blank_indices", ())}
     has_extension = any(_cell_present(_value(row, {"index": index})) for index in blank_indices)
     if has_extension:
         issues.append("conflicting_field")
+    from .services.import_posting_overlap import is_placeholder
+
     def value(items):
-        if closed_missing:
-            # Interpret an explicit missing marker in its own reference role;
-            # never edit the retained source cell or suppress its other role.
-            items = [item for item in items if (text := _text(_value(row, item)))
-                     and text.casefold() not in {"null", "none", "nan", "n/a"}
-                     and any(character.isalnum() for character in text)]
+        # A placeholder ("-", 无, N/A ...) states no number in its own reference
+        # role (import_posting_overlap.is_placeholder, the one test the number
+        # reading, cancellations and trade_no_basis share; generation 23). The
+        # retained source cell is never edited and its other role is kept.
+        items = [item for item in items if not is_placeholder(_text(_value(row, item)))]
         return _field(row, {"trade_no": items}, "trade_no", issues)
     transaction, voucher = value(primary), value(vouchers)
     if any(item.get("reference_profile") in {BANK_FEEDBACK_28_REFERENCE_PROFILE, VERIFIED_REFERENCE_POLICY}
@@ -10272,6 +10302,12 @@ def _with_identity_cells(row, candidates, outcome):
                               else "balance_fill" if stated.get("basis") == table_structure_reading.BALANCE_FILL_BASIS
                               else "above_header") if stated is not None and stated.get("source_component") == key else
                              None)
+        # A number stated above the header (F3, H1) has no column: it is recorded with its value.
+        for kind, items in (("account", accounts), ("card", cards)):
+            above = next((item for item in items if item.get("index") is None
+                          and item.get("basis") == table_structure_reading.OWN_ACCOUNT_BASIS), None)
+            if entry[kind] is None and above is not None:
+                entry[kind] = {"column": None, "value": above["source_component"], "above_header": True}
         sides[side] = entry
     # Only a side the region gives an identity column, or a key, is recorded.
     sides = {side: entry for side, entry in sides.items()
@@ -12030,7 +12066,9 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
         # The closed adapter owns the reference even when generic inference
         # could not interpret this row. Cancellation package verification must
         # bind to the actual source transaction ID, never a voucher fallback.
-        notes["trade_no_basis"] = "source_transaction_id" if source["交易流水号"] else "none"
+        # A placeholder states no number (import_posting_overlap.is_placeholder).
+        from .services.import_posting_overlap import is_placeholder
+        notes["trade_no_basis"] = "none" if is_placeholder(source["交易流水号"]) else "source_transaction_id"
     if row is not None:
         notes.update(financial_effect="source_reported", flow_sha256=flow_digest(row))
         return row, "accepted", "transaction_valid", notes
