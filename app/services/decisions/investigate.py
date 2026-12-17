@@ -469,8 +469,15 @@ class Verdict(NamedTuple):
     comment: str | None = None
 
 
+# Whether an excluded item repeated exactly (same rival, reason and records) is read once rather than refused.
+# Off: a rival named twice is a malformed answer. The one place to switch if the reviewer rules otherwise.
+DEDUPE_EXACT = False
+
+
 def verdict_schema(spec):
-    refs = {"type": "array", "items": {"type": "string", "enum": list(spec.refs)}, "uniqueItems": True}
+    # No uniqueItems: the bundled server's grammar does not enforce it (seen repeating on the real server);
+    # read_verdict checks that every record and rival is named once.
+    refs = {"type": "array", "items": {"type": "string", "enum": list(spec.refs)}}
     properties = {
         "basis": {**refs, "minItems": 1},
         "excluded": {"type": "array", "items": {
@@ -501,6 +508,8 @@ def read_verdict(reply, spec):
     items = reply.get("excluded")
     if type(items) is not list:
         return None
+    if DEDUPE_EXACT:
+        items = [item for index, item in enumerate(items) if item not in items[:index]]
     for item in items:
         if type(item) is not dict or set(item) != {"rival", "why", "refs"}:
             return None

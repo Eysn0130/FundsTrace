@@ -1,5 +1,6 @@
 """The opening dossier and the structured final answer of the review (synthetic, no model)."""
 from types import SimpleNamespace
+import json
 
 import pytest
 
@@ -72,6 +73,7 @@ def test_a_final_answer_is_read_back_as_codes():
     {"basis": ["R0"]},                                                       # the answer's record is not its basis
     {"basis": ["R1", "R9"]},                                                 # a record outside the dossier
     {"basis": []},
+    {"basis": ["R1", "R1"]},                                                 # a record twice (not kept by the grammar)
     {"excluded": [{"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2"]}] * 2},   # a rival twice
     {"excluded": [{"rival": "row:R3", "why": "balance_mismatch", "refs": ["R2"]}]},       # not in the competition
     {"excluded": [{"rival": "row:R2", "why": "order_unknown", "refs": ["R2"]}]},          # no such reason
@@ -179,3 +181,15 @@ def test_the_trial_files_for_the_review_server_match_the_code():
     schema, prompt = _trial()
     assert (_TRIAL / "schema.json").read_text(encoding="utf-8") == schema
     assert (_TRIAL / "prompt.txt").read_text(encoding="utf-8") == prompt
+
+
+def test_an_exact_repeat_is_malformed_unless_exact_repeats_are_read_once(monkeypatch):
+    # Seen on the bundled server: the grammar does not keep array items unique.
+    item = {"rival": "opening:balance", "why": "balance_sufficient", "refs": ["R0"]}
+    reply = _reply(excluded=[item, dict(item)])
+    assert "uniqueItems" not in json.dumps(investigate.verdict_schema(_SPEC))
+    assert investigate.read_verdict(reply, _SPEC) is None
+    monkeypatch.setattr(investigate, "DEDUPE_EXACT", True)
+    assert investigate.read_verdict(reply, _SPEC).excluded == (("opening:balance", "balance_sufficient", ("R0",)),)
+    # A rival named twice with another reason stays malformed either way.
+    assert investigate.read_verdict(_reply(excluded=[item, {**item, "why": "time_outside"}]), _SPEC) is None
