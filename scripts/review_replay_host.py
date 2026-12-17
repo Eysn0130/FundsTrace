@@ -73,12 +73,14 @@ def install_capture(capture):
     first = desktop_model_trial._LoopbackProvider._request
 
     def request(self, tag, route, payload, *args, **kwargs):
+        # The review gate's token counts go through the same call: kept apart from the first answers.
+        kind = "count" if route == "/tokenize" else "first"
         try:
             result = first(self, tag, route, payload, *args, **kwargs)
         except Exception as error:
-            capture.write("first", {"tag": tag, "route": route, "request": payload, "error": type(error).__name__})
+            capture.write(kind, {"tag": tag, "route": route, "request": payload, "error": type(error).__name__})
             raise
-        capture.write("first", {"tag": tag, "route": route, "request": payload, "reply": result})
+        capture.write(kind, {"tag": tag, "route": route, "request": payload, "reply": result})
         return result
 
     desktop_model_trial._LoopbackProvider._request = request

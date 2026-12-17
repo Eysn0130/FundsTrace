@@ -224,8 +224,10 @@ def test_the_host_opens_only_the_switches_it_finds_and_records_each_exchange(tmp
     assert desktop_model_trial._LoopbackProvider._request(None, "d1-2b", "/v1/systemone", {"q": "原值"}) == {
         "answer": "R1", "tag": "d1-2b"}
     official_review_gateway.OfficialReviewProvider._forward(None, "/v1/chat", "请求".encode(), sending=None)
-    first, review = sorted((tmp_path / "in").iterdir())
+    first, review = sorted((tmp_path / "in").iterdir())[:2]
     assert first.name == "00001-first.json" and review.name == "00002-review.json"
+    desktop_model_trial._LoopbackProvider._request(None, "qwen35-9b", "/tokenize", {"content": "x"})
+    assert sorted(path.name for path in (tmp_path / "in").iterdir())[-1] == "00003-count.json"
     assert json.loads(first.read_text(encoding="utf-8"))["request"] == {"q": "原值"}
     recorded = json.loads(review.read_text(encoding="utf-8"))
     assert recorded["request"] == "请求" and recorded["reply"].startswith("data:")
@@ -283,3 +285,18 @@ def test_tracking_first_sends_the_users_trace_of_the_anchor_then_opens_its_card(
     assert backend.tracked == {"case_id": 3, "canvas_id": 0, "flow_ids": [77], "direction": "target", "x": replay.TRACK_X}
     assert backend.calls[1][0] == "GET" and backend.calls[1][1].startswith("/api/context/77?review=true")
     assert reply["tracked"] == {"http": 200, "reason": "pending", "not_main": False}
+
+
+def test_the_next_question_waits_for_the_case_queue_to_be_idle():
+    class Busy:
+        def __init__(self):
+            self.left = 2
+
+        def request(self, method, path, headers=None, body=None):
+            self.left -= 1
+            return 200, {"busy": self.left > 0, "pending": []}
+
+    clock, sleep = _clock()
+    assert replay.wait_idle(Busy(), 3, timeout=60, clock=clock, sleep=sleep) is True
+    stuck = type("Stuck", (), {"request": lambda self, *a, **k: (200, {"busy": True, "pending": []})})()
+    assert replay.wait_idle(stuck, 3, timeout=12, poll=5, clock=clock, sleep=sleep) is False

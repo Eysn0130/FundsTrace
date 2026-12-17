@@ -224,6 +224,18 @@ def replay_one(backend, question, *, timeout, poll=5.0, clock=time.monotonic, sl
             **({"timed_out": True} if any(check.get("state") == "pending" for check in checks) else {})}
 
 
+def wait_idle(backend, case, *, timeout, poll=5.0, clock=time.monotonic, sleep=time.sleep):
+    """Wait until the case's decision queue runs nothing and holds nothing; whether it did within ``timeout``."""
+    started = clock()
+    while True:
+        status, state = backend.request("GET", f"/api/v1/cases/{case}/decisions/status")
+        if status == 200 and not (state or {}).get("busy") and not (state or {}).get("pending"):
+            return True
+        if clock() - started >= timeout:
+            return False
+        sleep(poll)
+
+
 def file_capture(incoming, folder):
     """Move the exchanges captured while one question ran into that question's own folder; their count."""
     files = sorted(path for path in incoming.glob("*.json"))
@@ -453,8 +465,10 @@ def run(args):
     try:
         for question in questions:
             replies.append(replay_one(backend, question, timeout=args.timeout, poll=args.poll, track=args.track))
+            # Questions run one after another: the next starts only once the case's queue is idle, so a question
+            # whose check ended (stale, timed out) while its exchange still ran cannot spill into the next one.
+            replies[-1]["queue_idle"] = wait_idle(backend, question["case_id"], timeout=args.timeout, poll=args.poll)
             if incoming is not None:
-                # Questions run one after another, each until its checks leave the queue.
                 replies[-1]["exchanges"] = file_capture(incoming, capture / question["id"])
             print(f"{question['id']}: " + ", ".join(f"{c['domain']}={c.get('state')}" for c in replies[-1]["checks"]),
                   file=sys.stderr, flush=True)
