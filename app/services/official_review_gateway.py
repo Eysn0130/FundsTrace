@@ -71,7 +71,7 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None, tools=(), thinking=False):
+                 answer_schema=None, tools=(), thinking=False, reasoning=None):
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
@@ -83,9 +83,15 @@ class _ReviewExchange:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
             raise ValueError("Invalid review answer schema")
-        if thinking and provider.protocol != wire.CHAT:
+        reasoning = wire.check_reasoning(reasoning)
+        if (thinking or reasoning) and provider.protocol != wire.CHAT:
             raise ValueError("Thinking is registered only for local chat reviews")
+        if thinking and reasoning:
+            raise ValueError("A review reasons within the remaining context or a fixed allowance, not both")
         self.thinking = thinking
+        # Fixed allowances by turn (`wire.Reasoning`), or None. A turn whose allowance is 0 is sent
+        # exactly as a review without reasoning sends it.
+        self.reasoning = reasoning
         self.thinking_budget = None
         self.answer_budget = None
         self.provider = provider
@@ -99,10 +105,11 @@ class _ReviewExchange:
         # The direct path's answer schema. It constrains only a request that offers no tool.
         self.answer_schema = answer_schema
         # Only the product's blind, single-column direction question
-        # was checked with this decoding setting. The host cannot
-        # supply the schema or inherit the setting on a tool follow-up.
+        # was checked with this decoding setting, and only answered without reasoning. The host
+        # cannot supply the schema or inherit the setting on a tool follow-up.
         self.direction_choice = (
             provider.decision and provider.protocol == wire.CHAT and not thinking
+            and not (reasoning and reasoning.answer)
             and not self.pages and not self.tools and provider.answer_format == "json_schema"
             and answer_schema == {"type": "object", "properties": {
                 "choice": {"type": "string", "enum": ["direction", "NEW", "NONE"]}},
@@ -244,10 +251,13 @@ class _ReviewExchange:
             approved = {key: value for key, value in approved.items() if key != "tools"}
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
+        reasoning = 0
+        if self.reasoning is not None:
+            reasoning = self.reasoning.tools if approved.get("tools") else self.reasoning.answer
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  direction_choice=self.direction_choice)
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
         self._check_active()
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
@@ -259,11 +269,21 @@ class _ReviewExchange:
         if self.thinking:
             self.requests[-1]["max_tokens"] = self.thinking_budget
             self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
-        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, sending=self._sending)
+        if self.reasoning is not None:
+            # Each turn names its own allowance, 0 included: the review's turns need not agree.
+            self.requests[-1]["reasoning_budget_tokens"] = reasoning
+            if reasoning:
+                self.requests[-1]["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
+        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
+                                      sending=self._sending)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:
-            if self.thinking:
-                body = wire.without_reasoning(body)
+            if self.thinking or reasoning:
+                # The reasoning ends here. Neither the host nor a later turn receives it, and no
+                # receipt, diagnostic or log holds it: only how much there was.
+                body, private = wire.split_reasoning(body)
+                if reasoning:
+                    self.requests[-1]["reasoning_deltas"] = private
             result = wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             self.terminal_failure = exc.stage
@@ -571,8 +591,12 @@ class _ReviewExchange:
             fields["repeat_penalty"] = wire.DIRECTION_REPEAT_PENALTY
         if self.thinking:
             fields["chat_template_kwargs"] = {"enable_thinking": True}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": fields,
-                "answer_format": answer}
+        forwarding = {"serialization": wire.SERIALIZATION, "fixed_fields": fields, "answer_format": answer}
+        if self.reasoning is not None:
+            # The template switch follows each turn's allowance (`native_turns`), so it is not a fixed field.
+            del fields["chat_template_kwargs"]
+            forwarding["reasoning"] = self.reasoning._asdict()
+        return forwarding
 
 
 def _unbound():
@@ -651,7 +675,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=(), thinking=False):
+                            tools=(), thinking=False, reasoning=None):
         """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
         review, by default the number of registered pages and lent tools plus one.
 
@@ -662,6 +686,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         run in this process (never in the review container). For the three decision queues
         `thinking` reserves the remaining local context, with reasoning stripped at the gate.
         Other requests retain the registered short-answer contract.
+        `reasoning` (`wire.Reasoning`) instead grants each turn a fixed number of reasoning tokens on
+        top of its answer, by whether the turn offers a tool; it is stripped at the gate as well. The
+        text a review may send is the same with and without it, and so is the time it is given.
         """
         # The lease starts before the first judges. Thinking can use a larger
         # total once, never reset it on a new turn or revive an expired grant.
@@ -670,12 +697,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
         elif thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
             self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema, tools=tools, thinking=thinking)
+                            answer_schema=answer_schema, tools=tools, thinking=thinking, reasoning=reasoning)
 
     exchange_type = _ReviewExchange
 
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
-                thinking=False):
+                thinking=False, reasoning=None):
         self.official_review_receipt = None
         self.last_review_tool_progress = (0, 0)
         self.last_review_stage = "review_unavailable"
@@ -698,7 +725,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
             self._remaining()
 
         session = self.exchange_type(self, prompt, offers, read, check_grant, binding, tool_budget,
-                                     answer_schema=answer_schema, tools=tools, thinking=thinking)
+                                     answer_schema=answer_schema, tools=tools, thinking=thinking,
+                                     reasoning=reasoning)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
@@ -844,11 +872,11 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _native_headers(self):
         return {"Content-Type": "application/json"}
 
-    def _forward(self, path, raw, *, sending, thinking=False):
+    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
         # for the longer private stream.
-        limit = models._CONTEXT * 512 if thinking else models._MAX_BYTES
+        limit = (models._CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:

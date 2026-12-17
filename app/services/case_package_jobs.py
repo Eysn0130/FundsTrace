@@ -106,11 +106,18 @@ def _run(job, path):
         with path.open("rb") as content:
             result = case_packages.import_package(content, progress=lambda name, result=None: _progress(job, name, result))
         outcome = {"stage": "done", "case_id": result["case_id"], "name": result["name"], "flows": result["flows"]}
-    except HTTPException as error:
-        outcome = {"stage": "failed", "error": str(error.detail)}
-    except BaseException as error:  # noqa: BLE001 - reported to the caller as a failed restore
-        diagnostics.record("case_package_job_failed", error=error, code="case_package_import")
-        outcome = {"stage": "failed", "error": FAILED}
+    except BaseException as error:  # noqa: BLE001 - reported to the caller
+        with _lock:
+            committed = job.get("case_id") is not None
+        if committed:
+            # The case was committed; only removing temporary files failed afterwards.
+            diagnostics.record("case_package_job_cleanup_failed", error=error, code="case_package_import")
+            outcome = {"stage": "done"}
+        elif isinstance(error, HTTPException):
+            outcome = {"stage": "failed", "error": str(error.detail)}
+        else:
+            diagnostics.record("case_package_job_failed", error=error, code="case_package_import")
+            outcome = {"stage": "failed", "error": FAILED}
     _finish(job, outcome)
 
 

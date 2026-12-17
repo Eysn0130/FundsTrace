@@ -282,7 +282,7 @@ async function main() {
   assert.equal(process.env.GITHUB_ACTIONS, 'true'); assert.ok(Number(process.versions.node.split('.')[0]) >= 22);
   const args = argumentsOf(process.argv.slice(2));
   assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));
-  const userRoot = path.join(process.env.APPDATA, 'FundsTrace'), dataDir = path.join(userRoot, 'data');
+  const userRoot = path.join(process.env.APPDATA, 'FundsTrace'), dataDir = path.join(userRoot, 'data-v2');
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'), SENTINEL);
   assert.equal((await fs.lstat(userRoot)).isSymbolicLink(), false);
   assert.ok(within(os.tmpdir(), args.fixture) && !within(userRoot, args.fixture) && !within(args.installRoot, args.fixture));

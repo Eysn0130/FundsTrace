@@ -157,3 +157,20 @@ def test_a_committed_restore_is_not_done_while_it_is_still_active(client, databa
     release.set()
     assert _wait(client, job_id)["stage"] == "done"
     assert client.get("/api/cases/import-jobs").json()["active"] is None
+
+
+def test_a_committed_restore_whose_cleanup_fails_is_still_done(client, database, make_case, monkeypatch):
+    from app import diagnostics
+
+    package, _ = case_packages.export_package(make_case("Synthetic cleanup fails"))
+    original = case_packages.import_package
+
+    def committed_then_cleanup_fails(content, progress=None):
+        original(content, progress)
+        raise OSError("synthetic temporary folder held")
+
+    monkeypatch.setattr(case_packages, "import_package", committed_then_cleanup_fails)
+    monkeypatch.setattr(diagnostics, "record", lambda *args, **kwargs: None)
+    job = _wait(client, client.post("/api/cases/import-jobs", files={"file": ("c.fundcase", package)}).json()["job_id"])
+    assert job["stage"] == "done" and job["error"] is None and job["case_id"] is not None
+    assert database.q_raw("select count(*) n from cases where id=?", [job["case_id"]]) == [{"n": 1}]
