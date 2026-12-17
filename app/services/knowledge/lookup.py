@@ -134,17 +134,19 @@ def search(case, query, limit=LIMIT):
             db.close()
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         raise Unavailable("Knowledge base could not be read") from error
-    found = []
-    for chunk_id, document_id, text, score in rows:
+    found = {}
+    for chunk_id, document_id, _indexed, score in rows:
         doc, chunk = chunks.get(chunk_id, (None, None))
-        # Only chunks this edition lists for that document, with the same text.
-        if doc is None or doc["id"] != document_id or chunk["content"] != text:
+        # Only chunks this edition lists for that document. The engine indexes a chunk as its document's title,
+        # heading path and text (and may add generated questions under the same chunk), so the hit is reported
+        # once, best score first, with the chunk's own text as the edition records it.
+        if doc is None or doc["id"] != document_id or chunk_id in found:
             continue
-        found.append({"document": doc["id"], "name": doc["name"], "chunk": chunk_id,
-                      "index": chunk["chunk_index"], "text": text, "score": score})
+        found[chunk_id] = {"document": doc["id"], "name": doc["name"], "chunk": chunk_id,
+                           "index": chunk["chunk_index"], "text": chunk["content"], "score": score}
         if len(found) == limit:
             break
-    return found
+    return list(found.values())
 
 
 def wiki_page(case, ref):

@@ -41,7 +41,9 @@ def _edition(tmp_path, monkeypatch, extra_rows=()):
     db.execute("""CREATE VIRTUAL TABLE lite_embeddings_fts USING fts5(
         content, source_id, chunk_id, knowledge_id, knowledge_base_id,
         content='', contentless_delete=1, tokenize='unicode61')""")
-    rows = [(c["id"], d["id"], KB, c["content"], 1) for d in DOCS for c in d["chunks"]] + list(extra_rows)
+    # As the engine indexes a chunk (buildKnowledgeIndexContent): its document's title, then the text.
+    rows = [(c["id"], d["id"], KB, d["name"] + "\n" + c["content"], 1) for d in DOCS for c in d["chunks"]]
+    rows += list(extra_rows)
     for rowid, (chunk, document, kb, text, enabled) in enumerate(rows, 1):
         db.execute("INSERT INTO lite_embeddings VALUES (?, ?, 0, ?, ?, ?, '', ?, ?)",
                    (rowid, chunk, chunk, document, kb, text, enabled))
@@ -68,7 +70,8 @@ def test_search_finds_chunks_of_the_published_edition_only(tmp_path, monkeypatch
     _edition(tmp_path, monkeypatch, extra_rows=[
         ("gone", "doc-old", KB, "投资收益的旧版本", 1),       # not in this edition's view
         ("c9", "doc-a", "other-kb", "投资收益另一个库", 1),   # another knowledge base
-        ("c8", "doc-a", KB, "投资收益已停用", 0)])            # disabled
+        ("c8", "doc-a", KB, "投资收益已停用", 0),             # disabled
+        ("c1", "doc-a", KB, "合同摘要.txt\n投资收益怎么记？", 1)])  # a generated question for c1
     found = lookup.search("7", "投资收益")
     assert [(f["document"], f["chunk"], f["index"]) for f in found] == [("doc-a", "c1", 0)]
     assert found[0]["name"] == "合同摘要.txt" and found[0]["text"] == DOCS[0]["chunks"][0]["content"]
