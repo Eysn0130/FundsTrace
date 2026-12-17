@@ -133,7 +133,7 @@ DESCRIPTIONS = {
                     "要看原格请用 source_id:record_no 查卷宗或 counterpart_cells", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
-        "time": "交易时间（原样）", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
+        "time": "交易时间（原样；该笔没有登记本地时间时取换算后的 UTC 时间）", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
@@ -158,6 +158,14 @@ TIMEOUT_SECONDS = 20
 MEMORY_FLOOR, MEMORY_CAP = 256 * 1024**2, 2 * 1024**3
 # Snapshots kept at once and how long an unused one stays.
 KEEP, IDLE_SECONDS = 2, 600
+
+
+class SnapshotError(Exception):
+    """The snapshot could not be built faithfully; ``code`` is stable."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 class QueryError(Exception):
@@ -243,8 +251,15 @@ def _load(connection, case_id):
     with analysis_snapshot.case_read_snapshot(case_id):
         revision = analysis_snapshot.revision(case_id)
         _copy(connection, "ledger_rows", _LEDGER_SQL, [case_id, case_id])
+        # Every standing flow must come with the original record it is cited by: a flow
+        # without one would silently drop out of the inner join.
+        standing = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
         _copy(connection, "main_marks", _MAIN_SQL, [case_id])
         _copy(connection, "pairs_known", _PAIRS_SQL, [case_id])
+    copied = connection.execute("select count(*) from ledger_rows").fetchone()[0]
+    if copied != standing:
+        raise SnapshotError("ledger_incomplete", f"本案生效流水 {standing} 条，其中 {standing - copied} 条找不到所依的原始记录，"
+                            "案件数据快照未建。")
     connection.execute("""create table accounts as
         with cards as (
           select own_account,own_card,max("time") last_used from ledger_rows
@@ -355,7 +370,12 @@ def schema_text(snap):
             "select column_name,data_type from duckdb_columns() where table_name=? order by column_index",
             [table]).fetchall())
         lines += [f"  {name} {types[name]}：{text}" for name, text in columns.items()]
+    lines.append(RESULT_NOTE)
     return "\n".join(lines)
+
+
+RESULT_NOTE = ("结果格式：每格里的竖线写成 ¦、换行写成空格，空值写 ∅，超过每格上限的截断并以 … 结尾；"
+               "带 source_id、record_no 的行以 [source_id:record_no] 开头，末行注明共几行、已列几行。")
 
 
 @dataclass
@@ -436,7 +456,8 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         except duckdb.OutOfMemoryException:
             raise QueryError("memory", "查询超出内存上限，已中止。请缩小范围。") from None
         except duckdb.Error as error:
-            raise QueryError("failed", f"查询未能执行：{type(error).__name__}") from None
+            # The engine's own words (a missing column, a failed cast) let the model correct the statement.
+            raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
         finally:
             timer.cancel()
             snap.used = time.monotonic()

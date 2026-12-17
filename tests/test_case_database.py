@@ -279,3 +279,29 @@ def test_a_settlement_notice_pair_is_listed_with_who_decided_unrecorded(client, 
     listed = _pairs(case, "清算说明同笔")
     assert len(listed) == 2
     assert {row[3] for row in listed} == {"unrecorded"} and all(row[2] for row in listed)
+
+
+@pytest.mark.parametrize("statement", ["select age(\"time\") from ledger_rows",
+                                       "select list_aggr([1, 2], 'sum')"])
+def test_functions_that_read_the_clock_or_call_by_name_are_refused(cases, statement):
+    snap = case_database.snapshot(cases[0])
+    with pytest.raises(case_database.QueryError) as refused:
+        case_database.query(snap, statement)
+    assert refused.value.code == "function"
+
+
+def test_a_standing_flow_without_its_original_record_fails_the_build_instead_of_dropping(cases, database, flow_row):
+    from test_cases import insert_flow
+    insert_flow(database, cases[0], flow_row, trade_no="SYN-NO-SOURCE")
+    from app import analysis_snapshot
+    analysis_snapshot.invalidate(cases[0])
+    with pytest.raises(case_database.SnapshotError) as failed:
+        case_database.build(cases[0])
+    assert failed.value.code == "ledger_incomplete" and "1 条" in str(failed.value)
+
+
+def test_a_wrong_column_returns_the_engine_words_to_correct_the_statement(cases):
+    snap = case_database.snapshot(cases[0])
+    with pytest.raises(case_database.QueryError) as failed:
+        case_database.query(snap, "select no_such_column from ledger_rows")
+    assert failed.value.code == "failed" and "no_such_column" in str(failed.value)

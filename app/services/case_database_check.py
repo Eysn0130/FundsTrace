@@ -33,21 +33,22 @@ _TYPES = frozenset({
     "STRUCT_TYPE_INFO", "ARRAY_TYPE_INFO",
 })
 # Scalar, aggregate and window functions a ledger question needs. Nothing that reads
-# a setting, a file, the clock, randomness, the catalog or a variable.
+# a setting, a file, the clock (age with one argument reads it), randomness, the catalog or a variable,
+# nor list_aggr (it calls an aggregate by its name given as text, past this list).
 FUNCTIONS = frozenset("""
 + - * / // % ** ^ || ~~ !~~ ~~* !~~* ~~~ !~~~ & | << >> ~ @
 abs ceil ceiling floor round trunc sign mod greatest least isnan isfinite isinf
 lower upper lcase ucase length strlen length_grapheme char_length character_length octet_length
 substr substring substring_grapheme left right left_grapheme right_grapheme trim ltrim rtrim
 replace translate concat concat_ws contains starts_with ends_with prefix suffix instr strpos position
-lpad rpad repeat reverse split_part string_split str_split array_to_string list_aggr
+lpad rpad repeat reverse split_part string_split str_split array_to_string
 regexp_matches regexp_full_match regexp_extract regexp_replace regexp_split_to_array
 like_escape ilike_escape not_like_escape not_ilike_escape ascii chr unicode ord
 format printf to_base hex unhex md5 sha256 hash nfc_normalize strip_accents
 date_part datepart extract date_trunc datetrunc date_diff datediff date_sub datesub date_add
 strftime strptime try_strptime year month day hour minute second millisecond microsecond
 dayofweek dayofmonth dayofyear weekday week weekofyear isodow yearweek quarter epoch epoch_ms
-make_date make_time make_timestamp last_day monthname dayname age time_bucket
+make_date make_time make_timestamp last_day monthname dayname time_bucket
 to_years to_months to_weeks to_days to_hours to_minutes to_seconds to_milliseconds to_microseconds
 coalesce ifnull nullif if iif typeof
 count count_star sum avg mean min max first last any_value arbitrary string_agg group_concat listagg
@@ -91,7 +92,8 @@ def check(connection, sql, tables, reserved=frozenset()):
     text = connection.execute("select json_serialize_sql(?)", [sql]).fetchone()[0]
     tree = json.loads(text)
     if tree.get("error"):
-        raise Rejected("not_select", "只接受一条 SELECT 查询，且须能被解析。")
+        reason = str(tree.get("error_message") or "")[:300]
+        raise Rejected("not_select", "只接受一条 SELECT 查询，且须能被解析。" + (f"解析器说：{reason}" if reason else ""))
     statements = tree.get("statements") or []
     if len(statements) != 1:
         raise Rejected("statements", "一次只接受一条 SELECT 查询。")
