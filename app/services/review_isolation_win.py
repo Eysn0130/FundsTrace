@@ -878,6 +878,10 @@ class Container:
         self._guard = threading.Lock()
         self._running = None
         self._cancelled = False
+        # `interrupt` ends the run it finds and no later one: a run is ended by an interruption
+        # that came at or after its own start.
+        self._interrupted_at = None
+        self._run_started = None
         self._prepared = None
 
     def prepare(self, readable, node):
@@ -914,8 +918,24 @@ class Container:
             if self._running is not None:
                 self.cancel_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
 
+    def interrupt(self, at=None):
+        """End the review running now and only that one. Never waits; safe from any thread.
+
+        `at` is when the interruption was decided (time.monotonic), if earlier than this call: a run that
+        began after it is left alone.
+
+        Each run creates its own Job and closes it in its own `finally`, so this only terminates the
+        Job it finds: it neither latches like `cancel` nor clears `_running`. The next run starts a
+        new Job and is served as before.
+        """
+        with self._guard:
+            at = time.monotonic() if at is None else at
+            self._interrupted_at = at if self._interrupted_at is None else max(self._interrupted_at, at)
+            if self._running is not None and (self._run_started is None or at >= self._run_started):
+                self.interrupt_terminated = bool(_api().k32.TerminateJobObject(self._running, _EXIT_TERMINATED))
+
     def run(self, *, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request=None,
-            check_prompt=None):
+            check_prompt=None, started=None):
         """Run `harness` (a command line) with `payload` on stdin; its model and tool are behind `gate_port`.
 
         `relay` is the command line of the in-container relay. `folder` is this
@@ -923,8 +943,13 @@ class Container:
         are the installation paths it may read. `extra` adds environment entries;
         `FUNDS_TRACE_REVIEW_GATE` is set here to the relay's port inside the container.
         Any failure before the Harness ends raises `Unavailable` with its reason and the facts found so far.
+        `started` is when the caller began this review (monotonic), if earlier than this call: an
+        interruption since then ends this run too.
         """
         facts = {"isolation": "windows-appcontainer"}
+        with self._guard:
+            self._run_started = time.monotonic() if started is None else started
+            self.interrupt_terminated = None
         try:
             return self._run(facts, relay, harness, payload, folder, readable, extra, gate_port, deadline,
                              before_request, check_prompt)
@@ -937,9 +962,13 @@ class Container:
             raise Unavailable("container_start", {**facts, "error": type(error).__name__, "at": where,
                                                   "winerror": getattr(error, "winerror", None)}) from None
 
+    def _ended(self):
+        # Under self._guard. Cancelled for good, or interrupted since this run began.
+        return self._cancelled or (self._interrupted_at is not None and self._interrupted_at >= self._run_started)
+
     def _cancelled_now(self):
         with self._guard:
-            return self._cancelled
+            return self._ended()
 
     def _run(self, facts, relay, harness, payload, folder, readable, extra, gate_port, deadline, before_request,
              check_prompt):
@@ -964,7 +993,9 @@ class Container:
             facts["step"] = "job"
             job = _job(2)
             with self._guard:
-                if self._cancelled:
+                # In the step that publishes the Job: an interruption either came before (and ends the
+                # run here) or finds the Job and terminates it.
+                if self._ended():
                     raise Unavailable("cancelled")
                 self._running = job
             facts["step"] = "relay"
@@ -1072,6 +1103,10 @@ class Container:
                     step()
                 except (OSError, ValueError):
                     pass
+            with self._guard:
+                if self._interrupted_at is not None and self._interrupted_at >= self._run_started:
+                    # None when the interruption came before this run had a Job to terminate.
+                    facts["interrupt_terminated"] = self.interrupt_terminated
         facts["cleaned_up"] = round(time.monotonic() - started, 1)
         if getattr(self, "cancel_at", None) is not None:
             facts.update(cancel_after=round(self.cancel_at - started, 1),
