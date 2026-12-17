@@ -1006,10 +1006,20 @@ public static class FundsTraceUpdateWindowState {
 
     $Stage = 'installedApplicationStartupClose'
     $StartupClosePath = Join-Path $TemporaryRoot 'installed-startup-close.json'
-    $StartupCloseJson = Invoke-Native -FileName $NodeExe -Arguments @(
-        (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
-        '--report', $StartupClosePath, '--startup-close'
-    ) -TimeoutSeconds 180
+    try {
+        $StartupCloseJson = Invoke-Native -FileName $NodeExe -Arguments @(
+            (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
+            '--report', $StartupClosePath, '--startup-close'
+        ) -TimeoutSeconds 180
+    } finally {
+        # Keep the helper's own report (check names only) beside this report, so a failure shows which check it was.
+        # A failed copy must neither hide the step's own error nor fail a step that passed.
+        try {
+            if (Test-Path -LiteralPath $StartupClosePath) {
+                Copy-Item -LiteralPath $StartupClosePath (Join-Path (Split-Path -Parent $ReportPath) 'startup-close.json') -Force
+            }
+        } catch { }
+    }
     $StartupCloseHelper = $StartupCloseJson | ConvertFrom-Json
     if ($StartupCloseHelper.status -cne 'passed') { throw 'Installed startup close did not complete.' }
     $Report.startupCloseChecks = [ordered]@{}
