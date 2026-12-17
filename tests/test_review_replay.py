@@ -23,8 +23,12 @@ class FakeBackend:
     def _card(self, token, checks):
         return {"review": {"token": token, "model_checks": checks, "model_check": checks[0]}}
 
-    def request(self, method, path, headers=None):
+    def request(self, method, path, headers=None, body=None):
         self.calls.append((method, path, dict(headers or {})))
+        if path == "/api/track/bulk":
+            self.tracked = body
+            return 200, {"detail": [{"anchor_id": str(body["flow_ids"][0]), "reason": "pending"}],
+                         "skipped_not_main": []}
         if method == "DELETE":
             return 200, {"ok": True}
         if "/decisions/status" in path:
@@ -157,3 +161,142 @@ def test_a_run_refuses_to_reuse_a_folder(tmp_path):
     with pytest.raises(SystemExit):
         replay.main(["run", "--snapshot", str(snapshot), "--work", str(work), "--questions", str(tmp_path / "q.jsonl"),
                      "--runtime", str(tmp_path / "rt.json"), "--out", str(tmp_path / "out.json")])
+
+
+def test_a_question_id_names_its_capture_folder_and_so_holds_no_path():
+    for bad in ("../t1", "a/b", "..", ""):
+        line = json.dumps({"id": bad, "case_id": 1, "canvas_id": 0, "anchor_id": 5})
+        path = Path(replay.__file__).parent.parent / "tests"  # any folder; the file is written below
+        with pytest.raises(ValueError):
+            replay.read_questions(_lines(path, line))
+
+
+def _lines(_folder, text):
+    import tempfile
+    handle = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8")
+    handle.write(text + "\n")
+    handle.close()
+    return handle.name
+
+
+def test_the_capture_must_be_new_and_outside_the_checkout(tmp_path):
+    snapshot = tmp_path / "snap"
+    snapshot.mkdir()
+    (snapshot / "fund.duckdb").write_bytes(b"")
+    (tmp_path / "q.jsonl").write_text('{"id":"t1","case_id":1,"canvas_id":0,"anchor_id":5}\n', encoding="utf-8")
+    inside = Path(replay.ROOT) / "capture-here"
+    for capture in (inside, tmp_path):
+        with pytest.raises(SystemExit):
+            replay.main(["run", "--snapshot", str(snapshot), "--work", str(tmp_path / "work"),
+                         "--questions", str(tmp_path / "q.jsonl"), "--capture", str(capture),
+                         "--out", str(tmp_path / "out.json")])
+    assert not inside.exists() and not (tmp_path / "work").exists()
+
+
+def test_each_question_takes_the_exchanges_captured_while_it_ran(tmp_path):
+    incoming = tmp_path / "cap" / "_incoming"
+    incoming.mkdir(parents=True)
+    for name in ("00001-first.json", "00002-first.json", "00003-review.json"):
+        (incoming / name).write_text("{}", encoding="utf-8")
+    (incoming / "00004-review.part").write_text("{", encoding="utf-8")  # still being written: stays
+    assert replay.file_capture(incoming, tmp_path / "cap" / "t1") == 3
+    assert sorted(path.name for path in (tmp_path / "cap" / "t1").iterdir()) == [
+        "00001-first.json", "00002-first.json", "00003-review.json"]
+    assert [path.name for path in incoming.iterdir()] == ["00004-review.part"]
+    assert replay.file_capture(incoming, tmp_path / "cap" / "t2") == 0 and not (tmp_path / "cap" / "t2").exists()
+
+
+def test_the_host_opens_only_the_switches_it_finds_and_records_each_exchange(tmp_path, monkeypatch):
+    import review_replay_host as host
+    from app.services import desktop_model_trial, official_review_gateway
+    from app.services.decisions import trace_route
+
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False, raising=False)
+    opened = host.open_paths()
+    assert "app.services.decisions.trace_route.MODEL_PATH" in opened and trace_route.MODEL_PATH is True
+
+    monkeypatch.setattr(desktop_model_trial._LoopbackProvider, "_request",
+                        lambda self, tag, route, payload, **_: {"answer": "R1", "tag": tag})
+    monkeypatch.setattr(official_review_gateway.OfficialReviewProvider, "_forward",
+                        lambda self, path, raw, **_: b"data: {}\n\n")
+    capture = host.Capture(tmp_path / "in")
+    host.install_capture(capture)
+    assert desktop_model_trial._LoopbackProvider._request(None, "d1-2b", "/v1/systemone", {"q": "原值"}) == {
+        "answer": "R1", "tag": "d1-2b"}
+    official_review_gateway.OfficialReviewProvider._forward(None, "/v1/chat", "请求".encode(), sending=None)
+    first, review = sorted((tmp_path / "in").iterdir())[:2]
+    assert first.name == "00001-first.json" and review.name == "00002-review.json"
+    desktop_model_trial._LoopbackProvider._request(None, "qwen35-9b", "/tokenize", {"content": "x"})
+    assert sorted(path.name for path in (tmp_path / "in").iterdir())[-1] == "00003-count.json"
+    assert json.loads(first.read_text(encoding="utf-8"))["request"] == {"q": "原值"}
+    recorded = json.loads(review.read_text(encoding="utf-8"))
+    assert recorded["request"] == "请求" and recorded["reply"].startswith("data:")
+
+
+def test_the_runtime_object_links_checked_weights_beside_their_list(tmp_path, monkeypatch):
+    import hashlib
+    models = tmp_path / "models"
+    models.mkdir()
+    files = []
+    for role, name in (("d1-2b", "a.gguf"), ("d3-nano", "b.gguf")):
+        (models / name).write_bytes(name.encode() * 10)
+        files.append({"id": role, "name": name, "bytes": len(name.encode() * 10),
+                      "sha256": hashlib.sha256(name.encode() * 10).hexdigest()})
+    root = tmp_path / "root"
+    (root / "desktop").mkdir(parents=True)
+    (root / "desktop" / "model-manifest.json").write_text(json.dumps({"files": files}), encoding="utf-8")
+    monkeypatch.setattr(replay, "ROOT", root)
+    runtime = replay.make_runtime(models, tmp_path / "llama-server", None, None, tmp_path / "w")
+    assert set(runtime["weights"]) == {"d1-2b", "d3-nano"} and runtime["lowMemory"] is False and "review" not in runtime
+    listed = json.loads((tmp_path / "w" / "verified.json").read_text(encoding="utf-8"))["files"]
+    assert set(listed) == {"a.gguf", "b.gguf"} and (tmp_path / "w" / "a.gguf").resolve() == models / "a.gguf"
+    (models / "b.gguf").write_bytes(b"x" * len(b"b.gguf" * 10))
+    with pytest.raises(SystemExit):
+        replay.make_runtime(models, tmp_path / "llama-server", None, None, tmp_path / "w2")
+
+
+def test_the_host_takes_a_staged_review_and_keeps_every_other_runtime_check(tmp_path):
+    import desktop_backend
+    import review_replay_host as host
+
+    product = desktop_backend._valid_model_runtime
+    try:
+        valid = host.accept_staged_review(desktop_backend)
+        weights = {role: {"path": str(tmp_path / f"{role}.gguf"), "bytes": 1, "sha256": "0" * 64}
+                   for role in desktop_backend._MODEL_ROLES}
+        base = {"server": str(tmp_path / "llama-server"), "lowMemory": False, "weights": weights}
+        staged = {**base, "review": {"runtime": str(tmp_path / "files"), "node": str(tmp_path / "node")}}
+        assert product(staged) is False and valid(staged) is True
+        assert valid({**staged, "review": {"runtime": "files", "node": str(tmp_path / "node")}}) is False
+        assert valid({**staged, "lowMemory": "no"}) is False
+        installed = {**base, "review": {"archive": str(tmp_path / "a"), "unpackRoot": str(tmp_path / "u"),
+                                        "node": str(tmp_path / "node")}}
+        assert valid(installed) is product(installed) is True
+    finally:
+        desktop_backend._valid_model_runtime = product
+
+
+def test_tracking_first_sends_the_users_trace_of_the_anchor_then_opens_its_card():
+    backend = FakeBackend()
+    clock, sleep = _clock()
+    reply = replay.replay_one(backend, {"id": "t1", "case_id": 3, "canvas_id": 0, "anchor_id": 77}, timeout=100,
+                              clock=clock, sleep=sleep, track=True)
+    assert backend.calls[0][:2] == ("POST", "/api/track/bulk")
+    assert backend.tracked == {"case_id": 3, "canvas_id": 0, "flow_ids": [77], "direction": "target", "x": replay.TRACK_X}
+    assert backend.calls[1][0] == "GET" and backend.calls[1][1].startswith("/api/context/77?review=true")
+    assert reply["tracked"] == {"http": 200, "reason": "pending", "not_main": False}
+
+
+def test_the_next_question_waits_for_the_case_queue_to_be_idle():
+    class Busy:
+        def __init__(self):
+            self.left = 2
+
+        def request(self, method, path, headers=None, body=None):
+            self.left -= 1
+            return 200, {"busy": self.left > 0, "pending": []}
+
+    clock, sleep = _clock()
+    assert replay.wait_idle(Busy(), 3, timeout=60, clock=clock, sleep=sleep) is True
+    stuck = type("Stuck", (), {"request": lambda self, *a, **k: (200, {"busy": True, "pending": []})})()
+    assert replay.wait_idle(stuck, 3, timeout=12, poll=5, clock=clock, sleep=sleep) is False
