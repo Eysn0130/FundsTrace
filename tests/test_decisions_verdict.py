@@ -332,3 +332,15 @@ def test_exact_repeats_are_read_once_and_counted():
     assert turned.excluded == (("row:R2", "balance_mismatch", ("R2", "R0")),) and turned.deduped == 1
     # A rival named twice with another reason stays malformed.
     assert investigate.read_verdict(_reply(excluded=[item, {**item, "why": "time_outside"}]), _SPEC) is None
+
+
+def test_a_comment_over_its_length_is_refused_and_may_come_once_more():
+    # Seen on the bundled server: the grammar does not bound a string's length (about 110 characters came back).
+    submission = investigate.Submission(("R1", "R2", "DEFER"), _SPEC)
+    long = _reply(comment="长" * (investigate.COMMENT_CHARS + 1))
+    assert investigate.read_submission(long, submission) == (None, "shape_invalid", 0)
+    assert investigate.read_submission(_reply(comment="长" * investigate.COMMENT_CHARS), submission)[1] is None
+    found, _ = _agent(submitted=[long, _reply(comment="余额只够付R1")], verdict=_SPEC)
+    assert found.answer == "R1" and found.verdict.comment == "余额只够付R1" and found.calls == 2
+    twice, _ = _agent(submitted=[long, long], verdict=_SPEC)
+    assert (twice.answer, twice.reason) == (None, "investigation_reply_invalid")
