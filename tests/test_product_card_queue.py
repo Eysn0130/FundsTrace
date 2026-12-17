@@ -8,7 +8,7 @@ import pytest
 
 from app import db
 from app.services import trace_review
-from app.services.decisions import card_queue, evidence_trace, queue
+from app.services.decisions import card_queue, evidence_trace, queue, registry
 from app.services.desktop_model_trial import Choice
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
@@ -705,3 +705,18 @@ def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, l
     assert len(calls) == json.loads(row["counts_json"]).get("review_asked", 0) == int(split)
     assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
+def test_as_shipped_a_settlement_statement_card_asks_no_model(client, make_case, monkeypatch, local):
+    monkeypatch.setattr(card_queue, "PAIR_MODEL_PATH", False)
+    cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
+    from app.services import trial_pair_decision
+    monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
+    runtime = local()
+    opened = review(client, cid, body.anchor_id, x=30)
+    assert opened["review"]["model_check"]["domain"] == "pair"
+    assert opened["review"]["model_check"]["state"] == "unresolved"
+    assert runtime.seen == [] and queue.for_app(client.app).state(cid)["pending"] == []
+    row = _settled(client, cid, "pair")
+    assert row["outcome"] == "undecided" and json.loads(row["counts_json"]) == {"no_model_path": 1}
+    assert registry.reason_class(row["reason"]) == "improvable"

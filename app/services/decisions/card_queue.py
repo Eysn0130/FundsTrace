@@ -119,9 +119,11 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
         summary = {"domain": domain, "position": position}
         if not check_only:
             reason = pending_reason if pending_reason in registry.reasons() else NO_MODEL_PATH
-            binding = sha256(_json([NO_MODEL_PATH, domain, position, policy, source, revision]).encode()).hexdigest()
-            registry.record(case_id, domain, position, binding_sha256=binding, outcome="undecided",
-                            reason=reason, counts={NO_MODEL_PATH: 1})
+            binding = sha256(_json([NO_MODEL_PATH, domain, position, policy, source, revision, reason]).encode()).hexdigest()
+            # Opening the same card again writes nothing: one receipt per binding.
+            if registry.terminal(case_id, domain, position, binding) is None:
+                registry.record(case_id, domain, position, binding_sha256=binding, outcome="undecided",
+                                reason=reason, counts={NO_MODEL_PATH: 1})
         return {**summary, "state": "unresolved"}
     text = _json(material)
     options, over_budget = _offer(text, options)

@@ -656,9 +656,25 @@ def test_xlsx_missing_trailing_headings_require_explicitly_empty_slots(client, m
     assert pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3)) is expected
 
 
-def test_as_shipped_a_pending_group_asks_no_model(monkeypatch):
+def test_as_shipped_a_pending_group_asks_no_model_and_keeps_the_rules_own_reason(
+        client, make_case, local, monkeypatch):
     # The shipped domain asks nothing: its only check is the rules' own closure (ruling of 2026-12-17).
+    monkeypatch.setattr(pair_group, "MODEL_PATH", False)
+    cid, anchor, _, _ = _books(client, make_case)
+    runtime = _runtime(local, monkeypatch)
+    opened = review(client, cid, anchor)
+    check = opened["review"]["model_check"]
+    assert check["domain"] == "pair" and check["state"] == "unresolved"
+    assert runtime.seen == [] and queue.for_app(client.app).state(cid)["pending"] == []
+    [row] = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? and domain='pair'", [cid])
+    assert row["outcome"] == "undecided" and json.loads(row["counts_json"]) == {"no_model_path": 1}
+    # The rule's own pending code when it gave one; otherwise the stand-in, which C line's codes replace.
+    assert row["reason"] == (opened["mirror_groups"][0]["facts"].get("reason") or "no_model_path")
+    assert registry.reason_class(row["reason"]) == "improvable"
+    # Opening the card again writes nothing more.
+    review(client, cid, anchor)
+    assert len(db.q_raw("select 1 from model_attempts where case_id=?", [cid])) == 1
     monkeypatch.undo()
-    assert pair_group.MODEL_PATH is False
+    assert pair_group.MODEL_PATH is False and card_queue.PAIR_MODEL_PATH is False
     from app.services.decisions import trace_route
     assert trace_route.MODEL_PATH is False
