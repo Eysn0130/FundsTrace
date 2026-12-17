@@ -18,6 +18,10 @@ from .evidence import Unavailable
 POLICY = "mirror-group-correspondence-v4"
 _MISSING = "pair_original_unavailable"
 registry.register_reasons({_MISSING}, kind="improvable")
+# Whether a model's answer could ever be adopted here. Its check (_proof: both ledgers closed, one full
+# assignment) is the rules' own closure, so a group still pending fails it whatever a model answers: no
+# question is asked (ruling of 2026-12-17). The machinery stays, for a check of the model's own.
+MODEL_PATH = False
 
 
 _NATIVE_LAYOUTS = (frozenset(feedback_import.COLUMNS), table_import.BANK_FEEDBACK_31_COLUMNS)
@@ -363,4 +367,5 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         options, evidence_pair.TOOLS,
         {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
         scope, verify, publish, check_only=check_only, review_owner=current,
-        versions=(evidence_pair.VERSION, investigate.VERSION))
+        versions=(evidence_pair.VERSION, investigate.VERSION),
+        model_path=MODEL_PATH, pending_reason=pending["facts"].get("reason"))

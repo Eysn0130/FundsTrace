@@ -539,7 +539,7 @@
       <div class="case-action-list">
         <button class="btn case-action-row" id="btnNewCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-plus.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">新建案件</span><span class="case-action-description">创建空白案件，开始新的分析。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
         <button class="btn case-action-row" id="btnImportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/upload.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导入案件包</span><span class="case-action-description">导入为新案件，不影响当前案件。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
-        <button class="btn case-action-row case-action-export" id="btnExportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-export.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导出案件包</span><span class="case-action-description">完整案件与已保存画布（不含原始上传文件），导出为 .fundcase 格式。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
+        <button class="btn case-action-row case-action-export" id="btnExportCase" type="button"><span class="case-action-icon" style="--case-action-mask:url('/static/ui-icons/file-export.svg')" aria-hidden="true"></span><span class="case-action-copy"><span class="case-action-title">导出案件包</span><span class="case-action-description">完整案件与已保存画布（不含原始上传文件和知识库），导出为 .fundcase 格式。</span></span><img class="ui-icon case-action-chevron" src="/static/ui-icons/chevron-right.svg" alt=""></button>
       </div>
     </section>
     <section id="caseDetail" class="case-detail" hidden>
@@ -877,5 +877,6 @@
 <script src="/static/ribbon-commands.js?v=large-graph-3-tools-4"></script>
 <script src="/static/graph-radial-menu.js?v=interaction-4"></script>
 <script src="/static/ribbon.js?v=tools-300-1"></script>
+<script src="/api/knowledge/rail.js" defer></script>
 </body>
 </html>

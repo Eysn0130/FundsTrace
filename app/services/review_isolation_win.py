@@ -815,28 +815,128 @@ NODE_NAME = "fundstrace-review-node.exe"
 
 
 def _check_local_dumps():
-    """WER upload exclusions do not prevent local user-mode crash dumps.
+    """Refuse a review whose crash dump could be written outside this computer; returns the state.
 
-    Read only policy presence. Never record a folder or change the machine's
-    dump policy. Settings for other executables do not cover our review host.
+    W2 runner evidence (windows-2022 and windows-2025, 2026-12-16), fail-fast crashes:
+    - the LocalDumps key dumps every program by its presence alone, with or without
+      values, with a subkey for another program only, and also while WER is switched
+      off by machine policy; the per-user WER exclusion and a per-user LocalDumps
+      entry do not stop it;
+    - a machine-wide LocalDumps subkey for the review's Node with DumpCount 0 does;
+    - an ordinary crash (access violation) inside the container leaves no dump: the
+      Job ends it before WER.
+    A dump in a local folder stays on this computer with the case data it was made
+    from; a dump folder on a network share does not. Read the least favourable way:
+    the review's Node counts as switched off only when the layer in force says
+    DumpCount 0 explicitly (its own subkey when there is one, else the global key);
+    otherwise every DumpFolder named in either layer, and WER's default folder, must
+    resolve to a fixed local drive. Never records a folder or changes the policy.
     """
+    return _local_dumps_policy()[0]
+
+
+def _local_dumps_policy():
+    """(state, folders): absent / off_for_review / local_folder, and the local folders a dump may land in."""
     import winreg
 
-    path = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
-    try:
+    base = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
+
+    def values(path):
+        found = {}
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
-            for name in ("DumpFolder", "DumpCount", "DumpType", "CustomDumpFlags"):
+            for name in ("DumpFolder", "DumpCount"):
                 try:
-                    winreg.QueryValueEx(key, name)
+                    found[name] = winreg.QueryValueEx(key, name)[0]
                 except FileNotFoundError:
-                    continue
-                raise Unavailable("local_dumps_configured")
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path + "\\" + NODE_NAME):
-            raise Unavailable("local_dumps_configured")
+                    pass
+        return found
+
+    try:
+        machine = values(base)
     except FileNotFoundError:
-        return
+        return "absent", []
     except OSError:
         raise Unavailable("local_dumps_unknown") from None
+    try:
+        own = values(base + "\\" + NODE_NAME)
+    except FileNotFoundError:
+        own = None
+    except OSError:
+        raise Unavailable("local_dumps_unknown") from None
+    in_force = own if own is not None else machine
+    if "DumpCount" in in_force and in_force["DumpCount"] == 0:
+        return "off_for_review", []
+    named = [layer["DumpFolder"] for layer in (own or {}, machine) if "DumpFolder" in layer]
+    local = os.environ.get("LOCALAPPDATA")
+    folders = []
+    for folder in [*named, os.path.join(local, "CrashDumps") if local else None]:
+        resolved = _resolve_local_folder(folder)
+        if resolved is None:
+            raise Unavailable("local_dumps_configured")
+        folders.append(resolved)
+    return "local_folder", folders
+
+
+def _resolve_local_folder(folder):
+    """The folder resolved through links and junctions when it lies on a fixed local drive, else None."""
+    if not isinstance(folder, str):
+        return None
+    folder = os.path.expandvars(folder)
+    if not _drive_path(folder):
+        return None
+    try:
+        resolved = os.path.realpath(folder)
+    except (OSError, ValueError):
+        return None
+    if resolved.startswith("\\\\?\\") and not resolved.upper().startswith("\\\\?\\UNC\\"):
+        resolved = resolved[4:]
+    if not _drive_path(resolved):
+        return None  # a share, a \\?\UNC path or anything else that is not a drive letter
+    return resolved if _on_fixed_local_drive(resolved) else None
+
+
+def _drive_path(path):
+    return len(path) >= 3 and path[0].isalpha() and path[1:3] in (":\\", ":/")
+
+
+def clear_review_dumps(folders=None):
+    """Delete crash dumps of the review's Node from the local folders a dump may land in.
+
+    Before each review: a fail-fast crash of an earlier review may have left one (see
+    _check_local_dumps). Only files named after the review's Node; by default only
+    %LOCALAPPDATA%\\CrashDumps. A file that cannot be removed is counted, not raised.
+    Returns (removed, left).
+    """
+    if folders is None:
+        local = os.environ.get("LOCALAPPDATA")
+        folders = [os.path.join(local, "CrashDumps")] if local and os.path.isabs(local) else []
+    removed = left = 0
+    prefix = NODE_NAME.lower() + "."
+    for folder in dict.fromkeys(folders):
+        try:
+            entries = list(Path(folder).iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name.lower()
+            if not (name.startswith(prefix) and name.endswith(".dmp")):
+                continue
+            try:
+                if entry.is_symlink() or not entry.is_file():
+                    left += 1
+                    continue
+                entry.unlink()
+                removed += 1
+            except OSError:
+                left += 1
+    return removed, left
+
+
+def _on_fixed_local_drive(folder):
+    """True only for a drive-letter path on a fixed local disk (DRIVE_FIXED)."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetDriveTypeW.restype, kernel.GetDriveTypeW.argtypes = ctypes.c_uint, (LPCWSTR,)
+    return kernel.GetDriveTypeW(folder[:2] + "\\") == 3
 
 
 def exclude_from_crash_reports(executable):
@@ -853,7 +953,7 @@ def exclude_from_crash_reports(executable):
     return add(NODE_NAME, 0) == 0
 
 
-def _probe_outcome(probe, *, dns=False):
+def _probe_outcome(probe, *, dns=False, resolver=None):
     """Only an explicit denial or timeout counts as a negative control."""
     if not isinstance(probe, dict):
         return "error"
@@ -861,8 +961,14 @@ def _probe_outcome(probe, *, dns=False):
     if code is None and outcome in ("timeout", "resolved" if dns else "connected"):
         return outcome
     if outcome == "error":
-        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion.
         if code in ("EACCES", "EPERM") or (not dns and code == "ECONNREFUSED"):
+            return "refused"
+        # Node's dns.lookup also reports ENOTFOUND for resource exhaustion, so ENOTFOUND counts only
+        # when the same container then resolved a hosts-file name: the resolver works, the network
+        # answer was refused. Windows Server 2025 (build 26100) answers a contained lookup this way,
+        # where 2022 times out (W2 runner evidence, 2026-12-16).
+        if (dns and code == "ENOTFOUND" and isinstance(resolver, dict)
+                and resolver.get("outcome") == "resolved" and resolver.get("code") is None):
             return "refused"
         if code == "ETIMEDOUT":
             return "timeout"
@@ -891,8 +997,10 @@ class Container:
         files and prepares again, so the access entries are added where they were lost.
         """
         self._prepared = None
-        _check_local_dumps()
-        facts = {}
+        local_dumps = _check_local_dumps()
+        # Where a dump may land: the named local folders as well as WER's default one.
+        removed, left = clear_review_dumps(_local_dumps_policy()[1] if local_dumps == "local_folder" else None)
+        facts = {"local_dumps": local_dumps, "dumps_removed": removed, "dumps_left": left}
         started = time.monotonic()
         try:
             sid, expected = container_sid(self.name)
@@ -1017,7 +1125,7 @@ class Container:
                 check = json.loads(side.line("CHECK", limit) or "null")
                 tested = [{"host": probe["host"], "port": probe["port"]} for probe in check["probes"]]
                 outcomes = [_probe_outcome(probe) for probe in check["probes"]]
-                resolved = _probe_outcome(check["dns"], dns=True)
+                resolved = _probe_outcome(check["dns"], dns=True, resolver=check.get("resolver"))
                 status = re.fullmatch(r"(HTTP/1\.[01] 405)(?: [^\r\n]*)?", check["pipe"])
                 if any(type(probe["port"]) is not int for probe in tested):
                     raise TypeError
