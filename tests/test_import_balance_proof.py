@@ -95,3 +95,56 @@ def test_each_own_account_closes_on_its_own():
     assert prove(rows, [AMOUNT_BALANCE], money=money, direction=direction) is None   # one chain: broken
     proof = prove(rows, [AMOUNT_BALANCE], money=money, direction=direction, segment=lambda row: row[5])
     assert proof.combination == AMOUNT_BALANCE and proof.steps == 2 * MIN_STEPS
+
+
+SPLIT, SWAPPED = Combination(None, 1, 2, 3, None), Combination(None, 2, 1, 3, None)
+
+
+def split_ledger(*, before, reverse=False, count=MIN_STEPS + 3):
+    """Columns 1 income, 2 expense, 3 the balance after (or before) the posting, 5 the time."""
+    rows, balance = [], Decimal("1000.00")
+    for n in range(count):
+        amount = Decimal(AMOUNTS[n % len(AMOUNTS)])
+        income = n % 3 != 2
+        prior, balance = balance, balance + (amount if income else -amount)
+        rows.append({1: str(amount) if income else "", 2: "" if income else str(amount),
+                     3: str(prior if before else balance), 5: n})
+    return rows[::-1] if reverse else rows
+
+
+def clock(row):
+    return row.get(5)
+
+
+def both_open(combination):
+    return combination.income is not None
+
+
+def test_a_balance_before_the_posting_never_swaps_income_and_expense():
+    rows = split_ledger(before=True)
+    # Without a clock the swapped reverse reading closes alone: the one this rule must not take.
+    assert prove(rows, [SPLIT, SWAPPED], money=money, direction=direction).combination == SWAPPED
+    # Income and expense both from the chain: the clock is required, and it runs against that reading.
+    assert prove(rows, [SPLIT, SWAPPED], money=money, direction=direction, timed=both_open) is None
+    assert prove(rows, [SPLIT, SWAPPED], money=money, direction=direction, when=clock, timed=both_open) is None
+    assert prove(rows, [SPLIT, SWAPPED], money=money, direction=direction, when=clock) is None
+
+
+def test_a_reversed_file_with_the_balance_after_and_a_clock_that_agrees_still_closes():
+    rows = split_ledger(before=False, reverse=True)
+    proof = prove(rows, [SPLIT, SWAPPED], money=money, direction=direction, when=clock, timed=both_open)
+    assert proof.combination == SPLIT and proof.order == "reverse"
+
+
+def test_times_that_cannot_tell_the_order_prove_no_split_columns():
+    rows = [{**row, 5: 0} for row in split_ledger(before=False)]
+    assert prove(rows, [SPLIT, SWAPPED], money=money, direction=direction, when=clock, timed=both_open) is None
+
+
+def test_a_clock_against_the_chain_refuses_any_combination():
+    rows = [{**row, 5: -row[5]} for row in ledger_with_times()]
+    assert prove(rows, [AMOUNT_BALANCE], money=money, direction=direction, when=clock) is None
+
+
+def ledger_with_times():
+    return [{**row, 5: n} for n, row in enumerate(ledger())]

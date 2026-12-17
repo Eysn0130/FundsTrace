@@ -1,6 +1,8 @@
 """The import's balance-chain rule at the preview: columns it proves are mapped
 before any question, with no model. Synthetic originals only."""
 import json
+
+import pytest
 from decimal import Decimal
 
 from app import db
@@ -107,16 +109,17 @@ def test_a_blank_balance_carries_its_movement_to_the_next(client, make_case):
     assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
 
 
-def test_an_available_balance_never_feeds_the_chain(client, make_case):
-    # The book-balance heading holds other values; only the 可用余额 column closes.
-    content = ledger("交易时间,交易金额,收付标志,账号,对方,可用余额,本次余额",
+@pytest.mark.parametrize("heading", ["可用余额", "交易前余额", "上笔余额", "期初余额"])
+def test_a_balance_other_than_the_book_balance_after_never_feeds_the_chain(client, make_case, heading):
+    # The book-balance heading holds other values; only the excluded column closes.
+    content = ledger(f"交易时间,交易金额,收付标志,账号,对方,{heading},本次余额",
                      extra=lambda n, amount, side, balance: [str(balance + 7)]).decode().splitlines()
     content = [line.rsplit(",", 2) for line in content]
     swapped = [f"{head},{right},{left}" if n else f"{head},{left},{right}" for n, (head, left, right) in enumerate(content)]
     lines = [line.split(",") for line in swapped]
     for n in range(1, len(lines)):
         lines[n][6] = str(Decimal(lines[n][6]) + n)
-    view = preview(client, make_case("available"), ("\n".join(",".join(line) for line in lines) + "\n").encode())
+    view = preview(client, make_case(f"excluded {heading}"), ("\n".join(",".join(line) for line in lines) + "\n").encode())
     assert evidence(view, "balance") == [] and frozen(view) == []
 
 
@@ -159,3 +162,57 @@ def test_a_package_the_entry_refuses_keeps_no_rule_suggestion(client, make_case)
     view = preview(client, make_case("package"), packed.getvalue(), filename="synthetic.zip")
     assert frozen(view) == []
     assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
+
+
+def committed_by_a_stopped_process(client, case, monkeypatch):
+    """A rule-decided import committed by a worker that never ran, as a stopped process leaves it."""
+    from app.services import imports
+
+    view = preview(client, case, ledger(OPEN_BALANCE))
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
+                    json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
+                          "ready_revision": view["ready_evidence"]["revision"]}).raise_for_status()
+    db.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+    return view["import_id"]
+
+
+def test_an_interrupted_rule_import_on_the_same_version_commits_as_proved(client, make_case, monkeypatch):
+    from app.services import imports
+    from test_import_column_decision import finished
+
+    case = make_case("redo same")
+    import_id = committed_by_a_stopped_process(client, case, monkeypatch)
+    assert imports.recover_interrupted()["resumed"] == 1
+    job = finished(client, case, import_id)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 24)
+    assert [(item["field"], item["basis"], item["decided_by"]) for item in job["result"]["model_mapping"]] == [
+        ("balance", "rule_verified", "rule")]
+
+
+def test_an_interrupted_rule_import_after_a_program_update_waits_with_nothing_written(client, make_case, monkeypatch):
+    from app.services import imports
+    from test_import_column_decision import finished
+
+    case = make_case("redo updated")
+    import_id = committed_by_a_stopped_process(client, case, monkeypatch)
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?", [import_id])[0]["request_json"])
+    request[imports._CODE_IDENTITY_KEY] = "0" * 32
+    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), import_id])
+    imports.recover_interrupted()
+    job = finished(client, case, import_id)
+    assert job["stage"] == "error"
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+def test_an_upgrade_re_read_leaves_a_rule_import_for_review(client, make_case):
+    from app.services import import_column_decision, imports
+
+    view = preview(client, make_case("re-read"), ledger(OPEN_BALANCE))
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])
+    # A rule decision stands on its proof: a newer program never replays it, as for a model's proof.
+    assert import_column_decision.needs_proof(request)
+    assert not imports._fresh_upload_reproduces({"surface": "v1", "filename": "synthetic.csv"}, request)

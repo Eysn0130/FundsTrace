@@ -9,8 +9,13 @@ region's columns are decided only where exactly one combination closes:
   balance ± movement = balance``, in exact decimals with no tolerance; a row
   whose balance is blank carries its movement to the next written balance;
 - the rows close in physical order or in its reverse, not both;
-- each own account (and currency) segment closes on its own; without a
-  decided own account the region is one chain;
+- each own account and currency segment closes on its own; without a
+  decided own account or currency the region is one chain for it;
+- where a transaction time column is decided, the times never run against the
+  chain's order; where the chain alone would decide both an income and an
+  expense column, the times must also move forward somewhere (advisor ruling
+  2026-12-17: a balance before the posting read in reverse with income and
+  expense swapped is the same equation as the true reading);
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
   movements both ways;
 - two combinations that both close prove nothing, even with equal values.
@@ -89,21 +94,39 @@ def _segment(rows, combination, money, direction):
     return len(entries) - 1, orders.pop(), amounts, signs
 
 
+def _clock(rows, order, when):
+    """Whether the times follow the chain's order: True where they move forward
+    somewhere and never back, False where they run back, None where they cannot tell."""
+    times = [when(row) for row in rows]
+    if any(time is None for time in times):
+        return None
+    if order == "reverse":
+        times.reverse()
+    pairs = list(zip(times, times[1:]))
+    if any(later < earlier for earlier, later in pairs):
+        return False
+    return True if any(later > earlier for earlier, later in pairs) else None
+
+
 def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination], *,
           money: Callable[[str | None], Decimal | None], direction: Callable[[str | None], str | None],
-          segment: Callable[[Mapping[int, str]], object] | None = None) -> Proof | None:
+          segment: Callable[[Mapping[int, str]], object] | None = None,
+          when: Callable[[Mapping[int, str]], object] | None = None,
+          timed: Callable[[Combination], bool] = lambda combination: False) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
     original text. ``segment`` names each row's own account and currency key
-    where the own account is decided; the rows of each key form one chain.
+    where they are decided; the rows of each key form one chain. ``when`` reads
+    a row's decided transaction time (None without one); a combination for which
+    ``timed`` holds needs the times to prove its order.
     """
     groups = {}
     for row in rows:
         groups.setdefault(segment(row) if segment else None, []).append(row)
     proved = []
     for combination in combinations:
-        steps, orders, amounts, signs = 0, set(), set(), set()
+        steps, orders, amounts, signs, clocks = 0, set(), set(), set(), set()
         for members in groups.values():
             result = _segment(members, combination, money, direction)
             if result is None:
@@ -112,8 +135,10 @@ def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination]
             orders.add(result[1])
             amounts |= result[2]
             signs |= result[3]
+            clocks.add(_clock(members, result[1], when) if when else None)
         else:
             if (steps >= MIN_STEPS and len(amounts) >= MIN_AMOUNTS and signs == {True, False}
-                    and len(orders) == 1):
+                    and len(orders) == 1 and False not in clocks
+                    and (not timed(combination) or clocks == {True})):
                 proved.append(Proof(combination, steps, len(rows), len(amounts), orders.pop()))
     return proved[0] if len(proved) == 1 else None

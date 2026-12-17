@@ -880,7 +880,11 @@ _CHAIN_FIELDS = ("amount", "income_amt", "expense_amt", "balance")
 # The fields the rule can decide: the chain's money columns and the direction that reads them.
 RULE_FIELDS = (*_CHAIN_FIELDS, "direction")
 # A balance heading that names a balance other than the book's never feeds the chain.
-_NOT_BOOK_BALANCE = re.compile(r"可用|可支取|可使用|可提现|冻结|透支|avl|available|usable", re.IGNORECASE)
+# A balance before the posting is the same equation as the book balance after
+# it read in reverse with the movements negated: never a candidate either.
+_NOT_BOOK_BALANCE = re.compile(r"可用|可支取|可使用|可提现|冻结|透支|avl|available|usable"
+                               r"|交易前|记账前|发生前|上次|上笔|上一|前次|期初|原余额|before|opening|previous",
+                               re.IGNORECASE)
 
 
 def _chain_money(text):
@@ -944,9 +948,15 @@ def balance_rule(region, fields, profile):
     if not combinations:
         return {}, None
     rows = [{column: texts[index] for column, texts in region.cells.items()} for index in range(len(region.rows))]
-    own = by_field.get("self_account")
-    proof = import_balance_proof.prove(rows, combinations, money=_chain_money, direction=_chain_flag,
-                                       segment=(lambda row: row.get(own)) if own else None)
+    keys = [column for column in (by_field.get("self_account"), by_field.get("currency")) if column is not None]
+    clock = by_field.get("trade_time")
+    proof = import_balance_proof.prove(
+        rows, combinations, money=_chain_money, direction=_chain_flag,
+        segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
+        when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
+        # Income and expense both from the chain: only the clock tells them from their swap.
+        timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
+                                   and "expense_amt" in open_fields))
     if proof is None:
         return {}, None
     # A direction column is decided with them where it is the one flag
