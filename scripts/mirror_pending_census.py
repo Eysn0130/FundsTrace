@@ -28,6 +28,7 @@ sys.path.insert(0, os.getcwd())
 # Reason codes of mirror_pairs.proved, read as the classes of the census.
 CLASSES = {
     "counts_unequal": "条数不等",
+    "lone_nearby": "条数不等",
     "number_conflict": "号码冲突",
     "number_against_order": "号码冲突",
     "number_out_of_time": "号码冲突",
