@@ -88,9 +88,9 @@ def test_an_earlier_reading_replays_without_the_new_headings():
             assert not table_structure_reading.own_identity_headings()
     with table_structure_reading.reading(True):
         assert table_structure_reading.own_identity_headings()
-    assert table_structure_reading.POLICIES[-1] == "table-structure-reading-v6"
+    assert "table-structure-reading-v6" in table_structure_reading.POLICIES
     assert table_structure_reading.session_reading(5) == 5
-    assert table_structure_reading.session_reading(6) is True
+    assert table_structure_reading.session_reading(6) == 6
 
 
 # A joined account/card own column: each value registered by its own kind.

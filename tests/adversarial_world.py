@@ -28,8 +28,8 @@ BASE = datetime(2041, 3, 2, 10, 0, 0)
 DIMENSIONS = {
     "count": (1, 2, 3),                       # transfers 甲 -> 乙 of the same amount
     "delay": ("near", "same", "edge120", "over120ms", "over121", "cross", "days", "far", "early30", "early31",
-              "early_days"),
-    "spacing": ("apart", "close", "same_second"),
+              "early_days", "early_far"),
+    "spacing": ("apart", "close", "same_second", "minutes"),
     "precision": ("sec", "ms", "min", "date", "zero", "mixed"),
     "basis": ("bare", "offset", "far_offset"),
     "serial": ("system", "local", "blank", "swap", "batch", "short"),
@@ -44,7 +44,8 @@ DIMENSIONS = {
     "reuse": ("none", "early", "late", "inside", "relation"),   # a ledger writing one serial on other postings
 }
 NEAR_DELAYS = {"near": (3, 60), "same": (0, 0), "edge120": (120, 120), "over120ms": (120.8, 120.8),
-               "over121": (121, 121), "early30": (-30, -1), "early31": (-90, -31)}
+               "over121": (121, 121), "early30": (-30, -1), "early31": (-90, -31),
+               "early_far": (-135, -125)}
 
 
 @dataclass
@@ -102,7 +103,7 @@ def build(number, values, rng):
     amount = Decimal("100.00")
     count = values["count"]
     day = BASE + timedelta(days=(number % 300) * 3)   # cells sit apart in time, though accounts already do
-    gap = {"apart": 40, "close": 8, "same_second": 0}[values["spacing"]]
+    gap = {"apart": 40, "close": 8, "same_second": 0, "minutes": 150}[values["spacing"]]
     for index in range(count):
         paid = day + timedelta(seconds=index * gap, microseconds=100_000 * (index + 1) if values["precision"] == "ms" else 0)
         delay = values["delay"]
@@ -382,6 +383,13 @@ def grid(seed, size):
             for x in DIMENSIONS[first]:
                 for y in DIMENSIONS[second]:
                     chosen.append({**off, "count": 2, first: x, second: y})
+    # A clock behind by more than the window, transfers minutes apart, a record missing on either side:
+    # the first payment meets the second receipt alone (lone records nearby, advisor 2026-12-16).
+    for omit in ("none", "excerpt", "excerpt_swap", "chain_break"):
+        for serial in ("local", "blank"):
+            for count in (2, 3):
+                chosen.append({**off, "count": count, "delay": "early_far", "spacing": "minutes", "omit": omit,
+                               "serial": serial})
     while len(chosen) < size:
         chosen.append({key: rng.choice(values) for key, values in DIMENSIONS.items()})
     return chosen[:size] if size else chosen

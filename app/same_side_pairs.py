@@ -1143,13 +1143,14 @@ def ensure():
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases done.
         for row in stale:
-            with db.transaction():
+            with db.case_headroom("same_side_policy", row["case_id"]), db.transaction():
                 if row["backfill"]:
                     backfill(row["case_id"])
                 if rebuild(row["case_id"]):
                     mirror_pairs.rebuild(row["case_id"])
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
-        db.con().execute("checkpoint")
+        with db._lock:
+            db.con().execute("checkpoint")
 
 
 def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
@@ -1527,7 +1528,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
     named = sorted({int(value) for value in member_ids})
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "same_side_pair_invalid", "须恰好指定同一组的两条记录")
-    with db._lock, db.transaction():
+    with db.case_headroom("same_side_decision", case_id), db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         members = {row["flow_id"] for row in db.q_raw(

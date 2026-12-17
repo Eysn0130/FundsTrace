@@ -395,6 +395,10 @@ class TableSummary(ContractModel):
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    # Display only: {member_path: the name as written} for archive members whose
+    # raw name zip decodes as cp437 (a GBK or UTF-8 name without the UTF-8 flag).
+    # member_path stays the identity every other field and request uses.
+    member_names: dict[str, str] = Field(default_factory=dict, exclude_if=lambda names: not names)
     question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
                                             description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
@@ -936,9 +940,10 @@ class ImportModelMapping(ContractModel):
     member_path: str
     header_row: int
     column: int
-    basis: Literal["model_verified", "model_agreed", "manual_override"]
+    # rule_verified: the import's balance-chain rule proved the column (decided_by "rule").
+    basis: Literal["model_verified", "model_agreed", "rule_verified", "manual_override"]
     model_suggested: bool
-    decided_by: Literal["two_plus_one", "user_memory"]
+    decided_by: Literal["two_plus_one", "user_memory", "rule"]
     proof_kind: str
 
 
@@ -2085,8 +2090,9 @@ class ColumnUseDecision(ContractModel):
     column: int
     heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # remembered_confirmation: the column the user confirmed under the same
-    # whole heading row on this machine, offered again without a model.
-    basis: Literal["model_header_choice", "remembered_confirmation"]
+    # whole heading row on this machine, offered again without a model;
+    # rule_balance_chain: the import's balance-chain rule, with no model.
+    basis: Literal["model_header_choice", "remembered_confirmation", "rule_balance_chain"]
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]

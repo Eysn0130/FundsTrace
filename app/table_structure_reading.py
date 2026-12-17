@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v6).
+"""Ordinary statement structures read by rule (table-structure-reading-v7).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,10 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F79 (v7, advisor ruling of 2026-12-17): a split income or expense heading
+  followed by a suffix that names the same side (借方发生额_取, 贷方发生额_存)
+  is that column; a suffix naming the other side is no heading at all and the
+  column waits for the user. Only the closed list SPLIT_SUFFIXES reads so.
 - F78 (v6, user ruling of 2026-12-16): further exact own-account and
   own-card headings (importer.OWN_IDENTITY_SYNONYMS); a query account beside
   a query card is one owner's two instruments (F48). An own column named
@@ -50,8 +54,8 @@ import re
 import unicodedata
 
 
-VERSION = 6
-POLICY = "table-structure-reading-v6"
+VERSION = 7
+POLICY = "table-structure-reading-v7"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -62,12 +66,13 @@ PLAN_FLAG = "_table_structure_read"
 # v2 changed totals, row groups and reprinted headers. v3 also resolves
 # additional literal roles against their own table region. v4 checks the
 # holder of an independently identified account. v5 reads a literal summary
-# description. v6 reads further own identity headings (F78). Decoding is
-# unchanged.
+# description. v6 reads further own identity headings (F78). v7 reads a split
+# income or expense heading with its matching deposit or withdrawal suffix (F79).
+# Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5)
+_REPLAYED = (2, 3, 4, 5, 6)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
-            "table-structure-reading-v4", "table-structure-reading-v5", POLICY)
+            "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -105,20 +110,25 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 5
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6)
+
+
+def split_suffixes():
+    """F79 reads only under the current version."""
+    return _ACTIVE.get() is True
 
 
 def own_identity_headings():
     """F78 reads only under the current version."""
-    return _ACTIVE.get() is True
+    return _ACTIVE.get() is True or _ACTIVE.get() == 6
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -215,6 +225,8 @@ OWN_ACCOUNT_BASIS = "own_account_above_header"
 PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
 # v6: an exact own-account or own-card heading of importer.OWN_IDENTITY_SYNONYMS.
 OWN_IDENTITY_BASIS = "own_identity_heading"
+# v7 (F79): a split income or expense heading with its own side's suffix.
+SPLIT_SUFFIX_BASIS = "split_heading_suffix"
 # v6 (S8): a blank own cell carried between two rows of one own key by the balance chain.
 BALANCE_FILL_BASIS = "own_account_balance_fill"
 _ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号", "客户帐号", "银行账号", "银行卡号", "交易账号",

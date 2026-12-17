@@ -898,6 +898,12 @@ def _ordinary_csv_member(profile, source, member):
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+    # The history is read through a cursor on the shared connection, drained under the writers' lock.
+    with db._lock:
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+
+
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -1687,6 +1693,7 @@ def _table_summary(plan, filename=None):
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
+            **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),

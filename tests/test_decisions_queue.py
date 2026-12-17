@@ -959,3 +959,35 @@ def test_time_waiting_for_the_conversation_is_not_spent(make_queue, make_case, m
     assert not queue.wait_idle(0.8)
     runtime.blocked = False
     assert queue.wait_idle(10) and domain.adopted and queue.spent(domain.case_id) < 0.5
+
+
+def test_a_large_cases_adoption_runs_on_borrowed_headroom_after_the_models_made_way(
+        make_queue, make_case, monkeypatch):
+    from contextlib import contextmanager
+    from app.services import upgrade_reread
+
+    GiB = 1024 ** 3
+    case = make_case("Synthetic large adoption")
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10 ** 6)
+    asked = []
+
+    @contextmanager
+    def make_way():
+        asked.append(True)
+        monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+        yield True
+
+    monkeypatch.setattr(db, "_memory_relief", make_way)
+    runtime = Runtime()
+    queue = make_queue(runtime)
+    domain = Domain(case)
+    limits = []
+    adopt = domain.adopt
+    domain.adopt = lambda decision, evidence: limits.append(db._current_limit(db.con())) or adopt(decision, evidence)
+    run(queue, domain.item())
+    # The adoption itself ran on the loan, after the models made way; the budget is back afterwards.
+    assert domain.adopted and asked == [True] and limits == [4 * GiB]
+    assert db._current_limit(db.con()) == GiB

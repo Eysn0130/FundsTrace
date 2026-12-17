@@ -148,3 +148,15 @@ it('says how many documents were kept when none could be read as transactions', 
   render(createElement(TableSummary, { summary }));
   expect(screen.getByRole('status').textContent).toBe('已收下 2 份资料，暂不能读取为流水。');
 });
+it('shows an archive member by its written name and keeps its raw path as the identity', () => {
+  const item = workbook(true), summary = item.preview!.table_summary!;
+  const raw = '║╧│╔╒╦╗º/═╗┴≈.csv';
+  summary.members.push({ member_path: raw, role: 'table', sha256: '', size_bytes: 1, encoding: 'gb18030', row_count: 2 });
+  summary.member_names = { [raw]: '合成账户/流水.csv' };
+  const [root] = buildImportTree([item]);
+  const folder = root.children.find(node => node.path === '║╧│╔╒╦╗º')!, file = folder.children[0];
+  expect([folder.name, file.name]).toEqual(['合成账户', '流水.csv']);
+  expect([file.path, file.displayPath, file.memberPaths]).toEqual([raw, '合成账户/流水.csv', [raw]]);
+  // A member without a written name keeps its own.
+  expect(root.children[0].name).toBe('folder.2026');
+});

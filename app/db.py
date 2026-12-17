@@ -3,6 +3,8 @@
 import datetime
 import decimal
 import json
+import os
+import sys
 import threading
 from contextlib import ExitStack, contextmanager
 
@@ -14,7 +16,63 @@ from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "fund.duckdb"
 
-_lock = threading.RLock()
+LOCK_CHECKS = os.environ.get("FUND_DB_LOCK_CHECKS") in ("raise", "report")
+lock_violations = []  # (kind, site) seen under LOCK_CHECKS; the test run fails on any
+_reported = set()
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _violation(kind, *, product_only=False):
+    """A database use that can wait on itself: tests fail on it, the product records it once a site.
+    With ``product_only``, only a use from the application's own code counts (a test may use the
+    connection of its own single thread directly)."""
+    # The nearest caller outside this module (and contextlib): cheap, since a use the product
+    # already recorded returns here on every call.
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_code.co_filename == __file__
+                                 or frame.f_code.co_filename.endswith("contextlib.py")):
+        frame = frame.f_back
+    filename = frame.f_code.co_filename if frame is not None else "?"
+    if product_only and not filename.startswith(_APP_DIR):
+        return
+    site = f"{os.path.basename(filename)}:{frame.f_lineno if frame is not None else 0}"
+    if LOCK_CHECKS:
+        lock_violations.append((kind, site))
+        if os.environ.get("FUND_DB_LOCK_CHECKS") == "raise":
+            raise RuntimeError(f"{kind} at {site}")
+        return
+    if (kind, site) not in _reported:
+        _reported.add((kind, site))
+        from . import diagnostics
+        diagnostics.record("database_lock_order", code=kind, site=site)
+
+
+class _WritersLock:
+    """The writers' lock. Taken within a read snapshot it waits for a writer that waits for the snapshot
+    to end (``read_snapshot`` holds ``_read_admission``, which a writer takes after this lock)."""
+
+    def __init__(self):
+        self._inner = threading.RLock()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if in_read_snapshot():
+            _violation("writers_lock_in_read_snapshot")
+        return self._inner.acquire(blocking, timeout)
+
+    def release(self):
+        self._inner.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def _is_owned(self):
+        return self._inner._is_owned()
+
+
+_lock = _WritersLock()
 _con = None
 _closed = False  # set by close(): the process ends its database and no thread opens it again
 _transaction_state = threading.local()
@@ -72,7 +130,8 @@ def read_snapshot():
     _require_snapshot_entry()
     ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
-        con()  # Initialize before admission: writers acquire _lock first.
+        with _lock:  # Initialize before admission: writers acquire _lock first.
+            con()
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
@@ -189,6 +248,8 @@ def _current_limit(c):
     return memory_bytes(text)
 
 
+# The thread holding the current loan (memory_headroom), None without one.
+_headroom_thread = None
 # A context factory that releases other local memory for one long write
 # (the local models: model_runtime.hold_for_write); it yields True once released.
 _memory_relief = None
@@ -219,65 +280,97 @@ def memory_headroom(reason: str, *, relieve=False):
     """
     global _active_headroom, _headroom_text
     _require_writable()
-    with _lock:
-        if getattr(_transaction_state, "depth", 0):
-            raise RuntimeError("memory headroom is set outside a transaction")
-        if _active_headroom is not None:
-            yield _active_headroom[0]
-            return
-        c = con()
-        relief = ExitStack()
-        with _read_admission:
-            text = _limit_text(c)
-            previous = _current_limit(c)
-            growth = _write_growth()
-            used = 0
-            if growth and previous >= 1024**3:
-                used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-            target = headroom_bytes(previous, used=used, growth=growth)
-            # A large write (``relieve``) short of the full loan asks the local
-            # models to make way first, held until it ends, then measures again.
-            # Ordinary writes never do: the background review would reload.
-            if (relieve and _memory_relief is not None and previous >= 1024**3
-                    and target < headroom_bytes(previous, used=previous, growth=HEADROOM_CAP)):
-                try:
-                    released = relief.enter_context(_memory_relief())
-                except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
-                    released = False
-                    from . import diagnostics
-                    diagnostics.record("memory_relief_failed", error=error, code=reason)
-                if released:
-                    growth = _write_growth()
-                    if growth:
-                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-                    target = headroom_bytes(previous, used=used, growth=growth)
-            # Allow one worker per spare 512 MiB, bounded by both actual
-            # physical headroom and the unoccupied part of the DuckDB budget.
-            workers = max(1, min(growth, target - used) // (512 * 1024**2))
-            if target != previous:
-                c.execute(f"set memory_limit='{int(target)}B'")
-            elif _memory_text is not None and text == _headroom_text:
-                # A previous reset failed and current pressure permits no
-                # increase. Restore before this write uses the old high limit.
-                _set_memory_limit(c, previous)
-                _headroom_text = None
-        _active_headroom = target, workers
-        try:
-            yield target
-        finally:
-            _active_headroom = None
-            relief.close()
-            if target != previous:
-                raised_text = None
-                try:
-                    with _read_admission:
-                        raised_text = _limit_text(c)
-                        _set_memory_limit(c, previous)
-                        _headroom_text = None
-                except Exception as error:  # noqa: BLE001 - the write's outcome stands
-                    _headroom_text = raised_text
-                    from . import diagnostics
-                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+    relief = ExitStack()
+    # A large write (``relieve``) short of the full loan asks the local models
+    # to make way first, held until it ends. Asked before taking the lock where
+    # the caller does not hold it already: stopping the models can take seconds
+    # (at most 5 for each process, model_runtime.hold_for_write), and readers
+    # are not kept waiting for it. Ordinary writes never ask: the background
+    # review would reload.
+    # Only this thread's own loan makes it nested: another thread's loan, read
+    # outside the lock, says nothing of the budget this write will find.
+    if (relieve and _memory_relief is not None and _headroom_thread != threading.get_ident()
+            and not getattr(_transaction_state, "depth", 0)):
+        resting = _memory_limit or 0
+        if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
+                < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
+            try:
+                relief.enter_context(_memory_relief())
+            except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
+                from . import diagnostics
+                diagnostics.record("memory_relief_failed", error=error, code=reason)
+    try:
+        with _lock:
+            if getattr(_transaction_state, "depth", 0):
+                raise RuntimeError("memory headroom is set outside a transaction")
+            if _active_headroom is not None:
+                yield _active_headroom[0]
+                return
+            with _headroom(reason) as target:
+                yield target
+    finally:
+        relief.close()
+        if relieve:
+            # A large write leaves its peak's objects behind: collect them now
+            # rather than at the next allocation (one-time high water, 2026-12-16).
+            import gc
+            gc.collect()
+
+
+@contextmanager
+def _headroom(reason):
+    """memory_headroom's loan, under the lock; see there."""
+    global _active_headroom, _headroom_text, _headroom_thread
+    c = con()
+    with _read_admission:
+        text = _limit_text(c)
+        previous = _current_limit(c)
+        growth = _write_growth()
+        used = 0
+        if growth and previous >= 1024**3:
+            used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+        target = headroom_bytes(previous, used=used, growth=growth)
+        # Allow one worker per spare 512 MiB, bounded by both actual
+        # physical headroom and the unoccupied part of the DuckDB budget.
+        workers = max(1, min(growth, target - used) // (512 * 1024**2))
+        if target != previous:
+            c.execute(f"set memory_limit='{int(target)}B'")
+        elif _memory_text is not None and text == _headroom_text:
+            # A previous reset failed and current pressure permits no
+            # increase. Restore before this write uses the old high limit.
+            _set_memory_limit(c, previous)
+            _headroom_text = None
+    _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
+    try:
+        yield target
+    finally:
+        _active_headroom = _headroom_thread = None
+        if target != previous:
+            raised_text = None
+            try:
+                with _read_admission:
+                    raised_text = _limit_text(c)
+                    _set_memory_limit(c, previous)
+                    _headroom_text = None
+            except Exception as error:  # noqa: BLE001 - the write's outcome stands
+                _headroom_text = raised_text
+                from . import diagnostics
+                diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+
+
+def case_headroom(reason, case_id, *, relieve=True):
+    """Write headroom for an operation that rebuilds a whole case's projections.
+
+    A large case's rebuild does not fit the resting budget, which may not
+    spill. An enclosing operation (or a read snapshot) owns its budget already.
+    A large case also asks the local models to make way (upgrade_reread.large_write),
+    unless the caller holds them itself (``relieve=False``: a model's own decision).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        from contextlib import nullcontext
+        return nullcontext()
+    from .services.upgrade_reread import large_write
+    return memory_headroom(reason, relieve=relieve and large_write(case_id))
 
 
 @contextmanager
@@ -1132,6 +1225,10 @@ def close(timeout=10):
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    if not _lock._is_owned():
+        # The shared connection is used after this returns: without the lock another thread's
+        # transaction may be open on it.
+        _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
         if _con is None:
             if _closed:

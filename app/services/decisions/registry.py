@@ -56,6 +56,12 @@ def register_reasons(codes, kind="unfinished"):
     _CLASS.update(dict.fromkeys(codes, kind))
 
 
+def reasons():
+    """Every registered reason code."""
+    _loaded()
+    return frozenset(_REASONS)
+
+
 def reason_class(code):
     """The class of a registered reason."""
     if code not in _REASONS:
@@ -138,19 +144,19 @@ def trace_position(canvas_id, anchor_id, direction):
     return f"step:{int(canvas_id)}:{int(anchor_id)}:{direction}"
 
 
-# The program's own pending codes of the same-pair and trace rules, by class
-# (same-pair and trace lines, v0 of 2026-12-11): until their 2+1 answers, a
-# group or step the review could still settle is unfinished; a missing rule or
-# tool is improvable; evidence that contradicts itself or money already mixed
-# is undecidable.
+# The program's own pending codes of the same-pair and trace rules, by class. "Unfinished" is kept for
+# work the background did not finish (queued, models unavailable, out of time or budget, interrupted):
+# a rule that ran to its end without deciding is never unfinished (ruling of 2026-12-17). Until evidence
+# shows a code's cases cannot be settled by the originals (undecidable), a rule's own pending code is
+# improvable: a rule, a tool or material is missing. The final table is the advisor's.
 _PAIR_TRACE = {
-    "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable"},
-    "undecidable": {"event_conflict", "window_empty", "original_refuted"},
-    "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
-                   "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window", "text_gate",
-                   "names_another", "text_points_elsewhere", "joint_payment", "reversal",
+    "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable",
+                   "counts_unequal", "lone_nearby", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
+                   "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
+                   "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
                    "destination_withdrawn", "judgment_record_gone"},
+    "undecidable": {"event_conflict", "window_empty", "original_refuted"},
 }
 
 

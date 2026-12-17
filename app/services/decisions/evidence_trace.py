@@ -9,18 +9,52 @@ balance; it never assigns any share of the arrival to a particular payment.
 a closed window, in the ledger's own time order, and counts the other
 arrivals in between (they mix with the traced money). A row with only a date
 on the arrival's day cannot be placed before or after it and is marked so.
+
+Two tools look at one record of the question: `record` is 0 for the arrival
+and n for the n-th candidate outflow, the order of the question's options
+(R1…Rk, `binding["record_ids"]`). `counterpart_cells` rereads the original
+cells the record writes about its other end and counts the rows the other
+end's own ledger books for it; `same_amount_rivals` lists the case's rows of
+the same currency and amount around the record's day, whichever ledger books
+them, and says which of them the question already shows.
 """
+from collections import Counter
 from datetime import timedelta
 from typing import Mapping, NamedTuple
 
-from .evidence import Finding, Tool, Unavailable
-from .evidence_pair import (ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show, _span,
-                            _valid_id, _when, _written)
+from . import evidence
+from .evidence import Finding, Tool, Unavailable, render
+from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show,
+                            _span, _valid_id, _when, _written)
 
-VERSION = "evidence-trace-v2"
+VERSION = "evidence-trace-v4"
+# How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
+# either way). The tool shows and the program's check of a written counterparty uses this one horizon, so the
+# model never reads "none found" where the check would find one (v4: was one day).
+COUNTER_HORIZON = 3
 LIST = 1_500
 WINDOWS = {"day": ("当天", timedelta(days=0)), "3days": ("3天内", timedelta(days=2)),
            "7days": ("7天内", timedelta(days=6))}
+
+
+_RAW = dict(zip(_ENDS, range(len(_ENDS))))
+
+
+def _own_number(record):
+    """The record's own account number as its original writes it. The ledger key (`account`) can be an internal
+    identity key or, once accounts are joined, another number of the same holder: it selects rows, never shows."""
+    return _raw(record, "raw_self_account") or record.account
+
+
+def _other_number(record):
+    """The other end's number as the record's original writes it (see `_own_number`)."""
+    field = {"out": "raw_payee_account", "in": "raw_payer_account"}.get(record.way)
+    return (_raw(record, field) if field else None) or record.counterpart
+
+
+def _raw(record, field):
+    index = _RAW[field]
+    return record.ends[index] if len(record.ends) > index and record.ends[index] else None
 
 
 class Ledger(NamedTuple):
@@ -82,12 +116,12 @@ def window_outflows(ledger, window):
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
     unordered = sum(1 for _row, where in arrivals if where != "after")
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
-    head = (f"{_show(arrival.account)}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
-            + (f"（来自{_show(arrival.counterpart)}）" if arrival.counterpart else "")
+    head = (f"{_show(_own_number(arrival))}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
+            + (f"（来自{_show(_other_number(arrival))}）" if arrival.counterpart else "")
             + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
     parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
-             + (f" 去向{_show(row.counterpart)}" if row.counterpart else "")
+             + (f" 去向{_show(_other_number(row))}" if row.counterpart else "")
              for index, (row, where) in enumerate(out)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"outflows": len(out), "equal_amount": equal, "other_arrivals": len(arrivals),
@@ -159,6 +193,185 @@ def balance_recount(case_id, ledger, window):
     return Finding(text, numbers, tuple(row.source for row in rows[:shown + 1]), cut)
 
 
+# --- one record of the question: its other end and its same-amount rivals ---
+
+# Fields a row's original writes about its other end. A two-ended table writes both ends on every row: the end
+# opposite the record's own ledger is the other one.
+_COUNTER_FIELDS = frozenset({"counter_account", "counter_card", "counter_name", "counter_bank", "counter_bank_name"})
+_END_FIELDS = {"out": frozenset({"payee_account", "payee_name", "payee_card"}),
+               "in": frozenset({"payer_account", "payer_name", "payer_card"})}
+_LEDGER = {"own": "本账本", "counter": "对方账本", "other": "其它账本"}
+
+
+class Question(NamedTuple):
+    """The records a trace question shows, by tool number: 0 the arrival, n the n-th candidate outflow."""
+    case_id: int
+    records: tuple
+
+
+def _cells(case_id, record):
+    """The record's other-end cells as its original writes them: ((column, heading, value), ...), or None."""
+    from .. import trace_review
+    from .evidence_pair import originals
+
+    found = originals(case_id, [record], allow_document_header=True)
+    if not found:
+        return None
+    entry, _cells_read, raw = found[int(record.id)]
+    _document, evidence = trace_review._original_layout(case_id, entry)
+    wanted = _COUNTER_FIELDS | _END_FIELDS.get(record.way, frozenset())
+    columns = sorted({int(item["column_index"]) for item in evidence
+                      if item.get("header_row") == entry["header_scope"] and item.get("field") in wanted})
+    return entry, tuple(tuple(raw[column - 1]) for column in columns if column <= len(raw))
+
+
+def _cell(value):
+    return "缺格" if value is None else "空" if value == "" else _show(value)
+
+
+def mirrors(case_id, record, days=COUNTER_HORIZON):
+    """(rows the other end's own ledger has, or None when the other end is unknown; its rows of the record's
+    currency and amount, the other way, within `days` of the record's written day). The check of a written
+    counterparty calls this too."""
+    from ... import db
+
+    if not record.counterpart or not record.currency or record.amount is None:
+        return None, ()
+    found = db.q_raw(_ROW_SQL + """and f.self_account=? and f.currency=? and f.amount=cast(? as decimal(18,2))
+        and abs(datediff('day', cast(coalesce(f.trade_time,f.trade_time_utc) as date), cast(? as date))) <= ?
+        order by coalesce(f.trade_time,f.trade_time_utc),f.id limit ?""",
+                     [case_id, record.counterpart, record.currency, record.amount, record.wall.date(), days,
+                      _MOST_ROWS + 1])
+    if len(found) > _MOST_ROWS:
+        raise Unavailable("outside_limits")
+    [count] = db.q_raw("select count(*) n from effective_flows where case_id=? and self_account=?",
+                       [case_id, record.counterpart])
+    opposite = {"out": "in", "in": "out"}.get(record.way)
+    rows = [row for row in sorted(_records(case_id, found, _ENDS), key=_order) if row.way == opposite]
+    return int(count["n"]), tuple(rows)
+
+
+def counterpart_cells(question, record):
+    """What the record's original writes about its other end, and the rows that end's own ledger books for it."""
+    return counterpart(question.case_id, _pick(question, record), "到账" if record == 0 else f"R{record}")
+
+
+def counterpart(case_id, own, name):
+    """`counterpart_cells` of one stored record, named `name` in the text (shared with the same-pair tools)."""
+    read = _cells(case_id, own)
+    if read is None:
+        raise Unavailable("source_unavailable")
+    entry, cells = read
+    ledger, mirrors_found = mirrors(case_id, own)
+    head = (f"{name}（成员{_show(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
+            + ("" if cells else "（原件没有对端列）"))
+    parts = [f"{'：' if index == 0 else '；'}列{column}{_show(heading) if heading is not None else '（无表头）'}={_cell(value)}"
+             for index, (column, heading, value) in enumerate(cells)]
+    if ledger is None:
+        tail = "。对端账号未知，不能查对方账本"
+    elif not ledger:
+        tail = f"。本案没有对方{_show(_other_number(own))}自己的账本"
+    else:
+        tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
+                + "".join(f"；{_line(item)}" for item in mirrors_found[:MAX_ITEMS]))
+    text, cut = render(head + "".join(parts) + tail + "。", LIST)
+    numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
+               "mirror_rows": len(mirrors_found)}
+    if ledger is not None:
+        numbers["counter_ledger_rows"] = ledger
+    # The cells read are cited by column; a mirror row by its record.
+    cited = (tuple((*own.source, column) for column, _heading, _value in cells) or (own.source,)) + tuple(
+        item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
+    return Finding(text, numbers, cited, cut)
+
+
+_SPANS = {"day": ("同一天", 0), "3days": ("前后2天内", 2), "7days": ("前后6天内", 6), "10days": ("前后9天内", 9)}
+
+
+def same_amount_rivals(question, record, window):
+    """The case's rows of the record's currency and amount within the window around its day, by ledger."""
+    shown = {item.id: "本题到账" if number == 0 else f"本题R{number}" for number, item in enumerate(question.records)}
+    return same_amount(question.case_id, _pick(question, record), "到账" if record == 0 else f"R{record}", shown,
+                       window)
+
+
+def same_amount(case_id, own, name, shown, window):
+    """`same_amount_rivals` of one stored record; `shown` labels the rows the question already shows, by id."""
+    from ... import db
+
+    if not isinstance(window, str) or window not in _SPANS:
+        raise ArgumentError(f"window 须是 {'、'.join(_SPANS)} 之一。")
+    label, days = _SPANS[window]
+    if not own.currency or own.amount is None:
+        raise Unavailable("source_unavailable")
+    found = db.q_raw(_ROW_SQL + """and f.currency=? and f.amount=cast(? as decimal(18,2)) and f.id<>?
+        and abs(datediff('day', cast(coalesce(f.trade_time,f.trade_time_utc) as date), cast(? as date))) <= ?
+        order by coalesce(f.trade_time,f.trade_time_utc),f.id limit ?""",
+                     [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
+    if len(found) > _MOST_ROWS:
+        raise Unavailable("outside_limits")
+    rows = sorted(_records(case_id, found, _ENDS), key=_order)
+    kind = lambda item: ("own" if item.account == own.account else "counter" if item.account == own.counterpart
+                         else "other")
+    counts = Counter(kind(item) for item in rows)
+    inside = sum(item.id in shown for item in rows)
+    head = (f"{name}（{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）{label}本案另有同币种同金额{len(rows)}笔："
+            + "，".join(f"{_LEDGER[key]}{counts[key]}笔" for key in _LEDGER)
+            + f"；其中本题已列{inside}笔")
+    parts = [f"；{_LEDGER[kind(item)]}"
+             + (_show(_own_number(item)) if kind(item) == "other" else "")
+             + (f"（{shown[item.id]}）" if item.id in shown else "")
+             + f" {_line(item)}"
+             + (f" 对方{_show(_other_number(item))}" if item.counterpart else "")
+             for item in rows]
+    text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+    numbers = {"rows": len(rows), "own_ledger": counts["own"], "counter_ledger": counts["counter"],
+               "other_ledgers": counts["other"], "in_question": inside, "listed": listed}
+    cited = tuple(item.source for item in (own, *rows[:listed]) if item.source)
+    return Finding(text, numbers, cited, cut)
+
+
+_WAY_TEXT = {"out": "出", "in": "收", None: "方向不明"}
+
+
+def _pick(question, record):
+    if type(record) is not int or not 0 <= record < len(question.records):
+        raise ArgumentError(f"record 须是 0（到账）到 {len(question.records) - 1} 之间的整数（选项 R 后的数字）。")
+    return question.records[record]
+
+
+# --- the opening dossier ------------------------------------------------------
+
+DOSSIER = "trace-dossier-v1"
+
+
+def competition(window):
+    """The trace question's competing explanations, by rival code, with their fixed sentences: each candidate
+    outflow other than the one answered, and a balance held before the arrival. The question window ends before
+    the next arrival of the currency, so no other arrival mixes in. The dossier lists exactly these and the
+    program's check enumerates exactly these: both call this function."""
+    count = len(window.material["全部候选出账"])
+    rivals = {f"row:R{index}": f"R{index}的出账才是本笔的去向" for index in range(1, count + 1)}
+    rivals["opening:balance"] = "出账由入账前已有的余额支付，不来自本笔"
+    return rivals
+
+
+def dossier(window, options):
+    """The trace question's dossier from its verified window (`trace_route._read`): R0 the arrival, Rn the n-th
+    candidate outflow (the options' numbers), each with its physical row and the cells as the original writes
+    them; and the competition the program checks: each other candidate, and a balance held before the arrival."""
+    material = window.material
+    rows = [material["本笔入账"], *material["全部候选出账"]]
+    if len(window.cited) != len(rows):
+        raise ValueError("every row of the window cites its registered place")
+    records = {f"R{index}": {"原行": row["原行"], "place": place, "cells": row["列号、表头、原值"]}
+               for index, (row, place) in enumerate(zip(rows, window.cited))}
+    rivals = competition(window)
+    head = {"成员": material["成员"], "表头行": material["表头行"], "本笔入账": "R0",
+            "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
+    return evidence.dossier(DOSSIER, head, records, rivals, options)
+
+
 # --- reading a bound arrival from the case ----------------------------------
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.balance,
@@ -210,32 +423,73 @@ def _read(binding):
 
 # --- the two exits -----------------------------------------------------------
 
-_TARGETS = {"window_outflows": ("window",), "balance_recount": ("window",)}
+_TARGETS = {"window_outflows": ("window",), "balance_recount": ("window",), "counterpart_cells": ("record",),
+            "same_amount_rivals": ("record", "window")}
 DESCRIPTIONS = {"balance_recount": "按本账同币种记录逐笔复算到账后的余额变化，说明相符、不符和无法确定的步骤，不分配本金。",
                 "window_outflows": "列出收入到账后，本账本在所选时间窗（当天、3天内、7天内）里的各笔流出，"
-                                   "并数出其间另有几笔收入；不计算金额。"}
+                                   "并数出其间另有几笔收入；不计算金额。",
+                "counterpart_cells": "回读一笔记录（0为到账，n为选项Rn）原件里写对方的各格原值，"
+                                     f"并查对方在本案自己的账本里前后{COUNTER_HORIZON}天内同金额反向的记录。",
+                "same_amount_rivals": "列出一笔记录（0为到账，n为选项Rn）所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
+                                      "分本账本、对方账本、其它账本，并标出本题已列的；列表至多12笔可能不全，以计数为准。"}
 
 
-def schema(name):
+def schema(name, records=None):
+    """The target schema; with `records` (the arrival and its candidates), record numbers are closed to them."""
     if name not in _TARGETS:
         return None
-    return {"type": "object", "additionalProperties": False, "required": ["window"],
-            "properties": {"window": {"type": "string", "enum": list(WINDOWS)}}}
+    properties = {}
+    if "record" in _TARGETS[name]:
+        properties["record"] = ({"type": "integer", "minimum": 0} if records is None
+                                else {"type": "integer", "enum": list(range(records))})
+    if "window" in _TARGETS[name]:
+        properties["window"] = {"type": "string", "enum": list(_SPANS if name in _ON_QUESTION else WINDOWS)}
+    return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
+            "properties": properties}
 
 
 def check(name, target):
     if name not in _TARGETS:
         raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
-    if not isinstance(target, Mapping) or set(target) != {"window"}:
-        raise ArgumentError(f"{name} 的参数须正好是：window。")
-    if not isinstance(target["window"], str) or target["window"] not in WINDOWS:
-        raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
+    fields = _TARGETS[name]
+    if not isinstance(target, Mapping) or set(target) != set(fields):
+        raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields)}。")
+    windows = _SPANS if name in _ON_QUESTION else WINDOWS
+    if "window" in fields and (not isinstance(target["window"], str) or target["window"] not in windows):
+        raise ArgumentError(f"window 须是 {'、'.join(windows)} 之一。")
+    if "record" in fields and (type(target["record"]) is not int or target["record"] < 0):
+        raise ArgumentError("record 须是 0（到账）或选项 R 后的数字。")
     return dict(target)
+
+
+def _question(binding):
+    """The arrival and the question's candidate outflows, by tool number, read under the bound revision."""
+    from .evidence_pair import load
+
+    ledger = _read(binding)
+    ids = binding.get("record_ids")
+    if (not isinstance(ids, list) or not all(_valid_id(item) for item in ids)
+            or len({binding["anchor_id"], *ids}) != len(ids) + 1):
+        raise Unavailable("binding_invalid")
+    found = {item.id: item for item in load(binding["case_id"], ids, neighbours=False).records} if ids else {}
+    outflows = [found[item] for item in ids]
+    if any(item.way != "out" or item.account != ledger.arrival.account for item in outflows):
+        raise Unavailable("binding_invalid")
+    return Question(binding["case_id"], (ledger.arrival, *outflows))
+
+
+_ON_QUESTION = {"counterpart_cells": counterpart_cells, "same_amount_rivals": same_amount_rivals}
 
 
 def _run(name):
     def run(binding, target):
         found = check(name, target)
+        if name in _ON_QUESTION:
+            question = _question(binding)
+            result = _ON_QUESTION[name](question, **found)
+            if _revision(binding["case_id"]) != binding["analysis_revision"]:
+                raise Unavailable("stale")
+            return result
         if name == "balance_recount":
             from ... import db
             with db.read_lock():
@@ -248,7 +502,11 @@ def _run(name):
     return run
 
 
-TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], schema(name)) for name in _TARGETS}
+TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], schema(name)) for name in _TARGETS
+         if name not in _ON_QUESTION}
+# The tools that read one record of the question need `binding["record_ids"]` (the candidate outflows in the
+# order of the options). Offered once the question's scope carries them.
+RECORD_TOOLS = {name: Tool(LIST, _run(name), DESCRIPTIONS[name], schema(name)) for name in _ON_QUESTION}
 
 
 def route_bounds(read):

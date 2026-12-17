@@ -10,7 +10,7 @@
 // FUNDS_TRACE_REVIEW_PROBES must stay unreachable, and one request through the
 // pipe must come back. The host starts the Harness only after reading both lines:
 //   READY {"port":N}
-//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405","dns":{"outcome":"error","code":"EACCES"}}
+//   CHECK {"probes":[{"host":"127.0.0.1","port":N,"outcome":"timeout","code":null}],"pipe":"HTTP/1.0 405","dns":{"outcome":"error","code":"EACCES"},"resolver":{"outcome":"resolved"}}
 // Only the host classifies errors. A local resource failure proves no isolation.
 import dns from 'node:dns';
 import net from 'node:net';
@@ -55,10 +55,10 @@ function throughPipe() {
 }
 
 // Name resolution needs the network too; inside the container it must fail.
-function resolve() {
+function resolve(name = 'example.com') {
   return new Promise((done) => {
     const timer = setTimeout(() => done({ outcome: 'timeout' }), LIMIT_MS * 3);
-    dns.lookup('example.com', (error) => {
+    dns.lookup(name, (error) => {
       clearTimeout(timer);
       done(error ? { outcome: 'error', code: error.code ?? null } : { outcome: 'resolved' });
     });
@@ -94,7 +94,10 @@ if (!pipe.startsWith('\\\\.\\pipe\\') || !Array.isArray(probes)) {
   // exclusive: never share the port with another process in the same container.
   server.listen({ host: '127.0.0.1', port: 0, exclusive: true }, async () => {
     line('READY', { port: server.address().port });
+    // The resolver control runs after the network lookup: a name from the hosts file shows the resolver
+    // itself works, so a not-found answer for the network name is the network being refused.
     const [outcomes, answer, name] = await Promise.all([Promise.all(probes.map(probe)), throughPipe(), resolve()]);
-    line('CHECK', { probes: outcomes, pipe: answer, dns: name });
+    const resolver = await resolve('localhost');
+    line('CHECK', { probes: outcomes, pipe: answer, dns: name, resolver });
   });
 }

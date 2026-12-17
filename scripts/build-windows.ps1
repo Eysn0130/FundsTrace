@@ -2,7 +2,10 @@
 param([switch]$Installer, [switch]$VerifyInstallerLifecycle, [switch]$VerifyInAppUpdate,
     [string]$PriorVersion = '',
     # The Visual C++ runtime collected by scripts/harvest-vc-runtime.ps1 (on a Visual Studio 2026 machine).
-    [string]$VcRuntime = '')
+    [string]$VcRuntime = '',
+    # The knowledge engine built by .github/workflows/knowledge-engine.yml (its artifact folder) and that build's
+    # SHA-256 of fundstrace-kb.exe. The folder is checked file by file against its receipt before it is staged.
+    [string]$KnowledgeEngine = '', [string]$KnowledgeEngineSha256 = '')
 if ($VerifyInstallerLifecycle -and -not $Installer) { throw "Installer lifecycle verification requires -Installer." }
 if ($VerifyInAppUpdate -and -not $VerifyInstallerLifecycle) { throw 'In-app update verification requires installer lifecycle verification.' }
 $ErrorActionPreference = "Stop"
@@ -31,6 +34,12 @@ try {
     $PriorVersion = $Baseline.prior.version
     Push-Location frontend
     try { Invoke-Checked { npm.cmd ci }; Invoke-Checked { npm.cmd run build } } finally { Pop-Location }
+    # The knowledge page (desk, offline reader, link helper) is built into static/knowledge, beside the vendored
+    # marked.umd.js; the backend build packs that folder by its resource list.
+    Invoke-Checked { npm.cmd --prefix frontend/knowledge ci }
+    Invoke-Checked { node frontend/knowledge/build.mjs static/knowledge }
+    if (-not $KnowledgeEngine -or $KnowledgeEngineSha256 -notmatch '^[0-9a-f]{64}$') { throw 'Give the knowledge engine folder and its SHA-256 (-KnowledgeEngine, -KnowledgeEngineSha256).' }
+    Invoke-Checked { node desktop/knowledge-engine.cjs stage $KnowledgeEngine $KnowledgeEngineSha256 (Join-Path $ProjectRoot 'build/desktop/knowledge-engine') }
     Invoke-Checked { & $PythonExe scripts/build_desktop_backend.py }
     # The Agent panel's Harness: official Node 24.22.3 (checked against the release's SHA-256) and the reviewed
     # npm stage built from desktop/harness/runtime's lock for win32-x64. electron-builder packs both beside app.asar.

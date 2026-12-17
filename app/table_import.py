@@ -27,7 +27,8 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import FIELD_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, _row_key
+from .importer import (FIELD_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
+                       SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
@@ -1398,6 +1399,11 @@ _ALIASES["currency"].discard(_norm("钞汇标志"))
 # Further spellings read only under table_structure_reading (F21).
 _READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
 _OWN_IDENTITY_FIELDS = {_norm(word): field for field, words in OWN_IDENTITY_SYNONYMS.items() for word in words}
+# F79: each split heading with a suffix of its own side, and of the other side (never read).
+_SPLIT_SUFFIXED = {_norm(stem + separator + suffix): (field if side == field else None)
+                   for field, stems in SPLIT_SUFFIX_STEMS.items() for stem in stems
+                   for side, suffixes in SPLIT_SUFFIXES.items() for suffix in suffixes
+                   for separator in SPLIT_SUFFIX_SEPARATORS}
 # v6 (F78): an own role word, then an account or card number word, and nothing else.
 # "账户" is not one of them: 交易账户 or 客户账户 may name an account's type or
 # holder as well as its number, and no original seen writes the number so.
@@ -2155,6 +2161,9 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
+    # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
+    split_contradicted = any(
+        _SPLIT_SUFFIXED.get(_header_parts(header, profile)[0], "") is None for header in headers)
     reading = table_structure_reading.active() and profile in READING_PROFILES
     payer_roles = _payer_role_columns(headers) if profile == PAYMENT_SOURCE_PROFILE else {}
     query_owner = (profile in QUERY_OWNER_PROFILES and table_source_roles.classify(
@@ -2207,6 +2216,9 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
             basis = "explicit_time_format"
         if not fields and reading and (field := _READING_FIELDS.get(base)):
             fields, basis = [field], table_structure_reading.SYNONYM_BASIS
+        if (not fields and reading and table_structure_reading.split_suffixes() and not split_contradicted
+                and (field := _SPLIT_SUFFIXED.get(base))):
+            fields, basis = [field], table_structure_reading.SPLIT_SUFFIX_BASIS
         own_mixed = False
         if not fields and reading and table_structure_reading.own_identity_headings() and (
                 field := _OWN_IDENTITY_FIELDS.get(base) or _own_identity_heading(base)):
@@ -8196,6 +8208,8 @@ def _unmistakable_header(row, profile, layouts):
 # left without any candidate, in the one region they were decided for, and
 # then pass every guard a mapped column passes.
 MODEL_COLUMN_BASIS = "model_verified"
+# A column use the import's balance-chain rule proved (import_balance_proof), not a model's.
+RULE_COLUMN_BASIS = "rule_verified"
 MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "counter_account", "counter_name"})
 # The write entry issues this only for a complete summary proof. A basis
 # string on its own cannot lift the ordinary confirmation requirement.
@@ -8304,9 +8318,18 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                     or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
                 raise ModelColumnError("无法核证唯一的本笔交易摘要列")
             basis = "model_agreed"
+        elif basis == RULE_COLUMN_BASIS:
+            # Proved by the balance chain over the whole region, by value, not by heading:
+            # an amount, an income or expense amount and a balance under a plain unit,
+            # and the direction column whose markers read them.
+            if field == "direction":
+                pass
+            elif (field not in ("amount", "income_amt", "expense_amt", "balance")
+                    or _header_parts(headers[index], profile)[2] != "元/默认基础单位"):
+                raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
-        if field in _MODEL_CONFIRM_HEADINGS and (
+        if field in _MODEL_CONFIRM_HEADINGS and basis != RULE_COLUMN_BASIS and (
                 field not in _model_confirm_headings(_text(headers[index]), profile)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
