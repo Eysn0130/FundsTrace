@@ -71,6 +71,7 @@ def failure_reason(provider, error):
     # A named gateway refusal predates any time spent shutting down the
     # host. It is not an isolation failure and cannot count as a vote.
     if stage in {"mcp_protocol_version_rejected", "mcp_request_unregistered", "native_stream_rejected",
+                 "native_stream_unreadable",
                  "native_parallel_calls",
                  "proposal_unparseable", "proposal_shape_invalid", "host_terminal_invalid", "host_terminal_mismatch"}:
         return "review_invalid"
@@ -91,6 +92,19 @@ def failure_reason(provider, error):
             or getattr(error, "stage", None) == "review_interrupted"):
         return "review_interrupted"
     return UNAVAILABLE
+
+
+# Gateway refusals of what the model itself produced: an unparseable or ill-shaped proposal, a stream the gate
+# rejected (a tool it did not lend, a name it did not offer), two calls in one turn. Asked again on the same input
+# the same model answers the same: the attempt is settled as a bad answer. A refusal on the host's or protocol's
+# side (mcp_*, host_terminal_*) is not the model's: it stays open, to be asked again once the host is fixed.
+MODEL_REFUSALS = frozenset({"proposal_unparseable", "proposal_shape_invalid", "native_stream_rejected",
+                            "native_parallel_calls"})
+
+
+def refused_answer(provider):
+    """Whether the review ended because the gateway refused what the model itself produced."""
+    return getattr(provider, "last_review_stage", None) in MODEL_REFUSALS
 
 
 class _Unserved(Exception):
@@ -160,6 +174,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     try:
         named = choice(provider, asked_text, question, options, active=active)
     except _Unserved as failure:
+        # The blind vote keeps review_invalid for every refusal: an import column stays askable by the user.
         return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
     vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
     if vote.passed and not measured:

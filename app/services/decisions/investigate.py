@@ -25,6 +25,7 @@ shared log must code or digest it first.
 from collections.abc import Mapping
 from hashlib import sha256
 import json
+import re
 import time
 from typing import Any, NamedTuple
 
@@ -225,8 +226,12 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         except Unavailable:
             raise
         except (ProviderError, TimeoutError, InterruptedError) as error:
-            receipt["reply"] = "unserved"
             reason = review.failure_reason(provider, error)
+            refused = reason == "review_invalid" and review.refused_answer(provider)
+            receipt["reply"] = "invalid" if refused else "unserved"
+            # As in `agent`: only a refusal of what the model produced is a bad answer.
+            if refused:
+                return ended("investigation_reply_invalid")
             return ended({"review_timeout": "investigation_timeout", "review_interrupted": "investigation_interrupted",
                           "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
@@ -345,14 +350,23 @@ class AgentResult(NamedTuple):
     terminal_matched: bool = False
     # The structured final answer, when the domain asked for one (`agent(..., verdict=spec)`).
     verdict: "Verdict | None" = None
+    # Where an incomplete exchange stopped: the gateway's stage code, kept as a count so a receipt names it.
+    stage: str | None = None
 
     @property
     def counts(self):
         # A matched receipt proves every call was executed and forwarded.
         # Partial progress never contributes to the existing receipt count.
         executed, forwarded = (self.calls, self.calls) if self.terminal_matched else self.partial
-        return {"review_tool_calls": self.calls, "review_tools_executed": executed,
-                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
+        counts = {"review_tool_calls": self.calls, "review_tools_executed": executed,
+                  "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
+        if self.stage is not None and _STAGE.fullmatch(self.stage):
+            counts["review_stage_" + self.stage] = 1
+        return counts
+
+
+# A gateway stage as a receipt can name it (registry's count codes, prefixed).
+_STAGE = re.compile(r"[a-z][a-z0-9_]{0,49}")
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
@@ -394,9 +408,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION, submission_schema(submission), _never,
                                  submission=submission),)
 
-    def incomplete(reason):
-        # Only consult the provider after this exchange has started.
-        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)))
+    def incomplete(reason, stage=None):
+        # Only consult the provider after this exchange has started. The gateway's stage goes into the receipt:
+        # several stages end in one reason, and without it a receipt cannot say what stopped the exchange.
+        stage = stage or getattr(provider, "last_review_stage", None)
+        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)),
+                           stage=stage if isinstance(stage, str) else None)
 
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
@@ -422,6 +439,11 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                 return incomplete(failure)
             return incomplete("investigation_tool_failed")
         reason = review.failure_reason(provider, error)
+        # A refusal of what the model produced (review.MODEL_REFUSALS) was served: the model answered badly, and
+        # on the same input would answer the same, so it is not asked again. A refusal on the host's or
+        # protocol's side, like an exchange that never reached an answer, stays unserved.
+        if reason == "review_invalid" and review.refused_answer(provider):
+            return incomplete("investigation_reply_invalid")
         return incomplete({"review_timeout": "investigation_timeout",
                            "review_interrupted": "investigation_interrupted",
                            "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
@@ -438,7 +460,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
             or len(turns) != len(calls) + (0 if handed else 1)
             or len(turns) + handed != len(receipt.get("native_turns", ()))
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
-        return incomplete("investigation_unserved")
+        # The receipt does not account for the exchange the host reported: nothing of it is taken.
+        return incomplete("investigation_unserved", "receipt_mismatch")
     if verdict is not None:
         # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
         # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.

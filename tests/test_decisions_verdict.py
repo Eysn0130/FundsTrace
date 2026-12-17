@@ -349,3 +349,37 @@ def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
     kept, _ = _agent(submitted=[_reply(comment=fits)], verdict=_SPEC)
     assert kept.verdict.comment == fits and kept.verdict.comment_dropped is False
     assert investigate.read_verdict(long, _SPEC).comment_dropped is True
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("proposal_unparseable", "investigation_reply_invalid"),
+    ("proposal_shape_invalid", "investigation_reply_invalid"),
+    ("native_stream_rejected", "investigation_reply_invalid"),
+    # The host's or protocol's side: open, to be asked again once it is fixed.
+    ("host_terminal_mismatch", "investigation_unserved"),
+    # A reply the gate could not read (the server's format, or the gate's own reader): not shown to be the model's.
+    ("native_stream_unreadable", "investigation_unserved"),
+    ("mcp_request_unregistered", "investigation_unserved"),
+    ("review_isolation_unavailable", "investigation_unserved"),
+])
+def test_a_refused_reply_is_a_bad_answer_and_each_receipt_names_the_gateway_stage(stage, reason):
+    """Without a structured answer (no verdict spec): a refusal of what the model produced is a bad answer, which
+    the same model would give again on the same input. A refusal on the host's or protocol's side, or an exchange
+    that reached no answer, is unserved. Either way the receipt names the stage, as a count."""
+    from app.services.desktop_model_trial import ProviderError
+
+    class Stopped(_Provider):
+        last_review_stage = stage
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    found = investigate.agent(Stopped(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True)
+    assert found.reason == reason
+    assert found.counts["review_stage_" + stage] == 1
+    Stopped.last_review_stage = "Not a code"
+    found = investigate.agent(Stopped(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True)
+    assert not any(key.startswith("review_stage_") for key in found.counts)

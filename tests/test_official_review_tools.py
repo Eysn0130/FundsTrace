@@ -438,7 +438,7 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
 def test_malformed_reasoning_never_becomes_an_answer(reasoning):
     bad = gate._stream(gate._chunk({"reasoning_content": reasoning})) + gate.says(gate.ANSWER)
     answer, provider, _ = _review([bad], (), window=8192, thinking=True)
-    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert answer is None and provider.last_review_stage == "native_stream_unreadable"
     assert provider.official_review_receipt is None
 
 
@@ -511,7 +511,7 @@ def test_a_turn_without_an_allowance_is_sent_as_a_review_without_reasoning_sends
 
 def test_reasoning_on_a_turn_that_was_granted_none_is_refused():
     answer, provider, _, _ = _investigation(wire.Reasoning(512, 0), thinks=(True, True))
-    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert answer is None and provider.last_review_stage == "native_stream_unreadable"
     assert provider.official_review_receipt is None
 
 
