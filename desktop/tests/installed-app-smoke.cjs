@@ -1600,7 +1600,13 @@ async function restorePresentationPreferences(snapshot) {
       assert.equal(await evaluate(`document.getElementById('agentPreviewDock').getBoundingClientRect().right<=innerWidth+1
         &&document.documentElement.scrollWidth<=innerWidth+1`),true,'AGENT_OVERLAY_OUTSIDE_WINDOW');
       agentFoldedByCheck=false;
-    } finally { await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId); }
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride',{},page.sessionId);
+      // Leave the pointer over the canvas, which has no hover title, so no native tooltip window stays up.
+      const rest=await evaluate(`(() => { const r=document.querySelector('#graphContainer')?.getBoundingClientRect();
+        return r&&r.width>0?{x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}:{x:Math.round(innerWidth/2),y:Math.round(innerHeight/2)}; })()`);
+      await cdp.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:rest.x,y:rest.y,button:'none'},page.sessionId);
+    }
   });
   await check('noPageExceptions', async () => {
     assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
@@ -1615,6 +1621,23 @@ async function restorePresentationPreferences(snapshot) {
     // Close the actual native caption button when the CI desktop supports real
     // pointer input. A fallback local window.close targets the owning root.
     if (!primary.done) {
+      // A passing window of the process (a hover tooltip) may still be up: wait up to a few seconds
+      // for exactly one visible window. One that stays fails below, as before.
+      // Each wait records the windows seen; any extra one that is not a tooltip (a dialog, a second
+      // Chromium window, another kind) is marked even if it then goes, so a brief second window shows.
+      const waits=[];
+      for (let attempt=0; attempt<5; attempt+=1) {
+        const one=await nativeStartupWindow(config.installRoot,primary.child.pid,{}).then(()=>true,()=>false);
+        if (one) break;
+        const windows=report.startupNativeFailure?.ownedWindows?.windows??[];
+        const kinds=windows.map(item=>item.kind);
+        const main=kinds.indexOf('chromium-window');
+        const extra=kinds.filter((kind,index)=>index!==main);
+        waits.push({count:report.startupNativeFailure?.ownedWindows?.count??null,kinds,notTooltip:extra.some(kind=>kind!=='tooltip')});
+        await delay(1000);
+      }
+      if (waits.length) report.normalCloseWindowWaits={waits,notTooltipSeen:waits.some(item=>item.notTooltip)};
+      delete report.startupNativeFailure;
       try { report.titlebar.nativeClose = await nativeStartupWindow(config.installRoot,primary.child.pid,{action:'CaptionClose'}); }
       catch (error) {
         // Whether extra windows were passing (a tooltip, a menu) or stay: the same reading a second later.
