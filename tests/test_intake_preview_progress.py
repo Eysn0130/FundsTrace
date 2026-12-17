@@ -162,3 +162,17 @@ def test_the_share_never_reaches_one_hundred_before_the_preview_returns():
     assert rows.percent is None
     rows.bytes_total, rows.member_bytes, rows.member_share = 100, 100, 1.0
     assert rows.percent == 99
+
+
+def test_a_second_reading_pass_neither_summarizes_nor_moves_the_share_back():
+    sink = import_progress.Rows()
+    with import_progress.reporting(sink):
+        import_progress.expect(1000)
+        import_progress.rows_interpreted(800, 1000)
+        assert sink.percent == 80
+        import_progress.summarizing()
+        assert sink.summarizing and sink.percent == 99
+        # Another pass over the same original (a retry or a reference check).
+        import_progress.reading()
+        import_progress.rows_interpreted(100, 1000)
+        assert not sink.summarizing and sink.percent == 99

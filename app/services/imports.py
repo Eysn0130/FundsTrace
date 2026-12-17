@@ -431,6 +431,7 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
         position = source.tell()
         import_progress.expect(source.seek(0, 2))
         source.seek(position)
+    import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
     with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,

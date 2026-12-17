@@ -54,6 +54,7 @@ class Rows:
         self.bytes_total = self.bytes_finished = self.member_bytes = 0
         self.member_share = 0.0
         self.summarizing = False
+        self._peak = 0
 
     @property
     def total(self):
@@ -65,7 +66,9 @@ class Rows:
         if not self.bytes_total:
             return None
         done = self.bytes_finished + self.member_bytes * self.member_share
-        return max(0, min(99, int(100 * done / self.bytes_total)))
+        # A second reading pass (a retry, a reference check) never moves the share back.
+        self._peak = max(self._peak, 0, min(99, int(100 * done / self.bytes_total)))
+        return self._peak
 
     def at(self, position):
         self.current = max(self.current, position)
@@ -107,6 +110,13 @@ def rows_interpreted(index, count):
     sink = getattr(_local, "sink", None)
     if sink is not None and count:
         sink.member_share = min(1.0, index / count)
+
+
+def reading():
+    """A reading pass starts (again): the preview is not summarizing until it ends."""
+    sink = getattr(_local, "sink", None)
+    if sink is not None:
+        sink.summarizing = False
 
 
 def summarizing():
