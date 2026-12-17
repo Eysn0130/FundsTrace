@@ -1,12 +1,14 @@
 """The final-answer tool (verdict-v2): handed in through one call, read by the gate, answered by its closing turn."""
 import json
+import sys
 
 import pytest
 
-from app.services import official_review_wire as wire
+from app.services import official_review_host as host, official_review_wire as wire
+from app.services.official_review_gateway import OfficialReviewProvider
 from app.services.decisions import investigate
 import test_official_review_mcp as gate
-from test_official_review_tools import GROUP, _review, _tool, calls
+from test_official_review_tools import FILES, GROUP, NODE, PROFILE, _review, _tool, calls
 
 SPEC = investigate.VerdictSpec(("R0", "R1", "R2"), ("row:R1", "row:R2", "opening:balance"),
                                {"R1": ("R1",), "R2": ("R2",)})
@@ -114,3 +116,23 @@ def test_the_responses_stream_names_a_second_call_the_same_way():
     with pytest.raises(wire.TerminalFailure) as failed:
         wire.terminal(raw, wire.RESPONSES)
     assert failed.value.stage == "native_parallel_calls"
+
+
+# The reviewed Harness itself (same switch as the other contract tests): after the accepted call it asks for one
+# more turn, takes the gate's closing turn as its final text and stops; the model sees two requests only.
+@pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                    reason="needs the reviewed Harness installation")
+@pytest.mark.parametrize("budget", [None, 1])
+def test_the_real_harness_ends_on_the_gates_closing_turn(monkeypatch, budget):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    tool, ran = _tool()
+    with gate._model([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2"), gate.says(ACCEPTED)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
+                                          wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool, _submit()),
+                                              tool_budget=budget)
+
+    assert (answer, provider.last_review_stage, ran) == (ACCEPTED, "terminal_matched", ["G1"])
+    assert len(seen) == 2
+    receipt = provider.official_review_receipt
+    assert receipt["terminal_tool"] is True and receipt["native_turns"][-1].get("synthetic") is True
