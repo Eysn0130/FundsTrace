@@ -1623,12 +1623,20 @@ async function restorePresentationPreferences(snapshot) {
     if (!primary.done) {
       // A passing window of the process (a hover tooltip) may still be up: wait up to a few seconds
       // for exactly one visible window. One that stays fails below, as before.
+      // Each wait records the windows seen; any extra one that is not a tooltip (a dialog, a second
+      // Chromium window, another kind) is marked even if it then goes, so a brief second window shows.
+      const waits=[];
       for (let attempt=0; attempt<5; attempt+=1) {
         const one=await nativeStartupWindow(config.installRoot,primary.child.pid,{}).then(()=>true,()=>false);
         if (one) break;
-        report.normalCloseWindowWaits=attempt+1;
+        const windows=report.startupNativeFailure?.ownedWindows?.windows??[];
+        const kinds=windows.map(item=>item.kind);
+        const main=kinds.indexOf('chromium-window');
+        const extra=kinds.filter((kind,index)=>index!==main);
+        waits.push({count:report.startupNativeFailure?.ownedWindows?.count??null,kinds,notTooltip:extra.some(kind=>kind!=='tooltip')});
         await delay(1000);
       }
+      if (waits.length) report.normalCloseWindowWaits={waits,notTooltipSeen:waits.some(item=>item.notTooltip)};
       delete report.startupNativeFailure;
       try { report.titlebar.nativeClose = await nativeStartupWindow(config.installRoot,primary.child.pid,{action:'CaptionClose'}); }
       catch (error) {
