@@ -2343,7 +2343,8 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
     A pair the rule folds on the clocks or a local serial alone does not stand when a lone record of its
     relation (same ends, amount and currency, on either own ledger, folded by no rule, no reversal mark) is
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
-    that record may be either one's counterpart. The pair and the lone records wait as one group. A pair
+    that record may be either one's counterpart. The pair waits; the lone records are left to the later
+    rules, and those no rule folds wait in the pair's group. A pair
     let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
     proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
     folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
@@ -2362,8 +2363,10 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent
         if not released:
             return standing
         gone = {row["id"] for payer, payee, _ in released for row in (payer, payee)}
-        for payer, payee, near in released:
-            wait("lone_nearby", [payer, payee, *near])
+        for payer, payee, _ in released:
+            # Only the pair waits (advisor ruling on the replay of 65040f84): a later rule may still fold
+            # the lone records on its own evidence; those it cannot fold join the pair's pending group.
+            wait("lone_nearby", [payer, payee])
         standing = [pair for pair in standing if pair[0]["id"] not in gone]
         paired -= gone
 
