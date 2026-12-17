@@ -18,3 +18,24 @@ it('says nothing when no row reads like a total', () => {
   expect(screen.queryByText(/疑似合计/)).toBeNull();
   expect(feedbackReason('total_line_pending')).toContain('待核');
 });
+
+it('points a file without a heading row to its way out', () => {
+  const headerless = { ...base, accepted: 0, unresolved: 3, reason_counts: { unknown_table: 3 },
+    documents: [{ member_path: 'table.csv', header_row: null, columns: [] }] } as unknown as TableSummaryData;
+  render(<div className="funds-trace"><TableSummary summary={headerless} /></div>);
+  expect(screen.getByText('未能识别表头行。请确认文件第一行是列名后重新导入。')).toBeTruthy();
+});
+
+it('gives no heading hint once a column is named', () => {
+  const named = { ...base, accepted: 0, unresolved: 3, reason_counts: { unknown_table: 3 },
+    documents: [{ member_path: 'table.csv', header_row: 1, columns: ['交易时间'] }] } as unknown as TableSummaryData;
+  render(<div className="funds-trace"><TableSummary summary={named} /></div>);
+  expect(screen.queryByText(/未能识别表头行/)).toBeNull();
+});
+
+it('gives no heading hint for a PDF that counted nothing', () => {
+  const pdf = { ...base, accepted: 0, unresolved: 1, reason_counts: { pdf_review_required: 1 },
+    documents: [{ member_path: 'statement.pdf', columns: [], pdf_status: 'needs_review' }] } as unknown as TableSummaryData;
+  render(<div className="funds-trace"><TableSummary summary={pdf} /></div>);
+  expect(screen.queryByText(/未能识别表头行/)).toBeNull();
+});

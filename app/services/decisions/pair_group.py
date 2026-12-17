@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from ... import (account_keys, balance_chain, counterparty, db, feedback_import, mirror_pairs,
                  table_import, time_precision, transaction_time)
 from .. import trace_review
-from . import card_queue, evidence_pair, pending_clock, registry
+from . import card_queue, claims, evidence_pair, investigate, pending_clock, registry
 from .evidence import Unavailable
 
 POLICY = "mirror-group-correspondence-v4"
@@ -331,7 +331,10 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
             return proof if proof and proof["revision"] == source else None
 
     def verify(code):
-        return "supported" if prove(code) else "insufficient"
+        # Two records are one transfer when the closed ledgers leave no other assignment (ledger_closure).
+        if prove(code):
+            return claims.Verified("supported", claim="PAIR-SAME", path="ledger_closure")
+        return claims.Verified("insufficient", claim="PAIR-SAME", reason="proof_failed")
 
     def publish(code):
         proof = prove(code)
@@ -359,4 +362,5 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。",
         options, evidence_pair.TOOLS,
         {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
-        scope, verify, publish, check_only=check_only, review_owner=current)
+        scope, verify, publish, check_only=check_only, review_owner=current,
+        versions=(evidence_pair.VERSION, investigate.VERSION))

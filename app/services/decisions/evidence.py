@@ -59,3 +59,71 @@ def render(text, limit):
     if len(text) <= limit:
         return text, False
     return text[:limit - len(_CUT)] + _CUT, True
+
+
+# --- the opening dossier: what the first answers and the review read first ---
+
+# The most a dossier and its options may carry, and the most records it may show. Past either the question is
+# over budget: competition is never cut to fit (a cut rival would be excluded for the model).
+DOSSIER_CHARS = 6_000
+DOSSIER_RECORDS = 24
+
+
+class Dossier(NamedTuple):
+    # The dossier format version (part of the question version and of the calibration key).
+    version: str
+    # The JSON text the models read; None when over budget.
+    text: str | None
+    # Record code ("R0", "R1", ...) -> its registered place (source_id, record_no); for the program only.
+    refs: Mapping[str, tuple]
+    # The program's complete competition, by rival code ("row:R3", "opening:balance", ...), in listed order.
+    rivals: tuple[str, ...]
+    # SHA-256 of `text` (of the refused content when over budget).
+    digest: str
+    # None, or why the question is over budget: "rows" or "chars".
+    over: str | None = None
+
+
+def _dump(value):
+    import json
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def dossier(version, head, records, rivals, options):
+    """The dossier of one question.
+
+    `head` holds the fields shared by every record (member, header row, ...); `records` maps a record code to
+    {"原行": physical row, "place": (source_id, record_no), "cells": [[column, heading, value], ...]} with values
+    exactly as the original writes them (None a physically missing cell, "" an explicitly empty one); `rivals`
+    maps each rival code to its fixed program sentence; `options` are the question's options as offered (the
+    abstention included). A long dossier gives each heading once ("列号、表头") and each record's values with
+    their columns ("列号、原值"); one that is still too long is refused, never cut.
+    """
+    from hashlib import sha256
+
+    listed = [{"代码": code, "说明": sentence} for code, sentence in rivals.items()]
+    refs = {code: tuple(record["place"]) for code, record in records.items()}
+
+    def text(packed):
+        shown = {code: {"原行": record["原行"], **packed(record["cells"])} for code, record in records.items()}
+        return _dump({"版本": version, **head, **extra, "记录": shown, "竞争清单": listed})
+
+    def done(content, over=None):
+        return Dossier(version, None if over else content, refs, tuple(rivals),
+                       sha256(content.encode("utf-8")).hexdigest(), over)
+
+    extra = {}
+    full = text(lambda cells: {"列号、表头、原值": [list(cell) for cell in cells]})
+    if len(records) > DOSSIER_RECORDS:
+        return done(full, "rows")
+    room = DOSSIER_CHARS - len(_dump(options))
+    if len(full) <= room:
+        return done(full)
+    widest = max((record["cells"] for record in records.values()), key=len)
+    headings = [[column, heading] for column, heading, _value in widest]
+    if any([column, heading] != headings[index] for record in records.values()
+           for index, (column, heading, _value) in enumerate(record["cells"])):
+        return done(full, "chars")
+    extra = {"列号、表头": headings}
+    packed = text(lambda cells: {"列号、原值": [[column, value] for column, _heading, value in cells]})
+    return done(packed) if len(packed) <= room else done(packed, "chars")
