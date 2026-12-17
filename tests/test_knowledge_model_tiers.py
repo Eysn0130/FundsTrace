@@ -165,3 +165,78 @@ def test_a_tier_without_its_model_reports_why(tiers):
     alone = agent_model.route(tiers.app, "batch")
     assert alone["available"] is False and alone["reason"] == "models_missing"
     assert alone["embedding"] == agent_model.EMBED_MODEL and alone["baseUrl"].startswith("http://127.0.0.1:")
+
+
+def test_wiki_work_cut_by_higher_tiers_is_sent_again_and_completes():
+    # The whole chain a Wiki extraction rides on: the engine's relay (batch) -> open_upstream -> the batch forwarder
+    # -> the model. Cut before its answer starts and cut mid-stream, the same request is sent again and completes;
+    # the engine never sees a partial answer.
+    import time
+    from threading import Event
+    from app.services.knowledge.models import open_upstream
+    from app.services.knowledge.relay import Relay
+
+    started, release, answers = Event(), Event(), []
+
+    class Slow(ThreadingHTTPServer):
+        daemon_threads = True
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            answers.append(1)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"part"}}]}\n\n')
+            self.wfile.flush()
+            if len(answers) == 1:
+                started.set()
+                release.wait(10)  # held mid-stream until the test cuts it
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"end"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+    model = Slow(("127.0.0.1", 0), Handler)
+    Thread(target=model.serve_forever, daemon=True).start()
+    runtime = Tiers(model.server_port)
+    cuts = {}
+    runtime.on_front_yield = lambda callback, kind="chat", role=model_runtime.RECHECK: cuts.setdefault((kind, role), callback)
+    app = SimpleNamespace(state=SimpleNamespace(model_runtime=runtime))
+    batch = agent_model.route(app, "batch")
+    port = int(batch["baseUrl"].rsplit(":", 1)[1].split("/")[0])
+    upstream = open_upstream({"kind": "loopback", "port": port, "key": batch["apiKey"]}, "batch")
+    # First a refusal (a review holds Qwen), then a cut mid-stream, then the full answer.
+    runtime.busy.add("batch")
+    with Relay(upstream, "engine-key", model="qwen35-9b", priority="batch") as relay:
+        result = {}
+
+        def engine():
+            connection = HTTPConnection("127.0.0.1", relay.port, timeout=60)
+            connection.request("POST", "/v1/chat/completions", body=json.dumps(
+                {"model": "qwen35-9b", "stream": True, "messages": [{"role": "user", "content": "合成"}]}),
+                headers={"Authorization": "Bearer engine-key", "Content-Type": "application/json"})
+            response = connection.getresponse()
+            result["status"], result["body"] = response.status, response.read()
+
+        caller = Thread(target=engine, daemon=True)
+        caller.start()
+        time.sleep(0.5)
+        runtime.busy.discard("batch")
+        assert started.wait(15)
+        cuts[("batch", model_runtime.RECHECK)]()  # a review takes Qwen
+        release.set()
+        caller.join(30)
+        assert not caller.is_alive()
+    agent_model.close(app)
+    model.shutdown()
+    model.server_close()
+    assert result["status"] == 200
+    assert result["body"].count(b"part") == 1 and b"[DONE]" in result["body"]
+    assert len(answers) == 2
+    [call] = [c for c in relay.calls if c["role"] == "wiki"]
+    assert call["held"] >= 2
