@@ -294,6 +294,9 @@ def test_number_places_gives_positions_and_counts_by_role_never_a_value(client, 
     db.x("update flows set summary='SYN-C-00031' where case_id=? and payee_account='SYN-E-0005'", [cid])
     texted = evidence_trace.number_places(cid, "SYN-C-0003")
     assert texted.numbers["as_text"] == 1 and "摘要" in texted.text, texted.text
+    # Full-width spellings are the same number, as NFKC reads them (the SQL sieve narrows them first).
+    db.x("update flows set summary='转ＳＹＮ－Ｃ－０００３' where case_id=? and payee_account='SYN-E-0005'", [cid])
+    assert evidence_trace.number_places(cid, "SYN-C-0003").numbers["as_text"] == 2
     # A stored issued-number cell that writes it.
     [record] = db.q_raw("select source_id,member_path,source_row from import_records where case_id=? order by source_id,record_no limit 1",
                         [cid])
