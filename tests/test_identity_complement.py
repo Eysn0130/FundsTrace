@@ -957,3 +957,44 @@ def test_manual_v1_account_choice_survives_summary_edit(client, make_case, monke
     assert changed["mapping"]["self_account"] == "查询账号"
     _job, flows, _stats = committed(client, case, changed)
     assert [f["raw_self_account"] for f in flows] == ["SYN-Q"]
+
+
+# v6: a bank's query feedback without query annotations (coordinator, 2026-12-16).
+BANK_QUERY_HEAD = ["银行", "查询账号", "查询卡号", "客户名称", "交易对方卡号", "交易时间", "借贷标志", "交易对方名称",
+                   "交易金额", "交易余额", "币种", "交易对方账号", "交易流水号", "交易网点名称", "交易网点代码",
+                   "传票号", "凭证号", "现金标志", "终端号", "商户名称", "商户号"]
+
+
+def _bank_query_row(n, flag, amount, balance):
+    values = {"银行": "合成银行", "查询账号": "SYN-QACCT", "查询卡号": "SYN-QCARD", "客户名称": "合成甲",
+              "交易时间": f"2025-01-0{n} 10:00:00", "借贷标志": flag, "交易对方名称": "合成乙", "交易金额": amount,
+              "交易余额": balance, "币种": "CNY", "交易对方账号": f"SYN-PEER-{n}", "交易流水号": f"SYN-{n}",
+              "交易网点名称": "合成网点", "交易网点代码": "001", "传票号": f"P{n}", "现金标志": "转"}
+    return [values.get(name, "") for name in BANK_QUERY_HEAD]
+
+
+def test_a_bank_query_feedback_with_branch_fields_is_read_by_its_query_account(client, make_case):
+    rows = [_bank_query_row(1, "贷", "100.00", "1100.00"), _bank_query_row(2, "借", "20.00", "1080.00")]
+    view = preview(client, make_case(), lines(BANK_QUERY_HEAD, *rows))
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert view["mapping"]["self_account"] == "查询账号"
+
+
+def test_merchant_fields_without_branch_fields_keep_the_payment_guard(client, make_case):
+    head = [name for name in BANK_QUERY_HEAD if name not in ("交易网点名称", "交易网点代码", "传票号", "凭证号", "现金标志")]
+    rows = [[value for name, value in zip(BANK_QUERY_HEAD, _bank_query_row(1, "贷", "100.00", "1100.00"))
+             if name in head]]
+    view = preview(client, make_case(), lines(head, *rows))
+    flows = []
+    if view["table_summary"]["accepted"]:
+        _job, flows, _stats = committed(client, make_case("again"), view)
+    assert "SYN-QCARD" not in {account for item in flows for account in (item["payer_account"], item["payee_account"])}
+
+
+
+def test_generic_bank_like_fields_alone_never_make_a_bank_query_feedback(client, make_case):
+    head = ["序号", "查询账号", "交易时间", "交易金额", "收付标志", "交易对方账号", "凭证号", "对方开户行", "商户名称"]
+    row = ["1", "SYN-QACCT", "2025-01-03 10:12:13", "100.10", "入", "SYN-PEER-1", "V1", "合成银行", ""]
+    view = preview(client, make_case(), lines(head, row))
+    assert view["mapping"].get("self_account") != "查询账号"
+    assert view["table_summary"]["accepted"] == 0

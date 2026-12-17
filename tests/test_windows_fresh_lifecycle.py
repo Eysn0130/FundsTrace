@@ -10,7 +10,7 @@ def test_fresh_gui_precedes_fixture_generation_and_current_backend_seed():
     first = source[start:source.index("    } else {\n    $Stage = 'priorInstallerDigest'", start)]
     positions = [first.index(value) for value in (
         'Assert-Installed $CurrentVersion', 'Assert-InstalledResources',
-        "$OwnUserData = $true", "@('data', 'preferences.json')", "'--fresh-startup'",
+        "$OwnUserData = $true", "@('data-v2', 'preferences.json')", "'--fresh-startup'",
         "$FreshStartup.status -cne 'passed'", "$Report.firstStartupPreferencesSha256",
         'scripts/windows_import_fixtures.py', 'desktop/tests/installed-formats-smoke.cjs',
     )]

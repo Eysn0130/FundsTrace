@@ -76,12 +76,15 @@ class Lab:
     def modes(self, **modes):
         (self.bin / "modes.json").write_text(json.dumps(modes))
 
-    def runtime(self, owner_check=None, exclude_from_error_reporting=lambda name: True, **change):
+    def runtime(self, owner_check=None, exclude_from_error_reporting=lambda name: True, total_memory=64 * 1024 ** 3,
+                **change):
         # Stub servers leave the user's Error Reporting settings alone; one Windows test exercises the real exclusion.
+        # The memory tier is stated here, never read from the machine that runs the tests: by default enough
+        # for the three models together; the tests of the small tier ask for it.
         if owner_check is None:
             owner_check = REAL_OWNER_CHECK or (lambda port, pid: True)
         runtime = mr.ModelRuntime(self.config(**change), owner_check=owner_check, launcher=(STUB_PYTHON,),
-                                  exclude_from_error_reporting=exclude_from_error_reporting)
+                                  exclude_from_error_reporting=exclude_from_error_reporting, total_memory=total_memory)
         self.runtimes.append(runtime)
         return runtime
 
@@ -111,6 +114,11 @@ def test_parameter_table_is_pinned():
     value = lambda args, name: args[args.index(name) + 1]
     assert value(common, "--host") == "127.0.0.1" and value(common, "--parallel") == "1"
     assert "--no-cache-prompt" in common and "--no-webui" in common and "--no-slots" in common
+    # No prompt cache in host memory and nothing fitted to the memory found: the server's defaults are
+    # 8192 MiB and "on". The context checkpoints stay at the default the model was measured with, written
+    # out: at 0 the review model answers some prompts differently.
+    assert value(common, "--cache-ram") == "0" and value(common, "--fit") == "off"
+    assert value(common, "--ctx-checkpoints") == "32"
     assert "--offline" in common and value(common, "--gpu-layers") == "0"
     # Without it a usable GPU would still take host operations (--op-offload is on by default).
     assert value(common, "--device") == "none"
@@ -619,3 +627,160 @@ def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):
             assert argv.count("--threads") == 1
             assert argv[argv.index("--threads") + 1] == ("8" if role == mr.RECHECK else "4")
     assert runtime.facts()["threads"] == 4 and runtime.facts()["qwen_threads"] == 8
+
+
+GIB = 1024 ** 3
+
+
+SMALL = 16 * 1024 ** 3
+
+
+def test_with_little_memory_the_review_model_replaces_the_first_answer_models(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    with runtime.lease(mr.FIRST) as provider:
+        first = lab.pids(runtime)
+        assert set(first) == set(mr.FIRST)
+        provider.endpoints[mr.RECHECK]
+        # The two first answers are in by the time the review is asked: their models go before Qwen loads.
+        assert set(lab.pids(runtime)) == {mr.RECHECK}
+        assert all(_gone(pid, 5) for pid in first.values())
+    # The next item's first answers displace Qwen in turn.
+    with runtime.lease(mr.FIRST):
+        assert set(lab.pids(runtime)) == set(mr.FIRST)
+    assert len(lab.started(mr.RECHECK)) == 1 and len(lab.started("d1-2b")) == 2
+
+
+def test_with_enough_memory_the_three_models_stay_together(lab):
+    runtime = lab.runtime()
+    with runtime.lease(mr.FIRST) as provider:
+        provider.endpoints[mr.RECHECK]
+        assert set(lab.pids(runtime)) == set(mr.ROLES)
+
+
+@pytest.mark.parametrize("total,split", [(16 * GIB, True), (24 * GIB - 1, True), (24 * GIB, False), (64 * GIB, False)])
+def test_the_split_follows_physical_memory(lab, total, split):
+    assert mr.ModelRuntime(lab.config(), owner_check=lambda port, pid: True, launcher=(STUB_PYTHON,),
+                           exclude_from_error_reporting=lambda name: True, total_memory=total)._split is split
+
+
+def test_this_machine_reports_its_physical_memory():
+    assert mr._total_memory() > GIB
+
+
+def test_with_little_memory_a_conversation_displaces_even_the_first_answers(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    with runtime.lease(mr.FIRST) as provider:
+        with runtime.front(10):
+            # The conversation has Qwen, and the first-answer models are gone.
+            assert set(lab.pids(runtime)) == {mr.RECHECK} and provider.preempted
+            with pytest.raises(ProviderError, match="lease ended"):
+                provider.endpoints["d1-2b"]
+    assert runtime.take_preempted()
+    # A first-answer lease never takes the memory from a conversation in flight.
+    with runtime.front(10):
+        with pytest.raises(ProviderError, match="lease ended"):
+            with runtime.lease(("d1-2b",)):
+                pass
+        assert set(lab.pids(runtime)) == {mr.RECHECK}
+
+
+def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    runtime = lab.runtime()
+    with runtime.lease(mr.FIRST):
+        pids = lab.pids(runtime)
+        # A lease in progress is not interrupted and not waited for: the writer is told at once.
+        started = time.monotonic()
+        with runtime.hold_for_write() as held:
+            assert held is False and set(lab.pids(runtime)) == set(mr.FIRST)
+        assert time.monotonic() - started < 1
+    with runtime.front(10):
+        with runtime.hold_for_write() as held:
+            assert held is False
+    with runtime.hold_for_write() as held:
+        assert held is True and runtime._processes == {}
+        assert all(_gone(pid, 5) for pid in pids.values())
+        assert runtime.background_blocked()
+        # Foreground requests are told to come back; a nested hold counts.
+        for kind in mr.KINDS:
+            with pytest.raises(mr.FrontBusy):
+                with runtime.front(1, kind=kind):
+                    pass
+        with runtime.hold_for_write() as again:
+            assert again is True
+        assert runtime.background_blocked()
+        # A lease waits for the write instead of starting a model under it.
+        leased = threading.Event()
+
+        def background():
+            with runtime.lease(("d1-2b",)):
+                leased.set()
+
+        worker = threading.Thread(target=background)
+        worker.start()
+        assert not leased.wait(0.8) and runtime._processes == {}
+        # A second writer is answered at once while that lease waits: the memory is already given.
+        started = time.monotonic()
+        with runtime.hold_for_write() as again:
+            assert again is True and time.monotonic() - started < 1
+        assert not leased.is_set()
+    assert leased.wait(10)
+    worker.join(10)
+    assert not runtime.background_blocked()
+    with runtime.front(10):
+        pass
+
+
+def test_a_runtime_without_models_holds_nothing_back():
+    with mr.ABSENT.hold_for_write() as held:
+        assert held is True
+    assert not mr.ABSENT.background_blocked() and not mr.ABSENT.take_preempted()
+
+
+def test_with_little_memory_the_receipt_facts_name_only_the_models_loaded_now(lab):
+    """Nothing that reads the loaded models may expect the three together on a 16 GB machine."""
+    runtime = lab.runtime(total_memory=SMALL)
+    with runtime.lease(mr.FIRST) as provider:
+        assert set(runtime.facts()["server_build"]) == set(mr.FIRST)
+        provider.endpoints[mr.RECHECK]
+        assert set(runtime.facts()["server_build"]) == {mr.RECHECK}
+    # The weights and the pinned build, which bind a receipt, never depend on what is loaded.
+    facts = runtime.facts()
+    assert facts["weights"] == {role: lab.weights[role]["sha256"] for role in mr.ROLES} and facts["build"] == mr.BUILD
+
+
+def test_a_mark_left_by_the_last_item_does_not_excuse_the_next_one(lab):
+    runtime = lab.runtime()
+    with runtime.lease(("qwen35-9b",)):
+        # The conversation arrives after the item's last model call and before its lease ends.
+        with runtime.front(10):
+            pass
+    # Nobody read the mark: the item had finished. The next lease starts clean.
+    with runtime.lease(("d1-2b",)):
+        assert not runtime.take_preempted()
+    assert not runtime.take_preempted()
+
+
+def test_with_little_memory_a_lease_that_gave_way_at_the_launcher_starts_nothing(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    entered, errors = threading.Event(), []
+
+    def background():
+        try:
+            with runtime.lease(("d1-2b",)):
+                entered.set()
+        except ProviderError as error:
+            errors.append(error.args)
+
+    # The lease waits for the launcher while a conversation loads Qwen and takes the memory.
+    with runtime._start_lock:
+        worker = threading.Thread(target=background)
+        worker.start()
+        time.sleep(0.5)
+        with runtime._state:
+            runtime._front["chat"] += 1
+            runtime._preempted = runtime._lease
+    worker.join(10)
+    with runtime._state:
+        runtime._front["chat"] -= 1
+    assert errors == [("model lease ended",)] and not entered.is_set() and lab.started("d1-2b") == []

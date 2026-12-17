@@ -20,6 +20,12 @@ from .money import cny_spelling
 from .feedback_cancellations import cancellation_text
 
 POLICY = "table-paired-cancellation-v1"
+# The reading of a reference cell. v2: a placeholder transaction number ("-",
+# "N/A", 无 ...) states no reference (import_posting_overlap.is_placeholder, the
+# number reading's own test, also table_import._reference_field's), so it never
+# pairs a cancellation. Observations a
+# source without its original froze under v1 keep the digest of the cell as written.
+REFERENCE_READING = "cancellation-reference-v2"
 # Directions the shared balance chain proved (table_amount_sign.RUNNING_BASIS,
 # table_contracts.CHAIN_DIRECTION_BASIS).
 _CHAIN_BASES = frozenset(("source_running_balance", "balance_chain"))
@@ -67,6 +73,12 @@ _MONEY = re.compile(r"-?(?:0|[1-9]\d*)\.\d{2}\Z")
 
 def hash_value(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+
+
+def reference_digest(value):
+    """The digest of a stated transaction number; none for a blank or a placeholder."""
+    from .services.import_posting_overlap import is_placeholder
+    return "" if is_placeholder(value) else hash_value(value)
 
 
 def scope_digest(account_column, account_hash, currency):
@@ -129,7 +141,7 @@ def _observation(record, source, *, fractional_feedback=False):
         movement = "unknown" if amount is None else "positive" if amount > 0 else "negative" if amount < 0 else "zero"
     notes = {"cancellation_policy": POLICY, "cancellation_scope_sha256": scope,
              "cancellation_time": time.isoformat(sep=" ", timespec="microseconds") if time else "",
-             "cancellation_reference_sha256": hash_value(source["交易流水号"]), "cancellation_movement": movement}
+             "cancellation_reference_sha256": reference_digest(source["交易流水号"]), "cancellation_movement": movement}
     critical = {"cancellation_amount": format(amount, ".2f") if amount is not None else "",
                 "cancellation_balance": format(balance, ".2f") if balance is not None else "",
                 "cancellation_direction": direction, "cancellation_currency": currency,

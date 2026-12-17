@@ -35,6 +35,11 @@ OVER_BUDGET = "input_over_budget"
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
+# What an item that gave the model to the foreground conversation ends with. None of it is an answer:
+# such an item keeps no receipt and is asked again once the conversation is quiet.
+_YIELDED = frozenset({"model_error", "model_timeout", "model_interrupted", "review_timeout", "review_interrupted",
+                      "review_isolation_unavailable", "review_invalid", "investigation_timeout",
+                      "investigation_interrupted", "investigation_unserved", "investigation_tool_failed"})
 
 
 # Every binding names these; an import also its preview revision.
@@ -151,6 +156,8 @@ class DecisionQueue:
         self._cancelled: set[tuple] = set()
         # One successor for a newer binding or a newly opened review card.
         self._follow: dict[tuple, tuple[Pending, bool]] = {}
+        # Items that gave way to the conversation, asked again when their turn ends.
+        self._again: dict[tuple, Pending] = {}
         self._cond = threading.Condition()
         self._thread = None
         self._closed = False
@@ -227,6 +234,8 @@ class DecisionQueue:
                 del self._items[key]
             for key in [key for key in self._follow if key[0] == case_id]:
                 del self._follow[key]
+            for key in [key for key in self._again if key[0] == case_id]:
+                del self._again[key]
             if self._current is not None and self._current.key[0] == case_id:
                 self._cancelled.add(self._current.key)
 
@@ -256,6 +265,7 @@ class DecisionQueue:
             self._closed = True
             self._items.clear()
             self._follow.clear()
+            self._again.clear()
             if self._current is not None:
                 self._cancelled.add(self._current.key)
             self._cond.notify_all()
@@ -287,10 +297,15 @@ class DecisionQueue:
                     _log.error("2+1 receipt failed: %s", type(failure).__name__)
             finally:
                 with self._cond:
+                    cancelled = item.key in self._cancelled
                     self._cancelled.discard(item.key)
                     self._current = None
+                    again = self._again.pop(item.key, None)
                     if (follow := self._follow.pop(item.key, None)) is not None and not self._closed:
                         self._enqueue(*follow)
+                    elif again is not None and not self._closed and not cancelled:
+                        # A newer question for the same position (above) replaces the interrupted one.
+                        self._enqueue(again, True)
                     self._cond.notify_all()
 
     def _cancelled_now(self, item):
@@ -305,6 +320,21 @@ class DecisionQueue:
                         material_sha256=None if decision is None else decision.material_sha256,
                         runtime_revision=revision)
 
+    def _blocked(self):
+        """The foreground conversation is using the review model or has only just ended, or a large
+        write holds the models' memory."""
+        blocked = getattr(self._runtime(), "background_blocked", None)
+        return blocked is not None and blocked()
+
+    def _gave_way(self, runtime, item, reason):
+        """Whether this attempt ended only because the conversation took the model. Asked once per attempt."""
+        taken = getattr(runtime, "take_preempted", None)
+        if taken is None or not taken() or reason not in _YIELDED:
+            return False
+        with self._cond:
+            self._again[item.key] = item
+        return True
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -312,7 +342,7 @@ class DecisionQueue:
             prior = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
             if prior and prior["outcome"] in registry.SETTLED:
                 return
-        while db._busy and not self._cancelled_now(item):
+        while (db._busy or self._blocked()) and not self._cancelled_now(item):
             time.sleep(_YIELD_SECONDS)
         if self._cancelled_now(item):
             return self._record(item, "stale", "case_changed")
@@ -347,7 +377,10 @@ class DecisionQueue:
                 reason = OVER_BUDGET
             if reason in _NOT_ENABLED:
                 return self._record(item, "not_enabled", "model_not_enabled", revision=revision)
-            return self._record(item, *_outcome(reason if reason in _OUTCOMES else "model_error"), revision=revision)
+            reason = reason if reason in _OUTCOMES else "model_error"
+            if self._gave_way(runtime, item, reason):
+                return
+            return self._record(item, *_outcome(reason), revision=revision)
         if isinstance(decision, str):
             outcome, reason = _outcome(decision)
             return self._record(item, outcome, reason, revision=revision)
@@ -355,6 +388,8 @@ class DecisionQueue:
             raise ValueError("decision answer must be a Decision with both first answers")
         gate = decision.review_gate or decision.gate
         if not gate.passed:
+            if self._gave_way(runtime, item, gate.reason):
+                return
             outcome, reason = _outcome(gate.reason)
             return self._record(item, outcome, reason, decision, revision)
         # Adoption and its receipt commit together, or neither does. A refusal

@@ -31,6 +31,8 @@ CLASSES = {
     "number_conflict": "号码冲突",
     "number_against_order": "号码冲突",
     "number_out_of_time": "号码冲突",
+    "number_ahead": "收款早于付款",
+    "number_reused": "号码在本案复用",
     "number_outside_window": "号码指向窗口外",
     "number_shared": "号码复用",
     "names_another": "文字指向别笔",

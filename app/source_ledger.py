@@ -208,6 +208,26 @@ def install_source_views(connection):
         case_id bigint not null,flow_id bigint not null,role varchar not null,
         own_account varchar not null,own_card varchar not null,
         primary key(case_id,flow_id,role,own_account,own_card))""")
+    # v6 (identity-cells-v1): each interpreted row's own and counterparty
+    # account, card and joined cells, by physical column (table_import.
+    # identity_cells), written with the import records and removed with them.
+    connection.execute("""create table if not exists import_identity_cells (
+        case_id integer not null,source_id varchar not null,record_no bigint not null,side varchar not null,
+        account_column integer,account_value varchar,card_column integer,card_value varchar,
+        joined_column integer,joined_value varchar,joined_shape varchar,key_from varchar,others_json varchar,
+        primary key(case_id,source_id,record_no,side))""")
+    # A counterparty account and card written on the same row, per flow: read
+    # through the flows that stand, so a withdrawn source leaves nothing behind.
+    # Co-occurrence only: nothing here binds the two numbers.
+    connection.execute("""create or replace view flow_counter_cards as
+        select distinct f.case_id,f.flow_id,
+            case when w.payee_account in (c.account_value,c.card_value) then 'payee'
+                when w.payer_account in (c.account_value,c.card_value) then 'payer' else 'counter' end role,
+            c.account_value counter_account,c.card_value counter_card
+        from import_identity_cells c join flow_sources f
+          on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
+        join flows w on w.case_id=f.case_id and w.id=f.flow_id
+        where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
     refresh_index(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
@@ -709,14 +729,26 @@ def information(case_id, ids):
     return result
 
 
-def _current_pair(case_id, record, records):
+def _pair_original(record, records):
+    """The original record a current cancellation pair names, or None."""
     if record["disposition"] != "cancelled" or record["reason_code"] != "matched_cancellation":
-        return False
+        return None
     details = json.loads(record["details_json"])
     number = record["record_no"] if details.get("cancellation_role") == "original" else int(details["paired_record_no"])
     original = next((item for item in records if item["source_id"] == record["source_id"] and item["record_no"] == number), None)
-    return bool(original and original["flow_id"] is not None and not db.q_raw(
-        "select 1 from source_effective_flows where case_id=? and id=?", [case_id, original["flow_id"]]))
+    return original if original and original["flow_id"] is not None else None
+
+
+def _effective_ids(case_id, ids):
+    """Which of these flows the effective view still counts, in one read."""
+    ids = sorted(set(ids))
+    return {row["id"] for row in db.q_raw("""select id from source_effective_flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])} if ids else set()
+
+
+def _current_pair(case_id, record, records):
+    original = _pair_original(record, records)
+    return bool(original and original["flow_id"] not in _effective_ids(case_id, [original["flow_id"]]))
 
 
 def decorate(case_id, rows):
@@ -800,8 +832,12 @@ def _summary_counts(case_id, ids):
                 for row in page:
                     original_records[row["source_id"], row["record_no"]].append(
                         {key: row[key] for key in ("source_id", "record_no", "flow_id")})
-    for _, zero, original, record in first.values():
-        paired = _current_pair(case_id, record, original_records[original]) if original is not None else False
+    # One read of the effective view for every pair, not one per pair.
+    named = {flow_id: _pair_original(record, original_records[original]) if original is not None else None
+             for flow_id, (_, _, original, record) in first.items()}
+    counted = _effective_ids(case_id, [item["flow_id"] for item in named.values() if item is not None])
+    for flow_id, (_, zero, _, _) in first.items():
+        paired = named[flow_id] is not None and named[flow_id]["flow_id"] not in counted
         result["paired_count" if paired else "zero_count" if zero else "unknown_effect_count"] += 1
     result["count"] = len(first)
     return result, set(first)

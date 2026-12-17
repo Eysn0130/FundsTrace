@@ -95,7 +95,7 @@ def export_records(case_id):
           and d.source_id in (select unnest(?::varchar[]))
           and exists (select 1 from import_records a where a.case_id=d.case_id
                       and a.record_key=d.record_key and a.source_id<>d.source_id)
-        """, [case_id, sorted(later)]).fetchall()
+        order by d.source_id,d.record_no""", [case_id, sorted(later)]).fetchall()
 
     def wide_rows():
         for start in range(0, len(candidates), 2048):

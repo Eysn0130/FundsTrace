@@ -134,6 +134,10 @@ $outerTry = @($ast.EndBlock.Statements | Where-Object { $_ -is [System.Managemen
 if ($outerTry.Count -ne 1 -or $outerTry[0].CatchClauses.Count -ne 1) { throw 'OUTER_FAILURE_HANDLER_MISSING' }
 $catchText = $outerTry[0].CatchClauses[0].Body.Extent.Text
 $failureHandler = [scriptblock]::Create($catchText.Substring(1, $catchText.Length - 2))
+# The handler reports rectangles with the helper's own converter.
+$convertRect = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Convert-Rect' }, $true))
+if ($convertRect.Count -ne 1) { throw 'CONVERT_RECT_MISSING' }
+. ([scriptblock]::Create($convertRect[0].Extent.Text))
 $failures = @(
     @{ code = 'TWO_OWNED_WINDOWS_REQUIRED'; expected = 'OWNED_WINDOW_COUNT'; status = 'failed' },
     @{ code = 'OWNED_FOREGROUND_REQUIRED'; expected = 'FOREGROUND_BINDING'; status = 'failed' },
@@ -162,7 +166,22 @@ foreach ($failure in $failures) {
         if ($ExitCode -ne 2 -or $Report.reason -ne $failure.code) { throw 'INPUT_UNAVAILABILITY_LOST' }
     } elseif ($ExitCode -ne 1) { throw 'NON_INPUT_FAILURE_DOWNGRADED' }
     if (($Report | ConvertTo-Json -Compress).Contains('/private-test-path')) { throw 'UNSAFE_EXCEPTION_TEXT_REPORTED' }
+    $expectedDetail = if ($failure.code.StartsWith('synthetic')) { 'other' } else { $failure.code }
+    if ($Report.failureDetail.code -cne $expectedDetail) { throw 'FAILURE_DETAIL_CODE_MISMATCH' }
 }
+# A geometry mismatch reports the caption step and both readings, as numbers.
+[FundsTraceStartupWindow]::GeometryStep = 'maximizeButton'
+[FundsTraceStartupWindow]::MismatchFirstWindow = [FundsTraceStartupWindow+Rectangle]@{ X = 100; Y = 40; Width = 1040; Height = 700 }
+[FundsTraceStartupWindow]::MismatchFinalWindow = [FundsTraceStartupWindow+Rectangle]@{ X = 124; Y = 40; Width = 1040; Height = 700 }
+[FundsTraceStartupWindow]::MismatchFirstClient = [FundsTraceStartupWindow+Rectangle]@{ X = 108; Y = 40; Width = 1024; Height = 692 }
+[FundsTraceStartupWindow]::MismatchFinalClient = [FundsTraceStartupWindow+Rectangle]@{ X = 132; Y = 40; Width = 1024; Height = 692 }
+[FundsTraceStartupWindow]::MismatchFirstDpi = 96; [FundsTraceStartupWindow]::MismatchFinalDpi = 96
+$Action = 'CaptionProbe'; $Stage = 'nativeCaptionInteraction'; $Report = [ordered]@{}; $ExitCode = 0
+try { throw 'BOUNDS_CHANGED' } catch { . $failureHandler }
+if ($Report.failureCode -ne 'NATIVE_GEOMETRY' -or $Report.failureDetail.code -cne 'BOUNDS_CHANGED' -or
+    $Report.failureDetail.step -cne 'maximizeButton' -or $Report.failureDetail.first.window.x -ne 100 -or
+    $Report.failureDetail.final.window.x -ne 124 -or $Report.failureDetail.final.client.x -ne 132 -or
+    $Report.failureDetail.final.dpi -ne 96) { throw 'GEOMETRY_MISMATCH_DETAIL_LOST' }
 # Run the installer's actual required-check block, without running an installer.
 # The private update fixture remains exempt; ordinary installs must reject every
 # omitted check, false result and the truthy JSON string "true".

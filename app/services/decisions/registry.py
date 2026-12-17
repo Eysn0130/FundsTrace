@@ -146,7 +146,7 @@ _PAIR_TRACE = {
     "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable"},
     "undecidable": {"event_conflict", "window_empty", "original_refuted"},
     "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
-                   "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",
+                   "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window", "text_gate",
                    "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
                    "destination_withdrawn", "judgment_record_gone"},

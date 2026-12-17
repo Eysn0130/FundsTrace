@@ -27,7 +27,9 @@ LITERAL = {
                           "对方交易账号名", "对方客户名", "对手名", "交易对手姓名或名称"),
 }
 UNPROVED = {
-    1: ("本人账号/卡号", "查询涉及账（卡）号", "客户账卡号", "账/卡号", "产品号"),
+    # v6 (user ruling of 2026-12-16): a joined own account/card column is read value
+    # by value (tests/test_own_identity_headings.py); a product number still is not.
+    1: ("产品号",),
     2: ("交易对方账卡号（对手方账号）", "对方账号卡号"),
     5: ("姓名(查询条件)", "企业名称(查询条件)", "企业名称/姓名(查询条件)", "查询对象名称", "查询账号姓名", "查询账户名称", "姓名"),
     6: ("对方户名2", "对方客户名备注"),
@@ -93,11 +95,14 @@ def test_two_account_and_card_pairs_retain_physical_rows(client, make_case):
     later[5], later[6], later[8] = "2041-01-01 10:01:11", "贷", "529.11"
     raw = lines(headings, values, later)
     view = preview(client, case, raw)
-    assert view["table_summary"]["reason_counts"] == {"csv_physical_source_only": 2}
-    assert view["mapping"] == {} and _commit(client, case, view)["result"]["ok"] == 0
+    # v6 (user ruling of 2026-12-16): 本人账号 and 本人卡号 name the owner; the
+    # counterparty account keys each row and its card is kept apart. v5 kept
+    # this layout as a physical source only.
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 2}
+    assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
+    assert _commit(client, case, view)["result"]["ok"] == 2
     base = f"/api/v1/cases/{case}"
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
-    assert client.get(base + "/flows").json()["total"] == 0
 
 
 def test_product_number_does_not_pick_the_ledger_owner(client, make_case):
@@ -116,7 +121,7 @@ def test_new_roles_keep_direction_and_separate_the_own_account_from_its_card(cli
     view = preview(client, cid, raw)
     assert view["mapping"]["self_account"] == "本人账号" and view["mapping"]["self_card"] == "本人卡号"
     job = _commit(client, cid, view)
-    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v5"
+    assert job["result"]["readings"]["table_structure"] == "table-structure-reading-v6"
     cold_reopen(database)
     base = f"/api/v1/cases/{cid}"
     rows = client.get(base + "/flows?granularity=observations").json()["items"]
@@ -164,7 +169,7 @@ def test_v2_ready_is_compared_under_v2_before_v3_can_change_a_row(client, databa
     view = preview(client, cid, raw, "ledger.zip" if archive else "ledger.csv")
     [stored] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request["_readings"]["table_structure"] == 5
+    assert request["_readings"]["table_structure"] == 6
     request["_readings"]["table_structure"] = 2
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), view["import_id"]])
     job = _commit(client, cid, view)
@@ -226,11 +231,11 @@ def test_repeated_header_rebinds_amount_before_sampling_any_ledger_values(client
     job = _commit(client, cid, view)
     assert job["stage"] == "done"
     base = f"/api/v1/cases/{cid}"
-    expected = "10.01" if other == "本人账号/卡号" else "24.51"
-    assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": expected}]
+    # v6: the joined 本人账号/卡号 heading is an own column too, read value by value.
+    assert client.get(base + "/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "24.51"}]
     records = client.get(base + f"/imports/{view['import_id']}/records").json()["items"]
     assert records[1]["reason_code"] == "repeated_header"
-    assert bool(records[2]["flow_id"]) == (other != "本人账号/卡号")
+    assert records[2]["flow_id"]
 
 
 @pytest.mark.parametrize("extra,agree,disagree", [
@@ -811,7 +816,7 @@ def test_withdrawing_the_older_batch_keeps_only_agreeing_description_support(
 
     for attempt in range(2):
         repeat = _commit(client, cid, preview(client, cid, raw, "repeat.csv"))["result"]
-        assert repeat["readings"]["table_structure"] == "table-structure-reading-v5"
+        assert repeat["readings"]["table_structure"] == "table-structure-reading-v6"
         assert (repeat["ok"], repeat["rows_dup"], repeat["table_summary"]["unresolved"]) == (
             (0, 0, 1) if description else (0, 1, 0))
         assert observations(cid) == [("", "10.01")]

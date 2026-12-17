@@ -16,12 +16,22 @@ from time import monotonic
 
 from ..desktop_model_trial import ProviderError
 from ..model_runtime import Unavailable
+from ..official_review_wire import Reasoning
 from . import gates
 
 
+# Reasoning tokens the review model is given, by turn: for its blind answer; for a turn of an
+# investigation that may still call a tool; for the turn of an investigation that can only answer.
+# 0 is no reasoning. A value changes only on measured evidence (the tier is chosen on the development
+# questions and confirmed on unseen ones before anything is calibrated with it), one value at a time.
+BLIND_REASONING = 0
+TOOL_TURN_REASONING = 0
+FINAL_REASONING = 0
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
-REVIEW_VERSION = "review-agent-v6-qwen35-9b-no-thinking"
+# The three allowances are part of the name: an answer reasoned with another allowance is another reviewer's.
+REVIEW_VERSION = ("review-agent-v8-qwen35-9b-reasoning-"
+                  f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-staged-time")
 RECHECK = "qwen35-9b"
 
 
@@ -106,7 +116,8 @@ def choice(provider, text, question, options, *, active=None):
               "required": ["choice"], "additionalProperties": False}
     try:
         check = None if active is None else freshness(active)
-        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=False)
+        answer = provider.review_counterparty(prompt, {}, None, check, None, answer_schema=schema, thinking=False,
+                                              reasoning=Reasoning(0, BLIND_REASONING))
     except Unavailable:
         raise
     except (ProviderError, TimeoutError, InterruptedError) as error:

@@ -96,6 +96,10 @@ public static class FundsTraceStartupWindow {
     static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
     static IntPtr selectedForegroundWindow, remainingOwnedWindow;
     static uint selectedForegroundProcess;
+    // Diagnostics only: the caption step under way and, for a geometry mismatch, both readings.
+    public static string GeometryStep = "";
+    public static Rectangle MismatchFirstWindow, MismatchFirstClient, MismatchFinalWindow, MismatchFinalClient;
+    public static uint MismatchFirstDpi, MismatchFinalDpi;
     const uint WM_GETMINMAXINFO = 0x0024, SMTO_ABORTIFHUNG = 0x0002;
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
@@ -357,9 +361,14 @@ public static class FundsTraceStartupWindow {
         var finalOrigin = new Point();
         if (!GetWindowRect(window, out finalFrame) || !GetClientRect(window, out finalClient) || !ClientToScreen(window, ref finalOrigin))
             throw new InvalidOperationException("BOUNDS_UNAVAILABLE");
+        uint finalDpi = GetDpiForWindow(window);
         if (!Same(result.Window, Rect(finalFrame)) || !Same(Rect(client), Rect(finalClient)) ||
-            origin.X != finalOrigin.X || origin.Y != finalOrigin.Y || GetDpiForWindow(window) != dpi)
+            origin.X != finalOrigin.X || origin.Y != finalOrigin.Y || finalDpi != dpi) {
+            MismatchFirstWindow = result.Window; MismatchFirstClient = Rect(client); MismatchFirstClient.X = origin.X; MismatchFirstClient.Y = origin.Y;
+            MismatchFinalWindow = Rect(finalFrame); MismatchFinalClient = Rect(finalClient); MismatchFinalClient.X = finalOrigin.X; MismatchFinalClient.Y = finalOrigin.Y;
+            MismatchFirstDpi = dpi; MismatchFinalDpi = finalDpi;
             throw new InvalidOperationException("BOUNDS_CHANGED");
+        }
         AssertStableWindowState(result, IsZoomed(window), IsIconic(window));
         Rectangle monitor = Rect(info.Monitor);
         NormalizeRestoredGeometry(result, !result.Maximized && !result.Minimized && !(Same(result.Window, monitor) && Same(result.Client, monitor)));
@@ -528,9 +537,11 @@ public static class FundsTraceStartupWindow {
     public static CaptionEvidence Caption(IntPtr window,uint processId,int dragXDip,int menuXDip,bool close) {
         InputDesktop(window,processId);
         Point cursor; if(!GetCursorPos(out cursor)) throw new InvalidOperationException("INPUT_CURSOR_UNAVAILABLE");
+        GeometryStep="before";
         var result=new CaptionEvidence{Before=Read(window,processId)};
         try {
             if(close) {
+                GeometryStep="closeButton";
                 Click(window,processId,Button(window,processId,20),20);
                 result.CloseButtonClicked=true;
                 Wait(()=>!IsWindow(window));
@@ -553,6 +564,7 @@ public static class FundsTraceStartupWindow {
                 try { for(int step=1;step<=6;step++) {Move(new Point{X=drag.X+dx*step/6,Y=drag.Y+dy*step/6});Thread.Sleep(20);} }
                 finally {Inject(Mouse(4));}
                 Wait(()=>{NativeRect r;return GetWindowRect(window,out r) && (Math.Abs(r.Left-before.Window.X)>=4 || Math.Abs(r.Top-before.Window.Y)>=4);});
+                GeometryStep="moved";
                 Evidence moved=Read(window,processId);
                 if(moved.Window.Width!=before.Window.Width || moved.Window.Height!=before.Window.Height)
                     throw new InvalidOperationException("CAPTION_DRAG_RESIZED_WINDOW");
@@ -561,13 +573,17 @@ public static class FundsTraceStartupWindow {
                 if(!SetWindowPos(window,IntPtr.Zero,before.Window.X,before.Window.Y,before.Window.Width,before.Window.Height,0x0004|0x0010))
                     throw new InvalidOperationException("CAPTION_RESTORE_BOUNDS_FAILED");
             }
+            GeometryStep="minimizeButton";
             Click(window,processId,Button(window,processId,8),8);result.MinimizeButtonClicked=true;
             Wait(()=>IsIconic(window));result.MinimizedObserved=true;
             ShowWindow(window,9);Wait(()=>!IsIconic(window));result.MinimizeRestoredObserved=true;
+            GeometryStep="maximizeButton";
             Click(window,processId,Button(window,processId,9),9);result.MaximizeButtonClicked=true;
             Wait(()=>IsZoomed(window));result.MaximizedObserved=true;
+            GeometryStep="restoreButton";
             Click(window,processId,Button(window,processId,9),9);result.RestoreButtonClicked=true;
             Wait(()=>!IsZoomed(window) && !IsIconic(window));result.RestoredObserved=true;
+            GeometryStep="after";
             result.After=Read(window,processId);return result;
         } finally { Move(cursor); }
     }
@@ -790,6 +806,18 @@ public static class FundsTraceStartupWindow {
         $Report.failureCode = if ($FailureCodes.ContainsKey($SafeExceptionCode)) { $FailureCodes[$SafeExceptionCode] }
             elseif ($SafeExceptionCode -in $InputUnavailable) { $SafeExceptionCode }
             elseif ($Action -eq 'CaptionCloseForeground') { 'NATIVE_CLOSE_FAILED' } else { 'NATIVE_CAPTION_FAILED' }
+        # Which known code it was, at which caption step, and both window readings of a geometry
+        # mismatch: numbers and fixed names only, never exception text.
+        $Report.failureDetail = [ordered]@{
+            code = if ($FailureCodes.ContainsKey($SafeExceptionCode) -or $SafeExceptionCode -in $InputUnavailable) { $SafeExceptionCode } else { 'other' }
+            step = [FundsTraceStartupWindow]::GeometryStep
+        }
+        if ($SafeExceptionCode -eq 'BOUNDS_CHANGED') {
+            $Report.failureDetail.first = [ordered]@{ window = Convert-Rect ([FundsTraceStartupWindow]::MismatchFirstWindow)
+                client = Convert-Rect ([FundsTraceStartupWindow]::MismatchFirstClient); dpi = [FundsTraceStartupWindow]::MismatchFirstDpi }
+            $Report.failureDetail.final = [ordered]@{ window = Convert-Rect ([FundsTraceStartupWindow]::MismatchFinalWindow)
+                client = Convert-Rect ([FundsTraceStartupWindow]::MismatchFinalClient); dpi = [FundsTraceStartupWindow]::MismatchFinalDpi }
+        }
     }
     if ($Stage -eq 'nativeCaptionInteraction' -and $SafeExceptionCode -in $InputUnavailable) {
         $Report.status = 'unavailable'
