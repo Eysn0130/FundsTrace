@@ -8,7 +8,7 @@ import pytest
 
 from app import db
 from app.services import trace_review
-from app.services.decisions import card_queue, evidence_trace, queue, registry
+from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue, registry, review as review_round
 from app.services.desktop_model_trial import Choice
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
@@ -18,6 +18,37 @@ from test_official_review_tools import agent_review, calls as tool_call, gate as
 
 
 TEST_POLICY = "synthetic-amount-column-v1"
+# The synthetic amount question's check, naming the unit a test calibrates.
+SYN_HELD = claims.Verified("supported", "SYN-AMOUNT", "synthetic_path")
+
+
+def calibrate(monkeypatch, runtime, domain, claim, path, question, first=.75, reviewed=.90):
+    """Add one synthetic entry for this runtime's model configuration. Never a real unit's figures."""
+    model = calibration.model_revision(runtime, review_round.REVIEW_VERSION)
+    entry = calibration.Entry(domain, claim, path, question, model, first, reviewed, 40, 0, "c" * 64)
+    monkeypatch.setattr(calibration, "ENTRIES", (*calibration.ENTRIES, entry))
+    return entry
+
+
+def synthetic_path(monkeypatch, *, policy=None):
+    """Name a synthetic path on the supported checks a domain module schedules (only under `policy`, if
+    given), for a check that names no path yet (the trace check, until its paths are named). The check
+    itself, and what it supports, is unchanged."""
+    schedule = card_queue._schedule
+
+    def named(*args, **kwargs):
+        args = list(args)
+        verify = args[13]
+
+        def with_path(code):
+            held = claims.checked(verify(code))
+            return held._replace(path="synthetic_path") if held.supported and held.path is None else held
+
+        if policy is None or args[6] == policy:
+            args[13] = with_path
+        return schedule(*args, **kwargs)
+
+    monkeypatch.setattr(card_queue, "_schedule", named)
 
 
 class Local:
@@ -54,13 +85,18 @@ def model_paths(monkeypatch):
     monkeypatch.setattr(trace_route, "MODEL_PATH", True)
 
 
-@pytest.fixture
-def local(client, monkeypatch):
+def settlement_unit(monkeypatch, runtime):
+    """A synthetic calibration of the explicit settlement card's unit."""
     from app.services import trial_pair_decision
 
-    for policy in (TEST_POLICY, trial_pair_decision.POLICY):
-        monkeypatch.setitem(card_queue._CALIBRATION, policy, (.75, .90))
+    calibrate(monkeypatch, runtime, "pair", "PAIR-SETTLEMENT", "settlement_statement",
+              card_queue.question_version(trial_pair_decision.POLICY))
+
+
+@pytest.fixture
+def local(client, monkeypatch):
     runtime = Local()
+    calibrate(monkeypatch, runtime, "trace", "SYN-AMOUNT", "synthetic_path", card_queue.question_version(TEST_POLICY))
 
     def activate():
         monkeypatch.setattr(client.app.state, "model_runtime", runtime, raising=False)
@@ -145,10 +181,12 @@ def _test_card(client, cid, anchor, target, token=None, *, check_only=False, pro
     scope = {"case_id": cid, "analysis_revision": owner.revision, "anchor_id": str(anchor)}
 
     def verify(code):
-        return proof if cells[code] == [7, "交易金额", "100.00"] else "refuted"
+        if cells[code] != [7, "交易金额", "100.00"]:
+            return "refuted"
+        return SYN_HELD if proof == "supported" else proof
 
     def publish(code):
-        if verify(code) != "supported":
+        if not claims.checked(verify(code)).supported:
             return False
         client.app.state.model_runtime.published.append((cid, target, token, owner.revision, code))
         return True
@@ -180,7 +218,7 @@ def test_revocation_during_proof_cannot_settle_the_next_card(client, make_case, 
     assert enqueue(expired)["state"] == "pending"
     assert _settled(client, cid, "trace")["outcome"] == "stale" and not runtime.published
     live = True
-    assert enqueue(lambda _: "supported")["state"] == "pending"
+    assert enqueue(lambda _: SYN_HELD)["state"] == "pending"
     assert _settled(client, cid, "trace")["outcome"] == "adopted" and runtime.published == ["C7"]
 
 
@@ -244,6 +282,7 @@ def test_pair_citation_requires_independent_scope(client, make_case, monkeypatch
     # Exercise only the proposal path, keeping the actual verifier in place.
     monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
     runtime = local()
+    settlement_unit(monkeypatch, runtime)
     runtime.response = claim[0] + (claim[1] if valid else "W1")
     opened = review(client, cid, body.anchor_id, x=30)
     assert opened["review"]["model_check"]["domain"] == "pair"
@@ -424,6 +463,7 @@ def test_pair_timeout_retry_never_runs_from_an_old_card_readback(client, make_ca
     cid, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
     plan, witness = trial_pair_decision.explicit_claim(cid, body, offer["scope_sha256"])
     runtime = local()
+    settlement_unit(monkeypatch, runtime)
     choose = runtime.single_choice
 
     def timeout(*_):
@@ -593,6 +633,7 @@ def test_pair_agent_reads_the_bound_group_but_cannot_replace_the_original_proof(
     # Keep the entire original verifier, force only the rule shortcut to defer.
     monkeypatch.setattr(trial_pair_decision, "explicit_claim", lambda *_: None)
     runtime = local()
+    settlement_unit(monkeypatch, runtime)
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
@@ -687,7 +728,7 @@ def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, l
                                                            split, proof, expected):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
-    monkeypatch.delitem(card_queue._CALIBRATION, TEST_POLICY)
+    monkeypatch.setattr(calibration, "ENTRIES", ())
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}

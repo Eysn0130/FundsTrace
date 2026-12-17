@@ -20,7 +20,8 @@ from typing import Mapping, NamedTuple
 
 from .evidence import Finding, Tool, Unavailable, render
 
-VERSION = "evidence-pair-v2"
+# v3: rows of one ledger at one instant numbered in the order their sources state (or marked of unknown order).
+VERSION = "evidence-pair-v3"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -60,6 +61,9 @@ class Record(NamedTuple):
     ends: tuple = ()
     wall: datetime = None
     minute_only: bool = False
+    # Where rows of the record's own ledger and currency share its instant among the rows read with it: "stated"
+    # when their sources state the order they are listed in, "open" when not; "" when it shares none.
+    tie: str = ""
     member: str = None
 
 
@@ -122,13 +126,21 @@ def _line(record):
             + (f" 摘要{_show(record.summary)}" if record.summary else ""))
 
 
+_TIED = {"stated": "（同刻，原件写明先后）", "open": "（同刻，先后不定）", "": ""}
+
+
+def _tied(record):
+    """Whether the listed order of a row sharing its ledger's instant is the one its sources state."""
+    return _TIED[record.tie]
+
+
 def _instant(record):
     return record.utc, _span(record)
 
 
 def _tie(records, index):
-    """Where records of one ledger share an instant (a day, for dates only), their numbers follow the original's
-    positions; say so, naming the nearest earlier one."""
+    """Where records of one ledger share an instant (a day, for dates only), say whether their sources state the
+    order they are numbered in (`ordered`), naming the nearest earlier one."""
     own = records[index]
     for earlier in range(index - 1, -1, -1):
         other = records[earlier]
@@ -137,8 +149,9 @@ def _tie(records, index):
                 break
             continue
         if other.account == own.account:
-            precision = "日" if own.day_only else "一分钟，先后不定" if own.minute_only else "刻"
-            return f"（与#{earlier + 1}同{precision}，按原件位置排在后）"
+            precision = "日" if own.day_only else "一分钟" if own.minute_only else "刻"
+            order = "原件写明在其后" if own.tie == "stated" and other.tie == "stated" else "先后不定"
+            return f"（与#{earlier + 1}同{precision}，{order}）"
     return ""
 
 
@@ -199,7 +212,7 @@ def same_time(group, record):
     listed = ([("组外同额同向", item) for item in alike] + [("组外其它", item) for item in others]
               + [("基准不同" + ("、组内#" + str(members[item.id]) if item.id in members else ""), item)
                  for item in apart])
-    parts = [f"；{kind} {_line(item)}" + (_written(item) if kind.startswith("基准不同") else "")
+    parts = [f"；{kind} {_line(item)}" + (_written(item) if kind.startswith("基准不同") else _tied(item))
              for kind, item in listed]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
     numbers = {"same_instant": len(around), "in_group": len(inside), "outside_same_amount": len(alike),
@@ -412,6 +425,34 @@ def _order(record):
     return record.time, record.source or ("", 0), record.id
 
 
+def ordered(case_id, records):
+    """The records in time order, each group of one ledger's rows at one instant in the order their sources
+    state (``principal_ledger.source_order``, as ledger navigation orders them: never the import order of a file
+    exported newest first), marked "stated"; a group no source orders keeps the original's positions, marked
+    "open" (its order is unknown)."""
+    from ... import event_resolution, principal_ledger
+
+    found = sorted(records, key=_order)
+    groups = {}
+    for index, item in enumerate(found):
+        groups.setdefault((item.account, item.currency, item.utc, item.time), []).append(index)
+    tied = [indexes for indexes in groups.values() if len(indexes) > 1]
+    if not tied:
+        return tuple(found)
+    metadata = event_resolution.ledger_metadata(case_id, sorted({int(found[i].id) for g in tied for i in g}))
+    for indexes in tied:
+        group = [found[index] for index in indexes]
+        stated = principal_ledger.source_order([{"id": item.id} for item in group], metadata)
+        if stated is None:
+            placed = [item._replace(tie="open") for item in group]
+        else:
+            by_id = {item.id: item for item in group}
+            placed = [by_id[row["id"]]._replace(tie="stated") for row in stated]
+        for index, item in zip(indexes, placed):
+            found[index] = item
+    return tuple(found)
+
+
 def load(case_id, member_ids, *, neighbours=True):
     """The group of these stored records, with each record's same-instant rows in its own ledger."""
     from ... import db
@@ -420,21 +461,21 @@ def load(case_id, member_ids, *, neighbours=True):
     if len(rows) != len(set(member_ids)) or any(row["trade_time"] is None and row["trade_time_utc"] is None
                                                for row in rows):
         raise Unavailable("stale")
-    records = sorted(_records(case_id, rows, _ENDS), key=_order)
+    records = ordered(case_id, _records(case_id, rows, _ENDS))
     if not neighbours:
         return Group(tuple(records))
     around, apart, read = {}, {}, {}
     for index, own in enumerate(records):
         key = (own.account, own.time.date(), own.wall.date())
         if key not in read:
-            read[key] = _records(case_id, db.q_raw(_AROUND_SQL, [case_id, *key]), _ENDS)
+            read[key] = ordered(case_id, _records(case_id, db.q_raw(_AROUND_SQL, [case_id, *key]), _ENDS))
         ledger = [item for item in read[key] if item.id != own.id]
         low, high = _span(own)
-        around[index] = tuple(sorted((item for item in ledger if item.utc == own.utc
-                                      and _span(item)[0] <= high and low <= _span(item)[1]), key=_order))
+        around[index] = tuple(item for item in ledger if item.utc == own.utc
+                              and _span(item)[0] <= high and low <= _span(item)[1])
         # The other basis: an offset beside a plain wall clock on the same written day.
-        apart[index] = tuple(sorted((item for item in ledger if item.utc != own.utc
-                                     and item.wall.date() == own.wall.date()), key=_order))
+        apart[index] = tuple(item for item in ledger if item.utc != own.utc
+                             and item.wall.date() == own.wall.date())
     return Group(tuple(records), around, apart)
 
 

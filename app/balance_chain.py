@@ -657,7 +657,7 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
     from . import db
 
-    columns = """select id,payer_account,payee_account,self_account,amount,balance,trade_time from effective_flows
+    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time from {db.case_flows(case_id)}
         where case_id=? and self_account=? and currency=? and trade_time is not null"""
     params = [case_id, account, currency]
     inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
@@ -809,7 +809,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     records = db.q_raw(f"""with wanted as (select unnest(?::varchar[]) account), ledger as (
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
-            from effective_flows where case_id=?
+            from {db.case_flows(case_id)} where case_id=?
         ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)

@@ -15,7 +15,7 @@ from test_mirror_second_review import A, B, Z, book, row, state
 def model_path(monkeypatch):
     """These tests exercise the machinery a model's own check will use; the shipped domain asks nothing."""
     monkeypatch.setattr(pair_group, "MODEL_PATH", True)
-from test_product_card_queue import local, _settled
+from test_product_card_queue import calibrate, local, _settled
 from test_trace_review import review
 
 
@@ -69,9 +69,14 @@ def _books(client, make_case, mode="linked"):
     return cid, int(left["rows"][index]["flow_id"]), int(right["rows"][index]["flow_id"]), right
 
 
-def _runtime(local, monkeypatch, choice="R2"):
-    monkeypatch.setitem(card_queue._CALIBRATION, pair_group.POLICY, (.75, None))
+def _question():
+    from app.services.decisions import evidence_pair, investigate
+    return card_queue.question_version(pair_group.POLICY, evidence_pair.VERSION, investigate.VERSION)
+
+
+def _runtime(local, monkeypatch, choice="R2", reviewed=None):
     runtime = local()
+    calibrate(monkeypatch, runtime, "pair", "PAIR-SAME", "ledger_closure", _question(), reviewed=reviewed)
     runtime.response = choice
     return runtime
 
@@ -128,7 +133,6 @@ def test_ordinary_card_cites_two_original_rows_and_user_can_override(client, dat
 def test_unmeasured_card_cannot_publish_or_resubmit_on_readback(client, make_case, local, monkeypatch):
     cid, anchor, _, _ = _books(client, make_case)
     runtime = local()
-    monkeypatch.delitem(card_queue._CALIBRATION, pair_group.POLICY, raising=False)
     runtime.response = "R2"
     opened = review(client, cid, anchor)
     assert opened["review"]["model_check"]["domain"] == "pair"
@@ -218,8 +222,7 @@ def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case,
     from app.services.desktop_model_trial import Choice
 
     cid, anchor, _, _ = _books(client, make_case, "forced")
-    runtime = _runtime(local, monkeypatch)
-    monkeypatch.setitem(card_queue._CALIBRATION, pair_group.POLICY, (.75, .90))
+    runtime = _runtime(local, monkeypatch, reviewed=.90)
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}

@@ -525,7 +525,7 @@ describe('FundsTrace case workspace', () => {
     expect((screen.getByRole('button', { name: '确认导入' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
     await waitFor(() => expect((screen.getByRole('button', { name: '确认导入' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(repreview).toHaveBeenCalledWith('1', preview.import_id, expect.objectContaining({ mapping: expect.objectContaining({ payer_account: '收款账号' }) }), expect.any(AbortSignal));
+    expect(repreview).toHaveBeenCalledWith('1', preview.import_id, expect.objectContaining({ mapping: expect.objectContaining({ payer_account: '收款账号' }) }), expect.any(AbortSignal), expect.stringMatching(/^[0-9a-f]{32}$/));
     fireEvent.click(screen.getByRole('button', { name: '确认导入' }));
     await screen.findByText('流水已写入当前案件');
     expect(commit).toHaveBeenCalledWith('1', preview.import_id, expect.objectContaining({ mark_accounts: [] }), expect.any(AbortSignal));
@@ -562,7 +562,7 @@ describe('FundsTrace case workspace', () => {
     await screen.findByRole('heading', { name: 'synthetic.csv' });
     fireEvent.change(screen.getByLabelText('映射时间补充'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
-    await waitFor(() => expect(repreview).toHaveBeenCalledWith('1', preview.import_id, expect.objectContaining({ mapping: expect.objectContaining({ _time2: '' }) }), expect.any(AbortSignal)));
+    await waitFor(() => expect(repreview).toHaveBeenCalledWith('1', preview.import_id, expect.objectContaining({ mapping: expect.objectContaining({ _time2: '' }) }), expect.any(AbortSignal), expect.stringMatching(/^[0-9a-f]{32}$/)));
   });
 
   it('resumes only after preview and preserves frozen empty marks and declared accounts', async () => {
@@ -576,7 +576,7 @@ describe('FundsTrace case workspace', () => {
     const checkbox = await screen.findByRole('checkbox', { name: /Synthetic main/ }) as HTMLInputElement;
     expect(checkbox.checked).toBe(false);
     expect(commit).not.toHaveBeenCalled();
-    expect(repreview).toHaveBeenCalledWith('1', preview.import_id, { mode: preview.mode, mapping: preview.mapping }, expect.any(AbortSignal));
+    expect(repreview).toHaveBeenCalledWith('1', preview.import_id, { mode: preview.mode, mapping: preview.mapping }, expect.any(AbortSignal), expect.stringMatching(/^[0-9a-f]{32}$/));
     fireEvent.change(screen.getByLabelText('映射付款账号'), { target: { value: '收款账号' } });
     fireEvent.click(screen.getByRole('button', { name: '按当前映射重新预览' }));
     await waitFor(() => expect(repreview).toHaveBeenCalledTimes(2));

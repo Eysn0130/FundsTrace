@@ -978,3 +978,32 @@ def test_with_little_memory_batch_work_on_a_model_stopped_for_the_other_group_is
         assert set(lab.pids(runtime)) == set(mr.FIRST)
     # Both were marked as cut while their processes were still up, before either was stopped.
     assert sorted(cuts) == [(mr.EMBED, 2), (mr.RECHECK, 2)]
+
+
+def test_an_idle_embedding_model_unloads(lab, monkeypatch):
+    monkeypatch.setattr(mr, "IDLE_SECONDS", 0.3)
+    runtime = lab.runtime()
+    with runtime.embed(10):
+        pid = lab.pids(runtime)[mr.EMBED]
+        time.sleep(0.8)
+        assert runtime._processes[mr.EMBED].alive()
+    assert _gone(pid, 5)
+    assert runtime._processes == {}
+
+
+def test_a_large_write_stops_batch_embedding_and_refuses_searches_until_it_ends(lab):
+    runtime = lab.runtime()
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append("cut"), kind="batch", role=mr.EMBED)
+    with runtime.embed(10, kind="batch"):
+        pid = lab.pids(runtime)[mr.EMBED]
+        with runtime.hold_for_write() as held:
+            # Indexing gives way like other background work: its request is cut and the model stops.
+            assert held is True and cuts == ["cut"] and runtime._processes == {}
+            assert _gone(pid, 5)
+            for kind in mr.KINDS:
+                with pytest.raises(mr.FrontBusy):
+                    with runtime.embed(1, kind=kind):
+                        pass
+    with runtime.embed(10) as port:
+        assert isinstance(port, int) and set(lab.pids(runtime)) == {mr.EMBED}

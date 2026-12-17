@@ -15,8 +15,10 @@ export interface ImportItem {
   batch?: { index: number; count?: number | null };
   /** Rows the running first preview has read so far, from its progress channel. */
   rowsRead?: number;
-  /** Why a first preview has not started reading yet (for example a startup redo holds the slot). */
+  /** Why a first preview has not started reading yet (a startup redo holds the slot), or that it is summarizing. */
   previewNote?: string;
+  /** An estimate (0-99) of the upload the running preview has interpreted, from its progress channel. */
+  previewPercent?: number;
   columnDecisions?: ColumnUseDecisions['decisions'];
   columnQuestions?: ColumnUseDecisions['questions'];
   columnsPending?: number;
