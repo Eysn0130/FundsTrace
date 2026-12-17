@@ -13,15 +13,21 @@ THINKING_SECONDS = 300
 # A background decision is given time by stage, not one short total: the review model on a CPU needs
 # 40 to 150 seconds a turn, and a decision cut off after its evidence was read has answered nothing.
 # Both first answers together; the review's own blind answer; the whole decision with every tool turn.
+# With 2048 reasoning tokens a turn (decisions.review) one turn took 4.5 to 6.5 minutes on the 16-core
+# measuring machine (4 threads); the limits below are provisional until the 8-core 16 GB acceptance machine
+# with the product's threads is measured (95th percentile, twice).
 FIRST_SECONDS = 180
-REVIEW_SECONDS = 360
-DECISION_SECONDS = 1800
+REVIEW_SECONDS = 900
+DECISION_SECONDS = 3600
 # Kept for the final answer: with less than one more turn and this left, no further tool is offered.
-TURN_SECONDS = 240
-FINAL_SECONDS = 180
-# The most reasoning one turn may be granted. The review's text and answer keep the 8192 tokens they
-# have without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
-REASONING_LIMIT = 24576
+TURN_SECONDS = 600
+FINAL_SECONDS = 480
+# The review's text and answer: its prompt, every tool definition, call and result, and the answer. The
+# review profile declares the same window (desktop/review-runtime/profile/cordis.patch.yml).
+REVIEW_CONTEXT = 16384
+# The most reasoning one turn may be granted: on top of the review's text, inside the 32768 the review
+# server is started with.
+REASONING_LIMIT = 32768 - REVIEW_CONTEXT
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"

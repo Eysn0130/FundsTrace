@@ -569,8 +569,13 @@ def test_idle_empty_sse_comment_does_not_replace_or_reject_a_complete_reply(mess
             wire.terminal(malformed, wire.CHAT)
 
 
-def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
+@pytest.mark.parametrize("allowance", [0, 2048])
+def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty(allowance, monkeypatch):
+    # The penalty was measured on answers without reasoning; with a reasoning allowance (as shipped since
+    # 2026-12-17) no question gets it.
     from app.services.decisions import review
+
+    monkeypatch.setattr(review, "BLIND_REASONING", allowance)
 
     options = {"direction": "收支方向", "NEW": "保留为新列", "NONE": "待核"}
     for target in ("direction", "channel"):
@@ -591,11 +596,11 @@ def test_only_the_blind_direction_choice_uses_the_measured_repeat_penalty():
             assert review.choice(provider, material, question, choices) == target
             [sent] = seen
             receipt = provider.official_review_receipt
-            expected = 1.015 if target == "direction" else None
+            expected = 1.015 if target == "direction" and not allowance else None
             assert sent.get("repeat_penalty") == expected
             assert receipt["forwarding"]["fixed_fields"].get("repeat_penalty") == expected
             assert ("repeat_penalty" in receipt["native_turns"][0]["added_fields"]) == (expected is not None)
-            assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
+            assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": bool(allowance)}
 
 
 def test_a_previous_4b_frame_cannot_prove_a_9b_review_on_either_protocol():
