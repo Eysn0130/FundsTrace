@@ -49,7 +49,7 @@ def test_events_and_failure_code_from_an_action(data_dir, monkeypatch, capsys):
     assert [e["event"] for e in events] == ["loading", "processing", "failed"]
     # Only counts and codes of the last requests leave the worker, never sizes or digests.
     assert events[-1] == {"event": "failed", "reason": "RuntimeError", "stage": "processing", "code": "capacity",
-                          "requests": [{"role": "wiki", "code": 200, "ms": 4}]}
+                          "detail": "Insufficient space for staging", "requests": [{"role": "wiki", "code": 200, "ms": 4}]}
 
 
 @pytest.mark.parametrize("message,code", [("DSH exit 3 abc", "harness_exit"), ("Stale review", "stale"),
@@ -65,7 +65,7 @@ def test_failure_table(data_dir, monkeypatch, capsys, message, code):
     _, events = run(monkeypatch, capsys, {"action": "stub", "root": str(root), "base": library.state(root),
                                           "engine": "/engine"})
     assert events == [{"event": "failed", "reason": "ValueError", "stage": "starting", "code": code,
-                       "requests": []}]
+                       "detail": message, "requests": []}]
 
 
 def test_workspace_and_base_are_checked_again(data_dir, monkeypatch, capsys, tmp_path):
@@ -90,4 +90,20 @@ def test_spawned_worker_speaks_the_same_protocol(tmp_path):
         lines = [json.loads(line) for line in proc.stdout]
     assert proc.returncode == 1
     assert lines == [{"event": "failed", "reason": "ValueError", "stage": "starting", "code": "other",
-                      "requests": []}]
+                      "detail": "Isolated working directory required", "requests": []}]
+
+
+def test_an_engine_that_would_not_start_hands_its_last_log_lines_to_the_local_journal(data_dir, monkeypatch, capsys):
+    root = paths.general_root()
+    library.seed(root)
+
+    def stub(*_):
+        error = RuntimeError("fundstrace-kb.exe exited 3")
+        error.engine_log = "open dict failed"
+        raise error
+
+    monkeypatch.setitem(worker.ACTIONS, "stub", stub)
+    _, events = run(monkeypatch, capsys, {"action": "stub", "root": str(root), "base": library.state(root),
+                                          "engine": "/engine"})
+    assert events == [{"event": "failed", "reason": "RuntimeError", "stage": "starting", "code": "other",
+                       "detail": "fundstrace-kb.exe exited 3", "engine_log": "open dict failed", "requests": []}]
