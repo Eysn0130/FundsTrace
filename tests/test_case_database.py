@@ -305,3 +305,27 @@ def test_a_wrong_column_returns_the_engine_words_to_correct_the_statement(cases)
     with pytest.raises(case_database.QueryError) as failed:
         case_database.query(snap, "select no_such_column from ledger_rows")
     assert failed.value.code == "failed" and "no_such_column" in str(failed.value)
+
+
+@pytest.mark.parametrize("error", [duckdb.IOException, duckdb.PermissionException])
+def test_a_file_error_never_passes_on_the_engine_words(cases, error):
+    snap = case_database.build(cases[0])
+    real = snap.connection
+
+    class Spilling:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def execute(self, sql, *args):
+            if "json_execute_serialized_sql" in sql:
+                raise error('Could not write file "/Users/synthetic-person/spill/tmp.block"')
+            return real.execute(sql, *args)
+
+    snap.connection = Spilling()
+    try:
+        with pytest.raises(case_database.QueryError) as failed:
+            case_database.query(snap, "select * from ledger_rows")
+        assert failed.value.code == "io" and "synthetic-person" not in str(failed.value)
+    finally:
+        snap.connection = real
+        snap.close()

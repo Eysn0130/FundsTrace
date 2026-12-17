@@ -455,6 +455,9 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
         except duckdb.OutOfMemoryException:
             raise QueryError("memory", "查询超出内存上限，已中止。请缩小范围。") from None
+        except (duckdb.IOException, duckdb.PermissionException):
+            # Their words can name a local path (a spill folder, the user's name): never passed on.
+            raise QueryError("io", "查询时读写临时空间失败，已中止。请缩小范围后重试。") from None
         except duckdb.Error as error:
             # The engine's own words (a missing column, a failed cast) let the model correct the statement.
             raise QueryError("failed", f"查询未能执行：{str(error)[:400]}") from None
