@@ -104,6 +104,8 @@ def test_a_withdrawn_export_leaves_the_other_as_written_and_comes_back_joined(cl
     sources = [register(client, cid, book) for book in books]
     joined = _canvas(client, cid), _totals(client, cid)
     assert withdraw(client, cid, sources[1 - kept]) == 200
+    # The withdrawal leaves the read to the worker: it returns without waiting for a graph read.
+    assert account_identity.wait_idle(120)
     assert (_canvas(client, cid), _totals(client, cid)) == (_canvas(client, alone), _totals(client, alone))
     assert (CARD, ACCOUNT)[kept] not in _canvas(client, cid)["nodes"]
     assert not db.q_raw("select 1 from ledger_identities where case_id=? union all "

@@ -4631,12 +4631,6 @@ def _withdrawal(case_id):
         yield cid
 
 
-def _ledgers_read(case_id):
-    """After a withdrawal has committed: which numbers are one ledger is read from what the case holds now."""
-    from .. import account_identity
-    account_identity.read_now(case_id)
-
-
 def withdraw_source(case_id, source_id, expected_batch_id):
     _report_committed()
     with _withdrawal(case_id) as cid:
@@ -4649,7 +4643,6 @@ def withdraw_source(case_id, source_id, expected_batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
-    _ledgers_read(cid)
     return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
             **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
@@ -4662,7 +4655,6 @@ def withdraw_batch(case_id, batch_id):
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)
-    _ledgers_read(cid)
     # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
