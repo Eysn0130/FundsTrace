@@ -5923,14 +5923,16 @@ def _amount_field(row, candidates, name, issues):
     return found[0] if found else None
 
 
-OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号，不作对手；按缺对手处理"
+OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
 
 
-def _same_account(first, second):
-    """Whether two written account numbers are one number (spaces and separators aside)."""
-    def core(value):
-        return re.sub(r"[\s\-_/]", "", unicodedata.normalize("NFKC", str(value))).casefold()
-    return bool(core(first)) and core(first) == core(second)
+def _same_account(counter, own):
+    """Whether a counterparty number is one of the row's own numbers, by the
+    identity spelling key (account_keys.spelling_key: spaces, hyphens, a
+    leading quote or ="..." aside); a number with no key is never the same."""
+    from .account_keys import spelling_key
+    key = spelling_key(counter)
+    return key is not None and key in {spelling_key(value) for value in own if value}
 
 
 def _reference_field(row, candidates, issues):
@@ -6931,9 +6933,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if (mode == "B" and fields["self_account"] and fields["counter_account"]
             and table_structure_reading.own_counterparty()
-            and _same_account(fields["counter_account"], fields["self_account"])):
-        # F80: the row's own account written as its counterparty names none
-        # (interest, wealth-product income, cash); never the row's own payer and payee.
+            and _same_account(fields["counter_account"], (fields["self_account"],
+                                                          *(identities.get("self_account") or ())))):
+        # F80: the row's own account or card written as its counterparty names
+        # none (interest, wealth-product income, cash); never the row's own
+        # payer and payee. Another number of the owner is a real counterparty.
         fields["counter_account"] = ""
         notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
     if mode == "B":
