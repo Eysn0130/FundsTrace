@@ -29,6 +29,40 @@ ROUTES = tuple(re.compile(p) for p in (
 ))
 
 
+# The five dictionaries the engine's Chinese tokenizer (gojieba, C++) loads at process start.
+JIEBA_FILES = ("jieba.dict.utf8", "hmm_model.utf8", "user.dict.utf8", "idf.utf8", "stop_words.utf8")
+
+
+def jieba_dict(engine, cwd):
+    """The JIEBA_DICT_DIR value for an engine started in `cwd`.
+
+    The tokenizer opens its dictionaries with narrow C++ file names, which Windows reads in the system code
+    page: from an installation folder with Chinese characters it cannot open them and the engine exits at
+    once. Such a folder gets a content-named copy beside `cwd` (shared by every edition of the library),
+    named by a relative path of ASCII characters only; Windows resolves it from the wide working directory."""
+    source = Path(engine) / "dict"
+    if str(source).isascii():
+        return str(source)
+    digest = hashlib.sha256()
+    for name in JIEBA_FILES:
+        data = (source / name).read_bytes()
+        digest.update(b"%s\0%d\0" % (name.encode(), len(data)) + data)
+    name = ".jieba-" + digest.hexdigest()[:16]
+    target = Path(cwd).parent / name
+    if not target.is_dir():
+        staged = target.with_name(name + ".tmp-" + secrets.token_hex(4))
+        staged.mkdir()
+        try:
+            for file in JIEBA_FILES:
+                shutil.copyfile(source / file, staged / file)
+            staged.rename(target)
+        except OSError:
+            shutil.rmtree(staged, ignore_errors=True)
+            if not target.is_dir():
+                raise
+    return os.path.join("..", name)
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -168,7 +202,7 @@ class WeKnora:
 
     def environment(self, keys, *, register=False):
         env = clean_env(self.root)
-        env.update(JIEBA_DICT_DIR=str(self.engine / "dict"),
+        env.update(JIEBA_DICT_DIR=jieba_dict(self.engine, self.root),
                    SERVER_HOST=LOOP, SERVER_PORT=str(self.p), GIN_MODE="release", LOG_LEVEL="warn",
                    DB_DRIVER="sqlite", DB_PATH="./data/weknora.db", RETRIEVE_DRIVER="sqlite",
                    STORAGE_TYPE="local", LOCAL_STORAGE_BASE_DIR="./data/files",
@@ -211,7 +245,13 @@ class WeKnora:
             if register:
                 self.api("/auth/register", {"username": "knowledge-lab", **login})
             self.token = self.api("/auth/login", login)["token"]
-        except BaseException:
+        except BaseException as error:
+            # The engine's own last words, for the local diagnostics only: the edition folder holding its log
+            # is removed with a failed task.
+            with contextlib.suppress(OSError):
+                with (self.root / "server.log").open("rb") as log:
+                    log.seek(max(0, log.seek(0, os.SEEK_END) - 2048))
+                    error.engine_log = log.read().decode("utf8", "replace")
             self.close()
             raise
 

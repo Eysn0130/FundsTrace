@@ -22,7 +22,9 @@ def test_plain_text_keeps_original_bytes_and_line_ranges():
     parts, located = materials.carriers(*FIRST)
     assert len(parts) == 1 and parts[0][1] == FIRST[1] and located[0]["where"].startswith("原文")
     csv = "单号,金额\n000872,8600.00\n".encode()
-    assert materials.prepare("补件.csv", csv)[1] == csv
+    # The same bytes as text: a .csv name sets off the engine's own table summary by the chat model.
+    assert materials.prepare("补件.csv", csv)[:2] == ("补件.csv.txt", csv)
+    assert materials.carriers("补件.csv", csv)[0][0][0] == "补件.csv.txt"
 
 
 def test_long_text_is_split_without_renumbering_lines():

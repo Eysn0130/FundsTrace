@@ -114,7 +114,9 @@ def main():
         if relay is not None and relay.model_failed:
             # Whatever the engine made of the refused request, the cause is the model process.
             code = "model_failed"
-        send("failed", reason=type(error).__name__, stage=phase, code=code,
+        # The message and the engine's last log lines go to the local task journal only, never to a receipt.
+        log = {"engine_log": error.engine_log} if getattr(error, "engine_log", None) else {}
+        send("failed", reason=type(error).__name__, stage=phase, code=code, detail=str(error)[:300], **log,
              requests=[{k: v for k, v in x.items() if k in ("role", "code", "finish", "ms", "tool_replies",
                        "source_replies", "prompt_tokens", "completion_tokens")} for x in requests[-6:]])
         raise SystemExit(1)
