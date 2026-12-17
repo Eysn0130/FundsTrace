@@ -515,7 +515,7 @@ try {
         }
         Assert-Sentinel
         $FirstPreferenceFile = Join-Path $UserRoot 'preferences.json'
-        if (-not (Test-Path -LiteralPath (Join-Path $UserRoot 'data/fund.duckdb') -PathType Leaf) -or
+        if (-not (Test-Path -LiteralPath (Join-Path $UserRoot 'data-v2/fund.duckdb') -PathType Leaf) -or
             -not (Test-Path -LiteralPath $FirstPreferenceFile -PathType Leaf)) { throw 'Installed client did not create its own state.' }
         $FirstPreferenceEvidence = (Invoke-Native -FileName $NodeExe -Arguments @(
             '-e', $FreshPreferenceEvidenceCode, 'capture', $FirstPreferenceFile
