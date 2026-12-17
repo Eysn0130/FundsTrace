@@ -120,6 +120,8 @@
   dock.setAttribute('aria-label', 'Agent 工作台');
   shell.append(dock);
 
+  // Told when the window crosses the width that fits the Agent beside the workspace (below).
+  let layoutChanged = null;
   const setDockHidden = installDockSplitter();
   function installDockSplitter() {
     const rail = document.getElementById('appRail');
@@ -155,7 +157,7 @@
       edge.dataset.limit = width === lower ? 'min' : width === upper ? 'max' : '';
       shown = width;
     }
-    function measure() {
+    function measure(reason) {
       const inset = parseFloat(getComputedStyle(shell).getPropertyValue('--app-page-inset')) || 0;
       const available = Math.max(0, shell.clientWidth - rail.offsetWidth - 2 * inset);
       const sideQuery = !workspace.classList.contains('sidebar-collapsed') && workspace.dataset.workspaceView !== 'split';
@@ -166,7 +168,12 @@
       if (drag && (nextLayout !== layout || maxWidth !== upper)) finish(true);
       // Opening the left query must not also widen the Agent over that query.
       if (layout === 'split' && overlay) preferred.overlay = shown;
+      const crossed = nextLayout !== layout;
       layout = nextLayout;
+      // Only startup and window size changes fold or reopen it, never opening or closing the query pane.
+      // At a fitting width every such change is told, so an Agent folded for want of room opens again
+      // even when the query pane, not the window, is what made it fit.
+      if (reason !== 'pane' && (crossed || !overlay)) queueMicrotask(() => layoutChanged?.(overlay));
       shell.toggleAttribute('data-agent-overlay', overlay);
       upper = maxWidth;
       lower = Math.min(minimum, upper);
@@ -270,7 +277,7 @@
     const observer = new ResizeObserver(measure);
     observer.observe(shell);
     observer.observe(rail);
-    new MutationObserver(measure).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
+    new MutationObserver(() => measure('pane')).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
     measure();
     let transition = 0;
     return hidden => {
@@ -668,6 +675,7 @@
     },
     fold(sender) {
       if (!current || (current.contentWindow !== sender && featureFrame?.contentWindow !== sender)) return;
+      narrowFolded = false; // The user's own fold stays until the user reopens.
       panelOf(current)?.setPresented(false);
       if(searchDialog?.open)searchDialog.close();
       setDockHidden(true);
@@ -703,11 +711,43 @@
     },
   };
   reopen.onclick = () => {
+    narrowFolded = false;
+    // Opened by the user where it cannot sit beside the workspace: it floats, and stays open.
+    openedNarrow = shell.hasAttribute('data-agent-overlay');
     setDockHidden(false);
     panelOf(current)?.setPresented(!current.hidden);
     reopen.hidden = true;
     if (featureFrame && !featureFrame.hidden) featureFrame.focus();
     else panelOf(current)?.focus();
+    window.dispatchEvent(new Event('resize'));
+  };
+  // Where the Agent cannot sit beside the workspace (at startup or when the window narrows), it starts
+  // folded behind its edge tab, so the toolbar stays reachable; the panel itself is unchanged. One the
+  // user opens there floats as before and is not folded again. Back at a width that fits it beside,
+  // an Agent folded this way opens again. Focus never moves for these automatic changes.
+  let narrowFolded = false, openedNarrow = false;
+  layoutChanged = overlay => {
+    if (overlay) {
+      if (dock.hidden || openedNarrow) return;
+      narrowFolded = true;
+      // Focus inside the Agent goes to its edge tab; focus elsewhere stays where it is.
+      const inside = dock.contains(document.activeElement);
+      panelOf(current)?.setPresented(false);
+      if (searchDialog?.open) searchDialog.close();
+      setDockHidden(true);
+      (caption.hidden ? shell : caption).append(reopen);
+      reopen.hidden = false;
+      if (inside) reopen.focus();
+      window.dispatchEvent(new Event('resize'));
+      return;
+    }
+    openedNarrow = false;
+    if (!narrowFolded) return;
+    narrowFolded = false;
+    if (!dock.hidden) return;
+    setDockHidden(false);
+    panelOf(current)?.setPresented(!current?.hidden);
+    reopen.hidden = true;
     window.dispatchEvent(new Event('resize'));
   };
   function syncDesignPage() {
