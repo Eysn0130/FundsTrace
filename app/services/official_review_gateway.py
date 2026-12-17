@@ -71,7 +71,7 @@ class _ReviewExchange:
     tool_names = wire.TOOL_NAMES
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
-                 answer_schema=None, tools=(), thinking=False):
+                 answer_schema=None, tools=(), thinking=False, reasoning=None):
         # The product evidence tools the calling domain lends this review, in offering order.
         self.tools = wire.check_tools(tools)
         self.product = {wire.offered_name(tool): tool for tool in self.tools}
@@ -83,9 +83,15 @@ class _ReviewExchange:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
             raise ValueError("Invalid review answer schema")
-        if thinking and provider.protocol != wire.CHAT:
+        reasoning = wire.check_reasoning(reasoning)
+        if (thinking or reasoning) and provider.protocol != wire.CHAT:
             raise ValueError("Thinking is registered only for local chat reviews")
+        if thinking and reasoning:
+            raise ValueError("A review reasons within the remaining context or a fixed allowance, not both")
         self.thinking = thinking
+        # Fixed allowances by turn (`wire.Reasoning`), or None. A turn whose allowance is 0 is sent
+        # exactly as a review without reasoning sends it.
+        self.reasoning = reasoning
         self.thinking_budget = None
         self.answer_budget = None
         self.provider = provider
@@ -99,10 +105,11 @@ class _ReviewExchange:
         # The direct path's answer schema. It constrains only a request that offers no tool.
         self.answer_schema = answer_schema
         # Only the product's blind, single-column direction question
-        # was checked with this decoding setting. The host cannot
-        # supply the schema or inherit the setting on a tool follow-up.
+        # was checked with this decoding setting, and only answered without reasoning. The host
+        # cannot supply the schema or inherit the setting on a tool follow-up.
         self.direction_choice = (
             provider.decision and provider.protocol == wire.CHAT and not thinking
+            and not (reasoning and reasoning.answer)
             and not self.pages and not self.tools and provider.answer_format == "json_schema"
             and answer_schema == {"type": "object", "properties": {
                 "choice": {"type": "string", "enum": ["direction", "NEW", "NONE"]}},
@@ -211,6 +218,12 @@ class _ReviewExchange:
             raise ValueError("Unexpected review endpoint")
         return 200, "text/event-stream", self._native(data, raw)
 
+    def _short_of_time(self):
+        """In a background decision: less is left than one more tool turn and the final answer need.
+        The model then gets the result it asked for and must answer; what it read is not wasted."""
+        provider = self.provider
+        return bool(provider.decision and provider.deadline - monotonic() < wire.TURN_SECONDS + wire.FINAL_SECONDS)
+
     def _native(self, data, raw):
         # A follow-up must deliver the result of the open tool call. Nothing
         # follows a direct answer or a failed turn.
@@ -233,15 +246,18 @@ class _ReviewExchange:
         # With lent tools, the turn after the last call the budget allows carries
         # no tool: the model can only answer, within the answer schema if any.
         withdrawn = bool(self.tools and approved.get("tools") and self.call is not None
-                         and len(self.rounds) + 1 >= self.tool_budget)
+                         and (len(self.rounds) + 1 >= self.tool_budget or self._short_of_time()))
         if withdrawn:
             approved = {key: value for key, value in approved.items() if key != "tools"}
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
+        reasoning = 0
+        if self.reasoning is not None:
+            reasoning = self.reasoning.tools if approved.get("tools") else self.reasoning.answer
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  direction_choice=self.direction_choice)
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
         self._check_active()
         self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                               "forwarded_bytes": len(forwarded), "added_fields": added})
@@ -253,11 +269,21 @@ class _ReviewExchange:
         if self.thinking:
             self.requests[-1]["max_tokens"] = self.thinking_budget
             self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
-        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, sending=self._sending)
+        if self.reasoning is not None:
+            # Each turn names its own allowance, 0 included: the review's turns need not agree.
+            self.requests[-1]["reasoning_budget_tokens"] = reasoning
+            if reasoning:
+                self.requests[-1]["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
+        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
+                                      sending=self._sending)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:
-            if self.thinking:
-                body = wire.without_reasoning(body)
+            if self.thinking or reasoning:
+                # The reasoning ends here. Neither the host nor a later turn receives it, and no
+                # receipt, diagnostic or log holds it: only how much there was.
+                body, private = wire.split_reasoning(body)
+                if reasoning:
+                    self.requests[-1]["reasoning_deltas"] = private
             result = wire.terminal(body, self.provider.protocol)
         except wire.TerminalFailure as exc:
             self.terminal_failure = exc.stage
@@ -565,8 +591,12 @@ class _ReviewExchange:
             fields["repeat_penalty"] = wire.DIRECTION_REPEAT_PENALTY
         if self.thinking:
             fields["chat_template_kwargs"] = {"enable_thinking": True}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": fields,
-                "answer_format": answer}
+        forwarding = {"serialization": wire.SERIALIZATION, "fixed_fields": fields, "answer_format": answer}
+        if self.reasoning is not None:
+            # The template switch follows each turn's allowance (`native_turns`), so it is not a fixed field.
+            del fields["chat_template_kwargs"]
+            forwarding["reasoning"] = self.reasoning._asdict()
+        return forwarding
 
 
 def _unbound():
@@ -585,6 +615,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # model server's chat and responses routes is pending a run with the real model.
         self._initial_deadline = self.deadline
         self.decision = False
+        self.decision_deadline = None
+        # The deadline this provider last set itself, to tell a stage's end from a cancellation.
+        self._granted = None
         self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
@@ -596,16 +629,36 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
         self.last_tool_failure = None
 
-    def begin_decision(self):
-        """One absolute deadline for both first answers and every review turn.
+    def preempt(self):
+        """As for any provider, and the review host's process ends with the requests: a review cut off
+        must not sit in its container until its own client gives up. Marks, kills and returns."""
+        super().preempt()
+        interrupt = getattr(self.host, "interrupt", None)
+        if interrupt is not None:
+            interrupt()
 
-        A wide table may already need more than the short trial allowance
-        before either reviewer is called. Never renew a shortened or expired
-        lease and never reset the deadline when switching models.
+    def begin_decision(self):
+        """A background decision is timed by stage, within one absolute limit for the whole of it.
+
+        The first answers get their own allowance from the start of the lease. Each review stage is
+        then granted as it begins (`_stage`), never past the decision's limit. A lease that was
+        shortened, expired or preempted is never renewed.
         """
         if not self.decision and self.deadline == self._initial_deadline and monotonic() < self.deadline:
-            self.deadline += wire.THINKING_SECONDS - models._SECONDS
+            start = self._initial_deadline - models._SECONDS
+            self.decision_deadline = start + wire.DECISION_SECONDS
+            self.deadline = self._granted = start + wire.FIRST_SECONDS
             self.decision = True
+
+    def _stage(self, tools):
+        """Grant the review stage that begins now: the blind answer its own allowance, an investigation
+        the rest of the decision (the gate keeps the final answer's share, see `_native`)."""
+        # A review begins only after both first answers are in, so their allowance having run out by
+        # then is no reason to refuse it. A deadline someone else shortened is a cancellation: it stays.
+        if self.preempted or self.deadline != self._granted or monotonic() >= self.decision_deadline:
+            return
+        limit = self.decision_deadline
+        self.deadline = self._granted = limit if tools else min(limit, monotonic() + wire.REVIEW_SECONDS)
 
     def _request(self, tag, route, payload, **options):
         result = super()._request(tag, route, payload, **options)
@@ -630,7 +683,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None,
-                            tools=(), thinking=False):
+                            tools=(), thinking=False, reasoning=None):
         """`tool_budget` is the calling domain's grant of source reads and tool calls for this one
         review, by default the number of registered pages and lent tools plus one.
 
@@ -641,18 +694,23 @@ class OfficialReviewProvider(models._LoopbackProvider):
         run in this process (never in the review container). For the three decision queues
         `thinking` reserves the remaining local context, with reasoning stripped at the gate.
         Other requests retain the registered short-answer contract.
+        `reasoning` (`wire.Reasoning`) instead grants each turn a fixed number of reasoning tokens on
+        top of its answer, by whether the turn offers a tool; it is stripped at the gate as well. The
+        text a review may send is the same with and without it, and so is the time it is given.
         """
         # The lease starts before the first judges. Thinking can use a larger
         # total once, never reset it on a new turn or revive an expired grant.
-        if thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
+        if self.decision:
+            self._stage(tools)
+        elif thinking and self.deadline == self._initial_deadline and monotonic() < self.deadline:
             self.deadline += wire.THINKING_SECONDS - models._SECONDS
         return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
-                            answer_schema=answer_schema, tools=tools, thinking=thinking)
+                            answer_schema=answer_schema, tools=tools, thinking=thinking, reasoning=reasoning)
 
     exchange_type = _ReviewExchange
 
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None, tools=(),
-                thinking=False):
+                thinking=False, reasoning=None):
         self.official_review_receipt = None
         self.last_review_tool_progress = (0, 0)
         self.last_review_stage = "review_unavailable"
@@ -675,7 +733,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
             self._remaining()
 
         session = self.exchange_type(self, prompt, offers, read, check_grant, binding, tool_budget,
-                                     answer_schema=answer_schema, tools=tools, thinking=thinking)
+                                     answer_schema=answer_schema, tools=tools, thinking=thinking,
+                                     reasoning=reasoning)
         secret = secrets.token_hex(24)
         expected_key = ("Bearer " + secret).encode()
         guard = Lock()
@@ -821,18 +880,20 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _native_headers(self):
         return {"Content-Type": "application/json"}
 
-    def _forward(self, path, raw, *, sending, thinking=False):
+    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
         # for the longer private stream.
-        limit = models._CONTEXT * 512 if thinking else models._MAX_BYTES
+        limit = (models._CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
             conn.connect()
             if conn.sock.getpeername() != ("127.0.0.1", port):
                 raise models.ProviderError("official review endpoint is not local")
-            timer = Timer(self._remaining(), models._shutdown, args=(conn.sock,))
+            sock = conn.sock
+            self._flying(sock)
+            timer = Timer(self._remaining(), models._shutdown, args=(sock,))
             timer.daemon = True
             timer.start()
             try:
@@ -848,5 +909,6 @@ class OfficialReviewProvider(models._LoopbackProvider):
                         return body
             finally:
                 timer.cancel()
+                self._landed(sock)
         finally:
             conn.close()

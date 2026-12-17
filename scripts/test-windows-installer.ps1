@@ -505,7 +505,7 @@ try {
         [void](New-Item -ItemType Directory -Path $UserRoot)
         $OwnUserData = $true
         [System.IO.File]::WriteAllText((Join-Path $UserRoot 'installer-lifecycle-sentinel.txt'), $SentinelContent)
-        foreach ($Relative in @('data', 'preferences.json')) {
+        foreach ($Relative in @('data-v2', 'preferences.json')) {
             if (Test-Path -LiteralPath (Join-Path $UserRoot $Relative)) { throw 'First GUI must start without database or preferences.' }
         }
         $Stage = 'freshStartup'
@@ -575,7 +575,7 @@ try {
         $OwnUserData = $true
         [System.IO.File]::WriteAllText((Join-Path $UserRoot 'installer-lifecycle-sentinel.txt'), $SentinelContent)
     } else { Assert-Sentinel }
-    $DataDirectory = Join-Path $UserRoot 'data'
+    $DataDirectory = Join-Path $UserRoot 'data-v2'
     if (-not $FreshInstallOnly) { [void](New-Item -ItemType Directory -Path $DataDirectory) }
     $PythonEnvironment = @{ FUND_DATA_DIR = $DataDirectory; PYTHONUTF8 = '1'; PYTHONDONTWRITEBYTECODE = '1'; PYTHONNOUSERSITE = '1' }
     $UpgradeFixture = Join-Path $TemporaryRoot 'upgrade-fixture'

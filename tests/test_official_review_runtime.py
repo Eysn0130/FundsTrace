@@ -1040,7 +1040,7 @@ def test_windows_relay_must_pass_before_the_model_receives_even_the_prompt_for_c
         events.append("policy")
         if "connected" in events:
             if stop == "deadline_connect":
-                clock[0] += wire.THINKING_SECONDS
+                clock[0] += wire.DECISION_SECONDS
             if stop == "denied_connect":
                 raise isolation.Unavailable("local_dumps_unknown")
             if stop == "policy_connect":
@@ -1198,3 +1198,114 @@ def test_host_cancelled_while_connecting_for_generation_sends_no_prompt(monkeypa
     assert actions == ["connected", 409]
     assert seen.tokenized == [gate.PROMPT] and not seen
     assert provider.last_review_stage == "review_interrupted" and provider.official_review_receipt is None
+
+
+def _mac_driver(monkeypatch, tmp_path, popen):
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", PROFILE)
+    driver._container = None
+    ended = []
+    monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
+    monkeypatch.setattr(host, "_end", lambda process: ended.append(process))
+    monkeypatch.setattr(host.subprocess, "Popen", popen)
+    return driver, ended
+
+
+def _mac_run(driver, before_request=None):
+    return driver.run("SYN", protocol=wire.CHAT, gate_port=12345, client_key="SYN", page_choices={},
+                      before_request=before_request, deadline=host.monotonic() + 30)
+
+
+class _Answered:
+    returncode = 0
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def communicate(self, payload=None, timeout=None):
+        return b"{}", b""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS sandbox path; Windows runs in its container")
+def test_an_interrupted_review_ends_and_the_next_one_is_served(monkeypatch, tmp_path):
+    class Interrupted(_Answered):
+        returncode = -9
+
+        def communicate(self, payload=None, timeout=None):
+            # A conversation takes the model while the Harness runs (from another thread in the product).
+            driver.interrupt()
+            return b"", b""
+
+    driver, ended = _mac_driver(monkeypatch, tmp_path, Interrupted)
+    with pytest.raises(host.ReviewEnded) as caught:
+        _mac_run(driver)
+    assert caught.value.stage == "review_interrupted" and ended and driver._running is None
+    # Unlike cancel, nothing is latched: the next review is served as before.
+    monkeypatch.setattr(host.subprocess, "Popen", _Answered)
+    assert driver.available() is None or driver.available() == host.UNAVAILABLE
+    assert _mac_run(driver).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS sandbox path; Windows runs in its container")
+def test_an_interruption_while_the_review_prepares_ends_it_before_the_harness_starts(monkeypatch, tmp_path):
+    def never(*args, **kwargs):
+        pytest.fail("started the Harness after the review was interrupted")
+
+    driver, _ = _mac_driver(monkeypatch, tmp_path, never)
+    with pytest.raises(host.ReviewEnded) as caught:
+        _mac_run(driver, before_request=driver.interrupt)
+    assert caught.value.stage == "review_interrupted"
+    # An interruption before a review began does not end it.
+    driver.interrupt()
+    monkeypatch.setattr(host.subprocess, "Popen", _Answered)
+    assert _mac_run(driver).returncode == 0
+
+
+def test_windows_interrupt_ends_only_the_running_job_and_the_next_review_gets_a_new_one(monkeypatch, windows_container):
+    driver, targets, clock, kernel, ended = windows_container
+    container = driver._container
+    jobs = iter([7, 17])
+    monkeypatch.setattr(isolation, "_job", lambda *args: next(jobs))
+    kernel.TerminateJobObject = lambda job, code: ended.append(job) or True
+    interrupt_now = [True]
+
+    def process(*args, **kwargs):
+        if kwargs.get("prefixes"):
+            probes = [{**target, "outcome": "error", "code": "EACCES"} for target in targets]
+            answers = {"READY": '{"port":12345}',
+                       "CHECK": json.dumps({"probes": probes, "pipe": "HTTP/1.0 405", "dns": {"outcome": "timeout"}})}
+            return SimpleNamespace(line=lambda tag, limit: answers[tag], wait=lambda seconds: 0, close=lambda: None)
+        return SimpleNamespace(wait=lambda seconds: 0, close=lambda: None,
+                               output={"stdout": bytearray(b"{}"), "stderr": bytearray()})
+
+    def checked():
+        if interrupt_now[0]:
+            interrupt_now[0] = False
+            driver.interrupt()
+
+    monkeypatch.setattr(isolation, "_Process", process)
+    monkeypatch.setattr(isolation, "_check_local_dumps", checked)
+    with pytest.raises(models.ProviderError) as caught:
+        driver.run("SYN", protocol=wire.CHAT, gate_port=12345, client_key="SYN",
+                   page_choices={}, before_request=None, deadline=3.0)
+    assert caught.value.stage == "review_interrupted"
+    assert driver.facts["stopped"] == "cancelled" and driver.facts["interrupt_terminated"] is True
+    assert ended.count(7) >= 1 and container._running is driver._running is None and not container._cancelled
+    # The next review runs in a new Job and ends normally.
+    clock[0] += 0.5
+    result = driver.run("SYN", protocol=wire.CHAT, gate_port=12345, client_key="SYN",
+                        page_choices={}, before_request=None, deadline=3.0)
+    assert result.returncode == 0 and 17 in ended and "interrupt_terminated" not in driver.facts
+
+
+def test_a_late_container_interrupt_leaves_a_review_that_began_after_it(monkeypatch, windows_container):
+    driver, targets, clock, kernel, ended = windows_container
+    container = driver._container
+    kernel.TerminateJobObject = lambda job, code: ended.append(job) or True
+    container._running, container._run_started = 7, 5.0
+    # Decided at 4.0 by the host, delivered after the next review (begun at 5.0) published its Job.
+    container.interrupt(4.0)
+    assert 7 not in ended
+    with container._guard:
+        assert not container._ended()
+    container.interrupt(6.0)
+    assert 7 in ended

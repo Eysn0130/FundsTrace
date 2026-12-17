@@ -221,15 +221,16 @@ def test_switching_cases_drops_queued_items_and_refuses_the_running_one(make_que
         if queue.state(case)["pending"][0]["position"] == "m1:h2:c5" and running.asked:
             break
         threading.Event().wait(0.02)
-    assert queue.state(case) == {"busy": True, "pending": [{"domain": "import", "position": "m1:h2:c5"},
-                                                           {"domain": "import", "position": "m1:h2:c6"}]}
+    assert queue.state(case) == {"busy": True, "waiting": None,
+                                 "pending": [{"domain": "import", "position": "m1:h2:c5"},
+                                             {"domain": "import", "position": "m1:h2:c6"}]}
     queue.drop_case(case)
     release.set()
     assert queue.wait_idle(10)
     assert running.adopted == waiting.asked == [] and other.adopted
     assert (receipt(running)["outcome"], receipt(running)["reason"]) == ("stale", "case_changed")
     assert receipt(waiting) is None
-    assert queue.state(case) == {"busy": False, "pending": []}
+    assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
 
 
 def test_items_run_one_at_a_time_and_a_user_click_goes_first(make_queue, make_case):
@@ -506,7 +507,7 @@ def test_deleting_a_case_stops_its_queued_decisions(client, make_case):
         db.set_busy(False)
         assert queue.wait_idle(10)
         assert domain.asked == [] and runtime.leases == []
-        assert queue.state(case) == {"busy": False, "pending": []}
+        assert queue.state(case) == {"busy": False, "waiting": None, "pending": []}
     finally:
         db.set_busy(False)
         queue.close()
@@ -628,3 +629,333 @@ def test_reopening_an_unchanged_ledger_keeps_the_previous_shared_worker_receipt(
     assert run(queue, item, front=True) == [True]
     assert len(question.asked) == 2
     assert not question.adopted
+
+
+class Conversing(Runtime):
+    """A runtime whose review model the foreground conversation may take."""
+
+    def __init__(self):
+        super().__init__()
+        self.blocked, self.preempted = False, False
+
+    def background_blocked(self):
+        return self.blocked
+
+    def take_preempted(self):
+        found, self.preempted = self.preempted, False
+        return found
+
+
+def test_the_queue_waits_while_the_conversation_has_the_model(make_queue, make_case):
+    runtime = Conversing()
+    runtime.blocked = True
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    assert queue.submit(domain.item())
+    assert not queue.wait_idle(0.5) and domain.asked == [] and runtime.leases == []
+    runtime.blocked = False
+    assert queue.wait_idle(10) and domain.adopted
+
+
+@pytest.mark.parametrize("ending", ["raises", "review_interrupted", "investigation_timeout"])
+def test_an_item_that_gave_way_to_the_conversation_is_asked_again_and_keeps_no_receipt(make_queue, make_case, ending):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    answer, attempts = domain.answer, []
+
+    def interrupted(provider, evidence):
+        attempts.append(provider)
+        if len(attempts) > 1:
+            return answer(provider, evidence)
+        # The conversation takes the model during the first attempt.
+        runtime.preempted, runtime.blocked = True, True
+        assert receipt(domain) is None
+        if ending == "raises":
+            raise ProviderError("model transport or response failed")
+        decision = answer(provider, evidence)
+        return Decision(decision.gate, decision.first, decision.counts, decision.material_sha256, decision.payload,
+                        review=None, review_gate=gates.Gate(False, None, ending))
+
+    domain.answer = interrupted
+    assert queue.submit(domain.item())
+    # Nothing is recorded for the interrupted attempt, and the item waits for the conversation to end.
+    assert not queue.wait_idle(0.6)
+    assert len(attempts) == 1 and receipt(domain) is None and domain.adopted == []
+    runtime.blocked = False
+    assert queue.wait_idle(10)
+    assert len(attempts) == 2 and domain.adopted and receipt(domain)["outcome"] == "adopted"
+
+
+def test_an_answer_is_not_thrown_away_because_the_conversation_came_late(make_queue, make_case):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case(), first=(("C5", 0.9), ("C3", 0.8)))
+    domain.during_answer = lambda: setattr(runtime, "preempted", True)
+    run(queue, domain.item())
+    # The two first answers disagreed on their own: that is the item's result, not an interruption.
+    assert len(domain.asked) == 1 and receipt(domain)["reason"] == "first_disagree"
+
+
+def test_switching_cases_forgets_an_item_waiting_to_be_asked_again(make_queue, make_case):
+    runtime = Conversing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+
+    def interrupted(provider, evidence):
+        domain.asked.append(provider)
+        runtime.preempted = True
+        queue.drop_case(domain.case_id)
+        raise ProviderError("model transport or response failed")
+
+    domain.answer = interrupted
+    run(queue, domain.item())
+    assert len(domain.asked) == 1 and domain.adopted == []
+
+
+class Cuttable:
+    """A provider the queue can cut: `preempt` ends the attempt the way the real one does."""
+
+    def __init__(self):
+        self.preempted = threading.Event()
+
+    def preempt(self):
+        self.preempted.set()
+
+
+class Leasing(Conversing):
+    def __init__(self):
+        super().__init__()
+        self.providers = []
+        self.waiting = None
+
+    @contextmanager
+    def lease(self, roles):
+        self.leases.append(tuple(roles))
+        self.providers.append(Cuttable())
+        yield self.providers[-1]
+
+    def background_wait(self):
+        return self.waiting
+
+
+def _first_answers_then(domain, after):
+    """The domain asks its first answers through the shared helper, then runs `after(provider)`."""
+    from app.services.desktop_model_trial import first_answers
+
+    asked = []
+
+    class Firsts:
+        def single_choice(self, tag, material, question, options):
+            asked.append(tag)
+            return Choice(*domain.first[0 if tag == "d1-2b" else 1])
+
+    def answer(provider, evidence):
+        domain.asked.append((provider, evidence))
+        first = first_answers(Firsts(), "合成材料", "合成问题", {"C5": "a", "C3": "b"}, None)
+        after(provider)
+        return Decision(gates.first_agreement(first, threshold=0.75, abstain={"DEFER"}), first,
+                        {"sent_columns": 4, "truncated": 0}, "e" * 64, payload="C5")
+
+    domain.answer = answer
+    return asked
+
+
+def test_an_item_cut_after_its_first_answers_is_asked_again_from_the_review_on(make_queue, make_case):
+    runtime = Leasing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+
+    def after(provider):
+        if len(domain.asked) == 1:
+            runtime.preempted, runtime.blocked = True, True
+            raise ProviderError("model lease ended")
+
+    asked = _first_answers_then(domain, after)
+    assert queue.submit(domain.item())
+    assert not queue.wait_idle(0.6) and receipt(domain) is None
+    runtime.blocked = False
+    assert queue.wait_idle(10) and domain.adopted
+    # Both first models answered once; the second attempt loaded only the review model.
+    assert asked == ["d1-2b", "d3-nano"]
+    assert runtime.leases == [("d1-2b", "d3-nano"), ("qwen35-9b",)]
+
+
+def test_a_first_answer_alone_is_not_kept(make_queue, make_case):
+    from app.services import desktop_model_trial as models
+
+    store, calls = {}, []
+
+    class Half:
+        def single_choice(self, tag, material, question, options):
+            calls.append(tag)
+            if tag == "d3-nano" and len(calls) == 2:
+                raise ProviderError("model lease ended")
+            return Choice("C5", 0.9)
+
+    with models.keeping_first_answers(store, "rt-1"):
+        with pytest.raises(ProviderError):
+            models.first_answers(Half(), "材料", "问", {"C5": "a"}, None)
+        assert store == {}
+        first = models.first_answers(Half(), "材料", "问", {"C5": "a"}, None)
+        assert calls == ["d1-2b", "d3-nano", "d1-2b", "d3-nano"] and set(first) == {"d1-2b", "d3-nano"}
+        # The same bytes for the same models: answered from the store.
+        assert models.first_answers(Half(), "材料", "问", {"C5": "a"}, None) == first and len(calls) == 4
+        # Other bytes (a changed original or template) or other models: asked again.
+        models.first_answers(Half(), "材料已变", "问", {"C5": "a"}, None)
+        assert len(calls) == 6 and len(store) == 1
+    with models.keeping_first_answers(store, "rt-2"):
+        models.first_answers(Half(), "材料已变", "问", {"C5": "a"}, None)
+    assert len(calls) == 8
+    # What is kept is digested by the bytes the first models receive.
+    [(key, digest)] = store
+    assert key == "rt-2" and digest == models.first_request_sha256("材料已变", "问", {"C5": "a"})
+
+
+def test_switching_cases_cuts_the_running_attempt_at_once_and_records_no_failure(make_queue, make_case):
+    runtime = Leasing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    started = threading.Event()
+
+    def waits_for_cut():
+        started.set()
+        assert runtime.providers[-1].preempted.wait(5)
+        raise ProviderError("model lease ended")
+
+    domain.during_answer = waits_for_cut
+    assert queue.submit(domain.item()) and started.wait(5)
+    queue.drop_case(domain.case_id)
+    assert queue.wait_idle(10)
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("stale", "case_changed")
+
+
+def test_a_newer_question_for_the_position_cuts_the_running_one(make_queue, make_case):
+    runtime = Leasing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    started = threading.Event()
+
+    def waits_for_cut():
+        if len(domain.asked) == 1:
+            started.set()
+            assert runtime.providers[-1].preempted.wait(5)
+            raise ProviderError("model lease ended")
+
+    domain.during_answer = waits_for_cut
+    assert queue.submit(domain.item()) and started.wait(5)
+    domain.digest = "f" * 64
+    assert queue.submit(domain.item())
+    assert queue.wait_idle(10)
+    assert [evidence.digest for _, evidence in domain.adopted] == ["f" * 64]
+    reasons = [row["reason"] for row in db.q_raw(
+        "select reason from model_attempts where case_id=? and position=? order by rowid", [domain.case_id, domain.position])]
+    assert reasons == ["evidence_changed", None]
+
+
+def test_a_source_change_cuts_the_running_attempt_and_asks_it_again(make_queue, make_case):
+    runtime = Leasing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    started = threading.Event()
+
+    def after(provider):
+        if len(domain.asked) == 1:
+            started.set()
+            assert provider.preempted.wait(5)
+            raise ProviderError("model lease ended")
+
+    asked = _first_answers_then(domain, after)
+    assert queue.submit(domain.item()) and started.wait(5)
+    decision_queue.source_changed(domain.case_id + 1000)  # another case: nothing happens
+    assert not runtime.providers[-1].preempted.is_set()
+    decision_queue.source_changed(domain.case_id)
+    assert queue.wait_idle(10)
+    # The question did not change: no receipt for the cut attempt, its first answers reused.
+    assert domain.adopted and asked == ["d1-2b", "d3-nano"]
+    assert [row["outcome"] for row in db.q_raw(
+        "select outcome from model_attempts where case_id=? and position=?", [domain.case_id, domain.position])] == ["adopted"]
+
+
+def test_the_status_says_what_pending_work_waits_for(make_queue, make_case):
+    runtime = Leasing()
+    runtime.blocked, runtime.waiting = True, "write"
+    queue = make_queue(runtime)
+    case = make_case()
+    assert queue.state(case)["waiting"] is None
+    domain = Domain(case)
+    assert queue.submit(domain.item())
+    assert queue.state(case)["waiting"] == "write"
+    runtime.waiting = "conversation"
+    assert queue.state(case)["waiting"] == "conversation"
+    runtime.waiting, runtime.blocked = None, False
+    assert queue.wait_idle(10) and queue.state(case)["waiting"] is None
+
+
+def test_an_attempt_that_ended_with_a_receipt_keeps_no_first_answers(make_queue, make_case):
+    runtime = Leasing()
+    queue = make_queue(runtime)
+    domain = Domain(make_case(), first=(("C5", 0.9), ("C5", None)))
+    asked = _first_answers_then(domain, lambda provider: None)
+    item = domain.item()
+    run(queue, item)
+    assert receipt(domain)["reason"] == "confidence_invalid" and item.kept_first == {}
+    # Asked again by the user: both first models answer again, with both models loaded.
+    run(queue, item, front=True)
+    assert asked == ["d1-2b", "d3-nano"] * 2 and runtime.leases == [("d1-2b", "d3-nano")] * 2
+
+
+def test_background_work_of_a_case_stops_at_its_run_budget_but_the_users_click_does_not(
+        make_queue, make_case, monkeypatch):
+    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
+    queue = make_queue(Runtime())
+    case, other = make_case(), make_case("Synthetic other case")
+    slow = Domain(case, "m1:h2:c5")
+    slow.during_answer = lambda: threading.Event().wait(0.3)
+    run(queue, slow.item())
+    assert slow.adopted and queue.spent(case) >= 0.2
+    # The rest of this case's background work is left unfinished, without a model call.
+    rest = Domain(case, "m1:h2:c6")
+    run(queue, rest.item())
+    assert rest.asked == [] and (receipt(rest)["outcome"], receipt(rest)["reason"]) == ("failed", "run_budget_exhausted")
+    assert registry.reason_class("run_budget_exhausted") == "unfinished"
+    # Another case has its own budget; the user's click is served and costs no budget.
+    elsewhere = Domain(other, "m1:h2:c5")
+    run(queue, elsewhere.item())
+    assert elsewhere.adopted
+    spent = queue.spent(case)
+    run(queue, rest.item(), front=True)
+    assert rest.adopted and queue.spent(case) == spent
+    # Switching away from the case does not renew its budget.
+    queue.drop_case(case)
+    assert queue.spent(case) == spent
+
+
+def test_work_left_over_by_a_spent_budget_continues_in_the_next_run(make_queue, make_case, monkeypatch):
+    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.2)
+    case = make_case()
+    first = make_queue(Runtime())
+    slow = Domain(case, "m1:h2:c5")
+    slow.during_answer = lambda: threading.Event().wait(0.3)
+    run(first, slow.item())
+    rest = Domain(case, "m1:h2:c6")
+    run(first, rest.item())
+    assert receipt(rest)["reason"] == "run_budget_exhausted"
+    # Within the same run a background trigger adds nothing; another failure would wait for the user too.
+    assert run(first, rest.item()) == [False]
+    first.close()
+    # The next run of the application: the same background trigger asks it again, on that run's budget.
+    second = make_queue(Runtime())
+    assert run(second, rest.item()) == [True] and rest.adopted
+
+
+def test_time_waiting_for_the_conversation_is_not_spent(make_queue, make_case, monkeypatch):
+    monkeypatch.setattr(decision_queue, "RUN_BUDGET_SECONDS", 0.5)
+    runtime = Conversing()
+    runtime.blocked = True
+    queue = make_queue(runtime)
+    domain = Domain(make_case())
+    assert queue.submit(domain.item())
+    assert not queue.wait_idle(0.8)
+    runtime.blocked = False
+    assert queue.wait_idle(10) and domain.adopted and queue.spent(domain.case_id) < 0.5

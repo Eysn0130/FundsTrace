@@ -25,6 +25,7 @@ _REASONS = {
     "review_isolation_unavailable", "review_timeout", "review_interrupted",
     "stale", "evidence_changed", "case_changed", "input_over_budget", "proof_failed",
     "review_disagree", "review_abstained", "review_invalid", "review_vote_unmeasured", "first_vote_unmeasured",
+    "run_budget_exhausted",
 }
 # A final pending item carries one of three classes (AGENTS「三域后台模型决策与验收」):
 # improvable (a rule, tool or material is missing), undecidable (the original cannot
@@ -146,7 +147,7 @@ _PAIR_TRACE = {
     "improvable": {"mixed_basis", "window_limit", "pair_original_unavailable"},
     "undecidable": {"event_conflict", "window_empty", "original_refuted"},
     "unfinished": {"counts_unequal", "order_open", "ledger_unclosed", "number_shared", "number_conflict",
-                   "number_against_order", "number_out_of_time", "number_outside_window", "text_gate",
+                   "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window", "text_gate",
                    "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
                    "destination_withdrawn", "judgment_record_gone"},

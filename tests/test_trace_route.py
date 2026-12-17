@@ -8,7 +8,7 @@ from app import db
 from app.services.decisions import card_queue, queue, registry
 from app.services.desktop_model_trial import Choice
 from test_product_card_queue import local
-from test_proven_destinations import A, B, C, D, graph, imported, rows_by, trace
+from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, trace
 from test_trace_proof_grades import ledger
 from test_trace_review import review
 
@@ -1488,3 +1488,77 @@ def test_settled_pair_does_not_hide_a_retryable_route_or_allow_a_poll_to_retry(c
     again = review(client, cid, anchor)
     assert [check["state"] for check in again["review"]["model_checks"]] == ["unresolved", "unresolved"]
     assert service.wait_idle(10) and sorted(attempts) == ["pair", "pair", "trace", "trace", "trace"]
+
+
+def _register_payee(cid, flow, number):
+    """Make the registered payee differ from the original cell, as an earlier reading could."""
+    db.x("update flows set payee_account=? where case_id=? and id=?", [number, cid, int(flow)])
+    for record in db.q_raw("""select r.source_id,r.record_no,r.details_json from import_records r join flow_sources s
+            on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.flow_id=?""", [cid, int(flow)]):
+        details = json.loads(record["details_json"])
+        book = json.loads(details["source_ledger_evidence"])
+        book["row"]["payee_account"] = number
+        details["source_ledger_evidence"] = json.dumps(book, ensure_ascii=False)
+        db.x("update import_records set details_json=? where case_id=? and source_id=? and record_no=?",
+             [json.dumps(details, ensure_ascii=False), cid, record["source_id"], record["record_no"]])
+
+
+@pytest.mark.parametrize("opening", [-100, 900])
+def test_an_original_naming_another_payee_gives_neither_a_destination_nor_a_share(client, make_case, opening):
+    # Under v10 the different number only left the record unproven, so a
+    # read-only share range was still shown for it (opening 900).
+    cid, anchor, out, _ = _case(client, make_case, opening=opening)
+    _register_payee(cid, out[0], E)
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["status"] == "pending"
+    assert "route_result" not in step and not step.get("conditional_range")
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+def test_another_spelling_of_the_registered_payee_still_proves_the_route(client, make_case):
+    cid = make_case("SYN spelled payee")
+    raw = ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    imported(client, cid, raw.replace(f",{C},".encode(), b",6222 0000 3000 0003,"), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor, out = ids[B, A, "100.03"], [ids[A, "6222 0000 3000 0003", "20.01"], ids[A, D, "30.02"]]
+    _register_payee(cid, out[0], C)
+    assert trace(client, cid, anchor)["picked_ids"] == out
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["route_actor"] == "rule" and step["route_result"] == "destination"
+
+
+def test_v10_steps_are_judged_again_and_a_refuted_one_comes_off_the_canvas(client, make_case, monkeypatch):
+    # Every route receipt needs supported verdicts, and v10's exact equality
+    # is still "same", so trace_route.POLICY keeps its version: the balance
+    # route survives the refresh while the step v10 drew over a different
+    # number is withdrawn.
+    from app.services import trace_review, tracing
+    from app.services.decisions import trace_route
+
+    with monkeypatch.context() as old:
+        old.setattr(tracing, "TRACE_POLICY", "trace-window-v10")
+        old.setattr(trace_review, "_identifier_match", lambda value, identifier: "same" if value == identifier else "unknown")
+        route, anchor, out, _ = _case(client, make_case)
+        assert trace(client, route, anchor)["picked_ids"] == out
+        cid = make_case("SYN v10 exact amount")
+        imported(client, cid, ledger(-100, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                                     ("2026-05-01 10:00:00", C, "出", "100.03")), "a.csv")
+        client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+        ids = rows_by(client, cid)
+        drawn, payment = ids[B, A, "100.03"], ids[A, C, "100.03"]
+        _register_payee(cid, payment, E)
+        assert trace(client, cid, drawn)["picked_ids"] == [payment]
+    _reopen()
+    assert tracing.needs_refresh(route) and tracing.needs_refresh(cid)
+    tracing.refresh_all()
+    assert set(graph(client, route)["tracked_ids"]) == set(map(int, [anchor, *out]))
+    assert tracing.route_receipt(route, 0, int(anchor))["policy"] == trace_route.POLICY
+    view = graph(client, cid)
+    assert view["tracked_ids"] == [int(drawn)] and view["trace_pending"]
+    [step] = review(client, cid, drawn)["review"]["trace_steps"]
+    assert step["status"] == "pending" and step["rule"] == "original_refuted"

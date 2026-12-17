@@ -4,7 +4,7 @@ import datetime
 import decimal
 import json
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 import duckdb
 
@@ -129,11 +129,16 @@ def memory_bytes(text):
     return int(decimal.Decimal(amount) * _MEMORY_UNITS[unit])
 
 
-def _write_growth():
-    # Leave at least half of what is available, and at least 1 GiB, for
-    # Python, the local models and other applications. Unknown means no loan.
+def spare_memory():
+    """Memory another buffer may borrow now: at most half of what is available,
+    leaving at least 1 GiB for Python, the local models and other applications.
+    Unknown means none."""
     available = write_resources.available_bytes() or 0
     return max(0, min(available // 2, available - 1024**3))
+
+
+def _write_growth():
+    return spare_memory()
 
 
 def headroom_bytes(current, *, used=0, growth=None):
@@ -183,8 +188,19 @@ def _current_limit(c):
     return memory_bytes(text)
 
 
+# A context factory that releases other local memory for one long write
+# (the local models: model_runtime.hold_for_write); it yields True once released.
+_memory_relief = None
+
+
+def set_memory_relief(factory):
+    """Install (or clear, with None) the release for long writes short of memory."""
+    global _memory_relief
+    _memory_relief = factory
+
+
 @contextmanager
-def memory_headroom(reason: str):
+def memory_headroom(reason: str, *, relieve=False):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
@@ -209,6 +225,7 @@ def memory_headroom(reason: str):
             yield _active_headroom[0]
             return
         c = con()
+        relief = ExitStack()
         with _read_admission:
             text = _limit_text(c)
             previous = _current_limit(c)
@@ -217,6 +234,22 @@ def memory_headroom(reason: str):
             if growth and previous >= 1024**3:
                 used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
             target = headroom_bytes(previous, used=used, growth=growth)
+            # A large write (``relieve``) short of the full loan asks the local
+            # models to make way first, held until it ends, then measures again.
+            # Ordinary writes never do: the background review would reload.
+            if (relieve and _memory_relief is not None and previous >= 1024**3
+                    and target < headroom_bytes(previous, used=previous, growth=HEADROOM_CAP)):
+                try:
+                    released = relief.enter_context(_memory_relief())
+                except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
+                    released = False
+                    from . import diagnostics
+                    diagnostics.record("memory_relief_failed", error=error, code=reason)
+                if released:
+                    growth = _write_growth()
+                    if growth:
+                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                    target = headroom_bytes(previous, used=used, growth=growth)
             # Allow one worker per spare 512 MiB, bounded by both actual
             # physical headroom and the unoccupied part of the DuckDB budget.
             workers = max(1, min(growth, target - used) // (512 * 1024**2))
@@ -232,6 +265,7 @@ def memory_headroom(reason: str):
             yield target
         finally:
             _active_headroom = None
+            relief.close()
             if target != previous:
                 raised_text = None
                 try:
@@ -286,6 +320,32 @@ def import_transaction(*, single_thread=False):
             with _read_admission:
                 c.execute("set disabled_optimizers=?", [previous])
                 if threads > workers:
+                    c.execute("set threads=?", [threads])
+
+
+@contextmanager
+def single_thread_transaction():
+    """One atomic operation whose queries run on one DuckDB thread.
+
+    For wide reads that cannot fit the budget once every thread holds its own
+    vectors of long strings (the budget may not spill). Set and restored like
+    ``import_transaction``'s thread count, outside any SQL transaction.
+    """
+    _require_writable()
+    with _lock:
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("thread count is set outside a transaction")
+        c = con()
+        with _read_admission:
+            threads = c.execute("select current_setting('threads')").fetchone()[0]
+            if threads > 1:
+                c.execute("set threads=1")
+        try:
+            with transaction() as c:
+                yield c
+        finally:
+            if threads > 1:
+                with _read_admission:
                     c.execute("set threads=?", [threads])
 
 
@@ -678,6 +738,32 @@ create table if not exists account_partials (
 create table if not exists account_partial_matches (
     case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
     primary key (case_id, flow_id, raw, account)
+);
+-- Identifiers the originals prove to be one ledger (account_identity,
+-- ledger-identity-v1). Each member is read as the ledger key of its class and
+-- basis states the evidence in a sentence. Derived, never packaged.
+create table if not exists ledger_identities (
+    case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
+    primary key (case_id, member)
+);
+-- Every pair of ledger keys whose records coincide, as account_identity read
+-- it. verdict is same where a rule joins the pair, else the reason code.
+-- shared counts the coinciding records and detail holds counts only. Derived.
+create table if not exists ledger_identity_pairs (
+    case_id integer not null, left_key varchar not null, right_key varchar not null, verdict varchar not null,
+    shared bigint not null, detail varchar not null, primary key (case_id, left_key, right_key)
+);
+-- Records that state one leg of one ledger more than once (two exports of
+-- the ledger, or exports writing the counterparty in two ways). leg names the
+-- group by its first record. held is null where the group counts once, else
+-- the reason the ledger does not show it to be one posting. Derived.
+create table if not exists ledger_leg_folds (
+    case_id integer not null, flow_id bigint not null, leg bigint not null, held varchar,
+    primary key (case_id, flow_id)
+);
+-- The identity policy each case was last read under (account_identity.ensure_all).
+create table if not exists ledger_identity_state (
+    case_id integer primary key, policy varchar not null
 );
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
@@ -1151,17 +1237,38 @@ def con():
                 # Resolve card-to-account competition once per statement;
                 # retaining three copies of the underlying million-row
                 # joins can exhaust the import transaction's memory.
-                effective_projection = f"""
-                    with aliases as materialized (select * from card_account_aliases)
-                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                # The three account keys of a record, read by the typed endpoints, the card map, the
+                # partial numbers and the spellings. effective_flows and ledger_key_flows share them.
+                account_keys_sql = f"""case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
                         else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
                       case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
                           or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
                         else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account,
+                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account"""
+                endpoint_joins = """left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
+                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
+                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'"""
+                key_joins = """left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
+                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
+                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
+                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
+                      and pp.raw=f.payer_account
+                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
+                      and qp.raw=f.payee_account
+                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
+                      and sp.raw=f.self_account
+                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
+                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
+                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                effective_projection = f"""
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
+                      {account_keys_sql},
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -1181,27 +1288,22 @@ def con():
                       case when pe.entity_id is not null or qe.entity_id is not null then 'typed-account-evidence-v1' else null end resolution_policy
                     from source_effective_flows f
                     left join flow_source_card_projection c on c.case_id=f.case_id and c.flow_id=f.id
-                    left join resolved_endpoints pe on pe.case_id=f.case_id and pe.flow_id=f.id and pe.role='payer'
-                    left join resolved_endpoints qe on qe.case_id=f.case_id and qe.flow_id=f.id and qe.role='payee'
-                    left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
+                    {endpoint_joins}
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
                     left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
-                    left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
-                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
-                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
-                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
-                      and pp.raw=f.payer_account
-                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
-                      and qp.raw=f.payee_account
-                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
-                      and sp.raw=f.self_account
-                    left join aliases pa on pe.entity_id is null and pa.case_id=f.case_id
-                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
-                    left join aliases qa on qe.entity_id is null and qa.case_id=f.case_id
-                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
-                    left join aliases sa on se.entity_id is null and sa.case_id=f.case_id
-                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
+                    {key_joins}"""
+                # The keys alone, for a reader that needs no number to show (account_identity): the card
+                # projection and the entities are not joined, which a case of millions of typed rows
+                # cannot afford to do twice under the interactive budget.
+                candidate.execute(f"""create or replace view ledger_key_flows as
+                    with aliases as materialized (select * from card_account_aliases)
+                    select f.* exclude(payer_account,payee_account,self_account),
+                      {account_keys_sql},
+                      f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account
+                    from source_effective_flows f
+                    {endpoint_joins}
+                    {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as

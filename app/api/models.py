@@ -1588,10 +1588,14 @@ class DecisionStatus(ContractModel):
     groups and trace steps whose attempt ended without an answer. A client
     matches positions to the groups and steps the graph gives now and ignores
     the rest (a key changes with its members or canvas). Import cells are in
-    the import's column decisions (`questions`)."""
+    the import's column decisions (`questions`). `waiting` says what the pending
+    work waits for: "conversation" (the foreground conversation has the review
+    model), "write" (a large write holds the models' memory), or null when it is
+    being worked on or nothing is pending."""
     analysis_revision: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
     models: DecisionModels
     busy: bool
+    waiting: Literal["conversation", "write"] | None = None
     pending: list[DecisionPosition]
     ended: list[DecisionEnded]
 

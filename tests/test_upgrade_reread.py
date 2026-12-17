@@ -2253,3 +2253,59 @@ def test_failed_serial_append_creates_no_mapping_in_the_retained_revision(
     assert facts(database, cid) == before
     assert set(folder.glob("mapping-*.parquet")) == mappings
     assert upgrade_reread._row(cid)["mapping_file"] == revision["mapping_file"]
+
+
+def test_a_source_read_alike_takes_its_identity_cells_in_place(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case read alike")
+    load(client, cid, HEADER + "2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n")
+    records = "select record_no,source_row,disposition,reason_code,details_json from import_records where case_id=?"
+    before = database.q(records, [cid])
+    # A case imported before the identity cells existed has none.
+    database.x("delete from import_identity_cells where case_id=?", [cid])
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert status(client, cid)["state"] == "none"
+    # Records stand as they were; the source now has its cells, as a fresh import has.
+    assert database.q(records, [cid]) == before
+    cells = database.q("select record_no,side,key_from from import_identity_cells where case_id=? order by record_no,side", [cid])
+    assert cells and all(row["record_no"] == 1 for row in cells)
+
+
+@pytest.mark.parametrize("folder", ["O'Brien", "数据目录"])
+def test_identity_cells_survive_a_data_folder_with_a_quote_or_chinese(client, database, make_case, monkeypatch,
+                                                                     tmp_path, folder):
+    root = tmp_path / folder / "revisions"
+    monkeypatch.setattr(upgrade_reread, "revision_root", lambda: root)
+    cid = make_case("Synthetic case in an unusual folder")
+    load(client, cid, HEADER + "2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n")
+    database.x("delete from import_identity_cells where case_id=?", [cid])
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert database.q("select count(*) n from import_identity_cells where case_id=?", [cid])[0]["n"] > 0
+    # Nothing of the identity cells is left on disk.
+    assert not list(root.rglob("identity-cells-*.parquet"))
+
+
+def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(client, old_case, monkeypatch):
+    from app import db
+    from app.services.decisions import queue as decision_queue
+
+    told = []
+
+    class Queue:
+        def source_changed(self, case_id):
+            told.append((int(case_id), getattr(db._transaction_state, "depth", 0)))
+
+    queue = Queue()
+    decision_queue._queues.add(queue)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert status(client, old_case)["state"] == "current"
+    # The imports the re-read runs inside its own transaction tell nothing; the committed re-read tells once.
+    assert told == [(old_case, 0)]
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 200
+    assert told == [(old_case, 0), (old_case, 0)]
+    # A revert that is refused tells nothing.
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 409
+    assert len(told) == 2
+    decision_queue._queues.discard(queue)
