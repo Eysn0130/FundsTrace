@@ -50,6 +50,37 @@ def test_bootstrap_rejects_invalid_or_ambiguous_settings(tmp_path, change):
         read_bootstrap(io.StringIO(json.dumps(data) + "\n"))
 
 
+@pytest.mark.parametrize("change", [
+    {"knowledgeEngine": {"path": "relative", "sha256": "0" * 64}},
+    {"knowledgeEngine": {"path": "/abs", "sha256": "A" * 64}},
+    {"knowledgeEngine": {"path": "/abs", "sha256": "0" * 64, "extra": 1}},
+    {"knowledgeNode": "node"},
+])
+def test_bootstrap_rejects_an_invalid_knowledge_engine(tmp_path, change):
+    data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": False, **change}
+    with pytest.raises(ValueError):
+        read_bootstrap(io.StringIO(json.dumps(data) + "\n"))
+
+
+def test_bootstrap_accepts_the_installed_knowledge_engine(tmp_path):
+    engine = {"path": str(tmp_path / "knowledge-engine"), "sha256": "0" * 64}
+    data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": False,
+            "knowledgeEngine": engine, "knowledgeNode": str(tmp_path / "node")}
+    assert read_bootstrap(io.StringIO(json.dumps(data) + "\n"))["knowledgeEngine"] == engine
+
+
+def test_knowledge_workers_start_without_a_bootstrap(monkeypatch):
+    from app.services.knowledge import intake, worker
+    ran = []
+    monkeypatch.setattr(worker, "main", lambda: ran.append("worker"))
+    monkeypatch.setattr(intake, "main", lambda: ran.append("intake"))
+    assert desktop_backend.knowledge_child(["--knowledge-worker"]) is True
+    assert desktop_backend.knowledge_child(["--knowledge-intake"]) is True
+    assert desktop_backend.knowledge_child([]) is False
+    assert desktop_backend.knowledge_child(["--knowledge-worker", "x"]) is False
+    assert ran == ["worker", "intake"]
+
+
 def test_bootstrap_never_enables_synthetic_in_frozen_distribution(tmp_path, monkeypatch):
     data = {"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path), "synthetic": True}
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -252,6 +283,16 @@ def test_owned_process_reports_real_listener_and_exits_on_parent_eof(tmp_path, s
             return urllib.request.urlopen(urllib.request.Request(origin + path, headers=headers), timeout=10)
 
         assert json.load(get("/__desktop/health"))["ready"] is True
+        # The knowledge base is closed in this release (knowledge.ENTRY_OPEN): its routes are not mounted and the
+        # entry every page loads is the empty script.
+        bind = urllib.request.Request(origin + "/api/knowledge/bind", data=b"{}", method="POST",
+                                      headers={**HEADER, "Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as unbound:
+            urllib.request.urlopen(bind, timeout=10)
+        assert unbound.value.code == 404
+        entry = get("/api/knowledge/rail.js").read().decode()
+        assert "FTKB" not in entry and "FundsKnowledge" not in entry
+        assert not (data / "knowledge").exists()
         for path in ("/", "/analysis", "/api/cases", "/api/v1/cases"):
             assert get(path).status == 200
             for headers in ({}, {"X-FundsTrace-Desktop": "b" * 64}):
@@ -324,6 +365,51 @@ def test_a_slow_start_reports_progress_before_the_single_readiness_line(tmp_path
         child.stdin.close()
         child.wait(timeout=20)
     assert lines.empty()
+
+
+def test_a_closed_knowledge_base_leaves_no_trace_at_start(tmp_path):
+    # Installed with its engine, but closed (knowledge.ENTRY_OPEN): nothing is mounted, hashed or created.
+    root = Path(__file__).resolve().parents[1]
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    marker = tmp_path / "attached"
+    script = textwrap.dedent("""
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        import desktop_backend
+        from app.services import knowledge
+        from app.services.knowledge import desktop
+        assert knowledge.ENTRY_OPEN is False
+        def attach(*_args, **_kwargs):
+            Path(sys.argv[2]).write_text("attached")
+            raise SystemExit(3)
+        desktop.attach = attach
+        desktop_backend.main()
+    """)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
+    env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
+    child = subprocess.Popen([sys.executable, "-c", script, str(root), str(marker)], cwd=tmp_path, env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             encoding="utf-8")
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in iter(child.stdout.readline, "")], daemon=True).start()
+    data = tmp_path / "data"
+    try:
+        child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(data), "synthetic": False,
+                                      "knowledgeEngine": {"path": str(engine), "sha256": "0" * 64}}) + "\n")
+        child.stdin.flush()
+        seen = []
+        while not seen or "port" not in seen[-1]:
+            seen.append(json.loads(lines.get(timeout=40)))
+        # Ready, with no knowledge routes mounted and no knowledge folder in the data directory.
+        assert not marker.exists()
+        assert not (data / "knowledge").exists()
+    finally:
+        child.stdin.close()
+        child.wait(timeout=20)
+    assert child.returncode == 0 and not marker.exists() and not (data / "knowledge").exists()
 
 
 def test_a_closed_bootstrap_channel_stops_a_starting_backend(tmp_path):

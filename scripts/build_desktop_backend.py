@@ -55,6 +55,10 @@ STATIC_NAMES = (
     "table-workspace.js", "ui-dialogs.js", "workflow-ui.js", "ui-icons/LICENSE",
     "entity-picker.js", "entity-picker.css", "entity-search.js", "entity-search.css",
     *(f"ui-icons/{name}.svg" for name in UI_ICON_NAMES),
+    # The knowledge page: the vendored Marked, and the desk built from frontend/knowledge into static/knowledge.
+    "knowledge/marked.umd.js", "knowledge/MARKED-LICENSE", "knowledge/rail.js", "knowledge/desk.js", "knowledge/desk.css",
+    "knowledge/reader.js", "knowledge/reader.css", "knowledge/inter.woff2", "knowledge/link-mask.mjs",
+    "knowledge/THIRD_PARTY_NOTICES.txt",
 )
 
 
@@ -147,8 +151,11 @@ def main() -> None:
             "--workpath", str(BUILD / "work"), "--specpath", str(BUILD / "spec"), "--paths", str(ROOT),
             "--collect-all", "duckdb", "--collect-all", "uvicorn", "--collect-data", "matplotlib",
             "--hidden-import", "app.analysis_routes", "--hidden-import", "openpyxl",
+            # The knowledge base's document parsing: PDFium's library and python-docx's templates.
+            "--collect-all", "pypdfium2_raw", "--collect-data", "docx",
             "--exclude-module", "desktop_synthetic", "--exclude-module", "scripts.preview_synthetic"]
-    for package in ("duckdb", "fastapi", "uvicorn", "pandas", "openpyxl", "xlrd", "olefile", "rarfile", "python-multipart", "matplotlib", "cryptography"):
+    for package in ("duckdb", "fastapi", "uvicorn", "pandas", "openpyxl", "xlrd", "olefile", "rarfile", "python-multipart", "matplotlib", "cryptography",
+                    "python-docx", "pypdfium2"):
         args.extend(["--recursive-copy-metadata", package])
     for source, relative in resources:
         destination = str(Path(relative).parent)

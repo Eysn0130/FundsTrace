@@ -558,6 +558,29 @@ class ModelRuntime:
         reason = self._reason()
         return _status(reason, None if reason else self._host.available())
 
+    def review_locations(self):
+        """The review's checked Harness tree {"files", "node", "profile"} for another reader of the same
+        Harness (the knowledge base's questions), or None: the review is unavailable, or the tree is not
+        ready yet (try again later).
+
+        Never waits on a review: a ready tree is read without the lease lock. Otherwise the lock is tried
+        briefly; when free, it is held while the tree is prepared (so no review starts beside it), and a
+        lease that holds it (it can last many minutes) makes this return None at once."""
+        locations = getattr(self._host, "locations", None)
+        if locations is None or self._reason() is not None:
+            return None
+        if found := locations():
+            return found
+        if not self._lease_lock.acquire(timeout=0.3):
+            return None
+        try:
+            if self._reason() is not None:
+                return None
+            _prepare_review(self._host)
+            return locations()
+        finally:
+            self._lease_lock.release()
+
     def facts(self):
         """Read-only facts for the review receipt. `build` is the pinned release
         whether or not a model has started, so a new release invalidates old receipts."""

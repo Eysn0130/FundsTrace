@@ -298,7 +298,9 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   assert.equal(builder.win.signExecutable, false);
   assert.notEqual(builder.win.signAndEditExecutable, false, 'unsigned packaging must retain executable version resources');
   // Windows only: the pinned llama.cpp server for the local review models, checked file by file after packing.
-  assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] }]);
+  // and the knowledge base's engine, checked against its receipt and the engine build's digest.
+  assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] },
+    { from: path.resolve(__dirname, '../../build/desktop/knowledge-engine'), to: 'knowledge-engine', filter: ['**/*'] }]);
   assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
@@ -308,7 +310,7 @@ test('distribution manifest prevents cross-platform packaging and includes host 
     ['build/desktop/harness/node', 'harness-node'],
     ['desktop/harness', 'harness-adapter'], ['docs/prototypes/agent-workbench', 'harness-adapter/ui']]);
   const adapter = builder.extraResources[3].filter;
-  for (const kept of ['workbench/**', 'policy/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
+  for (const kept of ['workbench/**', 'policy/**', 'knowledge/**', 'runtime/verify.cjs', 'runtime/reviewed.json']) assert.ok(adapter.includes(kept), kept);
   for (const left of ['!tests/**', '!**/node_modules/**']) assert.ok(adapter.includes(left), left);
   // Other platforms: the stage (harness-runtime) is copied by afterPack (electron-builder skips node_modules) and read in full there; Windows ships it as an archive (runtime-unpack.cjs). Another platform's pack is refused (receipts are per target).
   await assert.rejects(builder.afterPack({ electronPlatformName: process.platform === 'win32' ? 'darwin' : 'win32', appOutDir: '/nonexistent',
