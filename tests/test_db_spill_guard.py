@@ -83,3 +83,13 @@ def test_wide_package_is_checked_in_bounded_groups_without_losing_rows(database,
         select count(*), count(distinct id), min(id), max(id), sum(length(summary)),
                count(*) filter (where summary is distinct from repeat(md5(id::varchar),64))
         from read_parquet(?)""", [str(paths["flows"])]).fetchone() == (49152, 49152, 1, 49152, 49152 * 2048, 0)
+
+
+def test_package_validation_budget_follows_spare_memory_within_bounds(monkeypatch):
+    from app import case_packages, write_resources
+
+    GiB, MiB = 1024**3, 1024**2
+    for available, expected in ((None, 256 * MiB), (GiB, 256 * MiB), (3 * GiB, 1536 * MiB),
+                                (int(3.3 * GiB), 1536 * MiB), (16 * GiB, 2 * GiB)):
+        monkeypatch.setattr(write_resources, "available_bytes", lambda value=available: value)
+        assert case_packages._validation_memory() == expected

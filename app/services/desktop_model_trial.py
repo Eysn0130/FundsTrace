@@ -1,6 +1,6 @@
 """Evidence assistance for an explicitly enabled local desktop trial."""
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import time
 from hashlib import sha256
@@ -10,9 +10,9 @@ import math
 import re
 from socket import SHUT_RDWR
 import sys
-from threading import Timer
+from threading import Lock, Timer
 from time import monotonic
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import NamedTuple
 
 from .. import bank_posting_pairs, principal_ledger, transaction_time
@@ -65,8 +65,43 @@ class _RevokedFirst(Exception):
 _first_grant = ContextVar("first_grant", default=None)
 
 
+# Where a caller keeps the first answers of a question it may have to ask again (`keeping_first_answers`).
+_kept_first = ContextVar("kept_first", default=None)
+
+
+def _choice_questions(question, options):
+    return {"choice": {"type": "choice", "instructions": question, "criteria": dict(options)}}
+
+
+def first_request_sha256(material, question, options):
+    """SHA-256 of the bytes each first model receives for this single-choice question (`single_choice`)."""
+    return sha256(_json({"state": material, "questions": _choice_questions(question, options)}).encode()).hexdigest()
+
+
+@contextmanager
+def keeping_first_answers(store, key):
+    """Within this block `first_answers` keeps the two answers of the question it asks in `store`, a dict
+    of the caller's, and answers the same question again from it without asking the models.
+
+    "The same" is the bytes the first models would receive (`first_request_sha256`) and `key`, which
+    names the models themselves (the runtime revision): a changed original, packet or template changes
+    the bytes. Only both answers together are kept, and only the latest question's.
+    """
+    token = _kept_first.set((store, key))
+    try:
+        yield
+    finally:
+        _kept_first.reset(token)
+
+
 def first_answers(provider, material, question, options, active):
     """Ask both first models for one live question, or return None on revocation."""
+    kept = _kept_first.get()
+    asked = None
+    if kept is not None:
+        asked = (kept[1], first_request_sha256(material, question, options))
+        if (answers := kept[0].get(asked)) is not None:
+            return dict(answers) if active is None or active() else None
     token = _first_grant.set((provider, active))
     try:
         first = {}
@@ -74,7 +109,12 @@ def first_answers(provider, material, question, options, active):
             if active is not None and not active():
                 return None
             first[tag] = provider.single_choice(tag, material, question, options)
-        return first if active is None or active() else None
+        if active is not None and not active():
+            return None
+        if kept is not None:
+            kept[0].clear()
+            kept[0][asked] = MappingProxyType(dict(first))
+        return first
     except _RevokedFirst:
         return None
     finally:
@@ -473,6 +513,32 @@ class _LoopbackProvider:
     def __init__(self, endpoints):
         self.endpoints = endpoints
         self.deadline = monotonic() + _SECONDS
+        # The connections of requests in flight, so that a conversation which needs the model can cut them.
+        self._flights, self._flight_lock = set(), Lock()
+        self.preempted = False
+
+    def preempt(self):
+        """End this lease's use of the models now: requests in flight are cut and no later one starts.
+
+        The runtime calls this when the foreground conversation takes the model. The interrupted item
+        is asked again later; nothing it produced so far is a result.
+        """
+        with self._flight_lock:
+            self.preempted = True
+            self.deadline = monotonic()
+            flights = list(self._flights)
+        for sock in flights:
+            _shutdown(sock)
+
+    def _flying(self, sock):
+        with self._flight_lock:
+            if self.preempted:
+                raise ProviderError("model lease ended")
+            self._flights.add(sock)
+
+    def _landed(self, sock):
+        with self._flight_lock:
+            self._flights.discard(sock)
 
     def business_decision(self, tag, view):
         # Keep the original text once. D3 evaluates one encoded prompt per
@@ -531,7 +597,9 @@ class _LoopbackProvider:
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
             conn.connect()
-            timer = Timer(self._remaining(), _shutdown, args=(conn.sock,))
+            sock = conn.sock
+            self._flying(sock)
+            timer = Timer(self._remaining(), _shutdown, args=(sock,))
             timer.daemon = True
             timer.start()
             try:
@@ -549,6 +617,7 @@ class _LoopbackProvider:
                 self._remaining()
             finally:
                 timer.cancel()
+                self._landed(sock)
             if len(data) > _MAX_BYTES:
                 raise ProviderError("model response too large")
             value = json.loads(data)
@@ -581,8 +650,7 @@ class _LoopbackProvider:
         if tag == _RECHECK or not options or not all(isinstance(code, str) and isinstance(text, str)
                                                     for code, text in options.items()):
             raise ValueError("single choice needs a first-answer model and labelled options")
-        questions = {"choice": {"type": "choice", "instructions": question, "criteria": dict(options)}}
-        answer = self._native_answers(tag, material, questions)["choice"]
+        answer = self._native_answers(tag, material, _choice_questions(question, options))["choice"]
         return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
 
     def first(self, tag, view):

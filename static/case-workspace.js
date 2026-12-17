@@ -12,6 +12,19 @@
     const active = binding => !!binding && options.isCurrent(binding);
     const deletionLocked = () => pending?.view === 'delete' && !pending.committed;
     const capture = () => { context = { ...options.context() }; summary = { ...options.readSummary() }; };
+    // A large package can take tens of minutes in one request. Show the time spent so it never reads as stalled.
+    const now = options.now || (() => Date.now());
+    let elapsedTimer = null;
+    const elapsed = ms => {
+      const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, pad = n => String(n).padStart(2, '0');
+      return h ? `${h} 小时 ${pad(m)} 分` : m ? `${m} 分 ${pad(s % 60)} 秒` : `${s} 秒`;
+    };
+    function tick() {
+      elapsedTimer = null;
+      if (!pending?.startedAt) return;
+      $('caseBusy').querySelector('span').textContent = `已用 ${elapsed(now() - pending.startedAt)}`;
+      elapsedTimer = setTimeout(tick, 1000);
+    }
     function refresh() {
       if (view === 'home' && !pending) capture();
       dialog.dataset.phase = phase;
@@ -47,6 +60,10 @@
       $('caseError').textContent = error;
       $('caseError').hidden = !error;
       $('caseBusy').hidden = !pending;
+      if (!pending?.startedAt) {
+        if (elapsedTimer) { clearTimeout(elapsedTimer); elapsedTimer = null; }
+        $('caseBusy').querySelector('span').textContent = '正在处理…';
+      }
       for (const id of ['btnNewCase', 'btnImportCase', 'btnExportCase', 'btnDelCase', 'caseChooseFile',
         'caseName', 'caseSaveCanvas', 'caseCanvasName', 'caseOpenResult', 'caseBack']) $(id).disabled = !!pending;
       $('btnDelCase').disabled = !!pending || !!summary.defaultCase;
@@ -111,7 +128,8 @@
       }
       const job = { view, context: { ...context }, file, name, mutationSent: false, committed: false, saving: false };
       pending = job; phase = 'pending'; error = ''; refreshError = '';
-      feedback = ({ new: '正在创建案件…', import: '正在导入案件包…', export: '正在生成案件包…', delete: '正在删除案件…' })[view];
+      feedback = ({ new: '正在创建案件…', import: '正在导入案件包。大案件可能需要数十分钟，请勿关闭软件。', export: '正在生成案件包…', delete: '正在删除案件…' })[view];
+      if (view === 'import') { job.startedAt = now(); tick(); }
       refresh();
       try {
         if (job.view === 'delete') {

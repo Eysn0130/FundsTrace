@@ -80,14 +80,23 @@ def test_cross_window_counterevidence_survives_loss_of_serial_proof(client, make
     assert state(client, cid) == (10, "187.00", 1)
 
 
-@pytest.mark.parametrize("number", [149, 150, 830])
-def test_coarse_clock_counterexamples_stay_independent_of_other_accounts(client, database, make_case, number):
+_COARSE = {**{key: values[0] for key, values in __import__("adversarial_world").DIMENSIONS.items()},
+           "count": 2, "serial": "swap"}
+
+
+# The generator's cells 149, 150 and 830 of seed 7 before it grew (v31): written out, so new dimensions
+# do not move them.
+@pytest.mark.parametrize("number,values", [
+    (149, {**_COARSE, "precision": "min"}),
+    (150, {**_COARSE, "precision": "date"}),
+    (830, {**_COARSE, "precision": "date", "spacing": "close", "serial": "batch", "omit": "excerpt", "split": "yes",
+           "balance": "no"}),
+])
+def test_coarse_clock_counterexamples_stay_independent_of_other_accounts(client, database, make_case, number, values):
     from adversarial_run import same_pair
-    import adversarial_world as world
 
     # Reversed receipt numbers on a day with two transfers, and two
     # one-sided excerpts sharing a batch number without balances.
-    values = world.grid(7, 3000)[number]
     assert values["precision"] in ("date", "min") and values["count"] == 2
     violations, stats = same_pair(client, database, make_case, [(number, values)], label="isolated")
     assert not violations and not stats["folds"]

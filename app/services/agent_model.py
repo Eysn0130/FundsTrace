@@ -6,10 +6,11 @@ forwarder listens on 127.0.0.1, answers only `GET /v1/models` and `POST /v1/chat
 receives (`GET /__desktop/agent-model`). Every other path is 404, so /props, /completion,
 /tokenize and /slots stay out of reach. The background review keeps its own direct use of Qwen.
 
-The background has priority. When a lease needs Qwen, foreground requests in flight are cut
-(the connection closes with no normal end), and new ones get 429 with Retry-After until the
-lease ends. A cold start that outlasts the wait gets 503 with Retry-After while the load goes
-on; the Harness's own retry picks the request up again.
+The conversation has priority over the background. A request that arrives while a review turn is
+using Qwen cuts that turn; the 2+1 item is asked again once the conversation has been quiet for a
+while (model_runtime.front). Requests are refused with 429 and Retry-After only while a large
+database write holds the models' memory. A cold start that outlasts the wait gets 503 with
+Retry-After while the load goes on; the Harness's own retry picks the request up again.
 """
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -222,7 +223,7 @@ def _handler(gateway):
                 with gateway._runtime.front(LOAD_WAIT_SECONDS) as port:
                     self._forward(port, body, flight)
             except model_runtime.FrontBusy:
-                self._error(429, "rate_limit", "The local model is busy with a background review",
+                self._error(429, "rate_limit", "The local model has given its memory to a large write",
                             BUSY_RETRY_SECONDS)
             except model_runtime.FrontLoading:
                 self._error(503, "loading", "The local model is loading", LOADING_RETRY_SECONDS)

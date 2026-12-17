@@ -1,21 +1,18 @@
 """Column agreement gates, historical v1 receipts and the account/name veto.
 
-The current column-oriented queue never issues a three-vote admission.
-Its evidence and wording cannot inherit a historical qualification.
+The current column-oriented queue never issues a three-vote admission, and a
+three-vote receipt no longer adopts anything: AGENTS.md requires every new
+column decision to be proved against the whole column. A historical receipt
+(`three_vote_agreement`) stays readable: staged beside a preview it is shown as
+a suggestion the user confirms (`historical_receipt`); already read into an
+import session it is replayed as `model_agreed` ("智能映射") and the user can
+still withdraw it before the import.
 
-The maintainer's decision of 2026-12-10: where the two first models agree above
-the gate and the review model, asked the same question without their answers,
-names the same column, the column is adopted as "智能映射" (`model_agreed`),
-can be withdrawn in one step before the import, and the import still waits
-for the user (no automatic commit). Split answers and low confidence stay
-suggestions the user confirms.
-
-The exception is opened per field, only after an independent held-out
-measurement of that field found no wrong answer (`AUTO_FIELDS`, with the
-measurement beside each entry). Until then every answer is a suggestion. The
-program also refuses the exception where the column itself does not look like
-the field (`shape_refusal`) and where the user withdrew the same column under
-the same heading row before (`import_column_rejections`).
+The only model agreement that may still enter without the user is a measured
+first-pair agreement on the entire summary column (`SUMMARY_MEASUREMENT`).
+The program refuses a column that does not look like its field
+(`shape_refusal`, `field_shape`) and a column the user withdrew under the same
+heading row before (`import_column_rejections`).
 """
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -34,22 +31,8 @@ SUMMARY_VERSION = "summary-column-v3"
 # No measurement means suggestions only. Neither AUTO_FIELDS nor a review vote
 # can open this path.
 SUMMARY_MEASUREMENT: dict | None = None
-# field -> the held-out measurement that opened it: {"set", "questions", "wrong",
-# "material"}. "material" is the material version it was measured with: a
-# change of material (and so of question) closes the field until measured
-# again. Empty: no field has been measured on independent held-out material
-# yet. Before the first field opens, an adopted column whose region still has
-# rows the field leaves undecided after the parse must fall back to a
-# suggestion (not built yet; required at least for direction).
-AUTO_FIELDS: dict[str, dict] = {}
 
 
-# One wrong column here makes the whole source wrong (every row's side, or its
-# owner): these open only on a program proof, never on three votes
-# (coordinator, 2026-12-10). Account and name answers are a prefill for the
-# user only, never adopted by votes: on 408 real-original questions the review
-# could not tell own from counterparty by the data (coordinator, 2026-12-11).
-NEVER_BY_VOTES = frozenset({"direction", "self_account", "counter_account", "self_name", "counter_name"})
 
 
 def summary_gate(runtime_revision):
@@ -97,28 +80,15 @@ def summary_admitted(staged):
     return summary_pair(staged) and staged["gate"] == summary_gate(staged.get("runtime_revision"))
 
 
-def _opened(field):
-    # Here, not at import: the write entry loads this module before the model stack.
-    from . import import_columns
-    entry = AUTO_FIELDS.get(field)
-    return (entry is not None and field in table_import.MODEL_COLUMN_FIELDS and field not in NEVER_BY_VOTES
-            and type(entry.get("wrong")) is int and entry["wrong"] == 0
-            and type(entry.get("questions")) is int and entry["questions"] > 0
-            and entry.get("material") == import_columns.MATERIAL_VERSION)
 # Why a staged choice stays a suggestion (`agreement.reason` of the staged decision).
 REASONS = frozenset({"field_not_measured", "review_disagree", "review_abstained", "review_invalid",
-                     "combined_column", "column_shape", "withdrawn_before"})
+                     "combined_column", "column_shape", "withdrawn_before", "historical_receipt"})
 
 _ACCOUNT_WORDS = re.compile(r"账号|帐号|卡号|账户号|帐户号")
 _NAME_WORDS = re.compile(r"户名|名称|姓名")
 _CJK = re.compile(r"[一-鿿]")
 _LONG_DIGITS = re.compile(r"\d{6,}")
 _ONLY_DIGITS = re.compile(r"^[\d\s*xX-]{8,}$")
-
-
-def switch():
-    """The opened fields, for the review binding: a change asks the settled items again."""
-    return ",".join(sorted(field for field in AUTO_FIELDS if _opened(field))) or "none"
 
 
 def shape_refusal(field, heading, values):
@@ -196,26 +166,12 @@ def withdraw(header_sha256, field, column):
              [header_sha256, field, column, datetime.now(timezone.utc).replace(tzinfo=None)])
 
 
-def refusal(field, agreement, heading, values, header_sha256, column):
-    """Why a staged choice is not adopted without the user, or None.
-    `agreement` is the unanimity gate's (passed, reason)."""
-    if not _opened(field):
-        return "field_not_measured"
-    passed, reason = agreement
-    if not passed:
-        return reason or "review_invalid"
-    if (shape := shape_refusal(field, heading, values)) is not None:
-        return shape
-    if withdrawn(header_sha256, field, column):
-        return "withdrawn_before"
-    return None
-
-
 def current(staged, *, ready=True):
-    """The staged decision as it stands now: an agreed column the field's switch
-    no longer opens, or that the user has since withdrawn under the same
-    heading row, is a suggestion again. The original cannot change under one
-    preview revision, so the shape check made at staging still holds."""
+    """The staged decision as it stands now: a summary agreement whose
+    measurement no longer qualifies, or that the user has since withdrawn
+    under the same heading row, and every historical three-vote receipt, is a
+    suggestion. The original cannot change under one preview revision, so the
+    shape check made at staging still holds."""
     if staged.get("field") == "summary" and staged.get("admission") == "auto":
         if not ready or not summary_admitted(staged):
             reason = "field_not_measured"
@@ -230,13 +186,6 @@ def current(staged, *, ready=True):
                 "agreement": {"admitted": False, "reason": reason}}
     if staged.get("proof", {}).get("kind") != PROOF_KIND or staged.get("admission") != "auto":
         return staged
-    if _opened(staged["field"]) and not withdrawn(staged.get("header_sha256"), staged["field"], staged["column"]):
-        return staged
-    reason = "field_not_measured" if not _opened(staged["field"]) else "withdrawn_before"
+    # A historical three-vote receipt is read, never adopted again.
     return {**staged, "proof": {"kind": "none"}, "admission": "confirm_required",
-            "agreement": {"admitted": False, "reason": reason}}
-
-
-def opened(field):
-    """Whether three agreeing votes may adopt `field` now."""
-    return _opened(field)
+            "agreement": {"admitted": False, "reason": "historical_receipt"}}

@@ -10,6 +10,9 @@ const { randomUUID } = require('node:crypto');
 const { launchConfig, HEADER, pageAllowed, popupKind, downloadAllowed, sameOrigin, windowBounds, classifyRequest, foreignFrame, KNOWLEDGE_ENTRY } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
+// 0.2.1 starts a new case library: earlier versions' folder (data) is never read, migrated or changed,
+// and the Agent's per-case conversations and files, keyed by case number, start apart with it.
+const DATA_FOLDER = 'data-v2', AGENT_CASES_FOLDER = 'cases-v2';
 const updates = require('./updates.cjs');
 const { createStartup, waitForWorkbench, agentStartup } = require('./startup.cjs');
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
@@ -591,7 +594,7 @@ else {
       preparation = (async () => {
         const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
-          : path.join(app.getPath('userData'), 'data');
+          : path.join(app.getPath('userData'), DATA_FOLDER);
         await fs.mkdir(dataDir, { recursive: true });
         if (quitting || primary.isDestroyed()) return;
         const config = launchConfig({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, repoRoot: path.resolve(__dirname, '..'), python: process.env.FUNDS_TRACE_PYTHON, dataDir, synthetic, modelTrial,
@@ -629,8 +632,8 @@ else {
           await fs.mkdir(settingsRoot, { recursive: true, mode: 0o700 });
           // The Harness tree may still be unpacking (installed app, first use): the gateway and windows start now, and
           // only the Hosts wait for it. Its progress and failures reach the panel through funds-trace:runtime-state.
-          const caseOptions = app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', 'cases'),
-            dataDir:await fs.realpath(path.join(app.getPath('userData'), 'data')), trash:file => shell.trashItem(file)} : {};
+          const caseOptions = app.isPackaged ? {caseRoot:path.join(app.getPath('userData'), 'agent-workbench', AGENT_CASES_FOLDER),
+            dataDir:await fs.realpath(path.join(app.getPath('userData'), DATA_FOLDER)), trash:file => shell.trashItem(file)} : {};
           const fixture = !app.isPackaged && process.argv.includes('--agent-workbench-acceptance') ? {
             model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
             entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
