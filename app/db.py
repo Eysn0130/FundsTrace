@@ -1340,19 +1340,25 @@ def con():
                     select k.* replace(coalesce(lf.payer,k.payer_account) as payer_account,
                       coalesce(lf.payee,k.payee_account) as payee_account)
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
-                      and lf.held is null and lf.payer is not null)
-                    select k.* replace(
-                      case when coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
-                          and k.payer_account<>k.payee_account and k.payee_account is not distinct from k.self_account
-                        then '' else coalesce(lp.ledger,k.payer_account) end as payer_account,
-                      case when coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
-                          and k.payer_account<>k.payee_account and k.payee_account is distinct from k.self_account
-                        then '' else coalesce(lq.ledger,k.payee_account) end as payee_account,
-                      coalesce(ls.ledger,k.self_account) as self_account)
+                      and lf.held is null and lf.payer is not null), joined as (
+                    -- Whether the two ends are one ledger is decided once, and only where a ledger joins
+                    -- either end: written into each end's expression, the optimizer took seconds to plan a
+                    -- query of a case none of whose keys is joined (test_closed_side_adversarial).
+                    select k.*,coalesce(lp.ledger,k.payer_account) ledger_payer_,
+                      coalesce(lq.ledger,k.payee_account) ledger_payee_,coalesce(ls.ledger,k.self_account) ledger_self_,
+                      (lp.ledger is not null or lq.ledger is not null)
+                        and coalesce(lp.ledger,k.payer_account)=coalesce(lq.ledger,k.payee_account)
+                        and k.payer_account<>k.payee_account one_ledger_,
+                      k.payee_account is not distinct from k.self_account payee_is_self_
                     from stated k
                     left join standing_ledger_identities lp on lp.case_id=k.case_id and lp.member=k.payer_account
                     left join standing_ledger_identities lq on lq.case_id=k.case_id and lq.member=k.payee_account
-                    left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account"""
+                    left join standing_ledger_identities ls on ls.case_id=k.case_id and ls.member=k.self_account)
+                    select j.* exclude(ledger_payer_,ledger_payee_,ledger_self_,one_ledger_,payee_is_self_) replace(
+                      case when one_ledger_ and payee_is_self_ then '' else ledger_payer_ end as payer_account,
+                      case when one_ledger_ and not payee_is_self_ then '' else ledger_payee_ end as payee_account,
+                      ledger_self_ as self_account)
+                    from joined j"""
                 # The keys alone, for a reader that needs no number to show (account_identity): the card
                 # projection and the entities are not joined, which a case of millions of typed rows
                 # cannot afford to do twice under the interactive budget.
