@@ -140,6 +140,9 @@
       const seat = dialog.querySelector(`[data-conversation-settings="${name}"]`);
       if (seat) mountedContributions.set(name, root.FundsConversationSettings.mount(name, seat));
     }
+    if(name==='knowledge'&&!mountedContributions.has(name)){
+      mountedContributions.set(name,root.FundsKnowledgeSettings.mount(dialog.querySelector('[data-settings-panel=knowledge]')));
+    }
     if(name==='archives'&&!mountedContributions.has(name)){
       mountedContributions.set(name,root.FundsSessionHistory.mountArchives(dialog.querySelector('[data-settings-panel=archives]')));
     }
@@ -191,11 +194,13 @@
     dialog.setAttribute('aria-labelledby', 'fta-settings-title');
     const integrated=Boolean(root.FundsConversationSettings);
     dialog.toggleAttribute('data-integrated',integrated);
-    const tabIcons={appearance:'sun',conversation:'messages',models:'rail-model',privacy:'lock',archives:'archive',shortcuts:'keyboard',about:'info-circle'};
+    const tabIcons={knowledge:'layers',appearance:'sun',conversation:'messages',models:'rail-model',privacy:'lock',archives:'archive',shortcuts:'keyboard',about:'info-circle'};
     const tabs=[['appearance','外观']];
     if(integrated)tabs.push(['conversation','会话'],['models','模型'],['privacy','权限与隐私']);
     if(root.FundsSessionHistory?.mountArchives&&(root.FundsSessionHistory.historyAvailable()||root.agentPreviewDock))tabs.push(['archives','已归档的会话']);
     if(root.FundsConversationShortcuts)tabs.push(['shortcuts','快捷键']);
+    // After the confirmed tabs, so their order stays as it was.
+    if(root.FundsKnowledgeSettings)tabs.push(['knowledge','知识库']);
     tabs.push(['about','关于与更新']);
     const themes=[['system','跟随系统'],['light','浅色'],['dark','深色']];
     const colors=[['blue','蓝色'],['teal','青绿'],['violet','紫色'],['rose','玫红'],['amber','琥珀']];
@@ -223,7 +228,7 @@
           ${integrated?'<div class="fta-contribution" data-conversation-settings="appearance"></div>':''}
         </section>
         ${tabs.filter(([id])=>!['appearance','about'].includes(id)).map(([id])=>
-          `<section data-settings-panel="${id}" hidden>${['shortcuts','archives'].includes(id)?'':`<div data-conversation-settings="${id}"></div>`}</section>`).join('')}
+          `<section data-settings-panel="${id}" hidden>${['knowledge','shortcuts','archives'].includes(id)?'':`<div data-conversation-settings="${id}"></div>`}</section>`).join('')}
         <section data-settings-panel="about" hidden>
           <div class="fta-product"><img alt="" src="/static/favicon-32.png"><strong data-product-version>循迹 FundsTrace · 预览版</strong></div>
           <div class="fta-update"><p data-update-state role="status"></p><button type="button" data-check-updates disabled>检查更新</button></div>
@@ -283,7 +288,7 @@
       matches.replaceChildren();matches.hidden=false;
       for(const panel of dialog.querySelectorAll('[data-settings-panel]'))panel.hidden=true;
       dialog.querySelector('[data-section-heading]').textContent='搜索结果';
-      const dynamic=root.FundsConversationSettings?.searchEntries()||[];
+      const dynamic=[...(root.FundsConversationSettings?.searchEntries()||[]),...(root.FundsKnowledgeSettings?.searchEntries?.()||[])];
       const entries=[...fixed,...dynamic];
       for(const [id,name,selector,keywords] of entries){
         const category=tabs.find(([key])=>key===id)?.[1];if(!category)continue;

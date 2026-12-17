@@ -27,7 +27,11 @@ from .evidence import Finding, Tool, Unavailable, render
 from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show,
                             _span, _valid_id, _when, _written)
 
-VERSION = "evidence-trace-v3"
+VERSION = "evidence-trace-v4"
+# How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
+# either way). The tool shows and the program's check of a written counterparty uses this one horizon, so the
+# model never reads "none found" where the check would find one (v4: was one day).
+COUNTER_HORIZON = 3
 LIST = 1_500
 WINDOWS = {"day": ("当天", timedelta(days=0)), "3days": ("3天内", timedelta(days=2)),
            "7days": ("7天内", timedelta(days=6))}
@@ -225,8 +229,10 @@ def _cell(value):
     return "缺格" if value is None else "空" if value == "" else _show(value)
 
 
-def _mirrors(case_id, record, days):
-    """The other end's own rows of the record's currency and amount, the other way, within `days` of its day."""
+def mirrors(case_id, record, days=COUNTER_HORIZON):
+    """(rows the other end's own ledger has, or None when the other end is unknown; its rows of the record's
+    currency and amount, the other way, within `days` of the record's written day). The check of a written
+    counterparty calls this too."""
     from ... import db
 
     if not record.counterpart or not record.currency or record.amount is None:
@@ -256,7 +262,7 @@ def counterpart(case_id, own, name):
     if read is None:
         raise Unavailable("source_unavailable")
     entry, cells = read
-    ledger, mirrors = _mirrors(case_id, own, 1)
+    ledger, mirrors_found = mirrors(case_id, own)
     head = (f"{name}（成员{_show(entry['member_path'])}原第{entry['source_row']}行，{_when(own)}{_WAY_TEXT[own.way]}{own.amount}{own.currency}）对端原格{len(cells)}列"
             + ("" if cells else "（原件没有对端列）"))
     parts = [f"{'：' if index == 0 else '；'}列{column}{_show(heading) if heading is not None else '（无表头）'}={_cell(value)}"
@@ -266,16 +272,16 @@ def counterpart(case_id, own, name):
     elif not ledger:
         tail = f"。本案没有对方{_show(_other_number(own))}自己的账本"
     else:
-        tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后一天内同币种同金额反向{len(mirrors)}笔"
-                + "".join(f"；{_line(item)}" for item in mirrors[:MAX_ITEMS]))
+        tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
+                + "".join(f"；{_line(item)}" for item in mirrors_found[:MAX_ITEMS]))
     text, cut = render(head + "".join(parts) + tail + "。", LIST)
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
-               "mirror_rows": len(mirrors)}
+               "mirror_rows": len(mirrors_found)}
     if ledger is not None:
         numbers["counter_ledger_rows"] = ledger
     # The cells read are cited by column; a mirror row by its record.
     cited = (tuple((*own.source, column) for column, _heading, _value in cells) or (own.source,)) + tuple(
-        item.source for item in mirrors[:MAX_ITEMS] if item.source)
+        item.source for item in mirrors_found[:MAX_ITEMS] if item.source)
     return Finding(text, numbers, cited, cut)
 
 
@@ -423,7 +429,7 @@ DESCRIPTIONS = {"balance_recount": "按本账同币种记录逐笔复算到账�
                 "window_outflows": "列出收入到账后，本账本在所选时间窗（当天、3天内、7天内）里的各笔流出，"
                                    "并数出其间另有几笔收入；不计算金额。",
                 "counterpart_cells": "回读一笔记录（0为到账，n为选项Rn）原件里写对方的各格原值，"
-                                     "并查对方在本案自己的账本里前后一天内同金额反向的记录。",
+                                     f"并查对方在本案自己的账本里前后{COUNTER_HORIZON}天内同金额反向的记录。",
                 "same_amount_rivals": "列出一笔记录（0为到账，n为选项Rn）所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
                                       "分本账本、对方账本、其它账本，并标出本题已列的；列表至多12笔可能不全，以计数为准。"}
 

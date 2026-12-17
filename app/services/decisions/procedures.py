@@ -1,0 +1,80 @@
+"""The investigation procedures the background review reads, delivered by the host.
+
+Each procedure is a skill file in the DeepSeek Harness format (a front matter,
+then the body) shipped under `resources/review-skills/<name>/SKILL.md`. The
+review does not let the Harness load it natively: native loading writes the
+review's temporary folder and the install folder into what the model sees, so
+the same question would not give the same bytes. The host instead places the
+body, byte for byte, between two fixed lines of the task (`block`).
+
+A file is used only when its bytes match the digest registered here; any
+other file fails closed (`ProcedureMismatch`), and the question then goes
+without the tool round. A change to a procedure is a change to what the model
+sees: update the digest in the same change, and calibrate again.
+"""
+from hashlib import sha256
+
+from ... import paths
+
+
+# How a procedure reaches the model. Goes into the framework digest and the receipt.
+DELIVERY = "host-inline-v1"
+# The two lines around the body. Model-visible: frozen with the framework digest.
+BEGIN = "【调查规程开始】"
+END = "【调查规程结束】"
+FOLDER = "resources/review-skills"
+# Every procedure the review may deliver, by name: the digest of the whole file.
+REGISTRY = {
+    "trace-counterparty": "ec5b14bf810e502326f3742f9b8a80c6148f8ce203f60312f82d2b44fe5ff182",
+}
+# The only front matter a procedure carries. The flag keeps it out of any
+# catalog a Harness would offer the model, should it ever be loaded natively.
+_FLAG = ("disable-model-invocation", "true")
+
+
+class ProcedureMismatch(Exception):
+    """The shipped file is absent, not the registered bytes, or not a closed procedure."""
+
+
+def path(name):
+    return paths.BUNDLE_DIR / FOLDER / name / "SKILL.md"
+
+
+def digest(name):
+    """The registered digest of the procedure `name`."""
+    if name not in REGISTRY:
+        raise ProcedureMismatch(f"no procedure {name!r}")
+    return REGISTRY[name]
+
+
+def body(name):
+    """The body of the procedure `name`, exactly as the file has it after its front matter."""
+    expected = digest(name)
+    try:
+        data = path(name).read_bytes()
+    except OSError as error:
+        raise ProcedureMismatch(f"procedure {name!r} unreadable") from error
+    if sha256(data).hexdigest() != expected:
+        raise ProcedureMismatch(f"procedure {name!r} is not the registered file")
+    text = data.decode("utf-8")
+    head, mark, rest = text.partition("\n---\n")
+    if not text.startswith("---\n") or not mark:
+        raise ProcedureMismatch(f"procedure {name!r} has no front matter")
+    fields = {}
+    for line in head[len("---\n"):].split("\n"):
+        key, colon, value = line.partition(": ")
+        if not colon or key in fields:
+            raise ProcedureMismatch(f"procedure {name!r} has a malformed front matter")
+        fields[key] = value
+    if (set(fields) != {"name", "description", _FLAG[0]} or fields["name"] != name
+            or not fields["description"].strip() or fields[_FLAG[0]] != _FLAG[1]):
+        raise ProcedureMismatch(f"procedure {name!r} has an unexpected front matter")
+    if not rest.strip():
+        raise ProcedureMismatch(f"procedure {name!r} has no body")
+    return rest
+
+
+def block(name):
+    """The procedure as the task carries it: the fixed opening line, the body, the fixed closing line."""
+    text = body(name)
+    return BEGIN + "\n" + text + ("" if text.endswith("\n") else "\n") + END + "\n"

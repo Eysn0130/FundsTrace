@@ -1,0 +1,9 @@
+# Built by `node frontend/knowledge/build.mjs static/knowledge` (see frontend/knowledge/README.md).
+desk.js
+desk.css
+reader.js
+reader.css
+inter.woff2
+link-mask.mjs
+THIRD_PARTY_NOTICES.txt
+rail.js

@@ -71,6 +71,7 @@ def failure_reason(provider, error):
     # A named gateway refusal predates any time spent shutting down the
     # host. It is not an isolation failure and cannot count as a vote.
     if stage in {"mcp_protocol_version_rejected", "mcp_request_unregistered", "native_stream_rejected",
+                 "native_parallel_calls",
                  "proposal_unparseable", "proposal_shape_invalid", "host_terminal_invalid", "host_terminal_mismatch"}:
         return "review_invalid"
     if stage in {"native_stream_incomplete", "host_terminal_unavailable"}:

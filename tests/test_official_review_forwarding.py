@@ -444,7 +444,7 @@ def test_answer_schema_is_not_sent_with_a_request_that_offers_the_tool():
     {"cache_prompt": True}, {"json_schema": SCHEMA}, {"response_format": {"type": "json_object"}},
     {"grammar": "root ::= [0-9]+"}, {"top_p": 1}, {"chat_template_kwargs": {"enable_thinking": True}},
     {"chat_template_kwargs": {"enable_thinking": False}}, {"chat_template_kwargs": {}},
-    {"reasoning_format": "none"}, {"reasoning_effort": "none"},
+    {"reasoning_format": "none"}, {"reasoning_effort": "none"}, {"tool_choice": "required"}, {"tool_choice": "auto"},
 ])
 def test_host_cannot_supply_decoding_or_format_fields_itself(extra):
     request = {**gate._native_request([gate.USER], pages=()), **extra}
