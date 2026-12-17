@@ -387,6 +387,13 @@ class _ReviewExchange:
                 self.requests[-1]["reasoning_deltas"] = private
         return body, wire.terminal(body, self.provider.protocol)
 
+    def paths(self):
+        """The receipt's fields on how the review went, available whether or not it ended with an answer."""
+        return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
+                "final_round_constrained": self.final_constrained,
+                "native_turns": [{"withdrawn_because": entry["withdrawn_because"]} if "withdrawn_because" in entry
+                                 else {} for entry in self.requests]}
+
     def _spent(self):
         """The budget the review's calls have used: every call, the open one too, but those refused."""
         return len(self.rounds) + (self.call is not None) - self.tool_refused
@@ -795,6 +802,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.last_review_deadline_reached = None
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
         self.last_tool_failure = None
+        # How the last review went, ended or not (`investigate._paths` reads it like a receipt): refused calls
+        # and answers, and why a turn's tools were withdrawn.
+        self.last_review_paths = None
 
     def preempt(self):
         """As for any provider, and the review host's process ends with the requests: a review cut off
@@ -883,6 +893,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         self.last_review_stage = "review_unavailable"
         self.last_review_deadline_reached = None
         self.last_tool_failure = None
+        self.last_review_paths = None
         if fresh is None:
             # Only a review that binds no changeable source has nothing to check again.
             if offers or read is not None or binding is not None or tools:
@@ -1006,6 +1017,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 # The host is gone: nothing more is read, and a model turn still in flight has no reader.
                 session.close()
                 self.last_review_tool_progress = (session.tools_executed, session.tools_forwarded)
+                self.last_review_paths = session.paths()
                 server.shutdown()
                 thread.join()
                 # A handler may still be reading a tool or waiting on the model.

@@ -416,7 +416,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
 
     def incomplete(reason):
         # Only consult the provider after this exchange has started.
-        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)))
+        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)),
+                           paths=_paths(getattr(provider, "last_review_paths", None) or {}))
 
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,

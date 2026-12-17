@@ -687,7 +687,7 @@ def schema(name, records):
 def check(name, target, records):
     """The target as the tool reads it, or ArgumentError with one line saying what to send."""
     if name not in _TARGETS:
-        raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
+        raise ArgumentError(f"没有这个工具，可用：{'、'.join(_TARGETS)}。")
     fields = _TARGETS[name]
     if not isinstance(target, Mapping) or set(target) != set(fields):
         shown = "、".join(fields) or "（不带参数）"

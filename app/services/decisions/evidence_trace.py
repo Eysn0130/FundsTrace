@@ -763,7 +763,7 @@ def schema(name, records=None):
 
 def check(name, target):
     if name not in _TARGETS:
-        raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
+        raise ArgumentError(f"没有这个工具，可用：{'、'.join(_TARGETS)}。")
     fields = _TARGETS[name]
     if not isinstance(target, Mapping) or set(target) != set(fields):
         raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields)}。")

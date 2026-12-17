@@ -141,6 +141,7 @@ def test_a_second_refused_target_closes_the_review():
                                   (tool,))
 
     assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
+    assert provider.last_review_paths["tool_refused"] == 2
 
 
 @pytest.mark.parametrize("sent", [False, True])

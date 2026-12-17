@@ -232,6 +232,26 @@ def test_a_submission_beside_another_call_is_counted_on_its_own():
     assert run(None).reason != "investigation_mixed_turn"
 
 
+def test_a_review_ended_by_a_second_refusal_still_counts_how_it_went():
+    # D1 counts the reviews refused once and still failing: their counts come from the gate, not a receipt.
+    from app.services.desktop_model_trial import ProviderError
+
+    class Refused(_Provider):
+        last_review_stage = "tool_arguments_invalid"
+        last_review_paths = {"tool_refused": 2, "verdict_refused": 0, "final_round_constrained": False,
+                             "native_turns": [{}, {}, {}]}
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    found = investigate.agent(Refused(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True,
+                              verdict=_SPEC)
+    assert found.reason == "investigation_reply_invalid"
+    assert (found.counts["review_tool_refused"], found.counts["review_early_answer"]) == (2, 0)
+
+
 def test_a_refused_final_answer_may_be_handed_in_once_more():
     found, provider = _agent(submitted=[_reply(basis=["R0"]), _reply()], verdict=_SPEC)
     assert found.answer == "R1" and found.calls == 2
