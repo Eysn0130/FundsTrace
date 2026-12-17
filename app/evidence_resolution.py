@@ -426,17 +426,19 @@ class _ResolutionStaging:
         namespace, ordinal = self._namespace, 0
         auxiliary_filter = " and r.disposition='auxiliary'" if auxiliary_only else ""
         self.range_query_count += 1
-        cursor = db.con().execute(_EVIDENCE_RANGES + auxiliary_filter
-            + f" group by r.source_id,r.record_no // {REPLAY_CHUNK} order by r.source_id,min(r.record_no)",
-            [case_id, *sorted(PROFILES)])
-        while chunk := cursor.fetchmany(PLAN_CHUNK):
-            self.owner._prepare_write()
-            self.peak_range_batch = max(self.peak_range_batch, len(chunk))
-            self.connection.executemany("insert into resolution_ranges values (?,?,?,?,?)",
-                ((namespace, ordinal + index, source, first, last)
-                 for index, (source, first, last) in enumerate(chunk, 1)))
-            ordinal += len(chunk)
-            self.range_row_count += len(chunk)
+        # The shared cursor is drained under the writers' lock: no other thread runs on the connection meanwhile.
+        with db._lock:
+            cursor = db.con().execute(_EVIDENCE_RANGES + auxiliary_filter
+                + f" group by r.source_id,r.record_no // {REPLAY_CHUNK} order by r.source_id,min(r.record_no)",
+                [case_id, *sorted(PROFILES)])
+            while chunk := cursor.fetchmany(PLAN_CHUNK):
+                self.owner._prepare_write()
+                self.peak_range_batch = max(self.peak_range_batch, len(chunk))
+                self.connection.executemany("insert into resolution_ranges values (?,?,?,?,?)",
+                    ((namespace, ordinal + index, source, first, last)
+                     for index, (source, first, last) in enumerate(chunk, 1)))
+                ordinal += len(chunk)
+                self.range_row_count += len(chunk)
         return namespace
 
     def ranges(self, namespace):
@@ -658,9 +660,9 @@ class _CaseEvidence:
         namespaces, records, auxiliary = {}, 0, 0
         with self.staging.seen() if self.staging is not None else nullcontext(set()) as seen:
             for source, first, last in self._ranges(auxiliary_only):
-                cursor = db.con().execute(query, {"case_id": self.case_id, "source_id": source,
-                    "first": first, "last": last, "profiles": sorted(PROFILES)})
-                rows = cursor.fetchall()
+                with db._lock:
+                    rows = db.con().execute(query, {"case_id": self.case_id, "source_id": source,
+                        "first": first, "last": last, "profiles": sorted(PROFILES)}).fetchall()
                 for source_id, position, details, flow_id, member_path in rows:
                     metadata = json.loads(details)
                     value = metadata.get(DETAIL_FIELD)

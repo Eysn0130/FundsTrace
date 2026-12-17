@@ -19,12 +19,14 @@ POLICY = "source-evidence-analysis-v35-mirror-pairs-v31"
 
 
 def invalidate(case_id, *, refresh_source_index=True):
-    if refresh_source_index:
-        from . import source_ledger
-        source_ledger.refresh_index(db.con(), case_id)
     token = uuid4().hex
-    db.x("insert into analysis_state(case_id,revision) values (?,?) "
-         "on conflict(case_id) do update set revision=excluded.revision", [case_id, token])
+    # The index and the revision are one write on the shared connection.
+    with db._lock:
+        if refresh_source_index:
+            from . import source_ledger
+            source_ledger.refresh_index(db.con(), case_id)
+        db.x("insert into analysis_state(case_id,revision) values (?,?) "
+             "on conflict(case_id) do update set revision=excluded.revision", [case_id, token])
     return token
 
 

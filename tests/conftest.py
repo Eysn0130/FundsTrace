@@ -13,7 +13,7 @@ os.environ["MPLCONFIGDIR"] = str(Path(_sandbox.name) / "matplotlib")
 os.environ["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
 os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
 # A database use that can wait on itself fails the test that made it, in whichever thread (app/db.py).
-os.environ["FUND_DB_LOCK_CHECKS"] = "report"  # SURVEY: back to raise once clear
+os.environ["FUND_DB_LOCK_CHECKS"] = "raise"
 
 from app import db, license as licensing  # noqa: E402
 from app.main import app  # noqa: E402

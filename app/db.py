@@ -18,12 +18,18 @@ DB_PATH = DATA_DIR / "fund.duckdb"
 LOCK_CHECKS = os.environ.get("FUND_DB_LOCK_CHECKS") in ("raise", "report")
 lock_violations = []  # (kind, site) seen under LOCK_CHECKS; the test run fails on any
 _reported = set()
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
 
-def _violation(kind):
-    """A database use that can wait on itself: tests fail on it, the product records it once a site."""
+def _violation(kind, *, product_only=False):
+    """A database use that can wait on itself: tests fail on it, the product records it once a site.
+    With ``product_only``, only a use from the application's own code counts (a test may use the
+    connection of its own single thread directly)."""
     import traceback
-    frames = [frame for frame in traceback.extract_stack()[:-3] if not frame.filename.endswith(("db.py", "contextlib.py"))]
+    frames = [frame for frame in traceback.extract_stack()[:-2]
+              if not frame.filename.endswith(("/app/db.py", "contextlib.py"))]
+    if product_only and not (frames and frames[-1].filename.startswith(_APP_DIR)):
+        return
     site = f"{frames[-1].filename.rsplit('/', 1)[-1]}:{frames[-1].lineno}" if frames else "?"
     if LOCK_CHECKS:
         lock_violations.append((kind, site))
@@ -1154,7 +1160,7 @@ def con():
     if not _lock._is_owned():
         # The shared connection is used after this returns: without the lock another thread's
         # transaction may be open on it.
-        _violation("shared_connection_without_writers_lock")
+        _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
         if _con is None:
             candidate = _connect(DB_PATH)
