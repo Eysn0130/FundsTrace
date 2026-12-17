@@ -191,14 +191,15 @@ def test_the_shipped_server_frees_its_slot_when_a_review_takes_qwen_from_batch_w
 
     seen = {}
     worker = Thread(target=lambda: seen.update(zip(("status", "retry", "body"), post(
-        {**turn, "max_tokens": 7000, "ignore_eos": True}))), daemon=True)
+        {**turn, "max_tokens": 30000, "ignore_eos": True}))), daemon=True)  # the toy model writes 7000 in ~3 s
     try:
         assert post(turn)[0] == 200  # Qwen is loaded
         worker.start()
         gateway = app.state.knowledge_models[("batch", True)]
         deadline = time.monotonic() + 60
         while not any(flight.sock for flight in list(gateway._flights)) and time.monotonic() < deadline:
-            time.sleep(0.05)  # until the batch turn reaches the server; a toy model writes its 7000 tokens in seconds
+            time.sleep(0.05)  # until the forwarder has connected upstream
+        time.sleep(0.5)  # the request is written and the batch turn is generating (--no-slots: no /slots to ask)
         assert worker.is_alive()
         started = time.perf_counter()
         with runtime.lease(("qwen35-9b",)) as provider:
