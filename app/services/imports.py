@@ -426,12 +426,19 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     reads otherwise was met (identity_complement.AFFECTED, from headers only),
     for archive members too: every member is parsed inside this block.
     """
+    if hasattr(source, "seek") and hasattr(source, "tell"):
+        # The progress estimate's denominator; an archive replaces it with its members' expanded sizes.
+        position = source.tell()
+        import_progress.expect(source.seek(0, 2))
+        source.seek(position)
+    import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
     with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
           unit_statement_reading.reading(unit_statement)):
         identity_version = identity_reading.version()
         parsed = _parse_read(source, mode, mapping, **options)
+    import_progress.summarizing()
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
     if isinstance(plan, dict):
         plan[identity_reading.PLAN_FLAG] = identity_version
@@ -898,6 +905,12 @@ def _ordinary_csv_member(profile, source, member):
 
 
 def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
+    # The history is read through a cursor on the shared connection, drained under the writers' lock.
+    with db._lock:
+        return _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded)
+
+
+def _bind_archive_header_history_locked(case_id, plan, rows, stats, source, excluded=()):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -1687,6 +1700,7 @@ def _table_summary(plan, filename=None):
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
+            **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),
@@ -3091,8 +3105,18 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             _close_staging(parsed)
 
 
-def repreview(case_id, import_id, body):
-    return _repreview(case_id, import_id, body, "v1")
+def repreview(case_id, import_id, body, preview_id=None):
+    """``preview_id``: a client-chosen id whose progress reports the rows read while this runs."""
+    preview_id = _register_preview((case_id, preview_id) if preview_id else None)
+    if preview_id is None:
+        return _repreview(case_id, import_id, body, "v1")
+    _preview_progress[preview_id]["admitted"][0] = True
+    try:
+        with import_progress.reporting(_preview_progress[preview_id]["rows"]):
+            return _repreview(case_id, import_id, body, "v1")
+    finally:
+        with _preview_progress_lock:
+            _preview_progress.pop(preview_id, None)
 
 
 def _reference_history_conflicts(session, *, verified):
@@ -4529,6 +4553,9 @@ def _progress(case_id, import_id, surface):
     return result
 
 
+SUMMARIZING_MESSAGE = "正在汇总"
+
+
 def progress(case_id, import_id):
     _report_committed(wait=False)
     with db.read_snapshot():
@@ -4539,14 +4566,18 @@ def progress(case_id, import_id):
             cid = str(_cid(case_id))
             with _preview_progress_lock:
                 entry = _preview_progress.get(import_id)
-                rows = entry["rows"].total if entry is not None and entry["case_id"] == cid else None
+                own = entry is not None and entry["case_id"] == cid
+                rows = entry["rows"].total if own else None
+                percent = entry["rows"].percent if own else None
+                summarizing = own and entry["rows"].summarizing
                 waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
                            and _redo_busy[0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
             return {"case_id": cid, "import_id": import_id, "stage": "previewing", "done": rows, "total": 0,
-                    "message": REDO_WAIT_MESSAGE if waiting else "正在识别文件…", "result": None, "error": None}
+                    "message": REDO_WAIT_MESSAGE if waiting else SUMMARIZING_MESSAGE if summarizing else "正在识别文件…",
+                    "percent": percent, "result": None, "error": None}
 
 
 def legacy_progress(import_id, case_id=None):
@@ -4569,7 +4600,7 @@ def _source_available(session):
 
 
 def _source_session(case_id, source_id):
-    with db._lock:
+    with db.read_lock():
         cid = _cid(case_id)
         rows = db.q_raw("select * from import_sources where case_id=? and source_id=? and origin='upload'", [cid, source_id])
         sessions = db.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, source_id])
@@ -4737,7 +4768,9 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
 
 
 def get_source_file(case_id, source_id):
-    with db._lock:
+    # Within a read snapshot (intake) the snapshot is the read: taking the writers' lock there waits
+    # for a writer that itself waits for the snapshot to end.
+    with db.read_lock():
         session = _source_session(case_id, source_id)
         return _source(session, snapshot=True), session["filename"]
 

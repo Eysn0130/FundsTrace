@@ -4,7 +4,8 @@ name: Knowledge engine (Windows build)
 # scripts/knowledge/upstream.json) on a hosted Windows machine: pinned Go and
 # GCC by SHA-256, the locked upstream commit, Go's -overlay for the reviewed
 # file replacements, two builds compared by digest, and the license policy
-# (GPL/AGPL/LGPL or an unknown license fails). Not part of PR required.
+# (GPL/AGPL/LGPL or an unknown license fails), then a smoke check of the built engine through the knowledge
+# service (scripts/knowledge/smoke_engine.py). Not part of PR required.
 # The installer build calls it with workflow_call and checks the digest.
 on:
   workflow_dispatch:
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - scripts/knowledge/**
+      - app/services/knowledge/**
       - .github/workflows/knowledge-engine.yml
 
 permissions:
@@ -59,6 +61,34 @@ jobs:
           "sha256=$($result.sha256)" >> $env:GITHUB_OUTPUT
           "artifact=knowledge-engine-${{ github.run_id }}" >> $env:GITHUB_OUTPUT
           "Engine SHA-256 $($result.sha256), $($result.bytes) bytes, $($result.modules) Go modules" >> $env:GITHUB_STEP_SUMMARY
+      # The built engine through the product's own knowledge service, worker and relay, with synthetic documents
+      # and a local stub for the models: index, note, retrieval by the embedding model, and both exports.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - name: Smoke-check the engine with synthetic documents
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.5
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv venv --python 3.11 (Join-Path $env:RUNNER_TEMP 'kb-venv')
+          $py = Join-Path $env:RUNNER_TEMP 'kb-venv/Scripts/python.exe'
+          uv pip sync --python $py --require-hashes requirements-dev.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix frontend ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix frontend/knowledge ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node frontend/knowledge/build.mjs static/knowledge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # From a folder with Chinese characters and a space, as in a Chinese installation path: the engine's
+          # tokenizer opens its dictionaries with narrow file names.
+          $installed = Join-Path $env:RUNNER_TEMP '软件 测试\kb-engine'
+          New-Item -ItemType Directory -Force (Split-Path $installed) | Out-Null
+          Copy-Item -Recurse (Join-Path $env:RUNNER_TEMP 'kb-engine') $installed
+          & $py -I scripts/knowledge/smoke_engine.py --engine $installed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: knowledge-engine-${{ github.run_id }}

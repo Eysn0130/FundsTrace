@@ -19,13 +19,15 @@ CREATED = "2026-12-01T08:00:00"
 
 
 class Models:
-    embedding_model_id = None
+    embedding_model_id = "qwen3-embedding-06b"
     params = None
 
     engine = None
 
+    reason = None
+
     def available(self):
-        return None
+        return self.reason or self.engine
 
     def engine_reason(self):
         return self.engine
@@ -38,8 +40,8 @@ class Models:
     def chat_models(self):
         return {"9b": "qwen35-9b", "4b": "qwen35-4b"}
 
-    def upstream_spec(self, priority):
-        return {"kind": "loopback", "port": 9, "key": "k", "priority": priority}
+    def upstream_spec(self, priority, embedding_only=False):
+        return {"kind": "loopback", "port": 9, "key": "k", "priority": priority, "embedding_only": embedding_only}
 
 
 @pytest.fixture
@@ -231,7 +233,7 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
 
 
-def test_reloading_the_entry_keeps_the_running_task_and_opening_another_page_ends_it(kb, monkeypatch):
+def test_a_running_task_stays_with_its_page_and_passes_on_when_that_page_goes_quiet(kb, monkeypatch):
     _, bound = opened(kb)
     ticket = plan(kb, bound).json()["ticket"]
     started = fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);'
@@ -248,12 +250,47 @@ def test_reloading_the_entry_keeps_the_running_task_and_opening_another_page_end
     other = open_page(kb)
     time.sleep(0.3)
     assert proc.poll() is None and kb.service.task["busy"]
-    # Opening the knowledge page there takes the library over and stops the task.
-    assert bind(kb, other, request=1).json()["allowed"] is True
+    # While the first page still follows its task, another page cannot take the library, for any case or scope.
+    for case, scope in (("7", "case"), ("8", "case"), ("7", "general")):
+        refused = bind(kb, other, case, request=1, scope=scope)
+        assert refused.status_code == 409 and refused.json()["detail"] == service_module.OTHER_WINDOW_BUSY
+    assert proc.poll() is None and kb.service.task["run"] == run
+    # The first page closed or reloaded: once it is quiet, a page for the same library adopts the session and
+    # the task goes on; another case still waits for it.
+    monkeypatch.setattr(service_module, "PAGE_SILENT_SECONDS", 0)
+    time.sleep(0.05)
+    assert bind(kb, other, "8", request=2).status_code == 409
+    adopted = bind(kb, other, request=3).json()
+    assert adopted["allowed"] is True and adopted["session"] == bound["session"]
+    assert proc.poll() is None and kb.service.task["run"] == run
+    assert kb.post(P + "/status", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"]}
+                   ).json()["busy"] is True
+    # The adopting page can stop it like its own.
+    cancelled = kb.post(P + "/cancel", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"],
+                                             "run": run})
+    assert cancelled.json() == {"cancelled": True}
     assert proc.poll() is not None or proc.wait(timeout=10) is not None
-    events = [json.loads(line) for line in (paths.knowledge_root() / "events.jsonl").read_text().splitlines()]
-    stopped = [e for e in events if e["event"] == "superseded"]
-    assert stopped and stopped[-1]["action"] == "upload"
+
+
+def test_opening_another_page_takes_over_an_idle_library(kb):
+    first, bound = opened(kb)
+    taken = bind(kb, open_page(kb), "8").json()
+    assert taken["allowed"] is True and taken["session"] != bound["session"]
+    assert kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": bound["seq"]}
+                   ).status_code == 409
+
+
+def test_nothing_is_added_before_the_local_embedding_model_is_ready(kb, monkeypatch):
+    _, bound = opened(kb)
+    assert bound["embedding"] is True
+    monkeypatch.setattr(Models, "embedding_model_id", None)
+    _, bound = opened(kb)
+    assert bound["embedding"] is False
+    ticket = plan(kb, bound).json()["ticket"]  # previewing reads the files here and stays open
+    spawned = fake_worker(monkeypatch, "pass")
+    refused = kb.post(P + "/upload", json=upload_body(bound, ticket))
+    assert refused.status_code == 409 and refused.json()["detail"] == service_module.NO_EMBEDDING
+    assert spawned == [] and not kb.service.task["busy"]
 
 
 def test_libraries_of_deleted_cases_move_to_removed(kb):
@@ -332,3 +369,24 @@ def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):
     routes.mount_entry(app)
     web = TestClient(app).get(P + "/rail.js")
     assert web.status_code == 200 and web.headers["content-type"].startswith("text/javascript")
+
+
+def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
+    # Only the embedding model is downloaded: Qwen cannot run, yet documents can be indexed (not extracted).
+    _, bound = opened(kb)
+    kb.service.models.reason = "models_missing"
+    ticket = plan(kb, bound).json()["ticket"]
+    started = fake_worker(monkeypatch, 'import json;print(json.dumps({"event":"failed","code":"capacity",'
+                                       '"reason":"RuntimeError","stage":"loading","requests":[]}))')
+    assert kb.post(P + "/upload", json=upload_body(bound, ticket)).json() == {"started": True}
+    assert started[0]["upstream"]["embedding_only"] is True
+    wait(kb, bound, lambda s: not s["busy"])
+    # Extraction needs Qwen: refused at the entry with a plain reason, never failed in the worker.
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=False)
+    assert refused.value.status_code == 400 and refused.value.detail == "该模型未就绪。"
+    # Without the embedding model nothing is added at all.
+    kb.service.models.embedding_model_id = None
+    with pytest.raises(HTTPException) as refused:
+        kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=True)
+    assert refused.value.status_code == 409 and "本机检索模型" in refused.value.detail

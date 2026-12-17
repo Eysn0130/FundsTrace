@@ -3,6 +3,8 @@
 import datetime
 import decimal
 import json
+import os
+import sys
 import threading
 from contextlib import ExitStack, contextmanager
 
@@ -14,7 +16,63 @@ from .paths import ROOT, BUNDLE_DIR, DATA_DIR
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "fund.duckdb"
 
-_lock = threading.RLock()
+LOCK_CHECKS = os.environ.get("FUND_DB_LOCK_CHECKS") in ("raise", "report")
+lock_violations = []  # (kind, site) seen under LOCK_CHECKS; the test run fails on any
+_reported = set()
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _violation(kind, *, product_only=False):
+    """A database use that can wait on itself: tests fail on it, the product records it once a site.
+    With ``product_only``, only a use from the application's own code counts (a test may use the
+    connection of its own single thread directly)."""
+    # The nearest caller outside this module (and contextlib): cheap, since a use the product
+    # already recorded returns here on every call.
+    frame = sys._getframe(1)
+    while frame is not None and (frame.f_code.co_filename == __file__
+                                 or frame.f_code.co_filename.endswith("contextlib.py")):
+        frame = frame.f_back
+    filename = frame.f_code.co_filename if frame is not None else "?"
+    if product_only and not filename.startswith(_APP_DIR):
+        return
+    site = f"{os.path.basename(filename)}:{frame.f_lineno if frame is not None else 0}"
+    if LOCK_CHECKS:
+        lock_violations.append((kind, site))
+        if os.environ.get("FUND_DB_LOCK_CHECKS") == "raise":
+            raise RuntimeError(f"{kind} at {site}")
+        return
+    if (kind, site) not in _reported:
+        _reported.add((kind, site))
+        from . import diagnostics
+        diagnostics.record("database_lock_order", code=kind, site=site)
+
+
+class _WritersLock:
+    """The writers' lock. Taken within a read snapshot it waits for a writer that waits for the snapshot
+    to end (``read_snapshot`` holds ``_read_admission``, which a writer takes after this lock)."""
+
+    def __init__(self):
+        self._inner = threading.RLock()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if in_read_snapshot():
+            _violation("writers_lock_in_read_snapshot")
+        return self._inner.acquire(blocking, timeout)
+
+    def release(self):
+        self._inner.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def _is_owned(self):
+        return self._inner._is_owned()
+
+
+_lock = _WritersLock()
 _con = None
 _transaction_state = threading.local()
 _read_state = threading.local()
@@ -71,7 +129,8 @@ def read_snapshot():
     _require_snapshot_entry()
     ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
-        con()  # Initialize before admission: writers acquire _lock first.
+        with _lock:  # Initialize before admission: writers acquire _lock first.
+            con()
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
@@ -1137,6 +1196,10 @@ def _interactive_gib(engine_bytes):
 def con():
     global _con, _ckpt_started, _read_ready, _engine_memory, _headroom_text
     _require_writable()
+    if not _lock._is_owned():
+        # The shared connection is used after this returns: without the lock another thread's
+        # transaction may be open on it.
+        _violation("shared_connection_without_writers_lock", product_only=True)
     with _lock:
         if _con is None:
             candidate = _connect(DB_PATH)
@@ -1176,8 +1239,11 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
-                candidate.execute(f"""create or replace view source_effective_flows as
-                    with recursive {table_cancellation_links.ctes()},
+                def source_effective_sql(case=None):
+                    """The source-effective flows; with ``case`` (a SQL expression) only that case's,
+                    every lookup started from that case's rows (the same rows as filtering the whole)."""
+                    scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1186,7 +1252,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1241,6 +1307,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
+                        {scope('c')}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
@@ -1254,12 +1321,16 @@ def con():
                     ), nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join flows f
                         on l.case_id=f.case_id and l.flow_id=f.id
-                      where f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')=''
+                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from flows f
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
-                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id""")
+                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
+                    {"where f.case_id=" + case if case is not None else ""}"""
+                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
+                                  + source_effective_sql("cid"))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1339,6 +1410,17 @@ def con():
                     {endpoint_joins}
                     {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
+                # One case's effective flows, computed from that case's rows alone: a reader of one case
+                # passes it here instead of filtering effective_flows, whose lookups run over every case.
+                case_projection = (effective_projection
+                                   .replace("(select * from card_account_aliases)",
+                                            "(select * from card_account_aliases where case_id=cid)", 1)
+                                   .replace("from source_effective_flows f", "from case_source_effective_flows(cid) f", 1)
+                                   .replace("left join flow_source_card_projection c on",
+                                            "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
+                if case_projection.count("cid") != 3:
+                    raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
+                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
@@ -1501,6 +1583,16 @@ def q(sql, params=None):
         if "trade_time" in row and row.get("trade_time_original"):
             row.update(transaction_time.public(row))
     return clean(rows)
+
+
+def case_flows(case_id):
+    """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
+    return f"case_effective_flows({int(case_id)})"
+
+
+def case_source_flows(case_id):
+    """``source_effective_flows`` of one case, computed from that case's rows alone."""
+    return f"case_source_effective_flows({int(case_id)})"
 
 
 def q_raw(sql, params=None):

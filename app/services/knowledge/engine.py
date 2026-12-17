@@ -29,6 +29,54 @@ ROUTES = tuple(re.compile(p) for p in (
 ))
 
 
+# The five dictionaries the engine's Chinese tokenizer (gojieba, C++) loads at process start.
+JIEBA_FILES = ("jieba.dict.utf8", "hmm_model.utf8", "user.dict.utf8", "idf.utf8", "stop_words.utf8")
+
+
+def jieba_dict(engine, cwd):
+    """The JIEBA_DICT_DIR value for an engine started in `cwd`.
+
+    The tokenizer opens its dictionaries with narrow C++ file names, which Windows reads in the system code
+    page: from an installation folder with Chinese characters it cannot open them and the engine exits at
+    once. Such a folder gets a content-named copy beside `cwd` (shared by every edition of the library),
+    named by a relative path of ASCII characters only; Windows resolves it from the wide working directory."""
+    source = Path(engine) / "dict"
+    if str(source).isascii():
+        return str(source)
+    digest = hashlib.sha256()
+    for name in JIEBA_FILES:
+        data = (source / name).read_bytes()
+        digest.update(b"%s\0%d\0" % (name.encode(), len(data)) + data)
+    name = ".jieba-" + digest.hexdigest()[:16]
+    target = Path(cwd).parent / name
+    if not target.is_dir():
+        staged = target.with_name(name + ".tmp-" + secrets.token_hex(4))
+        staged.mkdir()
+        try:
+            for file in JIEBA_FILES:
+                shutil.copyfile(source / file, staged / file)
+            staged.rename(target)
+        except OSError:
+            shutil.rmtree(staged, ignore_errors=True)
+            if not target.is_dir():
+                raise
+    return os.path.join("..", name)
+
+
+_FAILURE = re.compile(r"error|fatal|panic|fail|open|exit|denied|refused", re.IGNORECASE)
+
+
+def failure_lines(log, begun):
+    """This start's own log lines that name a failure, each cut to 200 characters, at most 2 KB in all.
+
+    Only lines written after `begun`: earlier starts may have logged document or question text."""
+    with log.open("rb") as stream:
+        stream.seek(begun)
+        text = stream.read(64 * 1024).decode("utf8", "replace")
+    kept = [line[:200] for line in text.splitlines() if _FAILURE.search(line)]
+    return "\n".join(kept)[-2048:] or None
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -168,7 +216,7 @@ class WeKnora:
 
     def environment(self, keys, *, register=False):
         env = clean_env(self.root)
-        env.update(JIEBA_DICT_DIR=str(self.engine / "dict"),
+        env.update(JIEBA_DICT_DIR=jieba_dict(self.engine, self.root),
                    SERVER_HOST=LOOP, SERVER_PORT=str(self.p), GIN_MODE="release", LOG_LEVEL="warn",
                    DB_DRIVER="sqlite", DB_PATH="./data/weknora.db", RETRIEVE_DRIVER="sqlite",
                    STORAGE_TYPE="local", LOCAL_STORAGE_BASE_DIR="./data/files",
@@ -199,8 +247,13 @@ class WeKnora:
         if 'host: "127.0.0.1"' not in config.read_text("utf8"):
             raise RuntimeError("Missing local-only server configuration")
         env = self.environment(keys, register=register)
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW if os.name == "nt" else 0
-        with (self.root / "server.log").open("ab") as f:
+        # The worker's own hidden console, shared: CTRL_BREAK reaches only a process on the sender's console,
+        # so CREATE_NO_WINDOW (a console apart) would make every stop ungraceful and fail the task.
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        log = self.root / "server.log"
+        with log.open("ab") as f:
+            # Where this start's own lines begin: the log is appended to by every start of this edition.
+            begun = f.seek(0, os.SEEK_END)
             self.proc = subprocess.Popen([str(self.engine / EXECUTABLE)], cwd=self.root, env=env, stdout=f,
                                          stderr=subprocess.STDOUT, creationflags=flags)
         try:
@@ -209,7 +262,11 @@ class WeKnora:
             if register:
                 self.api("/auth/register", {"username": "knowledge-lab", **login})
             self.token = self.api("/auth/login", login)["token"]
-        except BaseException:
+        except BaseException as error:
+            # The engine's own last words, for the local diagnostics only: the edition folder holding its log
+            # is removed with a failed task.
+            with contextlib.suppress(OSError):
+                error.engine_log = failure_lines(log, begun)
             self.close()
             raise
 
