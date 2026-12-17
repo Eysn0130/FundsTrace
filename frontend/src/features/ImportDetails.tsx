@@ -115,10 +115,14 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
 export function TableSummary({ summary, complete = false, uncertain = false }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean }) {
   const evidence = summary.mapping_evidence ?? [], documents = summary.documents ?? [], examples = summary.unresolved_examples ?? [];
   const attachmentPaths = new Set(summary.members.filter(member => member.role === 'attachment').map(member => member.member_path));
+  // Nothing counted and no sheet named a single column: the file has no heading row the rules can read.
+  const headerless = summary.accepted === 0 && documents.length > 0
+    && documents.every(document => !Array.isArray(document.columns) || document.columns.length === 0);
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
+    {headerless && <p role="note">未找到表头行。请在文件第一行补上列名后重新导入。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${failure.member_path}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
