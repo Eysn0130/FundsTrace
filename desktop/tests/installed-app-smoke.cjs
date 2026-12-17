@@ -147,6 +147,16 @@ function nativeFailureDetail(value) {
   if(value.first||value.final){detail.first=reading(value.first);detail.final=reading(value.final);}
   return detail;
 }
+// The visible windows the process owned when one was required: count, fixed kind, rectangle, foreground.
+const OWNED_WINDOW_KINDS=['chromium-window','tooltip','menu','dialog','other','unknown'];
+function nativeOwnedWindows(value) {
+  if(!value||typeof value!=='object'||!Number.isSafeInteger(value.count))return null;
+  const rect=item=>item&&['x','y','width','height'].every(key=>Number.isSafeInteger(item[key]))
+    ?{x:item.x,y:item.y,width:item.width,height:item.height}:null;
+  return {code:NATIVE_DETAIL_CODES.includes(value.code)?value.code:'other',count:value.count,
+    windows:(Array.isArray(value.windows)?value.windows:[]).slice(0,8).map(item=>({
+      kind:OWNED_WINDOW_KINDS.includes(item?.kind)?item.kind:'other',bounds:rect(item?.bounds),foreground:item?.foreground===true}))};
+}
 async function nativeStartupWindow(installRoot, processId, { action = 'Inspect', widthDip, heightDip, screenshotPath, dragXDip, menuXDip } = {}) {
   const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
     path.resolve(__dirname, '../../scripts/test-windows-startup-window.ps1'),
@@ -175,6 +185,8 @@ async function nativeStartupWindow(installRoot, processId, { action = 'Inspect',
       failureCode:codes.includes(result.failureCode) ? result.failureCode : action==='CaptionCloseForeground' ? 'NATIVE_CLOSE_FAILED' : 'NATIVE_WINDOW_FAILED' };
     const detail = nativeFailureDetail(result.failureDetail);
     if (detail) report.startupNativeFailure.detail = detail;
+    const owned = nativeOwnedWindows(result.ownedWindows);
+    if (owned) report.startupNativeFailure.ownedWindows = owned;
   }
   assert.equal(result.processBound, true);
   assert.ok(result.status === 'passed' || ['Capture','CaptionProbe','CaptionClose','CaptionCloseForeground','ZoomIn','ZoomReset'].includes(action) && result.status === 'unavailable');
@@ -1603,7 +1615,18 @@ async function restorePresentationPreferences(snapshot) {
     // Close the actual native caption button when the CI desktop supports real
     // pointer input. A fallback local window.close targets the owning root.
     if (!primary.done) {
-      report.titlebar.nativeClose = await nativeStartupWindow(config.installRoot,primary.child.pid,{action:'CaptionClose'});
+      try { report.titlebar.nativeClose = await nativeStartupWindow(config.installRoot,primary.child.pid,{action:'CaptionClose'}); }
+      catch (error) {
+        // Whether extra windows were passing (a tooltip, a menu) or stay: the same reading a second later.
+        if (report.startupNativeFailure?.ownedWindows) {
+          const first = report.startupNativeFailure;
+          await delay(1000);
+          await nativeStartupWindow(config.installRoot,primary.child.pid,{}).then(
+            () => { first.ownedWindowsAfter1s = {count:1}; }, () => { first.ownedWindowsAfter1s = report.startupNativeFailure?.ownedWindows ?? null; });
+          report.startupNativeFailure = first;
+        }
+        throw error;
+      }
       if (rememberedPresentation) {
         assert.equal(report.titlebar.nativeClose.status,'passed','PRESENTATION_MAXIMIZED_NATIVE_CLOSE_REQUIRED');
         assert.equal(report.titlebar.nativeClose.interaction?.Before?.Maximized,true,'PRESENTATION_CLOSE_EXPECTED_MAXIMIZED');
