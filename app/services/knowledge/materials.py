@@ -214,8 +214,11 @@ def prepare(name, data, *, with_cells=False, scans=None):
         items.append(entry)
     if not items or not any(item["text"].strip() for item in items):
         raise ValueError("No readable source")
-    if Path(name).suffix.lower() in PLAIN:
-        return name, data, items
+    suffix = Path(name).suffix.lower()
+    if suffix in PLAIN:
+        # Named .csv, the engine would also summarize the table with the chat model (its data-table task), even
+        # when only indexing, and index that model text beside the original. The same bytes go in as text.
+        return (name + ".txt" if suffix == ".csv" else name), data, items
     md = "\n\n".join(f"## {s['where']}\n\n{s['text']}" for s in items)
     return name + ".md", md.encode(), items
 

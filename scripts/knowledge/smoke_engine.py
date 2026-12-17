@@ -75,6 +75,8 @@ DOCUMENTS = {
     "资金说明.md": "# 资金说明\n\n甲公司向乙公司转账用于采购设备，合同编号 HT-001。\n\n"
                    "丙个人账户收到的退款属于预付款返还，不是投资收益。\n",
     "往来记录.txt": "2024年1月5日 乙公司收到甲公司货款 120.50 元。\n2024年1月6日 乙公司退回多付部分。\n",
+    # Indexed without a single chat request, like every other kind (the engine has a table task for .csv).
+    "流水摘录.csv": "日期,摘要,金额\n2024-01-05,货款,120.50\n2024-01-06,退款,-20.00\n",
 }
 
 
