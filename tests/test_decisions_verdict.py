@@ -354,7 +354,7 @@ def _counterparty_row(**changes):
         "synthetic.csv", 1, 5, ("S", 4),
         [[1, "交易时间", "2026-01-01 10:00:00"], [2, "交易金额", "100.00"], [3, "对方账号", ""],
          [4, "摘要", "转SYN-C-0003"], [5, "对方户名", None]],
-        4, "SYN-B-0002", "out", "100.00", "CNY", "2026-01-01 10:00:00")
+        4, "SYN-C-0003", "SYN-B-0002", "out", "100.00", "CNY", "2026-01-01 10:00:00")
     return row._replace(**changes)
 
 
@@ -367,12 +367,14 @@ def test_the_counterparty_question_lists_the_competition_the_check_enumerates():
     assert not any(code.startswith("number:") for code in found.rivals)
     assert found.version == "trace-counterparty-dossier-v1" and found.over is None
     assert found.refs == {f"C{column}": ("S", 4, column) for column in range(1, 6)}
-    assert '"标出号码所在格":"C4"' in found.text and '[5,"对方户名",null]' in found.text
+    assert '"标出号码所在格":"C4","标出的号码":"SYN-C-0003"' in found.text and '[5,"对方户名",null]' in found.text
     assert found == evidence_trace.counterparty_dossier(row)
     two = evidence_trace.counterparty_competition(row._replace(others=(5,)))
     assert tuple(two) == ("own:self", "number:N1")
     with pytest.raises(ValueError):
         evidence_trace.counterparty_dossier(row._replace(candidate=9))
+    with pytest.raises(ValueError):
+        evidence_trace.counterparty_dossier(row._replace(number="SYN-C-0004"))
 
 
 def test_the_counterparty_answer_stands_on_the_numbers_cell_and_only_yes_excludes():
@@ -394,4 +396,4 @@ def test_the_counterparty_dossier_bytes_are_pinned():
     assert evidence_trace.counterparty_dossier(_counterparty_row()).digest == _PINNED_COUNTERPARTY
 
 
-_PINNED_COUNTERPARTY = "a30cee8ba5f922adfcc786465cedc845c5ebabc96359b30602d9ab693b1431a2"
+_PINNED_COUNTERPARTY = "c1bf7f4b887533ac685df5182ec8ebea4335939b9260a1ec961a21bb4b797ae2"
