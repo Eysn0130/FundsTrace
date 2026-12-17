@@ -467,16 +467,13 @@ class Verdict(NamedTuple):
     # (rival, why, refs) per excluded rival, in the order given.
     excluded: tuple[tuple[str, str, tuple[str, ...]], ...]
     comment: str | None = None
-
-
-# Whether an excluded item repeated exactly (same rival, reason and records) is read once rather than refused.
-# Off: a rival named twice is a malformed answer. The one place to switch if the reviewer rules otherwise.
-DEDUPE_EXACT = False
+    # How many exact repeats were read once (a record repeated in basis or refs, an excluded item repeated whole).
+    deduped: int = 0
 
 
 def verdict_schema(spec):
     # No uniqueItems: the bundled server's grammar does not enforce it (seen repeating on the real server);
-    # read_verdict checks that every record and rival is named once.
+    # read_verdict reads repeats once and refuses a rival named twice in different ways.
     refs = {"type": "array", "items": {"type": "string", "enum": list(spec.refs)}}
     properties = {
         "basis": {**refs, "minItems": 1},
@@ -491,37 +488,45 @@ def verdict_schema(spec):
 
 def read_verdict(reply, spec):
     """The reply's final answer as a `Verdict`, or None when it does not hold together: the answer's records are
-    in its basis, every record named is in the dossier, every rival is listed there and named at most once."""
+    in its basis, every record named is in the dossier, every rival is listed there and excluded one way only.
+    An exact repeat (a record twice, an excluded item twice whole) is read once and counted: the grammar of the
+    bundled server does not keep array items unique. A rival given with another reason or other records is
+    malformed."""
     known = set(spec.refs)
+    repeats = 0
 
-    def codes(value, *, empty=False):
-        if (type(value) is not list or not value and not empty or len(set(map(str, value))) != len(value)
-                or not all(type(item) is str and item in known for item in value)):
+    def codes(value):
+        nonlocal repeats
+        if type(value) is not list or not value or not all(type(item) is str and item in known for item in value):
             return None
-        return tuple(value)
+        once = tuple(dict.fromkeys(value))
+        repeats += len(value) - len(once)
+        return once
 
     basis = codes(reply.get("basis"))
     answer = reply.get("answer")
     if basis is None or not set(spec.requires.get(answer, ())) <= set(basis):
         return None
-    excluded, seen = [], set()
+    excluded = {}
     items = reply.get("excluded")
     if type(items) is not list:
         return None
-    if DEDUPE_EXACT:
-        items = [item for index, item in enumerate(items) if item not in items[:index]]
     for item in items:
         if type(item) is not dict or set(item) != {"rival", "why", "refs"}:
             return None
         rival, why, refs = item["rival"], item["why"], codes(item["refs"])
-        if type(rival) is not str or rival not in spec.rivals or rival in seen or why not in WHY or refs is None:
+        if type(rival) is not str or rival not in spec.rivals or why not in WHY or refs is None:
             return None
-        seen.add(rival)
-        excluded.append((rival, why, refs))
+        if rival in excluded:
+            if excluded[rival] != (rival, why, refs):
+                return None
+            repeats += 1
+            continue
+        excluded[rival] = (rival, why, refs)
     comment = reply.get("comment")
     if comment is not None and not (spec.comment and type(comment) is str and len(comment) <= COMMENT_CHARS):
         return None
-    return Verdict(basis, tuple(excluded), comment)
+    return Verdict(basis, tuple(excluded.values()), comment, repeats)
 
 
 def verdict_counts(verdict, verified):
@@ -532,7 +537,7 @@ def verdict_counts(verdict, verified):
         return {}
     standing = {item.rival: item.excluded for item in verified.exclusions}
     named = {rival for rival, _why, _refs in verdict.excluded}
-    return {"verdict_basis": len(verdict.basis), "verdict_excluded": len(named),
+    return {"verdict_basis": len(verdict.basis), "verdict_excluded": len(named), "verdict_deduped": verdict.deduped,
             "verdict_rivals_matched": sum(1 for rival in named if standing.get(rival) is True),
             "verdict_rivals_wrong": sum(1 for rival in named if standing.get(rival) is False),
             "verdict_rivals_missed": sum(1 for rival in standing if rival not in named)}
