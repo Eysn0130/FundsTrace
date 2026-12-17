@@ -347,9 +347,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         if (old) retire(old);
         return binding.path;
       } catch(error) {
+        // Abandoned (a newer open, a case switch, the window closing): whatever stopped it, it gave way.
+        const superseded=binding.retired;
         retire(binding);
         if (view.opening===binding) view.opening=null;
-        throw error;
+        throw superseded ? Error('Superseded') : error;
       }
     },
     // Prewarming is speculative. Only a formal open can initiate case-home cleanup.
