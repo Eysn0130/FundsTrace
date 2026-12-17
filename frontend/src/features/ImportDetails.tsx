@@ -92,14 +92,14 @@ const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };
-export const mappingExplanation = (item: Record<string, string>) => [
-  item.member_path, `${mappingRoleNames[item.basis] || fieldNames[item.field] || item.field || '字段'} ← ${item.column || '未识别'}`,
+export const mappingExplanation = (item: Record<string, string>, shown: (path: string) => string = path => path) => [
+  item.member_path && shown(item.member_path), `${mappingRoleNames[item.basis] || fieldNames[item.field] || item.field || '字段'} ← ${item.column || '未识别'}`,
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
   item.candidate_count ? `候选列：${item.candidate_count}` : '', mappingBasis[item.basis] || item.basis,
 ].filter(Boolean).join(' · ');
-const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean) => isAttachment ? `${String(item.member_path)} · 附件原件已保留` : [
-  String(item.member_path || '来源表格'), item.sheet ? `工作表：${String(item.sheet)}` : '',
+const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
+  item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',
   item.header_row != null ? `表头第 ${String(item.header_row)} 行` : '未能唯一识别表头',
   item.row_count != null ? `来源记录 ${String(item.row_count)} 条` : '',
 ].filter(Boolean).join(' · ');
@@ -115,6 +115,8 @@ export function ResolutionSummary({ value, complete }: { value: NonNullable<Impo
 export function TableSummary({ summary, complete = false, uncertain = false }: { summary: TableSummaryData; complete?: boolean; uncertain?: boolean }) {
   const evidence = summary.mapping_evidence ?? [], documents = summary.documents ?? [], examples = summary.unresolved_examples ?? [];
   const attachmentPaths = new Set(summary.members.filter(member => member.role === 'attachment').map(member => member.member_path));
+  // Display only: an archive member's name as written; the path stays the identity.
+  const shown = (path: string) => summary.member_names?.[path] ?? path;
   // Nothing counted and no table sheet named a single column under a heading row. A PDF
   // document always lists no columns: it is not a table and never takes this hint.
   const tables = documents.filter(document => !('pdf_status' in document) && document.role !== 'pdf');
@@ -125,7 +127,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {headerless && <p role="note">未能识别表头行。请确认文件第一行是列名后重新导入。</p>}
-    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${failure.member_path}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${shown(failure.member_path)}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
     {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
@@ -134,13 +136,13 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     {summary.unresolved > 0 && <p role="note">分析仅使用可靠识别的有效流水，可能无法反映完整资金流向、金额和关联关系。未计入不代表金额为零或没有发生交易。</p>}
     {summary.accepted === 0 && <p>文件{complete ? '已处理' : '可保存处理结果'}，暂无可可靠计入的流水。</p>}
     {Object.keys(summary.currency_totals).length > 0 && <><p>可靠识别流水金额合计（按币种，含重复；非本次新增金额或净结算金额）：</p><ul>{Object.entries(summary.currency_totals).map(([currency, amount]) => <li key={currency} className="mono">{formatMoney(amount)} {currency || '未标注币种'}</li>)}</ul></>}
-    {evidence.length > 0 && <details open><summary>字段映射、金额单位与方向依据（共 {evidence.length} 项）</summary><ul>{evidence.slice(0, 50).map((item, index) => <li key={index}>{mappingExplanation(item)}</li>)}</ul>{evidence.length > 50 && <p>显示前50项，完整依据见处理报告。</p>}</details>}
+    {evidence.length > 0 && <details open><summary>字段映射、金额单位与方向依据（共 {evidence.length} 项）</summary><ul>{evidence.slice(0, 50).map((item, index) => <li key={index}>{mappingExplanation(item, shown)}</li>)}</ul>{evidence.length > 50 && <p>显示前50项，完整依据见处理报告。</p>}</details>}
     {Object.keys(summary.reason_counts).length > 0 && <details open><summary>全量校验与未计入原因</summary><ul>{Object.entries(summary.reason_counts).map(([reason, count]) => <li key={reason}>{feedbackReason(reason)}：{count} 条</li>)}</ul></details>}
     {examples.length > 0 && <details><summary>未计入记录的来源位置</summary><ul>{examples.map((row, index) => {
       const attachment = attachmentPaths.has(row.member_path);
-      return <li key={index}>{row.member_path}{!attachment && ` · 原始第 ${row.source_row} 行`} · {feedbackReason(row.reason_code)}{!attachment && <SourceFieldEvidence details={row.details} />}</li>;
+      return <li key={index}>{shown(row.member_path)}{!attachment && ` · 原始第 ${row.source_row} 行`} · {feedbackReason(row.reason_code)}{!attachment && <SourceFieldEvidence details={row.details} />}</li>;
     })}</ul></details>}
-    {documents.length > 0 && <details><summary>已检查的来源文件与工作表（共 {documents.length} 项）</summary><ul>{documents.slice(0, 50).map((item, index) => <li key={index}>{documentExplanation(item, attachmentPaths.has(String(item.member_path)))}</li>)}</ul>{documents.length > 50 && <p>显示前50项，完整清单见处理报告。</p>}</details>}
+    {documents.length > 0 && <details><summary>已检查的来源文件与工作表（共 {documents.length} 项）</summary><ul>{documents.slice(0, 50).map((item, index) => <li key={index}>{documentExplanation(item, attachmentPaths.has(String(item.member_path)), shown)}</li>)}</ul>{documents.length > 50 && <p>显示前50项，完整清单见处理报告。</p>}</details>}
   </section>;
 }
 
@@ -160,7 +162,9 @@ export function FeedbackSummary({ feedback, complete = false, uncertain = false 
   </section>;
 }
 
-export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, memberPath, openPreview = false, focusRow, pdfPage, onClearFocus, compact = false, initialRows = [], filename = '' }: { caseId: string; sourceId: string; client: FundsCaseClientV1; scopeSignal: AbortSignal; memberPath?: string; openPreview?: boolean; focusRow?: number; pdfPage?: number; onClearFocus?: () => void; compact?: boolean; initialRows?: PreviewFlow[]; filename?: string }) {
+export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, memberPath, openPreview = false, focusRow, pdfPage, onClearFocus, compact = false, initialRows = [], filename = '', memberNames }: { caseId: string; sourceId: string; client: FundsCaseClientV1; scopeSignal: AbortSignal; memberPath?: string; openPreview?: boolean; focusRow?: number; pdfPage?: number; onClearFocus?: () => void; compact?: boolean; initialRows?: PreviewFlow[]; filename?: string;
+  /** Display only: {member path: name as written} from the import's table summary. */
+  memberNames?: Record<string, string> }) {
   const [open, setOpen] = useState(false), [page, setPage] = useState(1), [reload, setReload] = useState(0);
   const [data, setData] = useState<ImportRecordPage | null>(null), [error, setError] = useState(''), [loading, setLoading] = useState(false);
   const recordsElement = useRef<HTMLDivElement>(null), recordPage = focusRow === undefined ? page : 1;
@@ -201,9 +205,9 @@ export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, me
     {loading && <p role="status">正在加载来源记录…</p>}
     {error && <p role="alert">{error}<button onClick={() => setReload(value => value + 1)}>重试来源记录</button></p>}
     {data && data.items.some(row => row.preview) && <ImportDataPreview rows={data.items.flatMap(row => row.preview ? [row.preview] : [])}
-      filename={memberPath || '当前来源'} heading="来源行数据预览" note="当前留存流水值 · 原始值与处置见下方" ariaLabel="来源行数据预览，可上下左右滚动" />}
+      filename={memberPath ? memberNames?.[memberPath] ?? memberPath : '当前来源'} heading="来源行数据预览" note="当前留存流水值 · 原始值与处置见下方" ariaLabel="来源行数据预览，可上下左右滚动" />}
     {data && <div className="ft-record-scroll" ref={recordsElement} role="region" tabIndex={0} aria-label="来源记录预览，可上下左右滚动">{data.items.map(row => <article key={row.record_no} data-focused={row.source_row === focusRow}>
-      <p>{row.member_path} · {pdfPage === undefined ? `原始第 ${row.source_row} 行` : `页内第 ${row.details.pdf_row} 条`} · {feedbackReason(row.reason_code)}</p>
+      <p>{memberNames?.[row.member_path] ?? row.member_path} · {pdfPage === undefined ? `原始第 ${row.source_row} 行` : `页内第 ${row.details.pdf_row} 条`} · {feedbackReason(row.reason_code)}</p>
       <SourceFieldEvidence details={row.details} expanded={pdfPage !== undefined || row.source_row === focusRow} />
     </article>)}</div>}
     {data && data.total === 0 && <p>未保留可查询的来源记录。</p>}

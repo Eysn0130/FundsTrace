@@ -160,3 +160,13 @@ it('shows an archive member by its written name and keeps its raw path as the id
   // A member without a written name keeps its own.
   expect(root.children[0].name).toBe('folder.2026');
 });
+it('names a member by its written name in the summary lists, keeping the raw path behind it', () => {
+  const raw = '║╧│╔╒╦╗º.csv';
+  const summary = { ...workbook(true).preview!.table_summary!, member_names: { [raw]: '合成流水.csv' },
+    member_failures: [{ member_path: raw, reason: '文件损坏或不完整' }],
+    unresolved_examples: [{ member_path: raw, source_row: 3, reason_code: 'missing_direction', details: {} }] };
+  render(createElement(TableSummary, { summary }));
+  expect(screen.getByRole('list', { name: '未导入的文件' }).textContent).toBe('未导入：合成流水.csv（文件损坏或不完整）');
+  expect(document.body.textContent).toContain('合成流水.csv · 原始第 3 行');
+  expect(document.body.textContent).not.toContain(raw);
+});
