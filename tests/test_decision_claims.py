@@ -7,7 +7,7 @@ import pytest
 from app import db
 from app.services.decisions import calibration, card_queue, claims, gates, queue
 from app.services.desktop_model_trial import Choice
-from test_product_card_queue import TEST_POLICY, _settled, _test_card, _trace, local  # noqa: F401
+from test_product_card_queue import TEST_POLICY, _settled, _test_card, _trace, calibrate, local  # noqa: F401
 
 DIGEST = "a" * 64
 claims.register_kinds({"synthetic_sole_row"})
@@ -90,8 +90,104 @@ def test_two_entries_cannot_claim_one_unit():
 
 
 class _Agreeing:
+    confidence = .98
+
     def single_choice(self, tag, material, question, options):
-        return Choice("C7", .98)
+        return Choice("C7", self.confidence)
+
+
+UNIT = ("trace", "syn-question:card-v4", "rt-synthetic:review-v1")
+
+
+def _unit_entry(**changes):
+    entry = calibration.Entry("trace", "TRACE-DEST", "synthetic_path", UNIT[1], UNIT[2], .75, .90, 40, 0, DIGEST)
+    return entry._replace(**changes)
+
+
+def _ask(check, unit=UNIT, provider=None):
+    return card_queue._answer(provider or _Agreeing(), "材料", "问题", {"C7": "第 7 列", card_queue._ABSTAIN: "待核"},
+                              DIGEST, {}, {}, {"case_id": 1}, lambda: True, lambda code: check, unit)
+
+
+HELD = claims.Verified("supported", "TRACE-DEST", "synthetic_path", facts=(FACT,),
+                       exclusions=(claims.Exclusion("column:6", FACT),), scope_digest=DIGEST)
+
+
+def test_an_empty_table_adopts_nothing():
+    assert calibration.ENTRIES == ()
+    decision = _ask(HELD)
+    assert (decision.gate.passed, decision.gate.reason) == (False, "first_vote_unmeasured")
+    assert calibration.binding(*UNIT) == "unmeasured" and not calibration.reviews_measured(*UNIT)
+
+
+@pytest.mark.parametrize("unit", [
+    ("trace", "syn-question:card-v4|tools-v2", UNIT[2]),     # another question version
+    ("trace", UNIT[1], "rt-other:review-v1"),                # another model configuration
+    ("pair", UNIT[1], UNIT[2]),                              # another domain
+    ("trace", UNIT[1], None),                                # a runtime that cannot name its revision
+    None,                                                    # no unit at all
+])
+def test_an_entry_opens_only_its_own_question_and_model(monkeypatch, unit):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(),))
+    assert _ask(HELD).gate.passed
+    decision = _ask(HELD, unit)
+    assert (decision.gate.passed, decision.gate.reason) == (False, "first_vote_unmeasured")
+
+
+@pytest.mark.parametrize("check", [
+    "supported",                                                         # the earlier bare status names no unit
+    HELD._replace(path=None),                                            # a claim type without its path
+    HELD._replace(path="other_path"),                                    # another path of the same claim type
+    HELD._replace(claim="TRACE-INTERVAL"),                               # another claim type on the same path
+])
+def test_only_the_checked_claim_type_and_path_open_the_unit(monkeypatch, check):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(),))
+    decision = _ask(check)
+    assert (decision.gate.passed, decision.gate.reason) == (False, "first_vote_unmeasured")
+
+
+def test_the_binding_changes_with_the_entries_of_its_unit():
+    entry = _unit_entry()
+    assert calibration.binding(*UNIT, entries=(entry,)) != "unmeasured"
+    assert (calibration.binding(*UNIT, entries=(entry,))
+            != calibration.binding(*UNIT, entries=(entry._replace(first_threshold=.8),)))
+    # An entry of another question or model leaves this unit's binding alone.
+    assert calibration.binding(*UNIT, entries=(entry._replace(model="rt-other:review-v1"),)) == "unmeasured"
+    assert calibration.reviews_measured(*UNIT, entries=(entry,))
+    assert not calibration.reviews_measured(*UNIT, entries=(entry._replace(review_threshold=None),))
+
+
+def test_the_model_configuration_names_the_runtime_and_the_reviewer():
+    class Runtime:
+        def __init__(self, facts):
+            self._facts = facts
+
+        def facts(self):
+            return self._facts
+
+    synthetic = Runtime({"backend": "synthetic"})
+    model = calibration.model_revision(synthetic, "review-v1")
+    assert model.startswith("rt-") and model.endswith(":review-v1")
+    assert calibration.model_revision(synthetic, "review-v2") != model
+    assert calibration.model_revision(Runtime({"backend": "synthetic", "parameters_sha256": "b" * 64}),
+                                      "review-v1") != model
+    assert calibration.model_revision(Runtime({}), "review-v1") is None
+
+
+def test_an_agreement_below_the_units_threshold_is_reviewed_not_adopted(monkeypatch):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(first_threshold=.99),))
+    decision = _ask(HELD)
+    # No review host here: the weak agreement is left for review, never adopted.
+    assert not decision.gate.passed and decision.gate.reason == "confidence_below_gate"
+    assert decision.review_gate is not None and not decision.review_gate.passed
+
+
+def test_a_unit_threshold_below_the_routing_threshold_never_lowers_it(monkeypatch):
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(first_threshold=.5),))
+    provider = _Agreeing()
+    provider.confidence = .6
+    decision = _ask(HELD, provider=provider)
+    assert not decision.gate.passed and decision.gate.reason == "confidence_below_gate"
 
 
 @pytest.mark.parametrize("check,passed,reason,kept", [
@@ -101,12 +197,12 @@ class _Agreeing:
     (claims.Verified("insufficient", "TRACE-DEST", reason="rival_unexcluded",
                      exclusions=(claims.Exclusion("column:6", None), claims.Exclusion("column:8", FACT))),
      False, "proof_failed", {"claim_rivals": 2, "claim_excluded": 1, "claim_facts": 0}),
-    ("supported", True, None, {}),
+    ("supported", False, "first_vote_unmeasured", {}),
 ])
-def test_the_card_publishes_only_what_the_domain_check_supports(check, passed, reason, kept):
+def test_the_card_publishes_only_what_the_domain_check_supports(monkeypatch, check, passed, reason, kept):
     """The card reads the shared check; the receipt keeps its counts, never its places."""
-    decision = card_queue._answer(_Agreeing(), "材料", "问题", {"C7": "第 7 列", card_queue._ABSTAIN: "待核"}, DIGEST,
-                                  {}, {}, {"case_id": 1}, lambda: True, lambda code: check, (.75, .90))
+    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(),))
+    decision = _ask(check)
     assert isinstance(decision, queue.Decision)
     assert (decision.gate.passed, decision.gate.reason) == (passed, reason)
     assert {key: value for key, value in decision.counts.items() if key.startswith("claim_")} == kept
@@ -114,18 +210,17 @@ def test_the_card_publishes_only_what_the_domain_check_supports(check, passed, r
 
 def test_a_malformed_domain_check_never_publishes():
     with pytest.raises(ValueError):
-        card_queue._answer(_Agreeing(), "材料", "问题", {"C7": "第 7 列", card_queue._ABSTAIN: "待核"}, DIGEST,
-                           {}, {}, {"case_id": 1}, lambda: True, lambda code: "proved", (.75, .90))
+        _ask("proved")
 
 
 def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkeypatch):  # noqa: F811
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
-    held = claims.Verified("supported", "TRACE-DEST", "synthetic_path", facts=(FACT,),
-                           exclusions=(claims.Exclusion("column:6", FACT),), scope_digest=DIGEST)
+    calibrate(monkeypatch, runtime, "trace", "TRACE-DEST", "synthetic_path", card_queue.question_version(TEST_POLICY))
+    held = HELD
     original = card_queue._answer
     monkeypatch.setattr(card_queue, "_answer", lambda *args: original(
-        *args[:9], lambda code: held if args[9](code) == "supported" else "refuted", *args[10:]))
+        *args[:9], lambda code: held if claims.checked(args[9](code)).supported else "refuted", *args[10:]))
     _test_card(client, cid, anchor, target)
     row = _settled(client, cid, "trace")
     assert row["outcome"] == "adopted" and len(runtime.published) == 1

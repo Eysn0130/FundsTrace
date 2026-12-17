@@ -12,13 +12,12 @@ from ... import db, mirror_pairs
 from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import first_answers
-from . import claims, evidence_pair, gates, investigate, queue, registry, review
+from . import calibration, claims, evidence_pair, gates, investigate, queue, registry, review
 from .evidence import Unavailable
 
-# A routing threshold alone never grants permission to publish. Entries are
-# per question policy, after held-out calibration of each answer path.
+# A routing threshold alone never grants permission to publish: only an entry of
+# `calibration.ENTRIES` for the checked unit does, after its held-out run.
 _THRESHOLD = 0.75
-_CALIBRATION: dict[str, tuple[float, float | None]] = {}
 _ABSTAIN = "DEFER"
 MAX_CARD_CHARS = 6000
 
@@ -33,13 +32,23 @@ def _offer(text, options):
     return choices, len(text) + len(_json(choices)) > MAX_CARD_CHARS
 
 
-def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, calibration=None):
+def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None):
+    """`unit`: the domain, question version and model configuration whose calibration entries may open
+    a write (`calibration.checked_unit`). Without one, or without an entry for the supported check's
+    claim type and path, nothing is adopted."""
     last = {}
 
     def supported(choice):
         """The domain's check of this conclusion. A bare status is the earlier form of a check."""
         last["check"] = result = claims.checked(verify(choice))
         return result.supported
+
+    def entry():
+        # The calibrated unit of the check that just held, or None.
+        if unit is None:
+            return None
+        domain, version, model = unit
+        return calibration.checked_unit(domain, last["check"], version, model)
 
     def receipt(decision):
         # Only a check that names its claim type has competition to count.
@@ -51,30 +60,40 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     first = first_answers(provider, text, question, options, active)
     if first is None:
         return "stale"
-    threshold, reviewed = calibration or (_THRESHOLD, None)
-    gate = gates.first_agreement(first, threshold=threshold, abstain=(_ABSTAIN,))
+    # The routing threshold only chooses between the program check and a review. The unit's own
+    # first threshold, read once the check names the unit, decides an adoption; never a lower one.
+    gate = gates.first_agreement(first, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
     decision = queue.Decision(gate, first, {"options": len(options)}, digest)
     if gate.passed:
         # Strong agreement never starts another model, including when the
         # independent original check contradicts the shared answer.
         if gate.choice not in options or not supported(gate.choice):
             return receipt(replace(decision, gate=gates.Gate(False, None, "proof_failed")))
-        if calibration is None:
+        found = entry()
+        if found is None:
             return receipt(replace(decision, gate=gates.Gate(False, None, "first_vote_unmeasured")))
-        return receipt(decision)
-    decision = review.with_review(provider, decision, text, question, options, threshold=threshold,
-                                  abstain=(_ABSTAIN,), measured=reviewed is not None, active=active)
+        calibrated = gates.first_agreement(first, threshold=max(_THRESHOLD, found.first_threshold),
+                                           abstain=(_ABSTAIN,))
+        if calibrated.passed:
+            return receipt(decision)
+        # Below this unit's threshold the agreement is weak: it is reviewed like any other.
+        decision = replace(decision, gate=calibrated)
+    # Votes are counted here, once the check names the unit; the review itself never adopts.
+    decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
+                                  abstain=(_ABSTAIN,), measured=True, active=active)
     if not active():
         return "stale"
     vote = decision.review_gate
     if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
         return decision
-    if (vote.passed and vote.choice in options
-            and gates.review_vote(first, vote.choice, threshold=reviewed, abstain=(_ABSTAIN,)).passed
-            and supported(vote.choice)):
-        return receipt(decision)
-    if vote.reason == "review_vote_unmeasured" and supported(decision.review):
-        return receipt(decision)
+    if vote.passed and vote.choice in options and supported(vote.choice):
+        found = entry()
+        if found is None or found.review_threshold is None:
+            # Two votes of three with evidence, in a unit whose review votes are unmeasured: recorded only.
+            return receipt(replace(decision, review_gate=gates.Gate(False, None, "review_vote_unmeasured")))
+        if gates.review_vote(first, vote.choice, threshold=max(_THRESHOLD, found.review_threshold),
+                             abstain=(_ABSTAIN,)).passed:
+            return receipt(decision)
     result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active,
                                require_confidence=True)
     if not active():
@@ -87,9 +106,9 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         checked = gates.Gate(False, None, "review_abstained")
     elif result.answer not in options or not supported(result.answer):
         checked = gates.Gate(False, None, "proof_failed")
-    elif reviewed is None:
+    elif (found := entry()) is None or found.review_threshold is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
-    elif result.confidence is None or result.confidence < reviewed:
+    elif result.confidence is None or result.confidence < found.review_threshold:
         checked = gates.Gate(False, None, "confidence_below_gate")
     else:
         checked = gates.Gate(True, result.answer, None)
@@ -139,10 +158,11 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
     version = question_version(policy, *versions)
-    calibration = _CALIBRATION.get(policy)
+    runtime = model_runtime.current(app)
+    unit = (domain, version, calibration.model_revision(runtime, review.REVIEW_VERSION))
     binding = {"source_revision": source, "analysis_revision": revision, "policy": policy,
-               "packet_version": version, "question_version": version, "threshold": str(calibration or (_THRESHOLD, "unmeasured")),
-               "review": review.binding(model_runtime.current(app), measured=bool(calibration and calibration[1]))}
+               "packet_version": version, "question_version": version, "threshold": calibration.binding(*unit),
+               "review": review.binding(runtime, measured=calibration.reviews_measured(*unit))}
     summary = {"domain": domain, "position": position}
 
     def evidence():
@@ -167,7 +187,7 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
 
         try:
             decision = _answer(provider, text, question, options, snapshot.digest, tools, schemas, scope,
-                               active, verify, calibration)
+                               active, verify, unit)
             # A revoked reread can look like missing proof. It cannot settle a reopened card.
             return decision if active() else "stale"
         except (ServiceError, HTTPException) as exc:
