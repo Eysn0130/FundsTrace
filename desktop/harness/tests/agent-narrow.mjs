@@ -70,6 +70,13 @@ try {
   await toggle(); assert.equal(await pane(), 'true');
   assert.deepEqual(await state(), { overlay: true, hidden: false, tab: false }, 'opening the pane leaves the Agent open, now floating');
   await toggle(); assert.deepEqual(await state(), { overlay: false, hidden: false, tab: false }, 'closing it docks it again');
+  // Folded for want of room with the pane open, then the pane closed: the next window size change
+  // that still fits opens it again, though the layout did not cross.
+  await toggle(); await size(1440, 808); await size(910, 640);
+  assert.deepEqual(await state(), { overlay: true, hidden: true, tab: true }, 'narrowed with the pane open: folded');
+  await toggle(); assert.deepEqual(await state(), { overlay: false, hidden: true, tab: true }, 'closing the pane leaves it folded');
+  await size(920, 640);
+  assert.deepEqual(await state(), { overlay: false, hidden: false, tab: false }, 'a size change where it fits opens it again');
   await size(1440, 808);
     // Folded by the user at a wide width: narrowing and widening leave it folded.
   await page.frameLocator('#agentPreviewDock > iframe:not([hidden])').locator('#fold').click(); await settled();

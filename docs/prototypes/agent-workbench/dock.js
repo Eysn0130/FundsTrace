@@ -171,7 +171,9 @@
       const crossed = nextLayout !== layout;
       layout = nextLayout;
       // Only startup and window size changes fold or reopen it, never opening or closing the query pane.
-      if (crossed && reason !== 'pane') queueMicrotask(() => layoutChanged?.(overlay));
+      // At a fitting width every such change is told, so an Agent folded for want of room opens again
+      // even when the query pane, not the window, is what made it fit.
+      if (reason !== 'pane' && (crossed || !overlay)) queueMicrotask(() => layoutChanged?.(overlay));
       shell.toggleAttribute('data-agent-overlay', overlay);
       upper = maxWidth;
       lower = Math.min(minimum, upper);
