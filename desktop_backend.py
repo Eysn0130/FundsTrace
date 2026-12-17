@@ -32,7 +32,8 @@ def read_bootstrap(stream):
         raise ValueError("Invalid desktop bootstrap")
     value = json.loads(line)
     required = {"protocol", "token", "dataDir", "synthetic"}
-    optional = {"modelTrial", "modelRuntime", "referenceReviewScopeFile", "bookScopeFile", *_OFFICIAL_REVIEW_FIELDS}
+    optional = {"modelTrial", "modelRuntime", "referenceReviewScopeFile", "bookScopeFile", "knowledgeEngine",
+                "knowledgeNode", *_OFFICIAL_REVIEW_FIELDS}
     if (not isinstance(value, dict) or not required <= set(value) <= required | optional
             or type(value["protocol"]) is not int or value["protocol"] != PROTOCOL
             or not isinstance(value["token"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["token"])
@@ -44,6 +45,11 @@ def read_bootstrap(stream):
     if "modelRuntime" in value and (value["synthetic"] or "modelTrial" in value
                                     or not _valid_model_runtime(value["modelRuntime"])):
         raise ValueError("Invalid local model runtime")
+    if "knowledgeEngine" in value and not _valid_knowledge_engine(value["knowledgeEngine"]):
+        raise ValueError("Invalid knowledge engine")
+    if "knowledgeNode" in value and (type(value["knowledgeNode"]) is not str
+                                     or not Path(value["knowledgeNode"]).is_absolute()):
+        raise ValueError("Invalid knowledge engine")
     if "modelTrial" in value:
         trial = value["modelTrial"]
         directory = Path(value["dataDir"]).resolve()
@@ -72,6 +78,13 @@ def read_bootstrap(stream):
 _MODEL_ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
 # The knowledge base's embedding model, when the manifest lists it.
 _EMBED_ROLE = "qwen3-embedding-06b"
+
+
+def _valid_knowledge_engine(value):
+    """The installed knowledge engine: its folder and the executable's digest the build verified."""
+    return (type(value) is dict and set(value) == {"path", "sha256"} and type(value["path"]) is str
+            and Path(value["path"]).is_absolute() and type(value["sha256"]) is str
+            and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None)
 
 
 def _valid_model_runtime(value):
@@ -291,6 +304,14 @@ def main():
                 with imports._source(original, snapshot=True) as source:
                     bound.bind(source)
         book_scope.active = bound
+    from app.services.knowledge import ENTRY_OPEN as KNOWLEDGE_OPEN
+    knowledge = None
+    # While the knowledge base is closed nothing of it runs: no engine digest, library, lock or routes, and nothing
+    # in the data folder (the entry script stays the empty one). The packaging checks the engine's digest.
+    if KNOWLEDGE_OPEN:
+        from app.services.knowledge import desktop as knowledge_desktop
+        # Without an engine (source runs) the page opens and reports the engine unavailable.
+        knowledge = knowledge_desktop.attach(app, bootstrap.get("knowledgeEngine"), bootstrap.get("knowledgeNode"))
     import uvicorn
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -342,6 +363,9 @@ def main():
         try:
             server.run(sockets=[listener])
         finally:
+            if knowledge is not None:
+                # Its workers use the model forwarder below: end them first.
+                knowledge.close()
             if runtime is not None:
                 from app.services import agent_model
                 agent_model.close(app)
@@ -352,7 +376,22 @@ def main():
                     db._con = None
 
 
+def knowledge_child(argv):
+    """A frozen backend also runs the knowledge base's isolated workers, which read no bootstrap."""
+    if argv == ["--knowledge-worker"]:
+        from app.services.knowledge import worker
+        worker.main()
+        return True
+    if argv == ["--knowledge-intake"]:
+        from app.services.knowledge import intake
+        intake.main()
+        return True
+    return False
+
+
 if __name__ == "__main__":
+    if knowledge_child(sys.argv[1:]):
+        sys.exit(0)
     try:
         main()
     except (KeyboardInterrupt, BrokenPipeError):

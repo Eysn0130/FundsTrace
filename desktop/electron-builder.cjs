@@ -17,6 +17,9 @@ const windowsIcon = path.join(__dirname, 'assets/icon.ico');
 // desktop/llama-runtime.json: the pinned upstream files and the harvested Visual C++ runtime, with its receipt.
 const llamaStage = path.resolve(__dirname, '../build/desktop/llama');
 const llamaReceipt = path.resolve(__dirname, '../build/desktop/llama-receipt.json');
+// The knowledge base's engine (Windows only), staged and checked against the engine build's digest by
+// scripts/build-windows.ps1 (desktop/knowledge-engine.cjs), with its receipt.
+const knowledgeEngine = path.resolve(__dirname, '../build/desktop/knowledge-engine');
 module.exports = {
   appId: 'com.eysn.fundstrace', productName: 'FundsTrace',
   directories: { output: '../build/desktop/electron' },
@@ -31,7 +34,7 @@ module.exports = {
     { from: path.join(__dirname, 'licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' },
         { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
     { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
-      filter: ['workbench/**', 'policy/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
+      filter: ['workbench/**', 'policy/**', 'knowledge/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
         '*.mjs', 'agent-model.cjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
     { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] }
   ],
@@ -92,10 +95,16 @@ module.exports = {
     const { verifyWorkIconInventory, verifyWorkIconFiles } = await import('./harness/runtime/verify-work-icons.mjs');
     await verifyWorkIconInventory(harnessStage);
     await verifyWorkIconFiles(path.join(resources, 'harness-adapter'));
-    if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
+    if (context.electronPlatformName === 'win32') {
+      require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
+      const { verifyEngine, engineConfig } = require('./knowledge-engine.cjs');
+      const packed = engineConfig(resources);
+      if (!packed) throw new Error('The knowledge engine is missing from the package');
+      verifyEngine(packed.path, JSON.parse(fs.readFileSync(path.join(knowledgeEngine, 'receipt.json'), 'utf8')).engine.sha256);
+    }
   },
   win: { icon: windowsIcon, target: [{ target: 'nsis', arch: ['x64'] }], signExecutable: false,
-    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }] },
+    extraResources: [{ from: llamaStage, to: 'llama', filter: ['**/*'] }, { from: knowledgeEngine, to: 'knowledge-engine', filter: ['**/*'] }] },
   nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, installerIcon: windowsIcon, uninstallerIcon: windowsIcon, include: path.join(__dirname, 'installer.nsh'), artifactName: 'FundsTrace-${version}-windows-${arch}-unsigned.${ext}' },
   publish: { provider: 'generic', url: 'https://analytix.top/fundstrace/' }
 };
