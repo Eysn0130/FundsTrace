@@ -23,8 +23,12 @@ class FakeBackend:
     def _card(self, token, checks):
         return {"review": {"token": token, "model_checks": checks, "model_check": checks[0]}}
 
-    def request(self, method, path, headers=None):
+    def request(self, method, path, headers=None, body=None):
         self.calls.append((method, path, dict(headers or {})))
+        if path == "/api/track/bulk":
+            self.tracked = body
+            return 200, {"detail": [{"anchor_id": str(body["flow_ids"][0]), "reason": "pending"}],
+                         "skipped_not_main": []}
         if method == "DELETE":
             return 200, {"ok": True}
         if "/decisions/status" in path:
@@ -268,3 +272,14 @@ def test_the_host_takes_a_staged_review_and_keeps_every_other_runtime_check(tmp_
         assert valid(installed) is product(installed) is True
     finally:
         desktop_backend._valid_model_runtime = product
+
+
+def test_tracking_first_sends_the_users_trace_of_the_anchor_then_opens_its_card():
+    backend = FakeBackend()
+    clock, sleep = _clock()
+    reply = replay.replay_one(backend, {"id": "t1", "case_id": 3, "canvas_id": 0, "anchor_id": 77}, timeout=100,
+                              clock=clock, sleep=sleep, track=True)
+    assert backend.calls[0][:2] == ("POST", "/api/track/bulk")
+    assert backend.tracked == {"case_id": 3, "canvas_id": 0, "flow_ids": [77], "direction": "target", "x": replay.TRACK_X}
+    assert backend.calls[1][0] == "GET" and backend.calls[1][1].startswith("/api/context/77?review=true")
+    assert reply["tracked"] == {"http": 200, "reason": "pending", "not_main": False}
