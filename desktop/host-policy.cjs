@@ -103,6 +103,27 @@ function modelRuntimeConfig({ resourcesPath, localModels }) {
     return { server, lowMemory: belowMemoryFloor(totalMemory), weights, review: reviewRuntime(resourcesPath, directory) };
   } catch { return undefined; }
 }
+// Whether the Agent offers 知识库查证: equal to ENTRY_OPEN in app/services/knowledge/__init__.py (a test keeps them
+// equal), which also decides the workbench entry. Closed until the local embedding model is in place.
+const KNOWLEDGE_ENTRY = false;
+// The knowledge base: the engine folder with the digest its receipt records (the backend checks the executable
+// before use) and the Harness's Node for its Markdown link helper. Installed: beside app.asar. Development: a built
+// engine named by FT_KNOWLEDGE_ENGINE and FT_KNOWLEDGE_ENGINE_SHA256, and FT_HARNESS_NODE. Absent parts are left out.
+function knowledgeConfig({ packaged, platform, resourcesPath, env }) {
+  const node = packaged ? path.join(resourcesPath, 'harness-node', 'bin', platform === 'win32' ? 'node.exe' : 'node') : env.FT_HARNESS_NODE;
+  let engine = !packaged && env.FT_KNOWLEDGE_ENGINE && { path: env.FT_KNOWLEDGE_ENGINE, sha256: env.FT_KNOWLEDGE_ENGINE_SHA256 };
+  if (packaged) {
+    // The digest the build checked, from the receipt staged with the engine (desktop/knowledge-engine.cjs).
+    const folder = path.join(resourcesPath, 'knowledge-engine');
+    try { engine = { path: folder, sha256: JSON.parse(fs.readFileSync(path.join(folder, 'receipt.json'), 'utf8')).engine.sha256 }; }
+    catch { engine = undefined; }
+  }
+  const value = {
+    ...(engine && path.isAbsolute(engine.path) && /^[0-9a-f]{64}$/.test(engine.sha256 || '') ? { knowledgeEngine: engine } : {}),
+    ...(typeof node === 'string' && path.isAbsolute(node) ? { knowledgeNode: node } : {}),
+  };
+  return Object.keys(value).length ? value : undefined;
+}
 function launchConfig({ packaged, platform = process.platform, arch = process.arch, resourcesPath, repoRoot, python, dataDir, synthetic = false, modelTrial = false, localModels, env = process.env }) {
   if (!path.isAbsolute(dataDir)) throw new Error('Data directory must be absolute');
   if (packaged && synthetic) throw new Error('Synthetic mode is not available in packaged applications');
@@ -151,10 +172,12 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
   cleanEnv.PYTHONNOUSERSITE = '1'; cleanEnv.PYTHONDONTWRITEBYTECODE = '1'; cleanEnv.PYTHONUNBUFFERED = '1'; cleanEnv.PYTHONUTF8 = '1';
   const modelRuntime = packaged && platform === 'win32' && !synthetic && !modelTrial && localModels
     ? modelRuntimeConfig({ resourcesPath, localModels }) : undefined;
+  const knowledge = knowledgeConfig({ packaged, platform, resourcesPath, env });
   return { command, args, cwd, env: cleanEnv, dataDir, synthetic,
+    ...(knowledge ? { knowledge } : {}),
     ...(modelTrial ? { modelTrial: modelEndpoints } : {}),
     ...(modelRuntime ? { modelRuntime } : {}),
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE, reviewRuntime, modelRuntimeConfig, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig, KNOWLEDGE_ENTRY };

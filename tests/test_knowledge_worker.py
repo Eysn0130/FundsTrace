@@ -1,0 +1,93 @@
+"""The knowledge worker's stdin payload, event lines and failure codes."""
+import io
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from app import paths as app_paths
+from app.services.knowledge import library, paths, service, worker
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    folder = (tmp_path / "data").resolve()
+    monkeypatch.setattr(app_paths, "DATA_DIR", folder)
+    return folder
+
+
+def run(monkeypatch, capsys, payload):
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode())))
+    monkeypatch.setattr(worker, "requests", [])
+    monkeypatch.setattr(worker, "phase", "starting")
+    code = 0
+    try:
+        worker.main()
+    except SystemExit as stop:
+        code = stop.code
+    return code, [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def test_events_and_failure_code_from_an_action(data_dir, monkeypatch, capsys):
+    root = paths.general_root()
+    library.seed(root)
+    seen = {}
+
+    def stub(payload, workspace, engine, before):
+        seen.update(root=workspace, engine=engine, before=before)
+        worker.send("loading")
+        worker.requests.append({"role": "wiki", "code": 200, "ms": 4, "size": 9, "sha256": "x"})
+        worker.send("processing", phase="parsing")
+        raise RuntimeError("Insufficient space for staging")
+
+    monkeypatch.setitem(worker.ACTIONS, "stub", stub)
+    payload = {"action": "stub", "root": str(root), "base": library.state(root), "engine": "/engine"}
+    code, events = run(monkeypatch, capsys, payload)
+    assert code == 1
+    assert seen["root"] == root and str(seen["engine"]) == "/engine" and seen["before"] == payload["base"]
+    assert [e["event"] for e in events] == ["loading", "processing", "failed"]
+    # Only counts and codes of the last requests leave the worker, never sizes or digests.
+    assert events[-1] == {"event": "failed", "reason": "RuntimeError", "stage": "processing", "code": "capacity",
+                          "requests": [{"role": "wiki", "code": 200, "ms": 4}]}
+
+
+@pytest.mark.parametrize("message,code", [("DSH exit 3 abc", "harness_exit"), ("Stale review", "stale"),
+                                          ("Something else", "other")])
+def test_failure_table(data_dir, monkeypatch, capsys, message, code):
+    root = paths.general_root()
+    library.seed(root)
+
+    def stub(*_):
+        raise ValueError(message)
+
+    monkeypatch.setitem(worker.ACTIONS, "stub", stub)
+    _, events = run(monkeypatch, capsys, {"action": "stub", "root": str(root), "base": library.state(root),
+                                          "engine": "/engine"})
+    assert events == [{"event": "failed", "reason": "ValueError", "stage": "starting", "code": code,
+                       "requests": []}]
+
+
+def test_workspace_and_base_are_checked_again(data_dir, monkeypatch, capsys, tmp_path):
+    root = paths.general_root()
+    library.seed(root)
+    called = []
+    monkeypatch.setitem(worker.ACTIONS, "stub", lambda *_: called.append(1))
+    stale = {**library.state(root), "sequence": 5}
+    _, events = run(monkeypatch, capsys, {"action": "stub", "root": str(root), "base": stale, "engine": "/e"})
+    assert events[-1]["event"] == "failed"
+    outside = tmp_path / "other"
+    outside.mkdir()
+    _, events = run(monkeypatch, capsys, {"action": "stub", "root": str(outside), "base": stale, "engine": "/e"})
+    assert events[-1]["event"] == "failed" and events[-1]["reason"] == "ValueError"
+    assert called == []
+
+
+def test_spawned_worker_speaks_the_same_protocol(tmp_path):
+    # The real launcher, source mode: a workspace outside the data folder is refused in the child.
+    proc = service.spawn_worker({"action": "review", "root": str(tmp_path), "base": {}, "engine": "/e"})
+    with proc:
+        lines = [json.loads(line) for line in proc.stdout]
+    assert proc.returncode == 1
+    assert lines == [{"event": "failed", "reason": "ValueError", "stage": "starting", "code": "other",
+                      "requests": []}]

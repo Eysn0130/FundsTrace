@@ -107,6 +107,9 @@ def test_resource_boundary_includes_runtime_html_scripts(tmp_path, monkeypatch):
         parser.feed((builder.ROOT / 'static' / page).read_text(encoding='utf-8'))
         parser.close()
     assert references
+    # The knowledge page's entry is a backend route that serves the packaged static/knowledge/desk.js.
+    assert 'api/knowledge/rail.js' in references
+    references.discard('api/knowledge/rail.js')
     assert all(name.startswith('static/') for name in references)
     # Exercise the actual resource collector with synthetic files, so this does
     # not read local activation material or require an existing frontend build.
