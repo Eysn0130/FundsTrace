@@ -5,7 +5,12 @@ v0.9.1, internal/application/repository/retriever/sqlite: the FTS5 table it fill
 by bm25) on the published edition's database, opened read-only; `wiki_page` reads the page from the
 edition's view. So the embedding model is never asked for anything: there is no model client here at all.
 Results name the document, chunk and its text, which the caller can check against the original
-(evidence.matched_chunks). Only the published head is read, never staging.
+(evidence.matched_chunks). Only the published head is read, never staging. A chunk's text has no length
+limit here: whoever offers these lookups to a model cuts them to that question's budget.
+
+A case with no knowledge base yet has nothing to find (an empty list, None). A knowledge base that is there
+but cannot be read (a damaged or unexpected database, a broken pointer) raises Unavailable, so a review
+records the lookup as not done rather than as finding nothing.
 """
 from pathlib import Path
 import sqlite3
@@ -15,6 +20,13 @@ from urllib.parse import unquote
 from . import library, paths
 
 LIMIT = 20
+# The engine release the query below is ported from; tests fail once scripts/knowledge/upstream.json moves.
+PORTED_FROM = ("v0.9.1", "71c32af9273482e0dad013d0e3bea2f4d719516c")
+
+
+class Unavailable(RuntimeError):
+    """The case's knowledge base exists but could not be read: the lookup did not happen."""
+
 # The Han script (Go's unicode.Han, Unicode 15.1), which the engine indexes as bigrams.
 _HAN = ((0x2E80, 0x2E99), (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5), (0x3005, 0x3005), (0x3007, 0x3007),
         (0x3021, 0x3029), (0x3038, 0x303B), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFA6D),
@@ -83,10 +95,19 @@ def _published(case):
     root = paths.case_root(case)
     if not (root / "current.json").is_file():
         return None, None
-    head = library.state(root)["head"]
-    if head is None:
-        return None, None
-    return root / head, library.snapshot(root, head)
+    try:
+        head = library.state(root)["head"]
+        if head is None:
+            return None, None
+        view = library.snapshot(root, head)
+        # Every field the lookups use, read once here so a malformed view is Unavailable, not a miss.
+        if not all(isinstance(doc["id"], str) and isinstance(doc["name"], str)
+                   and all({"id", "chunk_index", "content"} <= chunk.keys() for chunk in doc["chunks"])
+                   for doc in view["documents"]) or not all(isinstance(page, dict) for page in view["pages"]):
+            raise ValueError("Unexpected view")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Unavailable("Knowledge base could not be read") from error
+    return root / head, view
 
 
 def search(case, query, limit=LIMIT):
@@ -99,11 +120,20 @@ def search(case, query, limit=LIMIT):
     if folder is None or not expression:
         return []
     chunks = {c["id"]: (doc, c) for doc in view["documents"] for c in doc["chunks"]}
-    kb = library.read(folder / "binding.json")["kb"]
-    database = Path(folder / "data/weknora.db").resolve()
-    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
-        rows = db.execute(_QUERY, (expression, kb, limit * 4)).fetchall()
-    db.close()
+    try:
+        kb = library.read(folder / "binding.json")["kb"]
+        database = Path(folder / "data/weknora.db").resolve(strict=True)
+        # Nothing may be left in the edition. With no engine on it there is no WAL (publishing checkpoints
+        # it), and "immutable" reads the file without creating -wal/-shm or taking locks. While the engine
+        # serves the edition its WAL files exist, and a read-only connection joins them for a consistent read.
+        live = database.with_name(database.name + "-wal").exists()
+        db = sqlite3.connect(database.as_uri() + ("?mode=ro" if live else "?immutable=1"), uri=True)
+        try:
+            rows = db.execute(_QUERY, (expression, kb, limit * 4)).fetchall()
+        finally:
+            db.close()
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+        raise Unavailable("Knowledge base could not be read") from error
     found = []
     for chunk_id, document_id, text, score in rows:
         doc, chunk = chunks.get(chunk_id, (None, None))

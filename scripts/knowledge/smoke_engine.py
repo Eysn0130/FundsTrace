@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -188,14 +189,28 @@ def main():
         if "预付款返还" not in found or not report["query_embeddings"]:
             raise SystemExit("retrieval did not use the embedding model or missed the source: "
                              + json.dumps(report, ensure_ascii=False) + found[:300])
-        # The background review's keyword lookup on the database the engine just built: same chunk as the
-        # engine's search, and not one embedding asked for.
+        # The background review's keyword lookup (lookup.search) against the engine's own keyword search on the
+        # same edition: the engine falls back to keywords alone when its relay refuses embeddings. Same hit
+        # set for a number, a lone Han character and punctuated text, with the engine running and stopped,
+        # and not one embedding asked for.
         from app.services.knowledge import lookup
+        queries = ["001", "退", "退款，预付款！"]
         before = models.embedded()
-        hits = lookup.search("7", "预付款返还")
-        report["lookup"] = {"hits": len(hits), "embeddings": models.embedded() - before}
-        if not hits or "预付款返还" not in hits[0]["text"] or hits[0]["chunk"] not in found or report["lookup"]["embeddings"]:
-            raise SystemExit("keyword lookup differs from the engine: " + json.dumps(report, ensure_ascii=False))
+        keyword_relay = Relay(open_upstream(Models().upstream_spec("foreground"), "foreground"), keys["key"],
+                              keys["port"], model="qwen35-9b", embedding=None, generation=False,
+                              priority="foreground")
+        engine_hits, live_hits = {}, {}
+        with keyword_relay, library.serve(root, library.state(root)["head"], engine=engine) as store:
+            for query in queries:
+                reply = json.dumps(engine_files.mcp(store, "search_knowledge", {"query": query}), ensure_ascii=False)
+                engine_hits[query] = sorted(set(re.findall(r'chunk_id=\\?"([^"\\]+)', reply)))
+                live_hits[query] = sorted(hit["chunk"] for hit in lookup.search("7", query))
+        stopped_hits = {query: sorted(hit["chunk"] for hit in lookup.search("7", query)) for query in queries}
+        report["lookup"] = {"hits": {q: len(engine_hits[q]) for q in queries}, "embeddings": models.embedded() - before}
+        if (not all(engine_hits.values()) or engine_hits != live_hits or engine_hits != stopped_hits
+                or report["lookup"]["embeddings"]):
+            raise SystemExit("keyword lookup differs from the engine: " + json.dumps(
+                {"engine": engine_hits, "running": live_hits, "stopped": stopped_hits, **report}, ensure_ascii=False))
         vault = call("export", {"case": "7", "session": bound["session"], "seq": seq})
         reader = call("export", {"case": "7", "session": bound["session"], "seq": seq, "reader": True})
         report["export"] = {"markdown_pages": vault["count"], "reader_files": reader["files"]}

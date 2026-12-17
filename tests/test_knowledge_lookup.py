@@ -119,3 +119,58 @@ def test_a_case_without_a_knowledge_base(tmp_path, monkeypatch):
         lookup.search("../7", "收益")
     with pytest.raises(ValueError):
         lookup.search("7", "收益", limit=0)
+
+
+def _files(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("engine_running", [False, True])
+def test_search_leaves_the_published_edition_untouched(tmp_path, monkeypatch, engine_running):
+    folder = _edition(tmp_path, monkeypatch)
+    writer = None
+    if engine_running:
+        # As the engine serving this edition does: an open connection with its WAL files.
+        writer = sqlite3.connect(folder / "data/weknora.db")
+        writer.execute("SELECT count(*) FROM lite_embeddings").fetchone()
+    try:
+        before = _files(folder)
+        assert lookup.search("7", "预付款") and lookup.wiki_page("7", "投资收益")
+        after = _files(folder)
+        assert after.keys() == before.keys()
+        # The running engine's shared-memory index takes the reader's read mark; every data file is unchanged.
+        assert {k: v for k, v in after.items() if not k.endswith("-shm")} == \
+               {k: v for k, v in before.items() if not k.endswith("-shm")}
+        assert engine_running or not any(k.endswith(("-shm", "-wal")) for k in after)
+    finally:
+        if writer is not None:
+            writer.close()
+
+
+@pytest.mark.parametrize("damage", ["database", "table", "pointer", "view", "binding"])
+def test_a_knowledge_base_that_cannot_be_read_is_unavailable_not_empty(tmp_path, monkeypatch, damage):
+    folder = _edition(tmp_path, monkeypatch)
+    if damage == "database":
+        (folder / "data/weknora.db").write_bytes(b"not a database" * 100)
+    elif damage == "table":
+        db = sqlite3.connect(folder / "data/weknora.db")
+        db.execute("DROP TABLE lite_embeddings_fts")
+        db.commit()
+        db.close()
+    elif damage == "pointer":
+        (folder.parent / "current.json").write_text('{"format": 1, "head": "../x", "sequence": 1, "lineage": ["../x"]}')
+    elif damage == "view":
+        (folder / "view.json").write_text('{"documents": [{"id": "doc-a"}], "pages": []}')
+    else:
+        (folder / "binding.json").unlink()
+    with pytest.raises(lookup.Unavailable):
+        lookup.search("7", "预付款")
+    if damage in ("pointer", "view"):
+        with pytest.raises(lookup.Unavailable):
+            lookup.wiki_page("7", "投资收益")
+
+
+def test_the_query_is_ported_from_the_shipped_engine():
+    # A new engine release can change the index or the query: port it again, then move PORTED_FROM.
+    pinned = json.loads((app_paths.ROOT / "scripts/knowledge/upstream.json").read_text(encoding="utf-8"))["weknora"]
+    assert (pinned["tag"], pinned["commit"]) == lookup.PORTED_FROM
