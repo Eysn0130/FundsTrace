@@ -113,7 +113,7 @@ def main():
         def chat_models(self):
             return {"9b": "qwen35-9b"}
 
-        def upstream_spec(self, priority):
+        def upstream_spec(self, priority, embedding_only=False):
             return {"kind": "loopback", "port": models.server_port, "key": "smoke"}
 
     # The built knowledge page (node frontend/knowledge/build.mjs static/knowledge): the exports copy its reader.
