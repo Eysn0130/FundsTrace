@@ -182,6 +182,18 @@ if ($Report.failureCode -ne 'NATIVE_GEOMETRY' -or $Report.failureDetail.code -cn
     $Report.failureDetail.step -cne 'maximizeButton' -or $Report.failureDetail.first.window.x -ne 100 -or
     $Report.failureDetail.final.window.x -ne 124 -or $Report.failureDetail.final.client.x -ne 132 -or
     $Report.failureDetail.final.dpi -ne 96) { throw 'GEOMETRY_MISMATCH_DETAIL_LOST' }
+# A window count failure lists the owned windows by fixed kind, never by title.
+$sample = [FundsTraceStartupWindow+OwnedWindowSample]::new()
+$sample.Kind = 'tooltip'; $sample.Foreground = $false
+$sample.Bounds = [FundsTraceStartupWindow+Rectangle]@{ X = 10; Y = 20; Width = 80; Height = 24 }
+$main = [FundsTraceStartupWindow+OwnedWindowSample]::new()
+$main.Kind = 'chromium-window'; $main.Foreground = $true
+$main.Bounds = [FundsTraceStartupWindow+Rectangle]@{ X = -8; Y = -8; Width = 1040; Height = 744 }
+[FundsTraceStartupWindow]::LastOwnedWindows = [System.Collections.Generic.List[FundsTraceStartupWindow+OwnedWindowSample]]@($main, $sample)
+$Action = 'CaptionClose'; $Stage = 'uniqueVisibleWindow'; $Report = [ordered]@{}; $ExitCode = 0
+try { throw 'UNIQUE_WINDOW_REQUIRED' } catch { . $failureHandler }
+if ($Report.status -ne 'failed' -or $Report.ownedWindows.count -ne 2 -or $Report.ownedWindows.windows[1].kind -cne 'tooltip' -or
+    $Report.ownedWindows.windows[0].foreground -ne $true -or $Report.ownedWindows.windows[1].bounds.width -ne 80) { throw 'OWNED_WINDOWS_DETAIL_LOST' }
 # Run the installer's actual required-check block, without running an installer.
 # The private update fixture remains exempt; ordinary installs must reject every
 # omitted check, false result and the truthy JSON string "true".
