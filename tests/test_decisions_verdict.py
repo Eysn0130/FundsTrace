@@ -131,3 +131,51 @@ def test_the_agent_asks_for_and_reads_the_structured_answer_only_when_the_domain
 
     broken, _ = _agent(_reply(basis=["R0"]), verdict=_SPEC)
     assert (broken.answer, broken.reason) == (None, "investigation_reply_invalid")
+
+
+def test_the_trace_dossier_bytes_are_pinned():
+    # Changing these bytes changes trace-dossier-v1: bump DOSSIER instead of updating the digest.
+    from hashlib import sha256
+    found = evidence_trace.dossier(_window(), _OPTIONS)
+    assert sha256(found.text.encode("utf-8")).hexdigest() == found.digest == _PINNED_TRACE
+    packed = evidence_trace.dossier(_window(outflows=20, filler="X" * 150), _OPTIONS)
+    assert packed.digest == _PINNED_TRACE_PACKED
+
+
+_PINNED_TRACE = "6e05434b331dd75b24b761bef4b23cbd51142440d32e22845f975ce52bde167e"
+_PINNED_TRACE_PACKED = "5906468e814a0bc64139240b20e055e902b2e8308d296536af380cf97aac2a53"
+
+
+def test_an_abstention_is_told_it_may_stand_on_the_arrival_alone():
+    spec = _SPEC._replace(abstain=("R0",))
+    found, provider = _agent({"answer": "DEFER", "confidence": 0.5, "basis": ["R0"], "excluded": []}, verdict=spec)
+    assert found.answer == "DEFER" and found.verdict.basis == ("R0",)
+    assert "选待核项时 basis 只写R0即可" in provider.prompt
+
+
+_TRIAL = __import__("pathlib").Path(__file__).parent / "fixtures" / "verdict_v1_trial"
+
+
+def _trial():
+    """A synthetic question with the verdict-v1 answer schema, for a run on the bundled review server."""
+    import json
+    window = _window(outflows=3)
+    options = {"R1": "仅原第3行的出账全部来自本笔", "R2": "仅原第4行的出账全部来自本笔", "R3": "仅原第5行的出账全部来自本笔",
+               "ALL": "原第3、4、5行的全部出账均来自本笔", "RANGE": "只能给出条件区间，不认定唯一去向", "DEFER": "证据不足，保留待核"}
+    found = evidence_trace.dossier(window, options)
+    spec = investigate.VerdictSpec(tuple(found.refs), found.rivals,
+                                   {"R1": ("R1",), "R2": ("R2",), "R3": ("R3",), "ALL": ("R1", "R2", "R3")},
+                                   comment=True, abstain=("R0",))
+    provider = _Provider({"answer": "DEFER", "confidence": 0.5, "basis": ["R0"], "excluded": []})
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    investigate.agent(provider, SimpleNamespace(first={}), found.text, "本笔入账去了哪里？", options, {"t": tool},
+                      {"t": tool.target_schema}, {}, lambda: True, require_confidence=True, verdict=spec)
+    return (json.dumps(provider.schema, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            provider.prompt + "\n")
+
+
+def test_the_trial_files_for_the_review_server_match_the_code():
+    schema, prompt = _trial()
+    assert (_TRIAL / "schema.json").read_text(encoding="utf-8") == schema
+    assert (_TRIAL / "prompt.txt").read_text(encoding="utf-8") == prompt

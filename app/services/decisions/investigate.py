@@ -378,6 +378,8 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         schema["required"].append("confidence")
     if verdict is not None:
         prompt += VERDICT_PROMPT
+        if verdict.abstain:
+            prompt += f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可，excluded 可为空。"
         schema["properties"].update(verdict_schema(verdict))
         schema["required"] += ["basis", "excluded"]
     lent = as_review_tools(tools, schemas, binding)
@@ -454,6 +456,9 @@ class VerdictSpec(NamedTuple):
     requires: Mapping[str, tuple[str, ...]]
     # Whether the answer may carry a short plain comment (shown beside the trace card, never checked).
     comment: bool = False
+    # The records an abstention may stand on alone (the trace arrival), named in the prompt so that a model that
+    # abstains does not cite records only to fill the form.
+    abstain: tuple[str, ...] = ()
 
 
 class Verdict(NamedTuple):

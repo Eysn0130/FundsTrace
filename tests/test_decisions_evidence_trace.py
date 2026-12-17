@@ -221,3 +221,33 @@ def test_record_tools_refuse_a_record_or_binding_outside_the_question(client, ma
         tool.run({**binding, "record_ids": [other]}, {"record": 1})
     assert evidence_trace.schema("same_amount_rivals", 3)["properties"]["record"]["enum"] == [0, 1, 2]
     assert set(evidence_trace.TOOLS) == {"window_outflows", "balance_recount"}
+
+
+def test_record_tools_show_numbers_as_written_never_internal_ledger_keys(client, make_case):
+    from test_event_import import csv_rows
+    from test_folder_evidence import accepted
+    from test_principal_network_api import own
+
+    cid = make_case("Synthetic trace typed entities")
+    accepted(client, cid, [("synthetic-network.csv", csv_rows([
+        own("SYN-B", "SYN-A", "SYN-B", "SYN-E1", 0, "100.00"),
+        own("SYN-B", "SYN-B", "SYN-C", "SYN-E2", 1, "0.00"),
+        own("SYN-C", "SYN-B", "SYN-C", "SYN-E2", 1, "100.00")]))], scope_bank=None)
+    rows = db.q_raw("""select id,raw_self_account,raw_payer_account,raw_payee_account,self_account
+        from effective_flows where case_id=? order by trade_time,id""", [cid])
+    arrival = next(row for row in rows if row["raw_self_account"] == "SYN-B" and row["raw_payer_account"] == "SYN-A")
+    outflow = next(row for row in rows if row["raw_self_account"] == "SYN-B" and row["raw_payee_account"] == "SYN-C")
+    assert arrival["self_account"].startswith("fte_")  # the ledger key is an internal identity key
+    binding = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid),
+               "anchor_id": str(arrival["id"]), "record_ids": [str(outflow["id"])]}
+
+    found = [evidence_trace.RECORD_TOOLS["counterpart_cells"].run(binding, {"record": 1}),
+             evidence_trace.RECORD_TOOLS["same_amount_rivals"].run(binding, {"record": 1, "window": "day"}),
+             evidence_trace.TOOLS["window_outflows"].run(binding, {"window": "day"})]
+
+    assert found[0].numbers["counter_columns"] >= 1 and found[0].numbers["mirror_rows"] == 1, found[0].text
+    assert "\"收款账号\"=\"SYN-C\"" in found[0].text, found[0].text
+    assert '对方"SYN-C"自己的账本' in found[0].text
+    assert found[1].numbers["counter_ledger"] == 1 and '对方"SYN-' in found[1].text, found[1].text
+    assert '"SYN-B"于' in found[2].text and '去向"SYN-C"' in found[2].text, found[2].text
+    assert not any("fte_" in item.text for item in found)
