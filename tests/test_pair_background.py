@@ -114,3 +114,62 @@ def test_without_a_model_path_the_group_is_never_asked_and_keeps_its_rule_reason
     assert [item["position"] for item in status["ended"] if item["domain"] == "pair"] == [position]
     assert not [call for call in runtime.seen if call[0] in ("d1-2b", "d3-nano") and "账簿原行" in call[1]]
     assert state(client, cid) == (6, "90.00", 1)
+
+
+def test_a_case_runs_one_round_at_a_time_and_a_later_trigger_adds_one_more(client, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(apps, "_running", {})
+    monkeypatch.setattr(apps, "_again", set())
+    entered, release, rounds = threading.Event(), threading.Event(), []
+
+    def work(case_id):
+        rounds.append(case_id)
+        entered.set()
+        assert release.wait(10)
+
+    thread = apps.start(7, work, "test-round")
+    assert entered.wait(10)
+    # Two more triggers while the first round runs: merged into one more round.
+    assert apps.start(7, work, "test-round") is None and apps.start(7, work, "test-round") is None
+    release.set()
+    thread.join(10)
+    assert rounds == [7, 7] and not apps._running
+
+
+def test_stopping_ends_the_round_at_its_next_step_and_starts_no_other(client, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(apps, "_running", {})
+    monkeypatch.setattr(apps, "_again", set())
+    entered, steps = threading.Event(), []
+
+    def work(case_id):
+        while not apps.stopping():
+            steps.append(case_id)
+            entered.set()
+            time.sleep(0.01)
+
+    apps.start(8, work, "test-round")
+    assert entered.wait(10)
+    try:
+        assert apps.stop(10) and not apps._running
+        assert apps.start(9, work, "test-round") is None
+    finally:
+        apps.serve(client.app)
+
+
+def test_a_failed_round_is_recorded_and_never_reaches_the_writer(client, make_case, local, monkeypatch):
+    from app import diagnostics
+
+    local()
+    cid, _, _, _ = _books(client, make_case)
+    recorded = []
+    monkeypatch.setattr(diagnostics, "record", lambda event, **fields: recorded.append(event))
+    monkeypatch.setattr(pair_group, "_background_order", lambda case_id: 1 / 0)
+    thread = pair_group.enqueue_pending(cid)
+    if thread is not None:
+        thread.join(10)
+    _until(lambda: "pair_background_failed" in recorded)
+    monkeypatch.setattr(apps, "served", lambda: 1 / 0)
+    assert pair_group.enqueue_pending(cid) is None and recorded.count("pair_background_failed") == 2

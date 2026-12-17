@@ -398,33 +398,40 @@ def _background_order(case_id):
 def enqueue_pending(case_id):
     """After a writer committed a change to this case's sources: queue every group the rules left
     undecided, in each running application that serves models (`apps.serve`), on a thread of its own so the
-    writer never waits for it. Never inside a transaction: it may still roll back, and its owner calls this
-    once it has committed. A failure is the background work's, recorded under its own name, never the
-    writer's."""
-    import threading
-
-    from ... import db as database
+    writer never waits for it (`apps.start`: one per case, a later trigger merged into one more round).
+    Never inside a transaction: it may still roll back, and its owner calls this once it has committed.
+    Never raises: a failure is the background work's, recorded under its own name, never the writer's."""
+    from ... import db as database, diagnostics
     from .. import decisions
     from . import apps
 
-    if getattr(database._transaction_state, "depth", 0):
-        return
-    served = [app for app in apps.served() if decisions.runtime_present(app.state)]
-    if not served:
-        return
+    try:
+        if getattr(database._transaction_state, "depth", 0):
+            return
+        if not any(decisions.runtime_present(app.state) for app in apps.served()):
+            return
+        return apps.start(case_id, _ask_pending, "pair-background")
+    except Exception as error:
+        diagnostics.record("pair_background_failed", error=error)
 
-    def run():
-        from ... import diagnostics
-        try:
-            for key in _background_order(int(case_id)):
-                for app in served:
-                    background(app, int(case_id), key)
-        except Exception as error:
+
+def _ask_pending(case_id):
+    """One round over the case's undecided groups. Ends at the next group once the database is about to
+    close; what it was reading then is not a failure."""
+    from ... import diagnostics
+    from .. import decisions
+    from . import apps
+
+    try:
+        for key in _background_order(case_id):
+            for app in apps.served():
+                if apps.stopping():
+                    return
+                if decisions.runtime_present(app.state):
+                    background(app, case_id, key)
+    except Exception as error:
+        if not apps.stopping():
             diagnostics.record("pair_background_failed", error=error)
-
-    thread = threading.Thread(target=run, name="pair-background", daemon=True)
-    thread.start()
-    return thread
 
 
 def background(app, case_id, key):

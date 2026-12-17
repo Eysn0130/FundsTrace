@@ -88,6 +88,8 @@ async def application_lifespan(application):
     yield
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
+    # So does the round asking a case's pending groups in the background (decisions.apps).
+    decision_apps.stop(10)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
