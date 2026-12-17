@@ -251,3 +251,25 @@ def test_record_tools_show_numbers_as_written_never_internal_ledger_keys(client,
     assert found[1].numbers["counter_ledger"] == 1 and '对方"SYN-' in found[1].text, found[1].text
     assert '"SYN-B"于' in found[2].text and '去向"SYN-C"' in found[2].text, found[2].text
     assert not any("fte_" in item.text for item in found)
+
+
+def test_counterpart_cells_search_the_other_ledger_as_far_as_the_check_does(client, make_case):
+    # One horizon for the tool and the check of a written counterparty: a mirror 3 days off is shown, 4 is not.
+    cid = make_case("Synthetic trace counter horizon")
+    register(client, cid, ledger("b.csv", [
+        "2026-01-01 10:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00",
+        "2026-01-05 11:00:00,SYN-B-0002,SYN-C-0003,借,100.00,500.00"]))
+    register(client, cid, ledger("c.csv", [
+        "2026-01-08 11:00:00,SYN-C-0003,SYN-B-0002,贷,100.00,100.00",
+        "2026-01-09 11:00:00,SYN-C-0003,SYN-B-0002,贷,100.00,200.00",
+        "2026-01-20 11:00:00,SYN-C-0003,SYN-E-0005,借,100.00,100.00"]))
+    rows = {(row["self_account"], str(row["trade_time"])): str(row["id"]) for row in db.q_raw(
+        "select id,self_account,trade_time from effective_flows where case_id=?", [cid])}
+    binding = {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid),
+               "anchor_id": rows["SYN-B-0002", "2026-01-01 10:00:00"],
+               "record_ids": [rows["SYN-B-0002", "2026-01-05 11:00:00"]]}
+
+    found = evidence_trace.RECORD_TOOLS["counterpart_cells"].run(binding, {"record": 1})
+
+    assert evidence_trace.COUNTER_HORIZON == 3
+    assert found.numbers["mirror_rows"] == 1 and "前后3天内" in found.text, found.text

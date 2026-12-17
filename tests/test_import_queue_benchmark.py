@@ -115,10 +115,12 @@ def controlled_sampler(tmp_path, monkeypatch, *, steps=1):
     return sampler
 
 
-@pytest.mark.parametrize(("kind", "filename"), [("binding", "lookup.sqlite"), ("plan", "plan.sqlite")])
-def test_disappearing_private_directory_discards_partial_scan_then_uses_complete_sample(tmp_path, monkeypatch, kind, filename):
+@pytest.mark.parametrize(("directory", "filename"), [("funds-trace-binding-synthetic", "lookup.sqlite"),
+                                                     ("funds-trace-plan-synthetic", "plan.sqlite"),
+                                                     ("fundstrace-resolution-synthetic", "state.sql")])
+def test_disappearing_private_directory_discards_partial_scan_then_uses_complete_sample(tmp_path, monkeypatch, directory, filename):
     sampler = controlled_sampler(tmp_path, monkeypatch, steps=2)
-    relative = f"data/funds-trace-{kind}-synthetic"
+    relative = f"data/{directory}"
     private = sampler.runtime / relative
     private.mkdir(parents=True)
     (private / filename).write_bytes(b"synthetic private bytes")

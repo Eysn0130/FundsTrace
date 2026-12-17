@@ -1694,6 +1694,7 @@ def _table_summary(plan, filename=None):
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
+            **({"member_names": plan[table_archive.MEMBER_NAMES_KEY]} if plan.get(table_archive.MEMBER_NAMES_KEY) else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
             **({"question_counts": question_counts} if question_counts else {}),

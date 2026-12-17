@@ -558,6 +558,29 @@ class ModelRuntime:
         reason = self._reason()
         return _status(reason, None if reason else self._host.available())
 
+    def review_locations(self):
+        """The review's checked Harness tree {"files", "node", "profile"} for another reader of the same
+        Harness (the knowledge base's questions), or None: the review is unavailable, or the tree is not
+        ready yet (try again later).
+
+        Never waits on a review: a ready tree is read without the lease lock. Otherwise the lock is tried
+        briefly; when free, it is held while the tree is prepared (so no review starts beside it), and a
+        lease that holds it (it can last many minutes) makes this return None at once."""
+        locations = getattr(self._host, "locations", None)
+        if locations is None or self._reason() is not None:
+            return None
+        if found := locations():
+            return found
+        if not self._lease_lock.acquire(timeout=0.3):
+            return None
+        try:
+            if self._reason() is not None:
+                return None
+            _prepare_review(self._host)
+            return locations()
+        finally:
+            self._lease_lock.release()
+
     def facts(self):
         """Read-only facts for the review receipt. `build` is the pinned release
         whether or not a model has started, so a new release invalidates old receipts."""
@@ -703,7 +726,14 @@ class ModelRuntime:
                 self._stop(role)
             if reason := self._reason(role):
                 raise Unavailable(reason)
-            for other in self._other_group(role):
+            others = self._other_group(role)
+            # Batch requests on a model stopped to make room were cut by a higher tier: marked as such first,
+            # so they are sent again later rather than counted as a model that failed.
+            with self._state:
+                cut = [callback for other in others if other in (RECHECK, EMBED)
+                       for callback in self._front_yield[(other, "batch")]]
+            _call(cut)
+            for other in others:
                 self._stop(other)
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
@@ -926,7 +956,9 @@ class ModelRuntime:
             with self._state:
                 self._front_active -= 1
                 self._front[(role, kind)] -= 1
-                if kind == "chat" and role == RECHECK:
+                # A search with little memory displaced the first answers: the same grace keeps a run of searches
+                # from loading and unloading the two groups in turn.
+                if kind == "chat" and (role == RECHECK or self._split):
                     self._chat_until = monotonic() + CHAT_GRACE_SECONDS
                 if self._lease is None:
                     self._arm_idle()

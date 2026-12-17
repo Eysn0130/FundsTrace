@@ -898,7 +898,8 @@ def test_the_embedding_model_starts_with_its_own_parameters_and_stays_out_of_rec
             assert set(lab.pids(runtime)) == {*mr.ROLES, mr.EMBED} and not provider.preempted
 
 
-def test_with_little_memory_a_knowledge_search_takes_the_first_answers_memory_but_not_qwen(lab):
+def test_with_little_memory_a_knowledge_search_takes_the_first_answers_memory_but_not_qwen(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
     runtime = lab.runtime(total_memory=SMALL)
     with runtime.lease(mr.FIRST) as provider:
         first = lab.pids(runtime)
@@ -948,3 +949,32 @@ def test_batch_embedding_is_the_lowest_tier(lab, monkeypatch):
             with pytest.raises(mr.FrontBusy):
                 with runtime.embed(1, kind=kind):
                     pass
+
+
+def test_with_little_memory_a_search_keeps_the_background_waiting_for_the_grace(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 30)
+    small = lab.runtime(total_memory=SMALL)
+    with small.embed(10):
+        pass
+    assert small.background_blocked() and small.background_wait() == "conversation"
+    # With enough memory a search displaces nothing, so it holds nothing back.
+    large = lab.runtime()
+    with large.embed(10):
+        pass
+    assert not large.background_blocked() and large.background_wait() is None
+
+
+def test_with_little_memory_batch_work_on_a_model_stopped_for_the_other_group_is_cut_first(lab):
+    runtime = lab.runtime(total_memory=SMALL)
+    cuts = []
+    runtime.on_front_yield(lambda: cuts.append((mr.RECHECK, len(runtime._processes))), kind="batch")
+    runtime.on_front_yield(lambda: cuts.append((mr.EMBED, len(runtime._processes))), kind="batch", role=mr.EMBED)
+    with runtime.front(10, kind="batch"):
+        pass
+    with runtime.embed(10, kind="batch"):
+        pass
+    assert set(lab.pids(runtime)) == {mr.RECHECK, mr.EMBED} and cuts == []
+    with runtime.lease(mr.FIRST):
+        assert set(lab.pids(runtime)) == set(mr.FIRST)
+    # Both were marked as cut while their processes were still up, before either was stopped.
+    assert sorted(cuts) == [(mr.EMBED, 2), (mr.RECHECK, 2)]

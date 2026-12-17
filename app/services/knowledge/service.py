@@ -1,0 +1,907 @@
+"""The knowledge page's state and operations: one window, one session, one task at a time.
+
+Two scopes, each its own workspace: "case" (the library of the case the window is
+bound to) and "general". A window epoch token is issued each time the page script
+loads; a session is made on bind. Reloading the page, switching the case, the
+scope or the session invalidates the old one and terminates its task. Long tasks
+run in a worker process (see worker.py) and are published here, under the lock,
+only if nothing changed meanwhile.
+"""
+import base64
+import collections
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+from fastapi import HTTPException
+from fastapi.encoders import jsonable_encoder
+
+from ... import paths as app_paths
+from . import engine as engine_files, evidence, intake, library, materials, notes, offline, organize, paths, review
+from . import staging as staging_files, vault
+
+CHANGED = "当前案件或会话已经改变。"
+SCOPES = ("case", "general")
+# A page polls its task's status every 0.5–1.7 seconds; one silent this long has been closed, reloaded or hidden.
+PAGE_SILENT_SECONDS = 8
+NO_EMBEDDING = "本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。"
+OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
+
+
+def spawn_worker(payload):
+    """Start one worker process, hand it `payload` and return the running process."""
+    if getattr(sys, "frozen", False):
+        # desktop_backend.py runs worker.main() for this argument, before it reads any bootstrap.
+        command = [sys.executable, "--knowledge-worker"]
+    else:
+        # -I drops the working directory from sys.path, so name the source root explicitly.
+        entry = ("import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+                 "runpy.run_module('app.services.knowledge.worker', run_name='__main__', alter_sys=True)")
+        command = [sys.executable, "-I", "-u", "-c", entry, str(app_paths.ROOT)]
+    options = {}
+    if os.name == "nt":
+        # A console of its own: the engine's CTRL_BREAK stays inside this worker's group.
+        info = subprocess.STARTUPINFO()
+        info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        info.wShowWindow = subprocess.SW_HIDE
+        options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=info)
+    else:
+        # Its own process group, so cancelling ends its descendants too.
+        options.update(start_new_session=True)
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            cwd=app_paths.ROOT, env={**os.environ, **engine_files.BLACKHOLE}, **options)
+    try:
+        proc.stdin.write(json.dumps(payload).encode())
+        proc.stdin.close()
+    except OSError:
+        terminate(proc)
+        raise
+    return proc
+
+
+def terminate(proc):
+    """End a worker and everything it started. On Windows its nested kill-on-close job ends the rest."""
+    if proc.poll() is None:
+        try:
+            if os.name == "nt":
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=5)
+
+
+class KnowledgeService:
+    """`engine`: the WeKnora folder. `models`: a models.KnowledgeModels. `case_lookup(case_id)`:
+    the open case's (id, created_at) from the cases table, or None. `harness`: the verified
+    Harness locations {"files", "node", "profile"} for questions, or None, or a callable that
+    returns them when a question starts (the desktop's review tree may be checked later)."""
+
+    def __init__(self, engine, models, case_lookup, *, harness=None):
+        self.engine = Path(engine)
+        self.models = models
+        self.case_lookup = case_lookup
+        self.harness = harness
+        general = paths.general_root()
+        if not general.exists():
+            library.seed(general)
+        self.owners = {"general": library.own(general)}
+        self.workspaces = {"case": None, "general": general}
+        self.recovered = {"general": staging_files.reconcile(general)}
+        self.root = None
+        # Window tokens of pages that loaded the entry script, newest last; only these can bind.
+        self.issued = collections.deque(maxlen=32)
+        self.lock = threading.RLock()
+        self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
+                       "case": None, "seen": 0.0}
+        self.task = {"busy": False, "event": None}
+        self.staging = {}
+        self.last_export = {}
+        self.scan_lock = threading.Lock()
+        self.journal = paths.knowledge_root() / "events.jsonl"
+        self.journal_failed = False
+
+    # -- bookkeeping
+
+    def record(self, event, **data):
+        # A diagnostic stream is not a commit receipt. In particular a sharing
+        # violation must not strand a task or turn a durable publication into an error.
+        try:
+            with self.journal.open("a", encoding="utf8") as out:
+                out.write(json.dumps(dict(event=event, at=time.time(), **data)) + "\n")
+        except OSError:
+            self.journal_failed = True
+
+    def invalidate(self, reason="superseded"):
+        self.staging.clear()
+        self.last_export.clear()
+        old = self.task
+        self.task = {"busy": False, "event": None}
+        if reason != "cancelled":
+            self.active["session"] = ""
+        proc = old.get("process")
+        if old["busy"]:
+            self.record(reason, action=old["action"], seq=old["seq"])
+            if proc:
+                terminate(proc)
+
+    def open_page(self):
+        """The entry script (rail.js) with a new window token. Loading it changes nothing else: a running task and
+        the bound session go on until a page with another token really binds (`bind`)."""
+        source = (paths.web_assets() / "rail.js").read_text("utf8")
+        if source.count("__FTKB_WINDOW__") != 1:
+            raise RuntimeError("The knowledge entry needs exactly one window binding")
+        with self.lock:
+            window = secrets.token_hex(16)
+            self.issued.append(window)
+        return source.replace("__FTKB_WINDOW__", window)
+
+    # -- case binding
+
+    def lookup(self, case_id):
+        """The case as {"id", "created_at"} if it exists now, else None."""
+        if not isinstance(case_id, str):
+            return None
+        try:
+            paths.case_root(case_id)
+        except ValueError:
+            return None
+        row = self.case_lookup(case_id)
+        if row is None:
+            return None
+        key, created = row
+        if str(key) != case_id:
+            return None
+        return {"id": case_id, "created_at": str(jsonable_encoder(created))}
+
+    def open_case(self, case):
+        """The case library, created on first use. A library of a deleted case with the same id is not read."""
+        root = paths.case_root(case["id"])
+        marker = root / "case.json"
+        expected = {"case_id": case["id"], "created_at": case["created_at"]}
+        try:
+            if not root.exists():
+                library.seed(root)
+                engine_files.write(marker, expected)
+            elif not marker.exists() and library.state(root)["sequence"] == 0:
+                # Seeded but interrupted before the case was recorded; nothing was ever stored.
+                engine_files.write(marker, expected)
+            stored = engine_files.read(marker) if marker.exists() else None
+        except (OSError, ValueError):
+            raise HTTPException(409, "无法读取当前资料版本，请检查本机目录后重新打开。") from None
+        if stored != expected:
+            raise HTTPException(409, "该案件编号的知识库属于已删除的案件，未读取。")
+        return root
+
+    def retire_deleted(self):
+        """Move libraries of deleted cases to knowledge/removed; Main sends that folder's entries to the Recycle Bin.
+
+        A library belongs to a deleted case when no case has its id, or the case with that id was created at another
+        time (case.json). A library that is open elsewhere, or whose marker cannot be read, stays where it is."""
+        folder = paths.knowledge_root() / "cases"
+        moved = 0
+        if not folder.is_dir():
+            return moved
+        removed = paths.knowledge_root() / "removed"
+        for root in sorted(folder.iterdir()):
+            if root.is_symlink() or not root.is_dir():
+                continue
+            try:
+                paths.case_root(root.name)
+                marker = engine_files.read(root / "case.json")
+            except (OSError, ValueError):
+                continue
+            case = self.lookup(root.name)
+            if case and {"case_id": case["id"], "created_at": case["created_at"]} == marker:
+                continue
+            try:
+                owner = paths.own(root)
+            except (OSError, RuntimeError):
+                continue
+            owner.close()
+            removed.mkdir(exist_ok=True)
+            try:
+                os.replace(root, removed / (root.name + "-" + secrets.token_hex(4)))
+                moved += 1
+            except OSError:
+                continue
+        return moved
+
+    def case_deleted(self, case_id):
+        """Right after a case is deleted: its library leaves knowledge/cases at once (Main sends it to the
+        Recycle Bin). An open library is closed first; its running task stops."""
+        with self.lock:
+            case = self.active["case"]
+            if case and case["id"] == str(case_id):
+                self.invalidate("case_deleted")
+                old = self.owners.pop("case", None)
+                if old:
+                    old.close()
+                self.workspaces["case"] = None
+                self.recovered.pop("case", None)
+                self.active["case"] = None
+                if self.active["scope"] == "case":
+                    self.root = None
+            return self.retire_deleted()
+
+    def switch_case(self, case, root):
+        if self.active["case"] == case:
+            return
+        old = self.owners.pop("case", None)
+        if old:
+            old.close()
+        self.workspaces["case"] = None
+        self.recovered.pop("case", None)
+        self.active["case"] = None
+        try:
+            self.owners["case"] = library.own(root)
+        except (RuntimeError, OSError):
+            raise HTTPException(409, "知识库正由其他程序使用，请关闭后重试。") from None
+        self.recovered["case"] = staging_files.reconcile(root)
+        self.workspaces["case"] = root
+        self.active["case"] = case
+
+    def valid(self):
+        case = self.active["case"]
+        return bool(case) and self.lookup(case["id"]) == case
+
+    def same_case(self, body):
+        case = self.active["case"]
+        if not case or body.get("case") != case["id"]:
+            raise HTTPException(409, CHANGED)
+
+    def current(self, session, workspace=None):
+        if not self.active["session"] or session != self.active["session"] or not self.valid():
+            raise HTTPException(409, CHANGED)
+        try:
+            return library.state(workspace or self.root)
+        except (OSError, ValueError):
+            raise HTTPException(409, "无法读取当前资料版本，请检查本机目录后重新打开。") from None
+
+    def session(self, body):
+        self.same_case(body)
+        version = self.current(body.get("session"))
+        self.active["seen"] = time.monotonic()
+        return version
+
+    def checked(self, body):
+        version = self.session(body)
+        if version["sequence"] != body.get("seq"):
+            raise HTTPException(409, "版本已更新，请重新打开本页。")
+        return version, library.snapshot(self.root, version["head"])
+
+    def nine(self):
+        return "9b" in self.models.chat_models()
+
+    def manifest(self, version):
+        root = self.root
+        view = library.snapshot(root, version["head"])
+        if version["head"]:
+            try:
+                view = review.project(view, root / version["head"])
+            except (OSError, ValueError):
+                raise HTTPException(409, "原件校验未通过，已停止显示该版本。")
+        view.pop("_decision_keys", None)
+        history = []
+        for head in version["lineage"]:
+            item = library.snapshot(root, head)
+            history.append({"names": [x["name"] for x in item["documents"]], "pages": len(item["pages"]),
+                            "change": item.get("change"), "model": item.get("generation", {}).get("model"),
+                            "mode": item.get("generation", {}).get("mode"),
+                            "target": next((d["name"] for d in item["documents"]
+                                            if d["id"] == item.get("generation", {}).get("target")), None),
+                            "edges": len(review.link_view(item)["graph"]["edges"])})
+        branches = []
+        for branch in reversed(version.get("branches", [])):
+            chain = branch["lineage"]
+            try:
+                older = library.snapshot(root, chain[-1] if chain else None)
+                branches.append({"number": branch["number"], "editions": len(chain), "pages": len(older["pages"]),
+                                 "notes": len(older.get("note_ids", [])), "restorable": len(branch.get("undone", [])),
+                                 "names": [doc["name"] for doc in older["documents"]],
+                                 "title": (older.get("change") or {}).get("title")})
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                branches.append({"number": branch["number"], "unavailable": True})
+        nine = self.nine()
+        return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
+                "diagnostics_unavailable": self.journal_failed, "branches": branches,
+                "desk": organize.visible(organize.load(root), view["pages"]),
+                "reading": organize.reading(self.workspaces["general"], nine),
+                "draft": organize.draft(root, version),
+                "restorable": len(version.get("undone", [])), "nine": nine, "redo": bool(version.get("undone")), "choice": False,
+                "batch": self.models.batch_ready(), "embedding": bool(self.models.embedding_model_id)}
+
+    def bind(self, body):
+        with self.lock:
+            generation = body.get("generation")
+            seq = body.get("request")
+            window = body.get("window")
+            if not isinstance(window, str) or window not in self.issued:
+                raise HTTPException(409, "原页面已关闭。")
+            if type(generation) is not int or type(seq) is not int or generation < 0:
+                raise HTTPException(400, "无效会话")
+            if window != self.active["window"]:
+                # Another page (a reload or another window). A background bind never takes over a library that
+                # a page has bound. A running task is never taken from a page that still follows it; once that
+                # page has gone quiet, a page for the same library adopts the session and the task goes on.
+                if body.get("background") is True and self.active["session"]:
+                    return {"allowed": False, "busy": True}
+                if self.task["busy"]:
+                    quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
+                    same = (self.active["case"] == self.lookup(body.get("case"))
+                            and body.get("scope", "case") == self.active["scope"])
+                    if not (quiet and same):
+                        raise HTTPException(409, OTHER_WINDOW_BUSY)
+                    self.active.update(window=window, generation=generation, request=-1)
+                else:
+                    self.invalidate()
+                    self.active.update(window=window, generation=-1, request=0)
+            if (generation, seq) <= (self.active["generation"], self.active["request"]):
+                raise HTTPException(409, "旧会话已失效")
+            case = self.lookup(body.get("case"))
+            valid = case is not None
+            requested = body.get("scope", "case") if valid else "case"
+            if not isinstance(requested, str) or requested not in SCOPES:
+                raise HTTPException(400, "请选择可访问的知识库。")
+            if not valid or generation != self.active["generation"] or case != self.active["case"]:
+                self.invalidate()
+            elif requested != self.active["scope"]:
+                if self.task["busy"]:
+                    raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
+                self.invalidate()
+            self.staging.clear()
+            self.active.update(generation=generation, request=seq, draft_stamp=-1, scope=requested)
+            if not valid:
+                self.root = None
+                self.record("other_case_denied")
+                return {"allowed": False}
+            self.switch_case(case, self.open_case(case))
+            self.root = self.workspaces[requested]
+            self.active["session"] = self.active["session"] or secrets.token_hex(20)
+            if body.get("background") is True:
+                return {"allowed": True}
+            version = self.current(self.active["session"])
+            self.active["seen"] = time.monotonic()
+            self.record("bound", generation=generation, seq=version["sequence"], scope=requested)
+            return {"allowed": True, "session": self.active["session"],
+                    "case_name": "本案知识库" if requested == "case" else "通用资料 · 独立存储",
+                    **self.manifest(version), "interrupted": self.recovered.pop(requested, None)}
+
+    # -- tasks
+
+    def status(self, body):
+        with self.lock:
+            version = self.session(body)
+            task = self.task
+            result = {k: v for k, v in task.items() if k not in ("answer", "session", "process", "home_id")}
+            if task["busy"]:
+                result["seconds"] = int(time.monotonic() - task["started"])
+            result.pop("started", None)
+            # The page waits for the embedding model's download and opens adding as soon as it is in.
+            result["embedding"] = bool(self.models.embedding_model_id)
+            if task.get("home_id"):
+                # The regular Agent owns this conversation. The knowledge page only needs read/write availability.
+                result = {"busy": task["busy"], "action": "consult", "event": "consulting"}
+            if version["sequence"] != body.get("seq"):
+                result["manifest"] = self.manifest(version)
+            if self.journal_failed:
+                result["diagnostics_unavailable"] = True
+            return result
+
+    def cancel(self, body):
+        with self.lock:
+            version = self.session(body)
+            task = self.task
+            if (body.get("seq") != version["sequence"] or not task["busy"] or task.get("home_id")
+                    or task.get("run") != body.get("run") or task.get("session") != body["session"]):
+                raise HTTPException(409, "任务已经完成或已更换。")
+            self.invalidate("cancelled")
+            return {"cancelled": True}
+
+    def payload(self, workspace, version, action, model, scope, args, harness=None):
+        try:
+            keys = engine_files.read(workspace / "private.json")
+        except (OSError, ValueError):
+            raise HTTPException(409, "无法读取当前资料版本，请检查本机目录后重新打开。") from None
+        choices = self.models.chat_models()
+        payload = {"engine": str(self.engine), "root": str(workspace), "base": version, "action": action,
+                   "model": model, "scope": scope,
+                   # A note only names the library's model when it creates the library.
+                   "chat_model": choices[model] if model else next(iter(choices.values()), None),
+                   "embedding_model": self.models.embedding_model_id,
+                   "relay": {"port": keys["port"], "key": keys["key"]},
+                   "params": getattr(self.models, "params", None), **args}
+        if action in ("upload", "compile", "ask"):
+            index_only = action == "upload" and args.get("index_only") is True
+            payload["upstream"] = (self.models.upstream_spec("batch", embedding_only=True) if index_only else
+                                   self.models.upstream_spec("foreground" if action == "ask" else "batch"))
+        if action == "ask":
+            payload["harness"] = {k: str(v) for k, v in harness.items()}
+            payload["scratch"] = str(paths.knowledge_root() / "scratch")
+        else:
+            payload["operation"] = secrets.token_hex(16)
+        return payload
+
+    def begin(self, session, seq, action, model, *, scope=None, **args):
+        # A question needs the review's checked Harness tree; preparing it the first time can take a while,
+        # so it is looked up before the library lock.
+        harness = None
+        if action == "ask":
+            harness = self.harness() if callable(self.harness) else self.harness
+        with self.lock:
+            if not scope:
+                scope = self.active["scope"]
+            workspace = self.workspaces[scope]
+            version = self.current(session, workspace)
+            task = self.task
+            if version["sequence"] != seq or task["busy"]:
+                raise HTTPException(409, "资料正在更新或版本已变，请重新查看。")
+            # The engine indexes every chunk with the embedding model (keyword indexing too): without the local
+            # embedding model nothing can be added, and the engine's own error would mean nothing to the user.
+            if action in ("upload", "compile", "note") and not self.models.embedding_model_id:
+                raise HTTPException(409, NO_EMBEDDING)
+            extracting = action == "compile" or action == "upload" and not args.get("index_only")
+            if extracting and not self.models.batch_ready():
+                raise HTTPException(409, "Wiki 提炼暂未开放，可先建立索引并在主页查证。")
+            # Indexing alone needs the engine and the embedding model (checked above), not Qwen.
+            index_only = action == "upload" and args.get("index_only") is True
+            if action not in ("note", "review") and (
+                    (self.models.engine_reason() if index_only else self.models.available())
+                    or model not in self.models.chat_models()):
+                raise HTTPException(400, "该模型未就绪。")
+            if action == "ask" and not harness:
+                # The review's Harness tree is being prepared or a review holds it; never waited for here.
+                raise HTTPException(409, "查证环境正在准备，请稍后再试。")
+            if action in ("upload", "review", "compile") and organize.draft(self.root, version):
+                raise HTTPException(409, "请先保存或放弃未完成的笔记。")
+            if action == "ask" and not library.snapshot(workspace, version["head"])["documents"]:
+                raise HTTPException(409, "还没有可查询的资料。")
+            payload = self.payload(workspace, version, action, model, scope, args, harness)
+            task.clear()
+            task.update(session=session, scope=scope, run=secrets.token_hex(8), started=time.monotonic(),
+                        index_only=args.get("index_only", False), total=len(args.get("inputs", [])), finished=0,
+                        busy=True, event="writing" if action == "note" else "loading", action=action, model=model,
+                        seq=seq)
+            if "home_id" in args:
+                task["home_id"] = args["home_id"]
+                self.record("home_ask", seq=seq, model=model, scope=scope, chars=len(args["question"]),
+                            context_rows=args["skipped"],
+                            input_sha256=hashlib.sha256(args["question"].encode()).hexdigest())
+            self.record("started", action=action, seq=seq, model=model, scope=scope)
+            try:
+                thread = threading.Thread(target=self.execute, args=(session, payload, task), daemon=True)
+                thread.start()
+            except (RuntimeError, OSError):
+                task.update(busy=False, event="failed")
+                raise HTTPException(503, "本机未能启动处理任务，当前版本未变。") from None
+            return {"started": True}
+
+    def execute(self, session, payload, work):
+        started = time.monotonic()
+        result = None
+        try:
+            with spawn_worker(payload) as proc:
+                with self.lock:
+                    if work is not self.task:
+                        terminate(proc)
+                        return
+                    work["process"] = proc
+                for raw in proc.stdout:
+                    message = json.loads(raw)
+                    event = message["event"]
+                    if event in ("answer", "candidate_done"):
+                        result = message
+                        continue
+                    with self.lock:
+                        work["event"] = "finalizing" if "wiki:finalize" in (message.get("wiki_tasks") or {}) else event
+                        if event == "uploaded":
+                            work.update(part=message.get("part"), parts=message.get("parts"))
+                        if event == "chunks":
+                            work["finished"] += 1
+                            work.update(part=None, parts=None)
+                        if "calls" in message:
+                            work["calls"] = message["calls"].get("wiki")
+                        if event == "failed":
+                            work["reason"] = message.get("code")
+                            self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
+                                        reason_code=message.get("code"), requests=message.get("requests"))
+                if proc.wait() or not result:
+                    raise RuntimeError("Child failed")
+            with self.lock:
+                workspace = self.workspaces[payload["scope"]]
+                if (work is not self.task or str(workspace) != payload["root"]
+                        or self.current(session, workspace) != payload["base"]):
+                    raise RuntimeError("Stale publication")
+                if result["event"] == "candidate_done":
+                    if (self.root != workspace
+                            or result["head"] != staging_files.paths(workspace, payload["operation"])[1].name):
+                        raise RuntimeError("Changed workspace or unregistered candidate")
+                    library.activate(workspace, payload["base"], result["head"])
+                    work["event"] = "published"
+                    work["mode"] = result.get("mode")
+                    if "change" in result:
+                        work["change"] = result["change"]
+                    self.record("published", action=payload["action"], scope=payload["scope"],
+                                counts=result["counts"], model=payload["model"], seq=payload["base"]["sequence"] + 1,
+                                elapsed=round(time.monotonic() - started, 1))
+                else:
+                    work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
+                                      "blocked": result["trace"]["source_guard"], "model": payload["model"]}
+                    work["event"] = "answered"
+                    self.record("answered", sources=len(result["ids"]), trace=result["trace"])
+        except Exception as error:
+            with self.lock:
+                if work is self.task:
+                    work["event"] = "failed"
+                    self.record("failed", error=type(error).__name__)
+        finally:
+            with self.lock:
+                if payload.get("operation"):
+                    # The Popen context has waited for the child, including after cancellation.
+                    cleanup = staging_files.reconcile(Path(payload["root"]), payload["operation"])
+                    if any(cleanup.values()):
+                        work["cleanup"] = cleanup
+                work.pop("process", None)
+                work["busy"] = False
+                work["elapsed"] = round(time.monotonic() - started, 1)
+
+    # -- reading and organizing
+
+    def source(self, body):
+        with self.lock:
+            version = self.session(body)
+            root = self.root
+            if body.get("seq") != version["sequence"] or not version["head"]:
+                raise HTTPException(409, "来源已变化。")
+            docs = library.snapshot(root, version["head"])["documents"]
+            item = next((doc for doc in docs if doc["id"] == body.get("id")), None)
+            if not item:
+                raise HTTPException(404, "本版本没有这份原文。")
+            try:
+                folder = root / version["head"]
+                original = materials.read_original(folder, item)
+                page = body.get("page")
+                if page is not None:
+                    suffix = Path(item["name"]).suffix.lower()
+                    if type(page) is not int:
+                        raise ValueError("Invalid page")
+                    if suffix in materials.IMAGES and page == 1:
+                        image = base64.b64encode(materials.bitmap(original)).decode("ascii")
+                    elif suffix == ".pdf":
+                        image = materials.preview_pdf(original, page)
+                    else:
+                        raise ValueError("Invalid page")
+                    self.record("source_image" if suffix != ".pdf" else "pdf_open", page=page, source=item["sha256"])
+                    return {"image": image}
+                where = materials.reread(folder, item, with_cells=True)
+                self.record("readback", bytes=len(original), source=item["sha256"])
+                return {"blocks": where}
+            except (OSError, ValueError):
+                raise HTTPException(409, "未找到可核对的原件，或文件内容已改变。")
+
+    def reading(self, body):
+        with self.lock:
+            if not self.active["window"] or body.get("window") != self.active["window"]:
+                raise HTTPException(409, "原窗口已关闭，请重新打开设置。")
+            self.same_case(body)
+            try:
+                return organize.reading(self.workspaces["general"], self.nine(), body.get("patch"))
+            except ValueError as error:
+                raise HTTPException(400, str(error))
+            except OSError:
+                raise HTTPException(409, "知识库设置未能写入，请重试。")
+
+    def organize(self, body):
+        with self.lock:
+            _, view = self.checked(body)
+            try:
+                desk = organize.update(self.root, view["pages"], body)
+            except ValueError as error:
+                raise HTTPException(400, str(error))
+            except OSError:
+                raise HTTPException(409, "整理信息未能写入，请检查知识库目录和磁盘空间。")
+            if body["action"] != "recent":
+                self.record("organized", action=body["action"], seq=body["seq"])
+            return desk
+
+    def save_draft(self, body):
+        with self.lock:
+            version, view = self.checked(body)
+            stamp = body.get("stamp")
+            task = self.task
+            if (type(stamp) is not int or stamp <= self.active["draft_stamp"]
+                    or body.get("request") != self.active["request"] or "draft" not in body
+                    or task["busy"] and task["action"] != "ask"):
+                raise HTTPException(409, "草稿版本已更新。")
+            try:
+                organize.save_draft(self.root, version, view, body["draft"])
+            except ValueError as error:
+                raise HTTPException(400, str(error))
+            except OSError:
+                raise HTTPException(409, "草稿写入失败，请检查可用空间和目录。")
+            self.active["draft_stamp"] = stamp
+            return {"saved": True}
+
+    def note(self, body):
+        with self.lock:
+            version, _ = self.checked(body)
+            try:
+                note = notes.prepare(self.root, version, body)
+            except ValueError as error:
+                raise HTTPException(400, str(error))
+            return self.begin(body["session"], version["sequence"], "note", None, note=note)
+
+    def versions(self, body):
+        with self.lock:
+            version, view = self.checked(body)
+            if not any(p["id"] == body.get("id") for p in view["pages"]):
+                raise HTTPException(404, "当前版本中没有此页。")
+            try:
+                records = notes.versions(self.root, version, body["id"])
+            except (KeyError, OSError, ValueError):
+                raise HTTPException(409, "往期原文核验失败，未能显示历史。")
+            self.record("viewed_history", revisions=len(records), seq=version["sequence"])
+            return {"versions": records}
+
+    def export(self, body):
+        with self.lock:
+            version, view = self.checked(body)
+            root, scope = self.root, self.active["scope"]
+            if not version["head"] or self.task["busy"]:
+                raise HTTPException(409, "请等待当前版本完成。")
+            try:
+                projected = review.project(view, root / version["head"])
+                desk = organize.visible(organize.load(root), projected["pages"])
+                if body.get("reader") is True:
+                    previews = body.get("previews") is True
+                    target = offline.export(root, version, projected, desk["tags"], previews=previews)
+                    self.record("exported_reader", seq=version["sequence"], scope=scope, files=len(view["pages"]))
+                    self.last_export.update(target=target.parent, seq=version["sequence"], scope=scope)
+                    return {"reader": True, "previews": previews, "folder": target.relative_to(root).as_posix(),
+                            "count": len(view["pages"]), "files": len(projected["documents"])}
+                target = vault.export(root, version["sequence"], projected, desk)
+                self.last_export.update(target=target, seq=version["sequence"], scope=scope)
+                links = json.loads((target / "manifest.json").read_text("utf8"))
+            except offline.SnapshotTooLarge:
+                raise HTTPException(409, "快照超过离线阅读容量，请取消图片预览或改用 Markdown 导出。")
+            except (ValueError, OSError, KeyError):
+                raise HTTPException(409, "导出核验未通过，请检查文件引用。")
+            self.record("exported", seq=version["sequence"], files=len(view["pages"]), types=len(links["types"]),
+                        resolved=links["resolved"], unlinked=links["unlinked"])
+            return {"folder": target.relative_to(root).as_posix(), "count": len(view["pages"]),
+                    "links": links["resolved"], "unlinked": links["unlinked"], "types": len(links["types"])}
+
+    def show_export(self, body):
+        with self.lock:
+            version, _ = self.checked(body)
+            target = self.last_export.get("target")
+            folder = self.root / "exports"
+            if (not target or self.last_export.get("scope") != self.active["scope"]
+                    or self.last_export.get("seq") != version["sequence"]
+                    or target.resolve() != target or not target.is_dir() or not target.is_relative_to(folder)):
+                raise HTTPException(409, "导出目录不可用，请检查文件是否移动。")
+            # No file path or command is accepted from the renderer.
+            # TODO(host): reveal through Electron Main on every platform.
+            try:
+                if not hasattr(os, "startfile"):
+                    raise OSError("No shell on this platform")
+                os.startfile(target, "explore")
+            except OSError:
+                raise HTTPException(409, "请在知识库目录中手动打开导出文件夹。")
+            return {"ok": True}
+
+    def review(self, body):
+        with self.lock:
+            version, view = self.checked(body)
+            if type(body.get("resolved")) is not bool or not any(p["id"] == body.get("id") for p in view["pages"]):
+                raise HTTPException(409, "请重新打开要核对的页面。")
+            return self.begin(body["session"], version["sequence"], "review", None,
+                              page_id=body["id"], resolved=body["resolved"])
+
+    # -- adding documents
+
+    def plan(self, case, session, seq, documents):
+        with self.lock:
+            before, view = self.checked({"case": case, "session": session, "seq": seq})
+            root = self.root
+            if self.task["busy"] or organize.draft(root, before):
+                raise HTTPException(409, "请完成当前任务或保存草稿。")
+            if not self.scan_lock.acquire(blocking=False):
+                raise HTTPException(409, "上一批文件还在检查，请稍后重试。")
+            entry = self.active["request"]
+            self.staging.clear()
+        try:
+            result = intake.inspect(root, before, view["documents"], documents)
+            with self.lock:
+                if self.root != root or self.current(session) != before or self.active["request"] != entry:
+                    raise HTTPException(409, "知识库已切换，请重新选择文档。")
+                self.staging.update(result, session=session, request=entry)
+                return {"ticket": result["ticket"], "items": result["items"]}
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        except (OSError, subprocess.SubprocessError):
+            raise HTTPException(409, "未能完成文件检查，请尝试分批添加。")
+        finally:
+            self.scan_lock.release()
+
+    def discard_plan(self, body):
+        with self.lock:
+            self.session(body)
+            if self.staging and self.staging["ticket"] == body.get("ticket"):
+                self.staging.clear()
+            return {"ok": True}
+
+    def upload(self, body):
+        with self.lock:
+            before, _ = self.checked(body)
+            if self.staging.get("request") != self.active["request"]:
+                raise HTTPException(409, "本次预览已失效，请重新选择文件。")
+            try:
+                inputs = intake.confirm(self.staging, body, before)
+                library.require_capacity(self.root, before["head"], sum(len(x["data"]) for x in inputs))
+            except ValueError as error:
+                if str(error).startswith("Insufficient space"):
+                    raise HTTPException(409, "磁盘不足以保留原版本和本次导入，请先腾出空间。")
+                raise HTTPException(409, str(error))
+            if type(body.get("index_only")) is not bool:
+                raise HTTPException(400, "请选择是否自动提炼。")
+            result = self.begin(body["session"], before["sequence"], "upload", body.get("model"), inputs=inputs,
+                                index_only=body["index_only"])
+            self.staging.clear()
+            return result
+
+    def compile(self, body):
+        with self.lock:
+            version, view = self.checked(body)
+            doc = next((doc for doc in view["documents"] if doc["id"] == body.get("id")), None)
+            if not doc or not doc.get("index_only"):
+                raise HTTPException(409, "这份文档已提炼或不属于当前版本。")
+            return self.begin(body["session"], version["sequence"], "compile", body.get("model"), document=doc["id"])
+
+    # -- the regular Agent's questions, through Electron Main
+
+    def home(self, body):
+        with self.lock:
+            op = body.get("op")
+            case = self.active["case"]
+            if not case or body.get("case") != case["id"] or not self.valid():
+                return {"enabled": False, "text": "当前案件没有挂载知识库。"}
+            if op == "catalog":
+                return {"enabled": True, "case_key": case["id"] + "-" + case["created_at"], "nine": self.nine()}
+            key = body.get("id")
+            if not isinstance(key, str) or not re.fullmatch("[a-f0-9-]{36}", key):
+                raise HTTPException(400, "请求无效。")
+            session = self.active.get("session")
+            scope = body.get("scope")
+            if not isinstance(scope, str) or scope not in SCOPES:
+                raise HTTPException(400, "知识库范围无效。")
+            workspace = self.workspaces[scope]
+            version = self.current(session, workspace)
+            task = self.task
+            if op == "start":
+                q = body.get("question")
+                if not isinstance(q, str) or not 1 <= len(q.strip()) <= 600:
+                    raise HTTPException(400, "请输入要查证的问题。")
+                if task["busy"]:
+                    return {"text": "本案资料正在处理，请在当前任务完成后再查询。"}
+                if not library.snapshot(workspace, version["head"])["documents"]:
+                    name = "通用知识库" if scope == "general" else "本案知识库"
+                    return {"text": name + "还没有原文。请先在左侧知识库中添加文档。"}
+                skipped = body.get("skipped")
+                if type(skipped) is not int or not 0 <= skipped <= 10000:
+                    raise HTTPException(400, "无效会话。")
+                self.begin(session, version["sequence"], "ask", body.get("model"), scope=scope,
+                           question=q.strip(), home_id=key, skipped=skipped)
+                return {"busy": True}
+            if (task.get("home_id") != key or task.get("session") != session or task.get("scope") != scope
+                    or task.get("seq") != version["sequence"]):
+                raise HTTPException(409, "查证请求已经失效。")
+            if op == "cancel":
+                if task["busy"]:
+                    self.invalidate("cancelled")
+                return {"busy": False}
+            if op != "status":
+                raise HTTPException(400, "无效操作。")
+            if task["busy"]:
+                return {"busy": True}
+            answer = task.get("answer")
+            if not answer:
+                return {"text": "本次查询未能完成，没有可核对的答复。"}
+            documents = library.snapshot(workspace, version["head"])["documents"]
+            for doc in documents:
+                if doc["id"] in answer["ids"]:
+                    doc["locations"] = materials.reread(workspace / version["head"], doc)
+            references, cited = evidence.reference_links(documents, answer)
+            self.record("home_return", seq=version["sequence"], model=answer["model"], sources=len(references),
+                        scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
+                        positioned=len(answer["positions"]))
+            return {"text": answer["text"], "caption": "引用原文" if cited else "已查阅的原文",
+                    "scope": scope, "revision": version["sequence"], "references": cited or references}
+
+    # -- versions
+
+    def usage(self, body):
+        with self.lock:
+            version, _ = self.checked(body)
+            try:
+                return library.usage(self.root, version)
+            except (ValueError, OSError):
+                raise HTTPException(409, "暂时无法统计磁盘占用，请稍后重试。") from None
+
+    def engine_installed(self):
+        return (self.engine / engine_files.EXECUTABLE).is_file()
+
+    def need_engine(self):
+        """History changes are checked by starting the engine on the older edition."""
+        if reason := self.models.engine_reason():
+            raise HTTPException(503, "知识库引擎正在核验，请稍后重试。" if reason == "engine_checking"
+                                else "知识库引擎不可用，请重新安装 FundsTrace。当前版本保持不变。")
+
+    def branch(self, body):
+        with self.lock:
+            before, _ = self.checked(body)
+            self.need_engine()
+            root = self.root
+            if self.task["busy"] or organize.draft(root, before):
+                raise HTTPException(409, "请先完成当前任务并处理笔记草稿。")
+            try:
+                library.select_branch(root, before, body.get("number"), engine=self.engine)
+            except (OSError, ValueError, RuntimeError):
+                raise HTTPException(409, "无法核验所选历史，已保留当前版本。")
+            self.task.clear()
+            self.task.update(event="restored", busy=False)
+            self.record("selected_history", seq=before["sequence"] + 1)
+            return self.manifest(library.state(root))
+
+    def rollback(self, body):
+        with self.lock:
+            before = self.session(body)
+            self.need_engine()
+            root = self.root
+            if not before["head"] or before["sequence"] != body.get("seq") or self.task["busy"]:
+                raise HTTPException(409, "任务尚未结束或版本已更新。")
+            if organize.draft(root, before):
+                raise HTTPException(409, "请先保存或放弃笔记草稿。")
+            try:
+                library.rollback(root, before, body.get("steps", 1), engine=self.engine)
+            except (OSError, ValueError, RuntimeError):
+                raise HTTPException(409, "未能核验旧版本，已保留当前版本。")
+            self.task.clear()
+            self.task.update(event="rolled_back", busy=False)
+            self.record("rolled_back", seq=before["sequence"] + 1)
+            return self.manifest(library.state(root))
+
+    def restore(self, body):
+        with self.lock:
+            before = self.session(body)
+            self.need_engine()
+            root = self.root
+            if not before.get("undone") or before["sequence"] != body.get("seq") or self.task["busy"]:
+                raise HTTPException(409, "没有可用的已撤回版本。")
+            if organize.draft(root, before):
+                raise HTTPException(409, "请先保存或放弃笔记草稿。")
+            try:
+                library.restore(root, before, engine=self.engine)
+            except (OSError, ValueError, RuntimeError):
+                raise HTTPException(409, "恢复前核验失败。")
+            self.task.clear()
+            self.task.update(event="restored", busy=False)
+            self.record("restored", seq=before["sequence"] + 1)
+            return self.manifest(library.state(root))
+
+    def close(self):
+        """Stop the running task and release the workspace locks."""
+        with self.lock:
+            self.invalidate()
+            for owner in self.owners.values():
+                owner.close()
+            self.owners.clear()

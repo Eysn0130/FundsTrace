@@ -114,7 +114,7 @@ def test_host_disconnect_cuts_only_its_own_silent_request(channel, monkeypatch, 
     with ExitStack() as stack:
         listener = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
         listener.settimeout(5)
-        monkeypatch.setattr(channel.runtime, "front", lambda wait: nullcontext(listener.getsockname()[1]))
+        monkeypatch.setattr(channel.runtime, "front", lambda wait, kind="chat": nullcontext(listener.getsockname()[1]))
 
         def start(opt_in=True):
             client = HTTPConnection("127.0.0.1", channel.port, timeout=5)

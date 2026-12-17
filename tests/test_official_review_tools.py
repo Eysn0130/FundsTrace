@@ -324,7 +324,7 @@ def test_parallel_calls_are_refused_and_no_tool_runs():
                         gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
     answer, provider, _ = _review([both, gate.says(gate.ANSWER)], (tool,))
 
-    assert (answer, ran, provider.last_review_stage) == (None, [], "native_stream_rejected")
+    assert (answer, ran, provider.last_review_stage) == (None, [], "native_parallel_calls")
 
 
 def test_a_page_read_as_the_last_allowed_call_also_withdraws_the_lent_tools():

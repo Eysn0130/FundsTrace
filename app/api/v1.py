@@ -1,4 +1,5 @@
 """Stable v1 routes; the legacy /api endpoints remain independently mounted."""
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Path, Query, Request, Response, UploadFile
@@ -357,6 +358,20 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
     return _ask_columns(request, await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
 
 
+async def _rules_first(value):
+    """Rules before any question: the import's balance-chain rule decides the columns it proves."""
+    if not value.get("ready_evidence"):
+        return value
+    from app.services.decisions import import_queue
+
+    try:
+        return await run_in_threadpool(import_queue.apply_rules, value["case_id"], value["import_id"], value)
+    except cases.ServiceError as refused:
+        # The preview moved on or the proof no longer holds: the rules' preview stands as read.
+        logging.getLogger(__name__).info("import rule not applied: %s", refused.code)
+        return value
+
+
 def _ask_columns(request, value):
     """Product path: after a ready preview, ask the background 2+1 about the
     columns the rules left open. Runs off the request and never changes the preview."""
@@ -422,6 +437,7 @@ async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)
         if ordinary_posting_review.active and ordinary_posting_review.active.file.exists():
             value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
         from app.services.ordinary_book_review import active
+        value = await _rules_first(value)
         return _ask_columns(request, await run_in_threadpool(active.observe,case_id,value) if active is not None else value)
     value = _mark_trial_preview(await imports.upload(case_id, file, intake_trial=True, receive=request.receive,
                                                      preview_id=preview_id), request)

@@ -1,0 +1,181 @@
+"""The knowledge relay: keys, roles, the Harness budget, params and holding batch work."""
+from http.client import HTTPConnection
+import json
+import socket
+
+import pytest
+
+from app.services.knowledge.models import Yield, fixed_params
+from app.services.knowledge.relay import Relay
+
+
+class Reply:
+    def __init__(self, body=None, *, lines=None):
+        self.status = 200
+        self.lines = lines
+        self.body = json.dumps(body or {"choices": [{"finish_reason": "stop"}],
+                                        "usage": {"prompt_tokens": 3, "completion_tokens": 2}}).encode()
+
+    def getheader(self, name, default=None):
+        return "text/event-stream" if self.lines else "application/json"
+
+    def read(self):
+        return self.body
+
+    def __iter__(self):
+        return iter(self.lines)
+
+
+class Upstream:
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.seen = []
+
+    def __call__(self, role, path, body):
+        self.seen.append((role, path, json.loads(json.dumps(body))))
+        outcome = self.outcomes.pop(0) if self.outcomes else Reply()
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+def post(relay, path, body, key):
+    conn = HTTPConnection("127.0.0.1", relay.port, timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    conn.request("POST", path, json.dumps(body).encode(), headers)
+    res = conn.getresponse()
+    data = res.read()
+    conn.close()
+    return res.status, data
+
+
+def chat(**extra):
+    return {"messages": [{"role": "user", "content": "q"}], **extra}
+
+
+def test_keys_paths_and_body_limit():
+    upstream = Upstream()
+    with Relay(upstream, "engine-key", model="chat-m", embedding="embed-m") as relay:
+        assert post(relay, "/v1/chat/completions", chat(), None)[0] == 401
+        assert post(relay, "/v1/chat/completions", chat(), "other")[0] == 401
+        assert post(relay, "/v1/models", chat(), "engine-key")[0] == 404
+        # The Harness key cannot embed.
+        assert post(relay, "/v1/embeddings", {"input": "x"}, relay.dsh_key)[0] == 404
+        with socket.create_connection(("127.0.0.1", relay.port)) as raw:
+            raw.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer engine-key\r\n"
+                        b"Content-Length: 4194305\r\n\r\n")
+            assert b" 413 " in raw.recv(200)
+        assert upstream.seen == []
+        assert post(relay, "/v1/embeddings", {"input": "x", "model": "any"}, "engine-key")[0] == 200
+        assert post(relay, "/v1/chat/completions", chat(), "engine-key")[0] == 200
+    assert [s[:2] for s in upstream.seen] == [("embedding", "/v1/embeddings"), ("wiki", "/v1/chat/completions")]
+    assert upstream.seen[0][2]["model"] == "embed-m"
+    wiki = upstream.seen[1][2]
+    # The trial's values are the default params.
+    assert wiki["model"] == "chat-m" and wiki["temperature"] == 0 and wiki["seed"] == 20261122
+    assert wiki["chat_template_kwargs"] == {"enable_thinking": False} and wiki["max_tokens"] == 2048
+    assert relay.summarize() == {"count": 2, "failed": 0, "inflight": 0, "embedding": 1, "wiki": 1, "dsh": 0}
+    assert relay.calls[1]["prompt_tokens"] == 3 and relay.calls[1]["finish"] == "stop"
+
+
+def test_index_only_refuses_generation_and_params_hook_is_per_role():
+    upstream = Upstream()
+    hook = fixed_params({"wiki": {"temperature": 0.6, "max_tokens": 512}})
+    with Relay(upstream, "k", model="m", embedding="e", generation=False) as relay:
+        assert post(relay, "/v1/chat/completions", chat(), "k")[0] == 403
+    with Relay(upstream, "k", model="m", params=hook) as relay:
+        assert post(relay, "/v1/embeddings", {"input": "x"}, "k")[0] == 403  # no embedding model
+        post(relay, "/v1/chat/completions", chat(max_tokens=100), "k")
+        post(relay, "/v1/chat/completions", chat(max_completion_tokens=4000), "k")
+        relay.start_question([])
+        post(relay, "/v1/chat/completions", chat(), relay.dsh_key)
+    small, capped, harness = (s[2] for s in upstream.seen)
+    assert small["temperature"] == 0.6 and small["max_tokens"] == 100 and "seed" not in small
+    assert capped["max_tokens"] == 512 and "max_completion_tokens" not in capped
+    assert "temperature" not in harness and "max_tokens" not in harness
+
+
+def tool_round(n):
+    messages = [{"role": "user", "content": "q"}]
+    for i in range(n):
+        messages.append({"role": "assistant", "tool_calls": [
+            {"id": f"c{i}", "function": {"name": "mcp__fundstrace__search_knowledge", "arguments": "{}"}}]})
+        messages.append({"role": "tool", "tool_call_id": f"c{i}", "content": f"原文 {i}"})
+    return {"messages": messages, "tools": [{"function": {"name": "mcp__fundstrace__search_knowledge"}}]}
+
+
+def test_harness_budget_final_only_and_evidence():
+    upstream = Upstream()
+    with Relay(upstream, "k", model="m") as relay:
+        relay.start_question([])
+        codes = [post(relay, "/v1/chat/completions", tool_round(n), relay.dsh_key)[0] for n in range(4)]
+        assert codes == [200, 200, 200, 422]
+        old = relay.dsh_key
+        relay.start_question([])
+        # A new question gets a new key and a new budget.
+        assert post(relay, "/v1/chat/completions", chat(), old)[0] == 401
+        assert post(relay, "/v1/chat/completions", chat(), relay.dsh_key)[0] == 200
+    sent = [s[2] for s in upstream.seen]
+    assert len(sent) == 4
+    assert "tool_choice" not in sent[1] and sent[2]["tool_choice"] == "none"
+    calls = [c for c in relay.calls if c["role"] == "dsh"]
+    assert calls[2]["final_only"] and calls[2]["tool_replies"] == 2 and calls[2]["source_replies"] == 2
+    assert calls[1]["invoked"] == ["mcp__fundstrace__search_knowledge"]
+    assert calls[3]["code"] == 422
+
+
+def test_streaming_passes_through():
+    lines = [b'data: {"choices":[{"delta":{"content":"a"}}]}\n', b"\n",
+             b'data: {"choices":[{"finish_reason":"stop"}],"usage":{"completion_tokens":5}}\n', b"data: [DONE]\n"]
+    with Relay(Upstream(Reply(lines=lines)), "k", model="m") as relay:
+        status, data = post(relay, "/v1/chat/completions", chat(stream=True), "k")
+    assert status == 200 and data == b"".join(lines)
+    assert relay.calls[0]["completion_tokens"] == 5 and relay.calls[0]["stream"] is True
+
+
+class CutReply(Reply):
+    def read(self):
+        raise Yield(0.05)
+
+
+def test_batch_holds_and_resends_the_same_body():
+    upstream = Upstream(Yield(0.05), CutReply(), Reply({"ok": 1}))
+    with Relay(upstream, "k", model="m", priority="batch") as relay:
+        status, data = post(relay, "/v1/chat/completions", chat(), "k")
+    assert status == 200 and json.loads(data) == {"ok": 1}
+    assert len(upstream.seen) == 3 and upstream.seen[0] == upstream.seen[1] == upstream.seen[2]
+    assert relay.calls[0]["held"] == 2 and relay.calls[0]["code"] == 200
+
+
+def test_foreground_yield_is_retry_later():
+    upstream = Upstream(Yield(3))
+    with Relay(upstream, "k", model="m") as relay:
+        conn = HTTPConnection("127.0.0.1", relay.port, timeout=10)
+        conn.request("POST", "/v1/chat/completions", json.dumps(chat()).encode(),
+                     {"Authorization": "Bearer k", "Content-Type": "application/json"})
+        res = conn.getresponse()
+        assert res.status == 503 and res.getheader("Retry-After") == "3"
+        conn.close()
+    assert len(upstream.seen) == 1 and relay.calls[0]["code"] == 503
+
+
+def test_closing_ends_a_held_batch_request():
+    import threading
+    upstream = Upstream(*[Yield(30)] * 3)
+    relay = Relay(upstream, "k", model="m", priority="batch").__enter__()
+    result = {}
+    thread = threading.Thread(target=lambda: result.update(code=post(relay, "/v1/chat/completions", chat(), "k")[0]))
+    thread.start()
+    while not upstream.seen:
+        pass
+    relay.closed.set()
+    thread.join(10)
+    relay.__exit__()
+    assert result["code"] == 503
+
+
+def test_unknown_priority_is_refused():
+    with pytest.raises(ValueError):
+        Relay(Upstream(), "k", model="m", priority="urgent")

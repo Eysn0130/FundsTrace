@@ -1,0 +1,77 @@
+"""The knowledge engine runs offline: environment and the REST route allowlist."""
+import os
+
+import pytest
+
+from app.services.knowledge import engine
+
+
+def test_engine_environment_is_offline(tmp_path):
+    folder = tmp_path / "engine"
+    store = engine.WeKnora(tmp_path / "edition", folder)
+    env = store.environment({"aes": "a" * 32})
+    assert env["JIEBA_DICT_DIR"] == str(folder / "dict")
+    assert env["OLLAMA_BASE_URL"] == "http://127.0.0.1:9"
+    assert env["OTEL_SDK_DISABLED"] == "true"
+    assert env["WEKNORA_LLM_CHAT_TIMEOUT_SECONDS"] == env["WEKNORA_LLM_STREAM_TIMEOUT_SECONDS"] == "21600"
+    assert env["NO_PROXY"] == "127.0.0.1,localhost"
+    assert env["HTTP_PROXY"] == env["HTTPS_PROXY"] == "http://127.0.0.1:1"
+    assert env["SSRF_WHITELIST"] == "127.0.0.1" and env["SERVER_HOST"] == "127.0.0.1"
+    assert env["SERVER_PORT"] == str(store.p)
+    assert env["DUCKDB_SKIP_EXTENSION_LOAD"] == "1" and env["DOCREADER_ADDR"] == ""
+    assert env["DISABLE_REGISTRATION"] == "true"
+    assert store.environment({"aes": "a" * 32}, register=True)["DISABLE_REGISTRATION"] == "false"
+    assert env["HOME"] == str(tmp_path / "edition" / "profile")
+    # Nothing from the caller's environment leaks in apart from the Windows system variables.
+    assert set(env) - {"SystemRoot", "WINDIR", "ComSpec", "PATHEXT"} <= {
+        "PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "NO_PROXY", "JIEBA_DICT_DIR",
+        "SERVER_HOST", "SERVER_PORT", "GIN_MODE", "LOG_LEVEL", "DB_DRIVER", "DB_PATH", "RETRIEVE_DRIVER",
+        "STORAGE_TYPE", "LOCAL_STORAGE_BASE_DIR", "STREAM_MANAGER_TYPE", "NEO4J_ENABLE", "ENABLE_GRAPH_RAG",
+        "DUCKDB_SKIP_EXTENSION_LOAD", "WEKNORA_SANDBOX_MODE", "CONCURRENCY_POOL_SIZE", "DISABLE_REGISTRATION",
+        "SYSTEM_AES_KEY", "JWT_SECRET", "SSRF_WHITELIST", "DOCREADER_ADDR", "OLLAMA_BASE_URL", "OTEL_SDK_DISABLED",
+        "WEKNORA_LLM_CHAT_TIMEOUT_SECONDS", "WEKNORA_LLM_STREAM_TIMEOUT_SECONDS", *engine.BLACKHOLE}
+    assert "11434" not in "".join(env.values())
+
+
+@pytest.mark.parametrize("path", [
+    "/web-search-providers", "/tenants/kv/web-search-config", "/im-channels", "/agents", "/sessions",
+    "/models/abc", "/knowledge-bases/kb/knowledge/url", "/knowledge-bases/kb/copy", "/initialization/config",
+    "/knowledgebase/kb/wiki/settings", "/knowledgebase/kb/wiki/pages/../../../web-search-providers",
+    "/knowledgebase/kb/wiki/pages/%2e%2e/x", "/knowledge/a/b", "/mcp-endpoints/1", "/auth/refresh",
+    "/health", "", "models",
+])
+def test_engine_api_refuses_routes_outside_the_allowlist(tmp_path, path):
+    store = engine.WeKnora(tmp_path, tmp_path)
+    with pytest.raises(ValueError, match="not allowed"):
+        store.api(path, {})
+
+
+@pytest.mark.parametrize("path", [
+    "/auth/login", "/models", "/knowledge-bases", "/knowledge-bases/kb", "/knowledge-bases/kb/knowledge/file",
+    "/mcp-endpoints", "/knowledge/doc", "/knowledge/doc/reparse", "/knowledge/doc/download",
+    "/chunks/doc?page=1&page_size=100", "/knowledgebase/kb/wiki/pages?page=1&page_size=100",
+    "/knowledgebase/kb/wiki/pages/synthesis/ft-0a", "/knowledgebase/kb/wiki/graph?mode=overview&limit=500",
+    "/knowledgebase/kb/wiki/rebuild-links", "/knowledgebase/kb/wiki/revisions/guide?version=2",
+    "/knowledgebase/kb/wiki/revert",
+])
+def test_engine_api_allows_the_routes_in_use(tmp_path, path):
+    store = engine.WeKnora(tmp_path, tmp_path)
+    with pytest.raises(OSError):  # passes the allowlist; nothing listens on the reserved port
+        store.api(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX signal path")
+def test_stop_terminates_a_child_without_a_console(tmp_path):
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    engine.stop(proc)
+    assert proc.poll() is not None
+
+
+def test_every_knowledge_process_gets_the_closed_proxy(tmp_path):
+    # The question's Harness and the engine both start from clean_env; the worker adds BLACKHOLE to its environment.
+    env = engine.clean_env(tmp_path)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        assert env[name] == "http://127.0.0.1:1"
+    assert env["NO_PROXY"] == env["no_proxy"] == "127.0.0.1,localhost" and env["NODE_USE_ENV_PROXY"] == "1"

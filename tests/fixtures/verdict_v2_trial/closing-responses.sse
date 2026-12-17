@@ -1,0 +1,11 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"fundstrace-closing","model":"qwen35-9b","status":"in_progress","output":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"fundstrace-closing-item","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"answer\":\"DEFER\",\"basis\":[\"R0\"],\"excluded\":[],\"confidence\":0.5}","annotations":[]}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"fundstrace-closing","model":"qwen35-9b","status":"completed","output":[{"type":"message","id":"fundstrace-closing-item","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"answer\":\"DEFER\",\"basis\":[\"R0\"],\"excluded\":[],\"confidence\":0.5}","annotations":[]}]}],"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}
+
+data: [DONE]
+
