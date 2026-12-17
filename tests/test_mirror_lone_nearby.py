@@ -50,3 +50,18 @@ def test_a_pair_without_a_lone_record_nearby_folds(client, make_case, transfers,
     for item in _books(transfers):
         register(client, cid, item)
     assert state(client, cid) == expected
+
+
+def test_a_same_day_pair_beside_a_120_second_pair_is_no_lone_record(client, make_case):
+    # Advisor review of c85ce5b9: the step folds a pair with a date-only record by the same-day rule; those
+    # records are folded, not lone. A pair at 23:55 and a pair the next day, whose payment writes only the
+    # date (its day starts within ten minutes of the first pair): both fold. 6 records, 204.00, no dot.
+    cid = make_case("SYN same-day pair beside a 120-second pair")
+    a = [row("2041-01-01 09:00:00", A, Z, "借", 1, 999), row("2041-01-03 23:55:00", A, B, "借", 100, 899),
+         row("2041-01-04", A, B, "借", 100, 799), row("2041-01-06 09:00:00", A, Z, "借", 1, 798)]
+    b = [row("2041-01-01 09:00:00", B, Z, "贷", 1, 501), row("2041-01-03 23:55:03", B, A, "贷", 100, 601),
+         row("2041-01-04 09:00:00", B, A, "贷", 100, 701), row("2041-01-06 09:00:00", B, Z, "贷", 1, 702)]
+    for item in (book("a.csv", a), book("b.csv", b)):
+        register(client, cid, item)
+    assert state(client, cid) == (6, "204.00", 0)
+    assert mirror_pairs.unproven_reasons(cid)["lone_nearby"] == 0

@@ -2305,7 +2305,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
         balance_conflicts.update(gaps)
-    timed = []
+    timed, same_day = [], set()
     for payer, payee in found:
         if payer["id"] in gaps:
             wait("reciprocal_balance_gaps", (payer, payee))
@@ -2325,9 +2325,10 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             continue
         if is_dated:
             result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
+            same_day.update((payer["id"], payee["id"]))
         else:
             timed.append((payer, payee))
-    for payer, payee in _lone_nearby(by_key, key, timed, dated, reversals, wait,
+    for payer, payee in _lone_nearby(by_key, key, timed, dated, reversals, wait, same_day,
                                      lambda payer, payee: payer["id"] in vouched or _shares(references, payer["id"], payee["id"])):
         result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
@@ -2336,7 +2337,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
 LONE_REACH = timedelta(minutes=10)
 
 
-def _lone_nearby(by_key, key, pairs, dated, reversals, wait, independent):
+def _lone_nearby(by_key, key, pairs, dated, reversals, wait, folded, independent):
     """The 120-second pairs that stand, the others waiting with ``lone_nearby`` (advisor ruling of 2026-12-16).
 
     A pair the rule folds on the clocks or a local serial alone does not stand when a lone record of its
@@ -2344,9 +2345,10 @@ def _lone_nearby(by_key, key, pairs, dated, reversals, wait, independent):
     booked within LONE_REACH of either record (a date-only record: its day; another time basis: always):
     that record may be either one's counterpart. The pair and the lone records wait as one group. A pair
     let go leaves two lone records, so this runs until nothing changes. A pair a declared reference, a card
-    proof or a verified bank posting witnesses (``independent``) stands."""
+    proof or a verified bank posting witnesses (``independent``) stands. ``folded``: the records this step
+    folds by the same-day rule, which are no lone records either (advisor review of c85ce5b9)."""
     standing = list(pairs)
-    paired = {row["id"] for pair in standing for row in pair}
+    paired = {row["id"] for pair in standing for row in pair} | set(folded)
     while True:
         released = []
         for payer, payee in standing:
