@@ -5923,6 +5923,16 @@ def _amount_field(row, candidates, name, issues):
     return found[0] if found else None
 
 
+OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号，不作对手；按缺对手处理"
+
+
+def _same_account(first, second):
+    """Whether two written account numbers are one number (spaces and separators aside)."""
+    def core(value):
+        return re.sub(r"[\s\-_/]", "", unicodedata.normalize("NFKC", str(value))).casefold()
+    return bool(core(first)) and core(first) == core(second)
+
+
 def _reference_field(row, candidates, issues):
     """Separate the source transaction ID from its independent voucher."""
     references = candidates.get("trade_no", [])
@@ -6919,6 +6929,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
+    if (mode == "B" and fields["self_account"] and fields["counter_account"]
+            and table_structure_reading.own_counterparty()
+            and _same_account(fields["counter_account"], fields["self_account"])):
+        # F80: the row's own account written as its counterparty names none
+        # (interest, wealth-product income, cash); never the row's own payer and payee.
+        fields["counter_account"] = ""
+        notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
@@ -6929,7 +6946,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             identities[own_side + "_account"] = identities["self_account"]
             identities[counter_side + "_account"] = identities["counter_account"]
         if not fields["counter_account"]:
-            notes["counterparty_basis"] = "来源未提供对手账号；保留为空，不以姓名代造账号"
+            notes.setdefault("counterparty_basis", "来源未提供对手账号；保留为空，不以姓名代造账号")
             if split_direction == "in" and any(item.get("declared_deposit") for item in candidates.get("income_amt", ())):
                 issues.append("missing_identity")
                 notes["reason"] = "原行已报存入金额，对手账卡号仍待核。"

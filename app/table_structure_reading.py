@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v7).
+"""Ordinary statement structures read by rule (table-structure-reading-v8).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,11 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F80 (v8, 2026-12-17): a counterparty account or card written as this very
+  row's own account names no counterparty (a bank writes the account itself
+  for interest, wealth-product income or cash); the counterparty is then not
+  given, so the row is never its own payer and payee. The direction stays the
+  row's own. The original cell is kept as written.
 - F79 (v7, advisor ruling of 2026-12-17): a split income or expense heading
   followed by a suffix that names the same side (借方发生额_取, 贷方发生额_存)
   is that column; a suffix naming the other side is no heading at all and the
@@ -54,8 +59,8 @@ import re
 import unicodedata
 
 
-VERSION = 7
-POLICY = "table-structure-reading-v7"
+VERSION = 8
+POLICY = "table-structure-reading-v8"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -68,11 +73,13 @@ PLAN_FLAG = "_table_structure_read"
 # holder of an independently identified account. v5 reads a literal summary
 # description. v6 reads further own identity headings (F78). v7 reads a split
 # income or expense heading with its matching deposit or withdrawal suffix (F79).
+# v8 does not take the row's own account as its counterparty (F80).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6)
+_REPLAYED = (2, 3, 4, 5, 6, 7)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
-            "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6", POLICY)
+            "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
+            "table-structure-reading-v7", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -110,25 +117,29 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7)
 
 
 def split_suffixes():
-    """F79 reads only under the current version."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 7
+
+
+def own_counterparty():
+    """F80 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def own_identity_headings():
     """F78 reads only under the current version."""
-    return _ACTIVE.get() is True or _ACTIVE.get() == 6
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
