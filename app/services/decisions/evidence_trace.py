@@ -473,13 +473,18 @@ _PLACE_GROUPS = {"own": "作为本案某本账的本方", "end": "在对方账�
                  "cells": "在流水号、凭证号等编号类原格"}
 # The SQL first sieve, as ``counterparty_numbers`` sieves holders: full-width letters and digits made narrow (as
 # NFKC does), then letters and digits only; Python then decides on the NFKC spelling. Account and card columns
-# also pass any value with a character beyond ASCII (NFKC reads ① or Ⅱ as digits and letters); text columns,
-# where nearly every value has one, do not, so such a spelling inside a summary is not found.
+# pass any value with a character beyond ASCII (NFKC reads ① or Ⅱ as digits and letters; full-width ones are
+# among them), so they need no narrowing in SQL. Text columns, where nearly every value has one, do not: they are
+# narrowed, and only a value that writes a full-width letter or digit is (translating every row costs a large
+# case seconds), so a spelling such as ① inside a summary is not found.
 _NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
-_STRIP = f"regexp_replace(translate(coalesce({{0}},''),'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')"
+_NARROWED = (f"case when regexp_matches({{0}},'[{_WIDE[0]}-{_WIDE[9]}{_WIDE[10]}-{_WIDE[35]}{_WIDE[36]}-{_WIDE[61]}]')"
+             f" then translate({{0}},'{_WIDE}','{_NARROW}') else coalesce({{0}},'') end")
+_STRIP = f"regexp_replace({_NARROWED},'[^0-9A-Za-z]','','g')"
 _SIEVE_TEXT = f"strpos({_STRIP},?)>0"
-_SIEVE_ACCOUNT = f"({_SIEVE_TEXT} or regexp_matches(coalesce({{0}},''),'[^\\x00-\\x7f]'))"
+_SIEVE_ACCOUNT = ("(strpos(regexp_replace(coalesce({0},''),'[^0-9A-Za-z]','','g'),?)>0"
+                  " or regexp_matches(coalesce({0},''),'[^\\x00-\\x7f]'))")
 _PLACES_SQL = """with hit as (select f.id,{columns} from effective_flows f where f.case_id=? and ({where})),
     placed as (select hit.*,fs.source_id,fs.source_row record_no from hit
         join flow_sources fs on fs.case_id=? and fs.flow_id=hit.id
