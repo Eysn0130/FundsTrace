@@ -29,7 +29,7 @@ from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order
 
 VERSION = "evidence-trace-v4"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
-# either way). The tool shows and the program's check of a written counterparty uses this one horizon, so the
+# either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
 COUNTER_HORIZON = 3
 LIST = 1_500
@@ -231,8 +231,8 @@ def _cell(value):
 
 def mirrors(case_id, record, days=COUNTER_HORIZON):
     """(rows the other end's own ledger has, or None when the other end is unknown; its rows of the record's
-    currency and amount, the other way, within `days` of the record's written day). The check of a written
-    counterparty calls this too."""
+    currency and amount, the other way, within `days` of the record's written day). The program's check
+    of a written counterparty must call this, with the default horizon: no window of its own."""
     from ... import db
 
     if not record.counterpart or not record.currency or record.amount is None:
@@ -257,7 +257,7 @@ def counterpart_cells(question, record):
 
 
 def counterpart(case_id, own, name):
-    """`counterpart_cells` of one stored record, named `name` in the text (shared with the same-pair tools)."""
+    """`counterpart_cells` of one stored record, named `name` in the text."""
     read = _cells(case_id, own)
     if read is None:
         raise Unavailable("source_unavailable")
@@ -445,6 +445,93 @@ def counterparty_spec(row, found):
     cell = _cell_code(row.candidate)
     return VerdictSpec(tuple(found.refs), found.rivals, {"YES": (cell,)}, comment=True, abstain=(cell,),
                        against={"YES": found.rivals, "NO": (), "DEFER": ()})
+
+
+# --- where a number appears in the case (the counterparty question's named query) ---------------------------
+
+# The registered fields searched, by the column name shown, and which of the three classes each counts in. Only
+# registered values and the issued-number cells the import stored (``source_number_cells``) are searched; text
+# columns no import mapped (附言, 用途, 备注, ...) are not, and the output says so: none found is no denial.
+_PLACES_EXACT = (("raw_self_account", "本方账号", "own"), ("self_card", "本方卡号", "own"),
+                 ("raw_payer_account", "付方账号", "end"), ("raw_payee_account", "收方账号", "end"),
+                 ("payer_card", "付方卡号", "end"), ("payee_card", "收方卡号", "end"))
+_PLACES_TEXT = (("summary", "摘要"), ("trade_no", "交易号"), ("channel", "渠道"))
+_PLACES_SQL = """with hit as (select f.id,f.raw_self_account,{columns}
+        from effective_flows f where f.case_id=? and ({where})),
+    placed as (select hit.*,fs.source_id,fs.source_row record_no from hit
+        join flow_sources fs on fs.case_id=? and fs.flow_id=hit.id
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+        where r.disposition in ('imported','duplicate') and op.active is distinct from false
+        qualify row_number() over (partition by hit.id order by
+            (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1)
+    select * from placed order by source_id,record_no"""
+_CELLS_SQL = """select c.source_id,r.record_no,c.heading from source_number_cells c
+    join import_records r on r.case_id=c.case_id and r.source_id=c.source_id and r.member_path=c.member_path
+        and r.source_row=c.source_row
+    left join import_source_operations op on op.case_id=c.case_id and op.source_id=c.source_id
+    where c.case_id=? and strpos(regexp_replace(c.literal,'\\s',''),?)>0 and op.active is distinct from false
+        and r.disposition in ('imported','duplicate')
+    order by c.source_id,r.record_no,c.column_index"""
+_UNREAD_SQL = """select count(*) n from (select distinct m.source_id,m.member_path from import_members m
+    left join import_source_operations op on op.case_id=m.case_id and op.source_id=m.source_id
+    where m.case_id=? and op.active is distinct from false) m
+    where not exists (select 1 from source_number_members k where k.case_id=? and k.source_id=m.source_id
+        and k.member_path=m.member_path)"""
+_PLACE_CLASSES = {"own": "本方列", "end": "对方列", "text": "自由文字"}
+
+
+def _plain(value):
+    return "".join(str(value).split()) if value is not None else ""
+
+
+def number_places(case_id, number, name="标出的号码"):
+    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case:
+    registered account and card fields equal to it once blanks are dropped, registered summary, trade number and
+    channel containing it, and issued-number cells the import stored containing it. Each place is
+    (source_id, record_no, column name); counts by class: own columns, other-end columns, free text. Never a
+    value in the output; what was not searched is said."""
+    from ... import db
+
+    wanted = _plain(number)
+    if not wanted:
+        raise Unavailable("binding_invalid")
+    exact = ", ".join(f"f.{column}" for column, _label, _class in _PLACES_EXACT if column != "raw_self_account")
+    text = ", ".join(f"f.{column}" for column, _label in _PLACES_TEXT)
+    where = " or ".join([f"regexp_replace(coalesce(f.{column},''),'\\s','')=?" for column, _l, _c in _PLACES_EXACT]
+                        + [f"strpos(regexp_replace(coalesce(f.{column},''),'\\s',''),?)>0" for column, _l in _PLACES_TEXT])
+    rows = db.q_raw(_PLACES_SQL.format(columns=f"{exact}, {text}", where=where),
+                    [case_id, *[wanted] * (len(_PLACES_EXACT) + len(_PLACES_TEXT)), case_id])
+    places = []
+    for row in rows:
+        for column, label, kind in _PLACES_EXACT:
+            if _plain(row[column]) != wanted:
+                continue
+            if kind == "end" and wanted == _plain(row["raw_self_account"]):
+                # The payer or payee side that is the own account: the own-account place already counts it.
+                continue
+            places.append(((row["source_id"], int(row["record_no"]), label), kind))
+        for column, label in _PLACES_TEXT:
+            if wanted in _plain(row[column]):
+                places.append(((row["source_id"], int(row["record_no"]), label), "text"))
+    places += [((row["source_id"], int(row["record_no"]), row["heading"]), "text")
+               for row in db.q_raw(_CELLS_SQL, [case_id, wanted])]
+    [unread] = db.q_raw(_UNREAD_SQL, [case_id, case_id])
+    counts = Counter(kind for _place, kind in places)
+    records = len({place[:2] for place, _kind in places})
+    head = (f"{name}在本案登记字段和已登记编号格里出现{len(places)}处（{records}条记录）："
+            + "、".join(f"{_PLACE_CLASSES[kind]}{counts[kind]}" for kind in _PLACE_CLASSES))
+    lines = [f"；来源{_show(source)}第{record}条{_show(column)}（{_PLACE_CLASSES[kind]}）"
+             for (source, record, column), kind in places]
+    coverage = (f"。未查：导入未映射的文字列（如附言、用途、备注）；另有{int(unread['n'])}个成员未登记编号格。"
+                "没找到不等于不存在")
+    text, cut, shown = _fit(head, lines, lambda n: f"另{n}处未列" if n else "", LIST - len(coverage) - 1)
+    numbers = {"places": len(places), "records": records, "own_columns": counts["own"],
+               "end_columns": counts["end"], "free_text": counts["text"], "members_unread": int(unread["n"]),
+               "listed": shown}
+    return Finding(text + coverage + "。", numbers, tuple(place for place, _kind in places[:shown]), cut)
 
 # --- reading a bound arrival from the case ----------------------------------
 
