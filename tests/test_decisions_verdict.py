@@ -191,5 +191,9 @@ def test_exact_repeats_are_read_once_and_counted():
     found = investigate.read_verdict(reply, _SPEC)
     assert found.basis == ("R0", "R1") and found.excluded == (("opening:balance", "balance_sufficient", ("R0",)),)
     assert found.deduped == 3
+    # The same records in another order are the same item.
+    pair = {"rival": "row:R2", "why": "balance_mismatch", "refs": ["R2", "R0"]}
+    turned = investigate.read_verdict(_reply(excluded=[pair, dict(pair, refs=["R0", "R2"])]), _SPEC)
+    assert turned.excluded == (("row:R2", "balance_mismatch", ("R2", "R0")),) and turned.deduped == 1
     # A rival named twice with another reason stays malformed.
     assert investigate.read_verdict(_reply(excluded=[item, {**item, "why": "time_outside"}]), _SPEC) is None

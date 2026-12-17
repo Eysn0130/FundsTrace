@@ -518,7 +518,8 @@ def read_verdict(reply, spec):
         if type(rival) is not str or rival not in spec.rivals or why not in WHY or refs is None:
             return None
         if rival in excluded:
-            if excluded[rival] != (rival, why, refs):
+            # The same records in another order are the same item.
+            if excluded[rival][1] != why or set(excluded[rival][2]) != set(refs):
                 return None
             repeats += 1
             continue
