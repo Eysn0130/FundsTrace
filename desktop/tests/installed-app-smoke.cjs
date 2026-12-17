@@ -1574,15 +1574,17 @@ async function restorePresentationPreferences(snapshot) {
   await check('floatingAgentReopens', async () => {
     // Where the Agent cannot sit beside the workspace, the product folds it behind its edge tab on the
     // window size change; that tab, under a real pointer, brings it back floating inside the window.
-    // Its docked width counts the query pane, so the pane is opened first: opening the pane alone never folds it.
-    if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`)) {
-      await clickElement(`document.querySelector('#btnSidebarToggle')`);
-      await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
-    }
-    await settleAgent();
-    assert.equal(await evaluate(`!document.getElementById('agentPreviewDock').hidden`),true,'AGENT_NOT_OPEN_BEFORE_NARROWING');
-    await cdp.send('Emulation.setDeviceMetricsOverride',{width:1024,height:676,deviceScaleFactor:1,mobile:false,screenWidth:1024,screenHeight:676},page.sessionId);
+    // Its docked width counts the query pane, so the pane is opened first at a width where both fit
+    // (opening the pane alone never folds it), whatever the runner's own screen width is.
+    const wide={width:1440,height:808,deviceScaleFactor:1,mobile:false,screenWidth:1440,screenHeight:808};
     try {
+      await cdp.send('Emulation.setDeviceMetricsOverride',wide,page.sessionId);
+      if (await evaluate(`document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded') === 'false'`))
+        await clickElement(`document.querySelector('#btnSidebarToggle')`);
+      await until(()=>evaluate(`!document.getElementById('appShell').hasAttribute('data-agent-overlay')
+        &&!document.getElementById('agentPreviewDock').hidden&&!document.getElementById('appShell').hasAttribute('data-agent-sliding')
+        &&document.querySelector('#btnSidebarToggle')?.getAttribute('aria-expanded')==='true'`),10000);
+      await cdp.send('Emulation.setDeviceMetricsOverride',{...wide,width:1024,height:676,screenWidth:1024,screenHeight:676},page.sessionId);
       await until(()=>evaluate(`document.getElementById('appShell').hasAttribute('data-agent-overlay')
         &&document.getElementById('agentPreviewDock').hidden&&!document.getElementById('agentPreviewReopen').hidden
         &&!document.getElementById('appShell').hasAttribute('data-agent-sliding')`),10000);
