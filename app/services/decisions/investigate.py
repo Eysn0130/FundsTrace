@@ -442,11 +442,9 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     if verdict is not None:
         # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
         # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
-        from ..desktop_model_trial import _json as _wire_json
-
         accepted = read_submission(reply, submission)[0] if handed else None
-        if (accepted is None or accepted != reply
-                or receipt.get("verdict_sha256") != sha256(_wire_json(reply).encode()).hexdigest()):
+        if (accepted is None or accepted != reply or receipt.get("verdict_sha256") != verdict_digest(reply)
+                or receipt.get("comment_chars") != len(reply.get("comment") or "")):
             return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
@@ -623,6 +621,31 @@ def submission_schema(submission):
         properties["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
         required.insert(1, "confidence")
     return {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+
+
+def verdict_digest(answer):
+    """The receipt's digest of an accepted, normalized answer: every field but the comment. The other fields
+    are codes and a confidence; a short free comment could write a number whose digest is enumerable, so the
+    receipt keeps only its length (`comment_chars`) and the comment itself stays with the card that shows it."""
+    from ..desktop_model_trial import _json as _wire_json
+
+    return sha256(_wire_json({key: value for key, value in answer.items() if key != "comment"}).encode()).hexdigest()
+
+
+def submission_shape(arguments, submission):
+    """What a refused hand-in looked like, without any value or digest of one: the answer's own field names it
+    carried, how many other keys, and each own field's JSON type and length. A refused hand-in is not held to
+    the grammar; its values may write anything, a number among them."""
+    known = submission_schema(submission)["properties"]
+    if type(arguments) is not dict:
+        return {"type": type(arguments).__name__}
+
+    def kind(value):
+        return {"type": type(value).__name__,
+                **({"length": len(value)} if isinstance(value, (str, list, dict)) else {})}
+
+    return {"fields": {key: kind(arguments[key]) for key in known if key in arguments},
+            "other_keys": sum(key not in known for key in arguments)}
 
 
 def read_submission(arguments, submission):

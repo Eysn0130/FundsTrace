@@ -109,9 +109,7 @@ class _Provider:
                                         "tool_calls": [], "native_turns": [{}]}
 
     def review_counterparty(self, prompt, *_args, answer_schema, tools=(), **_kwargs):
-        from hashlib import sha256
         from app.services import official_review_wire as wire
-        from app.services.desktop_model_trial import _json as _wire_json
 
         self.prompt, self.schema, self.tools = prompt, answer_schema, tools
         if not self.submitted:
@@ -128,7 +126,8 @@ class _Provider:
             "native_turns": [{} for _ in calls] + ([{"synthetic": True}] if accepted is not None else [{}]),
             "terminal_tool": accepted is not None, "verdict_deduped": deduped,
             "comment_dropped": accepted is not None and "comment" in arguments and "comment" not in accepted,
-            "verdict_sha256": accepted and sha256(_wire_json(accepted).encode()).hexdigest()}
+            "verdict_sha256": accepted and investigate.verdict_digest(accepted),
+            "comment_chars": accepted and len(accepted.get("comment") or "")}
         self.reply_accepted = accepted
         return accepted if accepted is not None else self.reply
 

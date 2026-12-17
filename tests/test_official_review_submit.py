@@ -34,7 +34,8 @@ def test_an_accepted_answer_ends_the_review_on_the_gates_own_closing_turn():
     assert len(seen) == 2
     receipt = provider.official_review_receipt
     assert receipt["terminal_tool"] is True and receipt["verdict_refused"] == 0 and receipt["verdict_deduped"] == 1
-    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED))
+    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED)) and receipt["comment_chars"] == 0
+    assert receipt["tool_calls"][1]["target"] == {"accepted_sha256": receipt["verdict_sha256"]}
     assert [turn.get("synthetic", False) for turn in receipt["native_turns"]] == [False, False, True]
     assert receipt["tool_count"] == 2 and receipt["tool_calls"][1]["summary"] == {"accepted": True}
     assert "verdict_first_refusal" not in receipt
@@ -149,3 +150,28 @@ def test_a_comment_that_does_not_fit_is_dropped_and_receipted_not_handed_back():
     assert answer == ACCEPTED and len(seen) == 1
     receipt = provider.official_review_receipt
     assert receipt["comment_dropped"] is True and receipt["verdict_refused"] == 0
+
+
+def test_a_refused_hand_in_leaves_no_digest_of_its_values_only_its_shape():
+    # A synthetic long number written where a record code belongs: refused, and nothing in the receipt
+    # digests it (a digest of a short, fixed-shape JSON with one number in it can be enumerated back).
+    number = "6200000000000000017"
+    bad = {**GOOD, "basis": [number], "extra": number}
+    answer, provider, _ = _review([calls(wire.SUBMIT, bad), calls(wire.SUBMIT, GOOD, "call_2")], (_submit(),))
+
+    assert answer == ACCEPTED
+    receipt = provider.official_review_receipt
+    shown = json.dumps(receipt, ensure_ascii=False)
+    assert number not in shown
+    for value in (bad, {"basis": [number]}, [number], number, {**bad, "extra": None}):
+        assert gate._digest(wire._json(value)) not in shown
+    assert receipt["tool_calls"][0]["target"] == {"refused_shape": {
+        "fields": {"answer": {"type": "str", "length": 2}, "basis": {"type": "list", "length": 1},
+                   "excluded": {"type": "list", "length": 1}, "confidence": {"type": "float"}},
+        "other_keys": 1}}
+
+
+def test_the_comment_stays_out_of_the_verdict_digest():
+    with_comment, without = {**ACCEPTED, "comment": "6200000000000000017"}, dict(ACCEPTED)
+    assert investigate.verdict_digest(with_comment) == investigate.verdict_digest(without)
+    assert investigate.verdict_digest(without) == gate._digest(wire._json(ACCEPTED))

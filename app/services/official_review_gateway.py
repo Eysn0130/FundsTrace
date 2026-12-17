@@ -541,8 +541,11 @@ class _ReviewExchange:
                 self.tools_executed += 1
         data = text.encode()
         self._fit_witness(text)
-        self.tool_receipt = {"tool": self.submit.name,
-                             "target": {"submitted_sha256": _digest(models._json(arguments).encode())},
+        # Only what is accepted is digested, without its comment (`investigate.verdict_digest`); a refused
+        # hand-in is described by its shape alone: its values are not held to the grammar.
+        target = ({"accepted_sha256": investigate.verdict_digest(answer)} if answer is not None
+                  else {"refused_shape": investigate.submission_shape(arguments, self.submit.submission)})
+        self.tool_receipt = {"tool": self.submit.name, "target": target,
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
                              "summary": {"accepted": answer is not None, **({"refusal": code} if code else {})},
@@ -628,13 +631,16 @@ class _ReviewExchange:
             proof["tools_lent"] = [tool.name for tool in self.tools]
             proof["tool_calls"] = [item for item in receipts if "target" in item]
         if self.submit is not None:
+            from .decisions import investigate
+
             # Whether the answer was handed in through the final-answer tool, its digest, and the refused calls.
             proof["terminal_tool"] = self.verdict is not None
             proof["verdict_refused"] = self.verdict_refused
             if self.verdict_refusal is not None:
                 proof["verdict_first_refusal"] = self.verdict_refusal
             if self.verdict is not None:
-                proof["verdict_sha256"] = _digest(models._json(self.verdict).encode())
+                proof["verdict_sha256"] = investigate.verdict_digest(self.verdict)
+                proof["comment_chars"] = len(self.verdict.get("comment") or "")
                 proof["verdict_deduped"] = self.verdict_deduped
                 proof["comment_dropped"] = self.comment_dropped
         if self.mcp_methods:
