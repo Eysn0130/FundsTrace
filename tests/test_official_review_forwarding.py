@@ -296,7 +296,7 @@ def test_responses_answer_is_accepted_once_a_frame_names_the_recheck_model(names
 def test_responses_answer_without_proof_of_the_recheck_model_is_refused(names):
     done = _run([_responses_answer(**names)], _responses_direct, protocol=wire.RESPONSES, offers={})
 
-    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_unreadable")
     assert len(done.raw) == 1
 
 
@@ -336,7 +336,7 @@ def test_chat_answer_is_accepted_once_a_frame_names_the_recheck_model(stream):
 def test_chat_answer_without_proof_of_the_recheck_model_is_refused(stream):
     done = _run([stream], _direct(), offers={})
 
-    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_unreadable")
     assert len(done.raw) == 1
 
 
@@ -604,4 +604,4 @@ def test_a_previous_4b_frame_cannot_prove_a_9b_review_on_either_protocol():
             (wire.CHAT, _chat_answer(MODEL, "qwen35-4b", MODEL), _direct()),
             (wire.RESPONSES, _responses_answer(completed="qwen35-4b"), _responses_direct)):
         done = _run([response], request, protocol=protocol, offers={})
-        assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+        assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_unreadable")

@@ -357,6 +357,8 @@ def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
     ("native_stream_rejected", "investigation_reply_invalid"),
     # The host's or protocol's side: open, to be asked again once it is fixed.
     ("host_terminal_mismatch", "investigation_unserved"),
+    # A reply the gate could not read (the server's format, or the gate's own reader): not shown to be the model's.
+    ("native_stream_unreadable", "investigation_unserved"),
     ("mcp_request_unregistered", "investigation_unserved"),
     ("review_isolation_unavailable", "investigation_unserved"),
 ])

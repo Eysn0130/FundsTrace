@@ -312,7 +312,9 @@ class _ReviewExchange:
             self.terminal_failure = exc.stage
             raise
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            self.terminal_failure = "native_stream_rejected"
+            # A reply the gate could not read: the server's format or the gate's own reader, never shown to be the
+            # model's doing (unlike a tool the review did not lend, native_stream_rejected below).
+            self.terminal_failure = "native_stream_unreadable"
             raise
         self._check_active()
         if isinstance(result, wire.WitnessCall):
