@@ -9,6 +9,15 @@ from app.services.decisions import card_queue, queue, registry
 from app.services.desktop_model_trial import Choice
 from test_product_card_queue import local
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, trace
+
+
+@pytest.fixture(autouse=True)
+def model_path(monkeypatch):
+    """These tests exercise the machinery a model's own check will use; the shipped domain asks nothing."""
+    from app.services.decisions import pair_group, trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", True)
+    monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    monkeypatch.setattr(card_queue, "PAIR_MODEL_PATH", True)
 from test_trace_proof_grades import ledger
 from test_trace_review import review
 
@@ -1562,3 +1571,23 @@ def test_v10_steps_are_judged_again_and_a_refuted_one_comes_off_the_canvas(clien
     assert view["tracked_ids"] == [int(drawn)] and view["trace_pending"]
     [step] = review(client, cid, drawn)["review"]["trace_steps"]
     assert step["status"] == "pending" and step["rule"] == "original_refuted"
+
+
+@pytest.mark.usefixtures("rule_miss")
+def test_as_shipped_a_pending_window_asks_no_model_and_keeps_its_dot_with_the_reason(
+        client, make_case, local, monkeypatch):
+    from app.services.decisions import trace_route
+    monkeypatch.setattr(trace_route, "MODEL_PATH", False)
+    cid, anchor, out, _ = _case(client, make_case)
+    runtime = local()
+    runtime.response = "ALL"
+    detail = trace(client, cid, anchor, x=1)
+    assert detail["decision"]["status"] == "pending"
+    # Nothing is queued, so no "working" state: the position ends at once with its reason.
+    assert runtime.seen == []
+    assert queue.for_app(client.app).state(cid)["pending"] == []
+    # The dot keeps the rule's own pending code and class; that the model was not asked is counted apart.
+    row = _ended(client, cid, anchor)
+    assert row["outcome"] == "undecided" and row["reason"] not in (None, "no_model_path")
+    assert json.loads(row["counts_json"]) == {"no_model_path": 1}
+    assert registry.reason_class(row["reason"]) == "improvable"
