@@ -84,7 +84,8 @@ def main():
     engine = parser.parse_args().engine.resolve()
     sandbox = Path(tempfile.mkdtemp(prefix="fundstrace-kb-smoke-"))
     # The worker process reads the data folder from the environment, like the desktop backend's workers.
-    os.environ["FUND_DATA_DIR"] = str(sandbox / "data")
+    # Chinese and a space in the data folder, as under a Chinese user name.
+    os.environ["FUND_DATA_DIR"] = str(sandbox / "数据 目录")
     sys.path.insert(0, str(ROOT))
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
