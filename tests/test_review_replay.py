@@ -247,3 +247,24 @@ def test_the_runtime_object_links_checked_weights_beside_their_list(tmp_path, mo
     (models / "b.gguf").write_bytes(b"x" * len(b"b.gguf" * 10))
     with pytest.raises(SystemExit):
         replay.make_runtime(models, tmp_path / "llama-server", None, None, tmp_path / "w2")
+
+
+def test_the_host_takes_a_staged_review_and_keeps_every_other_runtime_check(tmp_path):
+    import desktop_backend
+    import review_replay_host as host
+
+    product = desktop_backend._valid_model_runtime
+    try:
+        valid = host.accept_staged_review(desktop_backend)
+        weights = {role: {"path": str(tmp_path / f"{role}.gguf"), "bytes": 1, "sha256": "0" * 64}
+                   for role in desktop_backend._MODEL_ROLES}
+        base = {"server": str(tmp_path / "llama-server"), "lowMemory": False, "weights": weights}
+        staged = {**base, "review": {"runtime": str(tmp_path / "files"), "node": str(tmp_path / "node")}}
+        assert product(staged) is False and valid(staged) is True
+        assert valid({**staged, "review": {"runtime": "files", "node": str(tmp_path / "node")}}) is False
+        assert valid({**staged, "lowMemory": "no"}) is False
+        installed = {**base, "review": {"archive": str(tmp_path / "a"), "unpackRoot": str(tmp_path / "u"),
+                                        "node": str(tmp_path / "node")}}
+        assert valid(installed) is product(installed) is True
+    finally:
+        desktop_backend._valid_model_runtime = product

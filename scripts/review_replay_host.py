@@ -1,6 +1,6 @@
 """The desktop backend for a replay (scripts/review_replay.py), with what the replay asks of it and nothing else.
 
-Never packaged and never started by the product. It runs ``desktop_backend.py`` unchanged in this process
+Never packaged and never started by the product. It runs ``desktop_backend.main`` unchanged in this process
 after two optional changes, both made only here and only for this process:
 
 * ``FT_REPLAY_OPEN_PATHS=1`` turns on the question paths the shipped product keeps off (the same-pair and
@@ -18,7 +18,6 @@ import itertools
 import json
 import os
 from pathlib import Path
-import runpy
 import sys
 import threading
 
@@ -96,6 +95,24 @@ def install_capture(capture):
     official_review_gateway.OfficialReviewProvider._forward = forwarded
 
 
+def accept_staged_review(backend):
+    """Let the bootstrap name a review already staged as a folder, ``{"runtime", "node"}``, as the product's
+    review host accepts in development and tests (official_review_host.create_review_host), besides the
+    installed ``{"archive", "unpackRoot", "node"}``. Only the review's shape is widened; every other check of
+    the runtime stays the product's own."""
+    product = backend._valid_model_runtime
+
+    def valid(value):
+        review = value.get("review") if type(value) is dict else None
+        if (type(review) is dict and set(review) == {"runtime", "node"}
+                and all(type(path) is str and Path(path).is_absolute() for path in review.values())):
+            return product({key: item for key, item in value.items() if key != "review"})
+        return product(value)
+
+    backend._valid_model_runtime = valid
+    return valid
+
+
 def main():
     sys.path.insert(0, str(ROOT))
     if os.environ.get("FT_REPLAY_OPEN_PATHS") == "1":
@@ -103,7 +120,13 @@ def main():
     if folder := os.environ.get("FT_REPLAY_CAPTURE"):
         install_capture(Capture(folder))
     sys.argv = [str(ROOT / "desktop_backend.py")]
-    runpy.run_path(str(ROOT / "desktop_backend.py"), run_name="__main__")
+    import desktop_backend
+    accept_staged_review(desktop_backend)
+    # desktop_backend's own entry, on the module whose runtime check now also takes a staged review.
+    try:
+        desktop_backend.main()
+    except (KeyboardInterrupt, BrokenPipeError):
+        pass
 
 
 if __name__ == "__main__":
