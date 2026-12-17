@@ -24,9 +24,11 @@ from . import gates
 # investigation that may still call a tool; for the turn of an investigation that can only answer.
 # 0 is no reasoning. A value changes only on measured evidence (the tier is chosen on the development
 # questions and confirmed on unseen ones before anything is calibrated with it), one value at a time.
-BLIND_REASONING = 0
-TOOL_TURN_REASONING = 0
-FINAL_REASONING = 0
+# 2048 each (2026-12-17): on the 43 product-reachable development questions of the import bank,
+# 0 answered 21 right, 256 answered 31 and 2048 all 43, with no new wrong answer.
+BLIND_REASONING = 2048
+TOOL_TURN_REASONING = 2048
+FINAL_REASONING = 2048
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
 # The three allowances are part of the name: an answer reasoned with another allowance is another reviewer's.

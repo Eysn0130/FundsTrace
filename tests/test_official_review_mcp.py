@@ -1377,8 +1377,8 @@ def test_page_is_sized_by_the_estimate_of_the_hosts_model_client(over):
 
 
 def test_page_beyond_the_models_own_context_is_refused_before_the_model_reads_it():
-    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(9000)), offers=ONE_PAGE,
-                   window=8192, tokens_per_character=1.0)
+    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(wire.REVIEW_CONTEXT + 808)),
+                   offers=ONE_PAGE, window=wire.REVIEW_CONTEXT, tokens_per_character=1.0)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
     assert len(done.seen) == 1
@@ -1391,7 +1391,8 @@ def test_prompt_the_review_cannot_carry_never_reaches_the_host():
         started.append(1)
         return Session.review(session)
 
-    done = _review([says(ANSWER)], script, offers={}, window=8192, tokens_per_character=400.0)
+    done = _review([says(ANSWER)], script, offers={}, window=wire.REVIEW_CONTEXT,
+                   tokens_per_character=400.0 * wire.REVIEW_CONTEXT / 8192)
 
     assert (done.answer, done.receipt, done.stage, started, list(done.seen)) == (
         None, None, "prompt_over_budget", [], [])

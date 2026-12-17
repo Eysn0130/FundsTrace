@@ -427,7 +427,7 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
     assert "tools" not in seen[-1]
     budgets = [turn["max_tokens"] for turn in seen]
     assert budgets == [turn["max_tokens"] for turn in receipt["native_turns"]]
-    assert 8192 > budgets[0] > budgets[1] > budgets[2] > 256
+    assert wire.REVIEW_CONTEXT > budgets[0] > budgets[1] > budgets[2] > 256
     for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
         assert sent["reasoning_budget_tokens"] == sent["max_tokens"] - 256
         assert recorded["reasoning_budget_tokens"] == sent["reasoning_budget_tokens"]
@@ -550,7 +550,8 @@ def test_fixed_reasoning_excludes_the_whole_context_mode_and_the_responses_proto
 def test_the_largest_allowance_fits_the_context_the_review_server_is_started_with():
     from app.services import model_runtime
 
-    assert models._CONTEXT + wire.REASONING_LIMIT == model_runtime.AGENT_CONTEXT
+    # The review's text keeps its own window; the most reasoning a turn may add fills the rest.
+    assert wire.REVIEW_CONTEXT + wire.REASONING_LIMIT == model_runtime.AGENT_CONTEXT
     assert ("--ctx-size", str(model_runtime.AGENT_CONTEXT)) in zip(
         model_runtime.PARAMETERS["recheck"], model_runtime.PARAMETERS["recheck"][1:])
 
@@ -673,7 +674,7 @@ def test_background_decision_shares_one_deadline_and_reports_its_actual_non_thin
     for sent, recorded in zip(seen, receipt["native_turns"], strict=True):
         assert sent["temperature"] == 0 and sent["chat_template_kwargs"] == {"enable_thinking": False}
         assert "reasoning_budget_tokens" not in sent and "reasoning_budget_tokens" not in recorded
-        assert 8192 > sent["max_tokens"] == recorded["max_tokens"] > 256
+        assert wire.REVIEW_CONTEXT > sent["max_tokens"] == recorded["max_tokens"] > 256
     assert seen[1]["max_tokens"] < seen[0]["max_tokens"]
     expired = OfficialReviewProvider({}, gate.Host(gate.Session.review), wire.CHAT)
     expired.deadline = 0
