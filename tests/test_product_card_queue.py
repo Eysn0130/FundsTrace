@@ -44,6 +44,16 @@ class Local:
         return Choice(self.response, .98)
 
 
+@pytest.fixture(autouse=True)
+def model_paths(monkeypatch):
+    """These tests exercise the machinery a model's own check will use; the shipped same-pair and trace
+    questions ask nothing (card_queue.PAIR_MODEL_PATH, pair_group / trace_route MODEL_PATH)."""
+    from app.services.decisions import pair_group, trace_route
+    monkeypatch.setattr(card_queue, "PAIR_MODEL_PATH", True)
+    monkeypatch.setattr(pair_group, "MODEL_PATH", True)
+    monkeypatch.setattr(trace_route, "MODEL_PATH", True)
+
+
 @pytest.fixture
 def local(client, monkeypatch):
     from app.services import trial_pair_decision

@@ -22,6 +22,10 @@ from . import card_queue, evidence_trace, import_queue, registry
 
 POLICY = "trace-balance-route-v1"
 _REVIEW_VERSION = "trace-window-evidence-v3"
+# Whether a model's answer could ever be adopted here. Its check (_assess) is the rule's own proof, so a
+# window still pending fails it whatever a model answers: no question is asked (ruling of 2026-12-17). The
+# model's own path (pointing at the counterparty's cell) comes with a check of its own.
+MODEL_PATH = False
 _SESSION = uuid4().hex
 _QUESTION = ("本笔入账后到下一笔同币种入账之前，按所列完整本方账面记录和非负余额，"
              "哪些出账必定全部来自本笔？按原行选择完整去向。本笔可以有余款。若资金混同，"
@@ -762,4 +766,5 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         _review_material(material, options), _QUESTION, options, tools,
         {name: tool.target_schema for name, tool in tools.items()}, scope,
         check, lambda code: check(code, publish=True) == "supported",
-        check_only=check_only, review_owner=owner, validate=active)
+        check_only=check_only, review_owner=owner, validate=active,
+        model_path=MODEL_PATH, pending_reason=ticket["reason"])

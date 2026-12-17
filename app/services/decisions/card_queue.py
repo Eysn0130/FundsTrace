@@ -97,9 +97,32 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
                            counts={**decision.counts, **result.counts}))
 
 
+# A question whose domain check accepts nothing the rule could not prove itself: a model's answer could
+# never be adopted, so it is not asked. The position keeps its yellow dot with this reason, never "working".
+NO_MODEL_PATH = "no_model_path"
+registry.register_reasons({NO_MODEL_PATH}, kind="improvable")
+# The same-pair domain has no check of a model's own in 0.2.1 (ruling of 2026-12-17): its card questions
+# end at once with NO_MODEL_PATH, as pair_group's do.
+PAIR_MODEL_PATH = False
+
+
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
-              tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None):
+              tools, schemas, scope, verify, publish, *, check_only, review_owner, validate=None,
+              model_path=True, pending_reason=None):
+    """`model_path` False: the domain has no check that could accept a model's answer here (its checks
+    coincide with its rules); nothing is queued. The position ends at once: its reason is still the rule's
+    own pending code (`pending_reason`, in that code's class), and the attempt counts `no_model_path` apart,
+    so why the model was not asked never replaces why the rule could not decide. Without a registered
+    pending code the reason is NO_MODEL_PATH itself."""
     case_id = scope["case_id"]
+    if not model_path:
+        summary = {"domain": domain, "position": position}
+        if not check_only:
+            reason = pending_reason if pending_reason in registry.reasons() else NO_MODEL_PATH
+            binding = sha256(_json([NO_MODEL_PATH, domain, position, policy, source, revision]).encode()).hexdigest()
+            registry.record(case_id, domain, position, binding_sha256=binding, outcome="undecided",
+                            reason=reason, counts={NO_MODEL_PATH: 1})
+        return {**summary, "state": "unresolved"}
     text = _json(material)
     options, over_budget = _offer(text, options)
     digest = sha256(_json([text, question, options]).encode()).hexdigest()
@@ -225,7 +248,10 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
     def verify(code):
         plan, witness = targets[code]
         checked = trial_pair_decision.verify(case_id, body, digest, plan, (witness,))
-        return "supported" if checked else "insufficient"
+        # Two records settle by the independent statement the model cites, checked sentence by sentence.
+        if checked:
+            return claims.Verified("supported", claim="PAIR-SETTLEMENT", path="settlement_statement")
+        return claims.Verified("insufficient", claim="PAIR-SETTLEMENT", reason="proof_failed")
 
     def publish(code):
         plan, witness = targets[code]
@@ -247,4 +273,5 @@ def pairing(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                      "不能按金额、顺序或共享参考号推断。",
                      options, evidence_pair.TOOLS,
                      {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS}, scope, verify, publish,
-                     check_only=check_only, review_owner=current)
+                     check_only=check_only, review_owner=current, model_path=PAIR_MODEL_PATH,
+                     pending_reason=card["review"]["pair"].get("reason"))

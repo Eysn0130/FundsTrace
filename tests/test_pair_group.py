@@ -9,6 +9,12 @@ from app.services.decisions import card_queue, pair_group, pending_clock, queue,
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_mirror_pending_groups import decide
 from test_mirror_second_review import A, B, Z, book, row, state
+
+
+@pytest.fixture(autouse=True)
+def model_path(monkeypatch):
+    """These tests exercise the machinery a model's own check will use; the shipped domain asks nothing."""
+    monkeypatch.setattr(pair_group, "MODEL_PATH", True)
 from test_product_card_queue import local, _settled
 from test_trace_review import review
 
@@ -648,3 +654,11 @@ def test_xlsx_missing_trailing_headings_require_explicitly_empty_slots(client, m
     journal = register(client, cid, ("SYN-gaps.xlsx", output.getvalue()))
     assert journal["rows"][3]["disposition"] == "unresolved"
     assert pending_clock.outside_window(cid, date(2041, 3, 1), date(2041, 3, 3)) is expected
+
+
+def test_as_shipped_a_pending_group_asks_no_model(monkeypatch):
+    # The shipped domain asks nothing: its only check is the rules' own closure (ruling of 2026-12-17).
+    monkeypatch.undo()
+    assert pair_group.MODEL_PATH is False
+    from app.services.decisions import trace_route
+    assert trace_route.MODEL_PATH is False
