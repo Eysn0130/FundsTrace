@@ -170,3 +170,10 @@ it('names a member by its written name in the summary lists, keeping the raw pat
   expect(document.body.textContent).toContain('合成流水.csv · 原始第 3 行');
   expect(document.body.textContent).not.toContain(raw);
 });
+it('titles a preview row by its member written name', async () => {
+  const { ImportDataPreview } = await import('./ImportDataPreview');
+  const raw = '║╧│╔╒╦╗º.csv';
+  const row = { source_member: raw, source_row: 2 } as unknown as import('../../../contracts/api-v1').PreviewFlow;
+  const { container } = render(createElement(ImportDataPreview, { rows: [row], filename: 'synthetic.zip', memberNames: { [raw]: '合成流水.csv' } }));
+  expect(container.querySelector('td')?.getAttribute('title')).toBe('合成流水.csv · 原始第 2 行');
+});

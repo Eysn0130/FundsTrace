@@ -193,9 +193,9 @@ export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, me
     return () => { active = false; scopeSignal.removeEventListener('abort', revoke); unlink(); controller.abort(); };
   }, [client, caseId, sourceId, scopeSignal, memberPath, recordPage, focusRow, pdfPage, open, reload]);
   if (scopeSignal.aborted) return null;
-  if (!client.importRecords) return compact ? <ImportDataPreview rows={initialRows} filename={filename} /> : null;
+  if (!client.importRecords) return compact ? <ImportDataPreview memberNames={memberNames} rows={initialRows} filename={filename} /> : null;
   if (compact && focusRow === undefined) return <>
-    <ImportDataPreview rows={data && data.items.some(row => Object.hasOwn(row, 'preview')) ? data.items.flatMap(row => row.preview ? [row.preview] : []) : initialRows} filename={filename} />
+    <ImportDataPreview memberNames={memberNames} rows={data && data.items.some(row => Object.hasOwn(row, 'preview')) ? data.items.flatMap(row => row.preview ? [row.preview] : []) : initialRows} filename={filename} />
     {error && <p role="alert">{error}<button className="ft-text-button" onClick={() => setReload(value => value + 1)}>重试</button></p>}
 
   </>;
@@ -204,7 +204,7 @@ export function ImportRecordEvidence({ caseId, sourceId, client, scopeSignal, me
     {focusRow !== undefined && <p className="ft-focused-row" role="status">{data?.items.length ? '已定位原始第' : '定位原始第'} {focusRow} 行{onClearFocus && <button className="ft-text-button" onClick={onClearFocus}>查看该文件全部来源记录</button>}</p>}
     {loading && <p role="status">正在加载来源记录…</p>}
     {error && <p role="alert">{error}<button onClick={() => setReload(value => value + 1)}>重试来源记录</button></p>}
-    {data && data.items.some(row => row.preview) && <ImportDataPreview rows={data.items.flatMap(row => row.preview ? [row.preview] : [])}
+    {data && data.items.some(row => row.preview) && <ImportDataPreview memberNames={memberNames} rows={data.items.flatMap(row => row.preview ? [row.preview] : [])}
       filename={memberPath ? memberNames?.[memberPath] ?? memberPath : '当前来源'} heading="来源行数据预览" note="当前留存流水值 · 原始值与处置见下方" ariaLabel="来源行数据预览，可上下左右滚动" />}
     {data && <div className="ft-record-scroll" ref={recordsElement} role="region" tabIndex={0} aria-label="来源记录预览，可上下左右滚动">{data.items.map(row => <article key={row.record_no} data-focused={row.source_row === focusRow}>
       <p>{memberNames?.[row.member_path] ?? row.member_path} · {pdfPage === undefined ? `原始第 ${row.source_row} 行` : `页内第 ${row.details.pdf_row} 条`} · {feedbackReason(row.reason_code)}</p>
