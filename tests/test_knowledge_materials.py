@@ -37,7 +37,9 @@ def test_long_text_is_split_without_renumbering_lines():
 
 @pytest.mark.parametrize("name,data", [
     ("a.exe", b"x"), ("../a.txt", b"x"), (" a.txt", b"x"), ("a.txt", b""), ("a.txt", b"   "),
-    ("a.txt", b"a\0b"), ("a.txt", b"x" * (materials.LIMIT + 1)),
+    ("a.txt", b"a\0b"),
+    # An explicit id: a 12 MiB bytes value would become a 12 MiB test name in every report and CI log line.
+    pytest.param("a.txt", b"x" * (materials.LIMIT + 1), id="a.txt-over-limit"),
 ])
 def test_validate_refuses_unsupported_sources(name, data):
     with pytest.raises(ValueError):
