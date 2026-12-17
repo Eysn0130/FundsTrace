@@ -862,7 +862,7 @@ def _leg_folds(case_id, joined, links=()):
                 for flow_id, (leg, held, ledger) in _linked(found, links, written).items()}
     groups = []
 
-    def close(ledger, instants, stated, counts):
+    def close(ledger, instants, stated, contents):
         """The repeated legs of one ledger and currency: ``(records, first instant, runs in, runs out, ledger)``."""
         _step()
         ordered = None
@@ -873,20 +873,23 @@ def _leg_folds(case_id, joined, links=()):
             ordered = ordered or sorted(instants)
             at = bisect_left(ordered, stamp)
             before, after = ordered[at - 1] if at else None, ordered[at + 1] if at + 1 < len(ordered) else None
-            # Records of the instant other than these may run before or after them: the instant
-            # itself shows no order, and only the instants around it can show the ledger run through.
-            alone = counts[stamp] <= len(records)
+            stated_here = contents[stamp]
+            if sum(sum(members.values()) for members in stated_here.values()) <= len(records):
+                runs_in = any(balance - direction * amount in instants[instant][0]
+                              for instant in (before, stamp) if instant is not None)
+                runs_out = any(balance in instants[instant][1] for instant in (after, stamp) if instant is not None)
+            else:
+                # Records of the instant other than these may run between them: the instant shows no
+                # order. The whole instant is accounted for from the balance the ledger reaches it
+                # with to the one it leaves it with; one posting where that is the one solution.
+                runs_in = runs_out = _once(instants, before, after, stated_here, (amount, balance, direction))
             groups.append(({flow_id: (key, member) for flow_id, key, _, member in records}, before is None,
-                           any(balance - direction * amount in instants[instant][0]
-                               for instant in (before, stamp if alone else None) if instant is not None),
-                           any(balance in instants[instant][1]
-                               for instant in (after, stamp if alone else None) if instant is not None),
-                           ledger))
+                           runs_in, runs_out, ledger))
 
     aside = {aside for *_, aside in links if aside is not None}
     linked = sorted({flow_id for one, other, _ in links for flow_id in (one, other)})
     written, stands = {}, {}
-    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,
+    with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
             case when hit or tied then serial end serial,case when hit or tied then trade_time_utc end utc,
             case when hit then raw_k end raw_k,case when hit or tied then counter end counter,
             case when hit or tied then member end member,
@@ -897,13 +900,14 @@ def _leg_folds(case_id, joined, links=()):
         order by k,currency""", [[row["h"] for row in repeated], linked, *scope,
                                  sorted({row["book"] for row in repeated})]) as rows:
         # Kept of a ledger: the balances its records leave and start from at each instant, and its repeated legs.
-        book, instants, stated, counts = None, {}, {}, Counter()
+        book, instants, stated, contents = None, {}, {}, {}
         for row in rows:
             if (row["k"], row["currency"]) != book:
-                close(book and book[0], instants, stated, counts)
-                book, instants, stated, counts = (row["k"], row["currency"]), {}, {}, Counter()
+                close(book and book[0], instants, stated, contents)
+                book, instants, stated, contents = (row["k"], row["currency"]), {}, {}, {}
             if row["id"] not in aside:
-                counts[row["trade_time"]] += 1
+                contents.setdefault(row["trade_time"], {}).setdefault(
+                    (row["amount"], row["balance"], row["dir"]), Counter())[row["mem"]] += 1
                 ends, starts = instants.setdefault(row["trade_time"], (set(), set()))
                 ends.add(row["balance"])
                 if row["dir"] is not None and row["balance"] is not None:
@@ -914,7 +918,7 @@ def _leg_folds(case_id, joined, links=()):
             if row["hit"]:
                 stated.setdefault((row["serial"], row["trade_time"], row["utc"], row["amount"], row["balance"],
                                    row["dir"]), []).append((row["id"], row["raw_k"], row["counter"], row["member"]))
-        close(book and book[0], instants, stated, counts)
+        close(book and book[0], instants, stated, contents)
     del repeated
     tables = {}
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
@@ -938,6 +942,46 @@ def _leg_folds(case_id, joined, links=()):
     return {flow_id: (leg, held, ledger, *(stands.get(leg, (None, None)) if held is None and leg != flow_id
                                              else (None, None)))
             for flow_id, (leg, held, ledger) in _linked(found, links, written).items()}
+
+
+# Ways an instant's postings may be counted that ``_once`` tries before it holds the instant.
+ONCE_LIMIT = 4096
+
+
+def _once(instants, before, after, stated, leg):
+    """Whether the records of ``leg`` (amount, balance, direction) at one instant state one posting,
+    the instant read whole.
+
+    The balance the ledger reaches the instant with is the one the latest
+    earlier instant leaves (``before``: of the balances its records leave,
+    the one no other of its records starts from), and the one it leaves
+    with is the one the next instant starts from (``after``, alike); each
+    must be one. The instant's records alike in amount, balance and
+    direction are one group, stated at most as often as one export (one own
+    number as written) states it and at least once. One posting where
+    exactly one count of each group takes the first balance to the second,
+    and in it ``leg`` counts once. A record without a direction, or more
+    ways than ``ONCE_LIMIT``, decides nothing.
+    """
+    from itertools import product
+    if before is None or after is None or any(direction is None or balance is None
+                                              for _, balance, direction in stated):
+        return False
+    reached = instants[before][0] - instants[before][1]
+    left = instants[after][1] - instants[after][0]
+    if len(reached) != 1 or len(left) != 1:
+        return False
+    keys = sorted(stated, key=repr)
+    most = [max(stated[key].values()) for key in keys]
+    ways = 1
+    for count in most:
+        ways *= count
+        if ways > ONCE_LIMIT:
+            return False
+    (start,), (end,) = reached, left
+    solutions = [counts for counts in product(*(range(1, count + 1) for count in most))
+                 if start + sum(count * direction * amount for count, (amount, _, direction) in zip(counts, keys)) == end]
+    return len(solutions) == 1 and solutions[0][keys.index(leg)] == 1
 
 
 def _ends(row, joined):

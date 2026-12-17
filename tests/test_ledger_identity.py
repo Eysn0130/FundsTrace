@@ -401,3 +401,33 @@ def test_a_round_trip_repeated_at_one_instant_is_two_postings_not_one_printed_tw
     register(client, cid, _book("trip.csv", "本方账号", ACCOUNT, rows, serial=False))
     assert _read(cid)[2] == {"records": 4, "legs": 2, "held": 4}
     assert not db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id", [cid])
+
+
+def _instant(client, cid, before, at, after):
+    """One table of rows ``(counterparty, side, amount, balance)`` at three instants an hour apart."""
+    rows = [(START + timedelta(hours=hour), counter, side, Decimal(amount), Decimal(balance), None)
+            for hour, part in enumerate((before, at, after)) for counter, side, amount, balance in part]
+    register(client, cid, _book("instant.csv", "本方账号", ACCOUNT, rows, serial=False))
+    return _read(cid)[2]
+
+
+@pytest.mark.parametrize("name,before,at,after,expected", [
+    # Two in, one out between them: the instant takes 1000 to 1100 only with both ins counted.
+    ("two ins one out", [(PAYER, "贷", 1000, 1000)],
+     [(COUNTERS[1], "贷", 100, 1100), (THIRD, "借", 100, 1000), (COUNTERS[2], "贷", 100, 1100)],
+     [(COUNTERS[3], "借", 10, 1090)], {"records": 2, "legs": 1, "held": 2}),
+    # One in printed twice and an unrelated payment: one way to take 1000 to 1070, the in once.
+    ("printed twice beside another", [(PAYER, "贷", 1000, 1000)],
+     [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 0}),
+    # The instant before leaves no one balance: nothing to account for the instant from.
+    ("no one balance before", [(PAYER, "贷", 500, 1000), (COUNTERS[4], "借", 500, 500)],
+     [(COUNTERS[1], "贷", 100, 1100), (COUNTERS[2], "贷", 100, 1100), (THIRD, "借", 30, 1070)],
+     [(COUNTERS[3], "借", 10, 1060)], {"records": 2, "legs": 1, "held": 2}),
+])
+def test_an_instant_is_accounted_for_whole_before_a_leg_stated_twice_counts_once(client, make_case, name, before,
+                                                                                 at, after, expected):
+    """Records alike at an instant that holds others count once only where the balance the ledger
+    reaches the instant with and the one it leaves with allow no other count."""
+    cid = make_case(f"identity instant {name}")
+    assert _instant(client, cid, before, at, after) == expected
