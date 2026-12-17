@@ -63,6 +63,20 @@ def jieba_dict(engine, cwd):
     return os.path.join("..", name)
 
 
+_FAILURE = re.compile(r"error|fatal|panic|fail|open|exit|denied|refused", re.IGNORECASE)
+
+
+def failure_lines(log, begun):
+    """This start's own log lines that name a failure, each cut to 200 characters, at most 2 KB in all.
+
+    Only lines written after `begun`: earlier starts may have logged document or question text."""
+    with log.open("rb") as stream:
+        stream.seek(begun)
+        text = stream.read(64 * 1024).decode("utf8", "replace")
+    kept = [line[:200] for line in text.splitlines() if _FAILURE.search(line)]
+    return "\n".join(kept)[-2048:] or None
+
+
 def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
@@ -236,7 +250,10 @@ class WeKnora:
         # The worker's own hidden console, shared: CTRL_BREAK reaches only a process on the sender's console,
         # so CREATE_NO_WINDOW (a console apart) would make every stop ungraceful and fail the task.
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        with (self.root / "server.log").open("ab") as f:
+        log = self.root / "server.log"
+        with log.open("ab") as f:
+            # Where this start's own lines begin: the log is appended to by every start of this edition.
+            begun = f.seek(0, os.SEEK_END)
             self.proc = subprocess.Popen([str(self.engine / EXECUTABLE)], cwd=self.root, env=env, stdout=f,
                                          stderr=subprocess.STDOUT, creationflags=flags)
         try:
@@ -249,9 +266,7 @@ class WeKnora:
             # The engine's own last words, for the local diagnostics only: the edition folder holding its log
             # is removed with a failed task.
             with contextlib.suppress(OSError):
-                with (self.root / "server.log").open("rb") as log:
-                    log.seek(max(0, log.seek(0, os.SEEK_END) - 2048))
-                    error.engine_log = log.read().decode("utf8", "replace")
+                error.engine_log = failure_lines(log, begun)
             self.close()
             raise
 

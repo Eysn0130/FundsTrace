@@ -114,9 +114,15 @@ def test_an_engine_that_exits_at_start_leaves_its_last_log_lines_on_the_error(tm
     if os.name == "nt":
         pytest.skip("the stand-in engine is a POSIX script")
     script = folder / engine.EXECUTABLE
-    script.write_text("#!/bin/sh\necho 'open dict failed'\nexit 3\n", encoding="utf8")
+    script.write_text("#!/bin/sh\necho 'starting'\necho 'open dict failed'\nprintf '%0300d\\n' 0 | tr 0 x\n"
+                      "echo \"panic: $(printf '%0300d' 0)\"\nexit 3\n", encoding="utf8")
     script.chmod(0o755)
-    store = engine.WeKnora(tmp_path / "edition", folder)
+    edition = tmp_path / "edition"
+    edition.mkdir()
+    # An earlier start of this edition logged text from a document; it never leaves the log.
+    (edition / "server.log").write_text("WARN chunk 合同编号 HT-001 error earlier run\n", encoding="utf8")
+    store = engine.WeKnora(edition, folder)
     with pytest.raises(RuntimeError, match="exited 3") as caught:
         store.start({"aes": "a" * 32, "password": "p"})
-    assert "open dict failed" in caught.value.engine_log
+    # Only this start's lines that name a failure, each cut to 200 characters.
+    assert caught.value.engine_log == "open dict failed\n" + ("panic: " + "0" * 300)[:200]
