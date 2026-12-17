@@ -143,9 +143,20 @@ class LocalOfficialReviewHost:
 
 UNAVAILABLE = "review_isolation_unavailable"
 _SECONDS = 90
-# The Windows container stays switched off until its zero-egress evidence has been
-# taken as a standard user and reviewed. One commit of its own turns it on.
-WINDOWS_REVIEW = False
+# Windows builds whose container isolation and zero egress were evidenced (W2): Server 2022 (20348),
+# Server 2025 (26100), Windows 11 25H2 (26200) and the newer Windows 11 build 26300. Every other build,
+# Windows 10 included, keeps background review off. The build comes from kernel32's own file version
+# (`platform_version`), which no compatibility manifest can mask.
+WINDOWS_REVIEW_BUILDS = frozenset({20348, 26100, 26200, 26300})
+
+
+def _windows_review():
+    if sys.platform != "win32":
+        return False
+    return sys.getwindowsversion().platform_version[2] in WINDOWS_REVIEW_BUILDS
+
+
+WINDOWS_REVIEW = _windows_review()
 # Inside the Windows container: the module loaders keep paths as given, and the
 # support module answers the realpath calls the container token is refused.
 _NODE_FLAGS = ("--preserve-symlinks", "--preserve-symlinks-main", "--import")
