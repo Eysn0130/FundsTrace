@@ -37,6 +37,9 @@ from .desktop_model_trial import ProviderError
 ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
 FIRST = ROLES[:2]
 RECHECK = ROLES[2]
+# The knowledge base's embedding model: a fourth weight when the manifest lists it. It is ready on its own (the
+# three review weights never wait for it), never part of a review receipt, and lives in Qwen's memory group.
+EMBED = "qwen3-embedding-06b"
 REASONS = frozenset({"runtime_absent", "models_missing", "insufficient_memory", "runtime_failed",
                      "review_isolation_unavailable"})
 # The llama.cpp release the host ships. /props must name it.
@@ -85,6 +88,10 @@ PARAMETERS = MappingProxyType({
     "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
     "per_start": ("--model", "--alias", "--port", "--threads"),
 })
+# Outside PARAMETERS, whose digest binds review receipts. Last-token pooling with the instruction prefix the knowledge
+# base adds, as in its trial; a batch of 2048 is the longest chunk it embeds.
+EMBED_PARAMETERS = (*_server_parameters(CONTEXT), "--embedding", "--pooling", "last",
+                    "--batch-size", "2048", "--ubatch-size", "2048")
 _PARAMETERS_SHA256 = sha256(json.dumps({key: list(value) for key, value in PARAMETERS.items()},
                                        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 _REVIEW_PENDING = "review_isolation_unavailable"
@@ -468,7 +475,7 @@ class ModelRuntime:
                  exclude_from_error_reporting=None, total_memory=None):
         self._server = Path(config["server"])
         self._low_memory = config["lowMemory"]
-        self._weights = {role: dict(config["weights"][role]) for role in ROLES}
+        self._weights = {role: dict(config["weights"][role]) for role in (*ROLES, EMBED) if role in config["weights"]}
         self._host = review_host if review_host is not None else _review_host(config.get("review"))
         self._owner_check = owner_check if owner_check is not None else _default_owner_check()
         self._launcher = tuple(launcher)
@@ -489,13 +496,14 @@ class ModelRuntime:
         # conversation comes first: it cuts a review turn or a batch request in flight, and the
         # interrupted 2+1 item is asked again once the conversation has been quiet for a while.
         # A review that takes Qwen cuts batch work only.
+        # The knowledge base's embedding model has the same two kinds of foreground work as Qwen.
         self._front_active = 0
-        self._front = dict.fromkeys(KINDS, 0)
-        self._front_loading = None
-        # Whether a conversation is waiting for that load (it may have been told "loading" and come back).
+        self._front = {(role, kind): 0 for role in (RECHECK, EMBED) for kind in KINDS}
+        self._front_loading = {}
+        # Whether a conversation is waiting for Qwen's load (it may have been told "loading" and come back).
         self._chat_loading = False
         self._background_qwen = False
-        self._front_yield = {kind: [] for kind in KINDS}
+        self._front_yield = {(role, kind): [] for role in (RECHECK, EMBED) for kind in KINDS}
         self._chat_until = 0.0
         self._provider = None
         self._preempted = None
@@ -510,10 +518,12 @@ class ModelRuntime:
 
     # -- state
 
-    def _weights_ready(self):
+    def _weights_ready(self, roles=ROLES):
         cache = {}
-        for role in ROLES:
-            expected = self._weights[role]
+        for role in roles:
+            expected = self._weights.get(role)
+            if expected is None:
+                return False
             path = Path(expected["path"])
             try:
                 entry = path.stat()
@@ -531,14 +541,15 @@ class ModelRuntime:
                 return False
         return True
 
-    def _reason(self):
+    def _reason(self, role=None):
+        """Why no model (or, for EMBED, the embedding model) can run now, or None."""
         if self._owner_check is None or not self._server.is_file():
             return "runtime_absent"
         if self._closed or not self._contained or self._failed_starts >= MAX_FAILED_STARTS:
             return "runtime_failed"
         if self._low_memory:
             return "insufficient_memory"
-        if not self._weights_ready():
+        if not self._weights_ready((EMBED,) if role == EMBED else ROLES):
             return "models_missing"
         return None
 
@@ -632,12 +643,12 @@ class ModelRuntime:
                 raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
-            if self._front["chat"]:
+            if self._front[(RECHECK, "chat")]:
                 # A conversation is using Qwen: this item yields and is asked again later.
                 self._preempted, self._was_preempted = self._lease, True
                 raise ProviderError("model lease ended")
             self._background_qwen = True
-            cut = list(self._front_yield["batch"])
+            cut = list(self._front_yield[(RECHECK, "batch")])
         _call(cut)
 
     def _endpoint(self, role, lease, deadline):
@@ -656,17 +667,18 @@ class ModelRuntime:
     def _other_group(self, role):
         """With little memory, the group this role does not belong to must be gone before it loads.
 
-        A lease reaches its review after both first answers are in, so they are no longer needed.
-        A first-answer model never displaces Qwen under a conversation: the item yields instead.
+        The groups are the two first-answer models, and Qwen with the embedding model. A lease reaches
+        its review after both first answers are in, so they are no longer needed. A first-answer model
+        never displaces the other group under a conversation: the item yields instead.
         """
         if not self._split:
             return ()
         with self._state:
-            if role != RECHECK and self._front["chat"]:
+            if role in FIRST and (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")]):
                 if self._lease is not None:
                     self._preempted, self._was_preempted = self._lease, True
                 raise ProviderError("model lease ended")
-            return tuple(other for other in self._processes if (other == RECHECK) != (role == RECHECK))
+            return tuple(other for other in self._processes if (other in FIRST) != (role in FIRST))
 
     def _ensure(self, role, deadline=None):
         # A foreground cold start can still own the launcher when a review
@@ -680,7 +692,7 @@ class ModelRuntime:
             with self._state:
                 if self._closed:
                     raise Unavailable("runtime_failed")
-                if role != RECHECK and self._lease is not None and self._preempted is self._lease:
+                if role in FIRST and self._lease is not None and self._preempted is self._lease:
                     # The lease gave way while it waited for the launcher: it must not stop the model
                     # the conversation has just loaded to start one nobody will use.
                     raise ProviderError("model lease ended")
@@ -689,7 +701,7 @@ class ModelRuntime:
                 return process.port
             if process is not None:
                 self._stop(role)
-            if reason := self._reason():
+            if reason := self._reason(role):
                 raise Unavailable(reason)
             for other in self._other_group(role):
                 self._stop(other)
@@ -721,7 +733,7 @@ class ModelRuntime:
     def _start(self, role, deadline=None):
         port = _free_port()
         weight = self._weights[role]["path"]
-        settings = PARAMETERS["recheck" if role == RECHECK else "common"]
+        settings = EMBED_PARAMETERS if role == EMBED else PARAMETERS["recheck" if role == RECHECK else "common"]
         workers = self._qwen_threads if role == RECHECK else self._threads
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
                    "--port", str(port), "--threads", str(workers), *settings]
@@ -799,7 +811,7 @@ class ModelRuntime:
                 with self._state:
                     # Taken in the same step as the foreground check, so no foreground request gets a port
                     # that is about to be stopped.
-                    if self._front_active or self._front_loading is not None:
+                    if self._front_active or self._front_loading:
                         return
                     processes = list(self._processes.values())
                     self._processes.clear()
@@ -812,26 +824,29 @@ class ModelRuntime:
 
     # -- the foreground agent's channel (app.services.agent_model)
 
-    def front_reason(self):
-        """Why the foreground agent cannot use Qwen, or None. Never starts a process."""
-        return self._reason()
+    def front_reason(self, kind="chat", role=RECHECK):
+        """Why foreground work of this kind cannot use this model (Qwen or EMBED), or None. Never starts a process."""
+        _front_role(kind, role)
+        return self._reason(role)
 
-    def on_front_yield(self, callback, kind="chat"):
-        """`callback()` runs when requests of this kind must give Qwen up: it cuts those in flight.
+    def on_front_yield(self, callback, kind="chat", role=RECHECK):
+        """`callback()` runs when requests of this kind to this model must give it up: it cuts those in flight.
 
-        Batch requests yield to a conversation and to a review that takes Qwen. Nothing takes Qwen
-        from a conversation; its callbacks run only when a large write takes the memory.
+        Batch requests to Qwen yield to a conversation and to a review that takes Qwen; batch requests
+        to the embedding model yield to a conversation's own embedding requests. Nothing takes a model
+        from a conversation.
         """
-        if kind not in KINDS:
-            raise ValueError("Unregistered kind of foreground work")
+        _front_role(kind, role)
         with self._state:
-            self._front_yield[kind].append(callback)
+            self._front_yield[(role, kind)].append(callback)
 
     def background_blocked(self):
-        """Whether the 2+1 queue should wait: a conversation is using Qwen or has only just ended, or a
-        write holds the memory. Never starts a process."""
+        """Whether the 2+1 queue should wait: a conversation is using Qwen or has only just ended, a
+        conversation's embedding request needs the first answers' memory, or a write holds the memory.
+        Never starts a process."""
         with self._state:
-            return bool(self._holds or self._front["chat"] or monotonic() < self._chat_until or self._chat_loading)
+            return bool(self._holds or self._front[(RECHECK, "chat")] or monotonic() < self._chat_until
+                        or self._chat_loading or self._split and self._front[(EMBED, "chat")])
 
     def take_preempted(self):
         """Whether a lease gave way to a conversation since the last call. The queue asks such an item again."""
@@ -839,7 +854,6 @@ class ModelRuntime:
             found, self._was_preempted = self._was_preempted, False
             return found
 
-    @contextmanager
     def front(self, wait, kind="chat"):
         """Qwen's loopback port for one request of the conversation ("chat") or of batch work ("batch").
 
@@ -848,34 +862,49 @@ class ModelRuntime:
         Batch work is refused (FrontBusy) while a lease is held or a conversation is active or has only
         just ended. Either is refused while a write holds the memory. The request counts as use for the
         idle unload."""
-        if kind not in KINDS:
-            raise ValueError("Unregistered kind of foreground work")
-        if reason := self._reason():
+        return self._serve(wait, kind, RECHECK)
+
+    def embed(self, wait, kind="chat"):
+        """The embedding model's loopback port for one request of the conversation or of batch work.
+
+        As `front`, with the embedding model: a conversation's request (a knowledge search) cuts batch
+        embedding in flight and, with little memory, takes the first answers' memory from a lease; batch
+        embedding (indexing) is the lowest tier and is refused while anything else runs."""
+        return self._serve(wait, kind, EMBED)
+
+    @contextmanager
+    def _serve(self, wait, kind, role):
+        _front_role(kind, role)
+        if reason := self._reason(role):
             raise Unavailable(reason)
         cut, provider = [], None
         with self._state:
             if self._holds:
                 raise FrontBusy()
+            chat = self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")]
             if kind == "batch":
-                if self._lease is not None or self._front["chat"] or monotonic() < self._chat_until:
+                if self._lease is not None or chat or monotonic() < self._chat_until:
                     raise FrontBusy()
             else:
-                if self._lease is not None and self._preempted is not self._lease and (self._background_qwen or self._split):
-                    # The conversation comes first. With little memory even the first answers give way.
+                # The conversation comes first. With little memory even the first answers give way; the
+                # embedding model shares the memory of a lease that has reached Qwen.
+                takes = (self._background_qwen or self._split) if role == RECHECK else (self._split and not self._background_qwen)
+                if self._lease is not None and self._preempted is not self._lease and takes:
                     self._preempted, self._was_preempted = self._lease, True
-                    self._background_qwen = False
+                    if role == RECHECK:
+                        self._background_qwen = False
                     provider = self._provider() if self._provider is not None else None
-                cut = list(self._front_yield["batch"])
-            process = self._processes.get(RECHECK)
+                cut = list(self._front_yield[(role, "batch")])
+            process = self._processes.get(role)
             ready = process is not None and process.alive() and process.build is not None
-            loading = self._front_loading
+            loading = self._front_loading.get(role)
             if not ready and loading is None:
-                loading = self._front_loading = Event()
-                Thread(target=self._front_load, args=(loading,), daemon=True, name="agent-model-load").start()
-            if not ready and kind == "chat":
+                loading = self._front_loading[role] = Event()
+                Thread(target=self._front_load, args=(loading, role), daemon=True, name="agent-model-load").start()
+            if not ready and kind == "chat" and role == RECHECK:
                 self._chat_loading = True
             self._front_active += 1
-            self._front[kind] += 1
+            self._front[(role, kind)] += 1
         try:
             _call(cut)
             if provider is not None:
@@ -883,20 +912,21 @@ class ModelRuntime:
             if not ready and not loading.wait(wait):
                 raise FrontLoading()
             with self._state:
-                if self._holds or kind == "batch" and (self._background_qwen or self._front["chat"]):
+                if self._holds or kind == "batch" and (
+                        self._front[(role, "chat")] or (self._background_qwen if role == RECHECK else self._lease is not None)):
                     raise FrontBusy()
-                process = self._processes.get(RECHECK)
+                process = self._processes.get(role)
                 port = process.port if process is not None and process.alive() and process.build else None
             if port is None:
-                if reason := self._reason():
+                if reason := self._reason(role):
                     raise Unavailable(reason)
                 raise FrontLoading()
             yield port
         finally:
             with self._state:
                 self._front_active -= 1
-                self._front[kind] -= 1
-                if kind == "chat":
+                self._front[(role, kind)] -= 1
+                if kind == "chat" and role == RECHECK:
                     self._chat_until = monotonic() + CHAT_GRACE_SECONDS
                 if self._lease is None:
                     self._arm_idle()
@@ -919,7 +949,8 @@ class ModelRuntime:
         with self._state:
             # A conversation that was told "loading" is still in use while that load runs: stopping it would
             # turn the user's next try into a refusal.
-            chatting = self._front["chat"] or monotonic() < self._chat_until or self._chat_loading
+            chatting = (self._front[(RECHECK, "chat")] or self._front[(EMBED, "chat")] or monotonic() < self._chat_until
+                        or self._chat_loading)
             if not self._closed and (self._holds or not chatting):
                 held = True
                 self._holds += 1
@@ -932,7 +963,7 @@ class ModelRuntime:
                         self._was_preempted = True
                         self._background_qwen = False
                         provider = self._provider() if self._provider is not None else None
-                    cut = list(self._front_yield["batch"])
+                    cut = list(self._front_yield[(RECHECK, "batch")] + self._front_yield[(EMBED, "batch")])
                     processes = list(self._processes.values())
                     self._processes.clear()
                     for process in processes:
@@ -961,20 +992,22 @@ class ModelRuntime:
     def background_wait(self):
         """What background work is waiting for now: "conversation", "write" or None. Never starts a process."""
         with self._state:
-            if self._front["chat"] or monotonic() < self._chat_until or self._chat_loading:
+            if (self._front[(RECHECK, "chat")] or monotonic() < self._chat_until or self._chat_loading
+                    or self._split and self._front[(EMBED, "chat")]):
                 return "conversation"
             return "write" if self._holds else None
 
-    def _front_load(self, done):
+    def _front_load(self, done, role):
         try:
             # With little memory, _ensure first stops the first-answer models a preempted lease left.
-            self._ensure(RECHECK)
+            self._ensure(role)
         except Exception:
             pass
         finally:
             with self._state:
-                self._front_loading = None
-                self._chat_loading = False
+                self._front_loading.pop(role, None)
+                if role == RECHECK:
+                    self._chat_loading = False
             done.set()
 
     def close(self):
@@ -994,6 +1027,11 @@ class ModelRuntime:
             pass
         for process in processes:
             process.wait()
+
+
+def _front_role(kind, role):
+    if kind not in KINDS or role not in (RECHECK, EMBED):
+        raise ValueError("Unregistered kind of foreground work")
 
 
 class _AbsentRuntime:

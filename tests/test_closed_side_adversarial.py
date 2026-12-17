@@ -17,6 +17,9 @@ from adversarial_run import _import, origins
 
 SEEDS = (7,)
 CELLS = int(os.environ.get("CLOSED_SIDE_CELLS", "1200"))
+# The cells are independent worlds, so they are checked in parts (by cell number), each its own test: CI
+# deals the parts to different shards instead of one shard carrying the whole grid in one test.
+PARTS = int(os.environ.get("CLOSED_SIDE_PARTS", "8"))
 HORIZON = timedelta(hours=12)
 # Axiom C: the payee books a transfer no earlier than the payer less thirty seconds. Ten seconds early is
 # inside it and must never be paired wrongly; forty-five seconds early breaks it and is reported apart.
@@ -39,12 +42,14 @@ def _early_cells(start):
     return cells
 
 
+@pytest.mark.parametrize("part", range(PARTS))
 @pytest.mark.parametrize("seed", SEEDS)
-def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_case, seed, monkeypatch):
+def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_case, seed, part, monkeypatch):
     from app import mirror_closed_side, mirror_pairs
     monkeypatch.setattr(world, "NEAR_DELAYS", {**world.NEAR_DELAYS, **EARLY})
     cells = [world.build(number, values, random.Random(number)) for number, values in enumerate(world.grid(seed, CELLS))]
     cells += _early_cells(len(cells))
+    cells = [cell for cell in cells if cell.number % PARTS == part]
     by_number = {cell.number: cell for cell in cells}
     stats, wrong, miscounted = Counter(), [], []
     for balance in (True, False):
@@ -88,7 +93,7 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
                     stats["wrong:" + bucket] += 1
                     wrong.append({"outside": bucket, "values": cell.values if cell is not None else None,
                                   "numbers": outcome.numbers})
-    print(seed, dict(sorted(stats.items())))
+    print(seed, part, dict(sorted(stats.items())))
     # The proof does not stand idle: some groups of the grid are proved.
     assert stats["right:in_axiom"] > 0
     # Nothing is paired wrongly, inside the axioms or outside them. Where receipts are booked 45 seconds

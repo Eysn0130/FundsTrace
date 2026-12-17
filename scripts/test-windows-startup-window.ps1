@@ -182,6 +182,7 @@ public static class FundsTraceStartupWindow {
         IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, System.Text.StringBuilder name, int size);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
@@ -227,16 +228,37 @@ public static class FundsTraceStartupWindow {
         if (window == IntPtr.Zero || !IsWindow(window) || GetWindowThreadProcessId(window, out actual) == 0 || actual != processId ||
             !IsWindowVisible(window) || IsIconic(window)) throw new InvalidOperationException("WINDOW_BINDING_FAILED");
     }
+    // Diagnostics only: the visible owned windows of the last enumeration, by a fixed kind of window
+    // class (never a title), its rectangle and whether it was in the foreground.
+    public sealed class OwnedWindowSample { public string Kind; public Rectangle Bounds; public bool Foreground; }
+    public static List<OwnedWindowSample> LastOwnedWindows = new List<OwnedWindowSample>();
+    static string WindowKind(IntPtr window) {
+        var name = new System.Text.StringBuilder(256);
+        if (GetClassNameW(window, name, name.Capacity) == 0) return "unknown";
+        switch (name.ToString()) {
+            case "Chrome_WidgetWin_1": case "Chrome_WidgetWin_0": return "chromium-window";
+            case "tooltips_class32": return "tooltip";
+            case "#32768": return "menu";
+            case "#32770": return "dialog";
+            default: return "other";
+        }
+    }
     static List<IntPtr> OwnedVisibleWindows(uint processId) {
         var windows = new List<IntPtr>();
+        var samples = new List<OwnedWindowSample>();
+        IntPtr foreground = GetForegroundWindow();
         EnumProc callback = (window, state) => {
             uint actual;
             NativeRect bounds;
             if (GetWindowThreadProcessId(window, out actual) != 0 && actual == processId && IsWindowVisible(window) &&
-                GetWindowRect(window, out bounds) && bounds.Right > bounds.Left && bounds.Bottom > bounds.Top) windows.Add(window);
+                GetWindowRect(window, out bounds) && bounds.Right > bounds.Left && bounds.Bottom > bounds.Top) {
+                windows.Add(window);
+                samples.Add(new OwnedWindowSample { Kind = WindowKind(window), Bounds = Rect(bounds), Foreground = window == foreground });
+            }
             return true;
         };
         if (!EnumWindows(callback, IntPtr.Zero)) throw new InvalidOperationException("WINDOW_ENUMERATION_FAILED");
+        LastOwnedWindows = samples;
         return windows;
     }
     // Pure selection guard for independently supplied synthetic HWND fixtures.
@@ -817,6 +839,16 @@ public static class FundsTraceStartupWindow {
                 client = Convert-Rect ([FundsTraceStartupWindow]::MismatchFirstClient); dpi = [FundsTraceStartupWindow]::MismatchFirstDpi }
             $Report.failureDetail.final = [ordered]@{ window = Convert-Rect ([FundsTraceStartupWindow]::MismatchFinalWindow)
                 client = Convert-Rect ([FundsTraceStartupWindow]::MismatchFinalClient); dpi = [FundsTraceStartupWindow]::MismatchFinalDpi }
+        }
+    }
+    if ($Stage -in @('uniqueVisibleWindow', 'nativeCaptionInteraction') -and
+        $SafeExceptionCode -in @('UNIQUE_WINDOW_REQUIRED', 'TWO_OWNED_WINDOWS_REQUIRED', 'OWNED_FOREGROUND_REQUIRED', 'WINDOW_BINDING_CHANGED')) {
+        # How many visible windows the process owned, of which fixed kind, where, and which was in front.
+        $Report.ownedWindows = [ordered]@{
+            code = $SafeExceptionCode
+            count = [FundsTraceStartupWindow]::LastOwnedWindows.Count
+            windows = @([FundsTraceStartupWindow]::LastOwnedWindows | ForEach-Object {
+                [ordered]@{ kind = $_.Kind; bounds = Convert-Rect $_.Bounds; foreground = $_.Foreground } })
         }
     }
     if ($Stage -eq 'nativeCaptionInteraction' -and $SafeExceptionCode -in $InputUnavailable) {

@@ -254,3 +254,34 @@ test('an upstream close applies only to the proxy hop and a reused connection ch
     await new Promise(resolve=>api.close(resolve));
   }
 });
+
+test('an open that gives way to a newer request, a case switch or the window closing rejects as Superseded', async () => {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const api = await backend({current:[{id:1,created_at:'a'}, {id:2,created_at:'b'}]});
+  const release = Promise.withResolvers();
+  const startHost = async ({signal}) => {
+    await Promise.race([release.promise, new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason), {once:true}))]);
+    return {port:1, peer:'x', stop:async () => {}};
+  };
+  startHost.purge = async () => {};
+  const gateway = await createGateway({backendOrigin:api.origin, bootstrap:'t', startHost});
+  try {
+    // A newer open of the same window, while the first waits for its Host.
+    const first = gateway.open(1, '1');
+    await new Promise(r => setTimeout(r, 20));
+    const second = gateway.open(1, '2');
+    await assert.rejects(first, {message:'Superseded'});
+    // The window revokes its case (a switch away) and then closes.
+    const third = gateway.open(2, '1');
+    await new Promise(r => setTimeout(r, 20));
+    gateway.close(2);
+    await assert.rejects(third, {message:'Superseded'});
+    const fourth = gateway.open(3, '1');
+    gateway.forget(3);
+    await assert.rejects(fourth, {message:'Superseded'});
+    release.resolve();
+    assert.ok(await second);
+    // A real failure keeps its own reason.
+    await assert.rejects(gateway.open(1, '9'), {message:'Case unavailable'});
+  } finally { release.resolve(); await gateway.dispose(); await api.close(); }
+});

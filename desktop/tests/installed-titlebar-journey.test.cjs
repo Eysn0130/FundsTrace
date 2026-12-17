@@ -335,14 +335,14 @@ test('installed caption journey requires the preview badge to hit HTCAPTION and 
   }
 });
 
-async function nativeFailureProjection(action,failureCode,failureDetail) {
+async function nativeFailureProjection(action,failureCode,failureDetail,ownedWindows) {
   const source=await fs.readFile(path.join(__dirname,'installed-app-smoke.cjs'),'utf8');
   const start=source.indexOf('const NATIVE_DETAIL_CODES'),end=source.indexOf('async function nativeStartupBounds(',start);
   assert.ok(start>=0 && end>start);
   const report={};
   const context=vm.createContext({assert,path,__dirname,report,execFile(){},
     promisify:()=>async()=>({stdout:JSON.stringify({schemaVersion:1,status:'failed',
-      failedCheck:'nativeCaptionInteraction',processBound:true,failureCode,failureDetail,
+      failedCheck:'nativeCaptionInteraction',processBound:true,failureCode,failureDetail,ownedWindows,
       action:'https://SYN_PRIVATE_URL',message:'SYN_PRIVATE_TOKEN',command:'SYN_PRIVATE_COMMAND'})})});
   vm.runInContext(`${source.slice(start,end)};globalThis.nativeStartupWindow=nativeStartupWindow;`,context);
   await assert.rejects(context.nativeStartupWindow(path.resolve('SYN_INSTALL'),101,{action}),{code:'ERR_ASSERTION'});
@@ -372,4 +372,15 @@ test('a native geometry failure keeps its own code, caption step and both window
   assert.deepEqual(other.detail,{code:'other',step:'unknown',first:{window:null,client:null,dpi:null},final:null});
   assert.equal((await nativeFailureProjection('CaptionProbe','CAPTION_HIT')).detail,undefined);
   assert.ok(!JSON.stringify([changed,other]).includes('SYN_PRIVATE'));
+});
+
+test('a window count failure keeps how many windows the process showed, of which kind and where, and nothing else',async()=>{
+  const owned=await nativeFailureProjection('CaptionClose','NATIVE_WINDOW_FAILED',undefined,{code:'UNIQUE_WINDOW_REQUIRED',count:2,title:'SYN_PRIVATE_TITLE',
+    windows:[{kind:'chromium-window',bounds:{x:-8,y:-8,width:1040,height:744},foreground:true,title:'SYN_PRIVATE_TITLE'},
+      {kind:'SYN_PRIVATE_CLASS',bounds:{x:'1',y:2,width:3,height:4},foreground:'yes'}]});
+  assert.deepEqual(owned.ownedWindows,{code:'UNIQUE_WINDOW_REQUIRED',count:2,windows:[
+    {kind:'chromium-window',bounds:{x:-8,y:-8,width:1040,height:744},foreground:true},
+    {kind:'other',bounds:null,foreground:false}]});
+  assert.ok(!JSON.stringify(owned).includes('SYN_PRIVATE'));
+  assert.equal((await nativeFailureProjection('CaptionClose','NATIVE_WINDOW_FAILED',undefined,{count:'2'})).ownedWindows,undefined);
 });
