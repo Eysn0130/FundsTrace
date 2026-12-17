@@ -218,65 +218,95 @@ def memory_headroom(reason: str, *, relieve=False):
     """
     global _active_headroom, _headroom_text
     _require_writable()
-    with _lock:
-        if getattr(_transaction_state, "depth", 0):
-            raise RuntimeError("memory headroom is set outside a transaction")
-        if _active_headroom is not None:
-            yield _active_headroom[0]
-            return
-        c = con()
-        relief = ExitStack()
-        with _read_admission:
-            text = _limit_text(c)
-            previous = _current_limit(c)
-            growth = _write_growth()
-            used = 0
-            if growth and previous >= 1024**3:
-                used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-            target = headroom_bytes(previous, used=used, growth=growth)
-            # A large write (``relieve``) short of the full loan asks the local
-            # models to make way first, held until it ends, then measures again.
-            # Ordinary writes never do: the background review would reload.
-            if (relieve and _memory_relief is not None and previous >= 1024**3
-                    and target < headroom_bytes(previous, used=previous, growth=HEADROOM_CAP)):
-                try:
-                    released = relief.enter_context(_memory_relief())
-                except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
-                    released = False
-                    from . import diagnostics
-                    diagnostics.record("memory_relief_failed", error=error, code=reason)
-                if released:
-                    growth = _write_growth()
-                    if growth:
-                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-                    target = headroom_bytes(previous, used=used, growth=growth)
-            # Allow one worker per spare 512 MiB, bounded by both actual
-            # physical headroom and the unoccupied part of the DuckDB budget.
-            workers = max(1, min(growth, target - used) // (512 * 1024**2))
-            if target != previous:
-                c.execute(f"set memory_limit='{int(target)}B'")
-            elif _memory_text is not None and text == _headroom_text:
-                # A previous reset failed and current pressure permits no
-                # increase. Restore before this write uses the old high limit.
-                _set_memory_limit(c, previous)
-                _headroom_text = None
-        _active_headroom = target, workers
-        try:
-            yield target
-        finally:
-            _active_headroom = None
-            relief.close()
-            if target != previous:
-                raised_text = None
-                try:
-                    with _read_admission:
-                        raised_text = _limit_text(c)
-                        _set_memory_limit(c, previous)
-                        _headroom_text = None
-                except Exception as error:  # noqa: BLE001 - the write's outcome stands
-                    _headroom_text = raised_text
-                    from . import diagnostics
-                    diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+    relief = ExitStack()
+    # A large write (``relieve``) short of the full loan asks the local models
+    # to make way first, held until it ends. Asked before taking the lock where
+    # the caller does not hold it already: stopping the models can take seconds
+    # (at most 5 for each process, model_runtime.hold_for_write), and readers
+    # are not kept waiting for it. Ordinary writes never ask: the background
+    # review would reload.
+    if (relieve and _memory_relief is not None and _active_headroom is None
+            and not getattr(_transaction_state, "depth", 0)):
+        resting = _memory_limit or 0
+        if (resting >= 1024**3 and headroom_bytes(resting, used=0, growth=_write_growth())
+                < headroom_bytes(resting, used=resting, growth=HEADROOM_CAP)):
+            try:
+                relief.enter_context(_memory_relief())
+            except Exception as error:  # noqa: BLE001 - a failed release only forgoes the loan
+                from . import diagnostics
+                diagnostics.record("memory_relief_failed", error=error, code=reason)
+    try:
+        with _lock:
+            if getattr(_transaction_state, "depth", 0):
+                raise RuntimeError("memory headroom is set outside a transaction")
+            if _active_headroom is not None:
+                yield _active_headroom[0]
+                return
+            with _headroom(reason) as target:
+                yield target
+    finally:
+        relief.close()
+        if relieve:
+            # A large write leaves its peak's objects behind: collect them now
+            # rather than at the next allocation (one-time high water, 2026-12-16).
+            import gc
+            gc.collect()
+
+
+@contextmanager
+def _headroom(reason):
+    """memory_headroom's loan, under the lock; see there."""
+    global _active_headroom, _headroom_text
+    c = con()
+    with _read_admission:
+        text = _limit_text(c)
+        previous = _current_limit(c)
+        growth = _write_growth()
+        used = 0
+        if growth and previous >= 1024**3:
+            used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+        target = headroom_bytes(previous, used=used, growth=growth)
+        # Allow one worker per spare 512 MiB, bounded by both actual
+        # physical headroom and the unoccupied part of the DuckDB budget.
+        workers = max(1, min(growth, target - used) // (512 * 1024**2))
+        if target != previous:
+            c.execute(f"set memory_limit='{int(target)}B'")
+        elif _memory_text is not None and text == _headroom_text:
+            # A previous reset failed and current pressure permits no
+            # increase. Restore before this write uses the old high limit.
+            _set_memory_limit(c, previous)
+            _headroom_text = None
+    _active_headroom = target, workers
+    try:
+        yield target
+    finally:
+        _active_headroom = None
+        if target != previous:
+            raised_text = None
+            try:
+                with _read_admission:
+                    raised_text = _limit_text(c)
+                    _set_memory_limit(c, previous)
+                    _headroom_text = None
+            except Exception as error:  # noqa: BLE001 - the write's outcome stands
+                _headroom_text = raised_text
+                from . import diagnostics
+                diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+
+
+def case_headroom(reason, case_id, *, relieve=True):
+    """Write headroom for an operation that rebuilds a whole case's projections.
+
+    A large case's rebuild does not fit the resting budget, which may not
+    spill. An enclosing operation (or a read snapshot) owns its budget already.
+    A large case also asks the local models to make way (upgrade_reread.large_write),
+    unless the caller holds them itself (``relieve=False``: a model's own decision).
+    """
+    if getattr(_transaction_state, "depth", 0) or in_read_snapshot():
+        from contextlib import nullcontext
+        return nullcontext()
+    from .services.upgrade_reread import large_write
+    return memory_headroom(reason, relieve=relieve and large_write(case_id))
 
 
 @contextmanager

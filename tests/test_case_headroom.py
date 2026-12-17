@@ -1,0 +1,70 @@
+"""Whole-case rebuilds outside an import borrow write headroom (P5, 2026-12-16)."""
+from app import db
+from app.services import upgrade_reread
+
+
+def test_a_whole_case_rebuild_borrows_headroom_unless_an_operation_owns_it(database, make_case, monkeypatch):
+    cid = make_case("Synthetic headroom owner")
+    seen = []
+    original = db.memory_headroom
+
+    def spy(reason, *, relieve=False):
+        seen.append((reason, relieve))
+        return original(reason, relieve=relieve)
+
+    monkeypatch.setattr(db, "memory_headroom", spy)
+    with db.case_headroom("pair_decision", cid):
+        pass
+    assert seen == [("pair_decision", False)]
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**6)
+    with db.case_headroom("pair_decision", cid):
+        pass
+    assert seen[-1] == ("pair_decision", True)
+    with db.case_headroom("pair_decision", cid, relieve=False):
+        pass
+    assert seen[-1] == ("pair_decision", False)
+    with db.transaction():
+        with db.case_headroom("pair_decision", cid):
+            pass
+    assert len(seen) == 3
+
+
+def test_user_and_startup_rebuild_entries_take_case_headroom():
+    import inspect
+    from app import event_resolution, evidence_resolution, mirror_pairs, same_side_pairs
+    from app.services import trial_pair_decision
+
+    for function in (mirror_pairs.decide, same_side_pairs.decide, same_side_pairs.ensure,
+                     evidence_resolution.ensure_card_projection, event_resolution.ensure_bank_projection,
+                     trial_pair_decision.adopt):
+        assert "db.case_headroom(" in inspect.getsource(function), function.__qualname__
+
+
+
+def test_a_large_case_decision_gets_the_loan_and_asks_the_models_before_the_lock(database, make_case, monkeypatch):
+    from contextlib import contextmanager
+
+    GiB = 1024**3
+    cid = make_case("Synthetic large decision")
+    db._set_memory_limit(db.con(), GiB)
+    monkeypatch.setattr(db, "_engine_memory", int(16 * GiB * 0.8))
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10**6)
+    held = []
+
+    @contextmanager
+    def hold():
+        held.append(db._lock._is_owned())
+        monkeypatch.setattr(db.write_resources, "available_bytes", lambda: 8 * GiB)
+        yield True
+
+    monkeypatch.setattr(db, "_memory_relief", hold)
+    with db.case_headroom("pair_decision", cid) as limit:
+        assert limit == 4 * GiB and db._current_limit(db.con()) == 4 * GiB
+    assert held == [False]
+    held.clear()
+    monkeypatch.setattr(upgrade_reread, "_record_count", lambda case_id: 10)
+    monkeypatch.setattr(db.write_resources, "available_bytes", lambda: int(1.5 * GiB))
+    with db.case_headroom("pair_decision", cid):
+        pass
+    assert held == []

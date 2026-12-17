@@ -502,7 +502,9 @@ def adopt(case_id, body, scope_sha256, choice, refs, *, on_accept=None):
     if choice == "DEFER":
         return None
     case_id = int(case_id)
-    with db.transaction():
+    # Called outside a transaction by the foreground trial path; the review queue
+    # adopts inside its own transaction, which borrows for it (queue._run).
+    with db.case_headroom("pair_decision", case_id), db.transaction():
         group, review = _offered_group(case_id, body, scope_sha256)
         decision = _selected_decision(group, review.anchor_id, choice, refs)
         if decision is None:
