@@ -109,7 +109,7 @@ select flow_id::varchar,kept_id::varchar,'两侧账本同笔',
     case when rule='decided_same' then coalesce(decision_id,rule) else rule end,
     case when rule='decided_same' then coalesce(actor,'user') else 'rule' end from mirror
 union all
-select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'rule' from settled
+select flow_id::varchar,kept_id::varchar,'清算说明同笔',event_id,'unrecorded' from settled
 where flow_id<>kept_id and not exists(select 1 from fact_fold_members k where k.case_id=$1 and k.flow_id=settled.flow_id)"""
 
 _SCHEMA = {
@@ -147,7 +147,7 @@ DESCRIPTIONS = {
         "kind": "两侧账本同笔、同侧重复，或清算说明同笔",
         "basis": "规则码（120s 两分钟内、same_day 同日、three_day 三日内、same_side_number 同侧号码相连等）"
                  "或决定编号、清算事件编号",
-        "decided_by": "认定方：rule 规则、user 用户、model 模型"}),
+        "decided_by": "认定方：rule 规则、user 用户、model 模型；unrecorded 表示案件里没有记下由谁认定（清算说明同笔）"}),
 }
 
 # Front-end defaults; the background review sets its own smaller limits.

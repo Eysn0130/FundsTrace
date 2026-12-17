@@ -231,3 +231,51 @@ def test_a_two_ledger_fold_is_listed_with_its_rule_and_who_decided(client, datab
         assert snap.rows["ledger_rows"] == 2
     finally:
         snap.close()
+
+
+def _pairs(case_id, kind):
+    snap = case_database.build(case_id)
+    try:
+        return snap.connection.execute("select flow_no,kept_flow_no,basis,decided_by from pairs_known where kind=? "
+                                       "order by flow_no", [kind]).fetchall()
+    finally:
+        snap.close()
+
+
+def test_a_user_named_two_ledger_pair_is_listed_with_its_decision(client, database, make_case):
+    from test_mirror_pair_naming import all_conflicting, name_pair
+    case_database.release()
+    cid, graph = all_conflicting(client, make_case)
+    group, = graph["mirror_pending"]
+    trades = {item["trade_no"]: int(item["id"]) for item in client.get(
+        f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]}
+    answered = name_pair(client, cid, group, trades["SYN-P2"], trades["SYN-Q1"], "same")
+    assert answered.status_code == 200, answered.text
+    decision, = database.q_raw("select decision_id from mirror_decisions where case_id=?", [cid])
+    listed = _pairs(cid, "两侧账本同笔")
+    assert len(listed) == 1
+    flow, kept, basis, decided_by = listed[0]
+    assert {flow, kept} == {trades["SYN-P2"], trades["SYN-Q1"]}
+    assert (basis, decided_by) == (decision["decision_id"], "user")
+
+
+def test_a_user_same_side_answer_is_listed_with_its_decision(client, database, make_case):
+    from test_same_side_pending import A2, C2, REVIEW_FILES, _decide, _numbered, _upload
+    case_database.release()
+    cid = make_case()
+    for name in ("A.csv", "B.csv", "C.csv"):
+        _upload(client, cid, name, _numbered(REVIEW_FILES[name]))
+    assert _decide(client, cid, [A2[0], C2[0]], "same").status_code == 200
+    decision, = database.q_raw("select decision_id from same_side_decisions where case_id=?", [cid])
+    listed = _pairs(cid, "同侧重复")
+    assert len(listed) == 1 and listed[0][2:] == (decision["decision_id"], "user")
+
+
+def test_a_settlement_notice_pair_is_listed_with_who_decided_unrecorded(client, make_case, monkeypatch):
+    from test_trial_pair_decision import create_scope, note, submit
+    case_database.release()
+    case, request, _, _, _ = create_scope(client, make_case, monkeypatch, note())
+    assert submit(client, case, request)["receipt"]["status"] == "accepted"
+    listed = _pairs(case, "清算说明同笔")
+    assert len(listed) == 2
+    assert {row[3] for row in listed} == {"unrecorded"} and all(row[2] for row in listed)

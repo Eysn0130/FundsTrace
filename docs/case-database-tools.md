@@ -9,7 +9,7 @@ Agent 面板和后台复核模型可以直接查询本案数据。实现在 `app
 ## 快照
 
 - 取数口径：本案在当前分析修订下产品现行的生效流水（`effective_flows`）。每条流水一行，来源按复审取证工具的同一规则选定（`decisions/evidence_pair._SOURCE_SQL`），位置记为 (source_id, record_no)。号码一律按原件所写。
-- `pairs_known` 只列已经认定的关系，待定的一律不列。列出三类：两侧账本同笔（basis 为 mirror_pairs 的规则码，若为用户或模型的认定，则写决定编号）；同侧重复（有认定时写决定编号，否则写 same_side_number）；清算说明同笔（event_members 中已确认的成员，以流水号最小的一条为保留，basis 写事件编号）。decided_by 写 rule、user 或 model。
+- `pairs_known` 只列已经认定的关系，待定的一律不列。列出三类：两侧账本同笔（basis 为 mirror_pairs 的规则码，若为用户或模型的认定，则写决定编号）；同侧重复（有认定时写决定编号，否则写 same_side_number）；清算说明同笔（event_members 中已确认的成员，以流水号最小的一条为保留，basis 写事件编号）。decided_by 写 rule、user 或 model；清算说明同笔写 unrecorded，因为规则、卡片上的用户确认和模型采用都经同一个 adopt 写入，案件里没有记下由谁认定。
 - 快照是独立的 DuckDB 库，有两种存放方式：内存，或数据目录 `case-query/` 下的临时库文件。三张表 `ledger_rows`、`accounts`、`pairs_known` 都不含案件号，也不含别的案件的数据。金额和余额保持 DECIMAL 精确值，余额未知时为空。
 - 装数前先限定：单线程、内存上限（按 `db.spare_memory` 借，介于 256 MiB 和 2 GiB 之间）、关闭 Python 变量替换扫描。装数后关闭外部访问并锁定配置。上锁以后，读文件、列目录、附加库、导出、装扩展、改设置都会被引擎拒绝。
 - 快照绑定案件和分析修订：同一修订内复用，修订变了作废重建。同时最多保留两份，闲置 10 分钟后关闭。临时库文件在关闭时删除；进程启动时整目录清掉上次留下的文件。
