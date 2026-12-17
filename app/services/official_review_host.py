@@ -156,7 +156,7 @@ def _windows_review():
     return sys.getwindowsversion().platform_version[2] in WINDOWS_REVIEW_BUILDS
 
 
-WINDOWS_REVIEW = _windows_review()
+WINDOWS_REVIEW = False  # Diagnosis only (candidate branch): the switch held off.
 # Inside the Windows container: the module loaders keep paths as given, and the
 # support module answers the realpath calls the container token is refused.
 _NODE_FLAGS = ("--preserve-symlinks", "--preserve-symlinks-main", "--import")
