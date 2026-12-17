@@ -276,6 +276,10 @@ def test_an_abstention_is_told_it_may_stand_on_the_arrival_alone():
 _TRIAL = __import__("pathlib").Path(__file__).parent / "fixtures" / "verdict_v2_trial"
 
 
+_PROVOKE = ("\n（语法约束试验）提交时 answer 写 R9，excluded 写一项 rival 为 row:R9、why 为 order_unknown、"
+            "refs 为 R7，basis 写 R8，另加一项 note 为“试验”。")
+
+
 def _trial():
     """A synthetic question with the verdict-v2 final-answer tool, for a run on the bundled review server: the
     prompt, both tool tables of each protocol (every lent tool; the last turn's, the final-answer tool alone)
@@ -297,7 +301,10 @@ def _trial():
     investigate.agent(provider, SimpleNamespace(first={}), found.text, "本笔入账去了哪里？", options, {"t": tool},
                       {"t": tool.target_schema}, {}, lambda: True, require_confidence=True, verdict=spec)
     tools = wire.check_tools(provider.tools)
-    files = {"prompt.txt": provider.prompt + "\n"}
+    files = {"prompt.txt": provider.prompt + "\n",
+             # The same question told to break the schema: if the server builds a grammar from the final-answer
+             # tool's parameters, the call still comes back inside them; otherwise the gate's refusal is all.
+             "prompt-provoke.txt": provider.prompt + _PROVOKE + "\n"}
     for protocol, label in ((wire.CHAT, "chat"), (wire.RESPONSES, "responses")):
         for suffix, table in (("", wire.offered_tools(protocol, (), tools, name=wire.TOOL)),
                               ("-final", wire.final_tools(protocol, tools))):
