@@ -35,7 +35,8 @@ class Host:
 @pytest.fixture
 def tools(monkeypatch):
     reads = []
-    monkeypatch.setattr(evidence_import, "_read", lambda binding: reads.append(dict(binding)) or _LEDGER)
+    monkeypatch.setattr(evidence_import, "_read", lambda binding: reads.append(
+        {key: value for key, value in binding.items() if key != "seen"}) or _LEDGER)  # "seen": the run's own
     schemas = {name: evidence_import.schema(name, BINDING["columns"]) for name in evidence_import.TOOLS}
     return evidence_import.TOOLS, schemas, reads
 

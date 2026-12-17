@@ -1,6 +1,7 @@
 """Read-only evidence tools of the same-pair review steps on synthetic records (2+1)."""
 from datetime import datetime
 import json
+import re
 
 import pytest
 
@@ -166,9 +167,10 @@ def test_a_bound_group_reads_its_records_and_their_ledgers_from_the_case(client,
     listed = evidence_pair.TOOLS["group_list"].run(binding, {})
     around = evidence_pair.TOOLS["same_time"].run(binding, {"record": 1})
 
-    assert listed.text.startswith('待判组3笔：付方账本"SYN-A-0001"2笔，收方账本"SYN-B-0002"1笔。#1付方账本 '
-                                  '2026-01-01 10:00:00 出100.00CNY 余额900.00；#2付方账本 2026-01-01 10:00:00 出100.00CNY 余额800.00'
-                                  '（与#1同刻，原件写明在其后）；'), listed.text
+    # Each record carries its handle: the source's number in the case, then its record number.
+    assert listed.text.startswith('待判组3笔：付方账本"SYN-A-0001"2笔，收方账本"SYN-B-0002"1笔。#1付方账本 @1.1 '
+                                  '2026-01-01 10:00:00 出100.00CNY 余额900.00；#2付方账本 @1.2 2026-01-01 10:00:00 出100.00CNY 余额800.00'
+                                  '（与#1同刻，原件写明在其后）；#3收方账本 @2.1 '), listed.text
     assert all(isinstance(source, tuple) and len(source) == 2 for source in listed.cited) and len(listed.cited) == 3
     assert around.numbers["same_instant"] == 1 and around.numbers["in_group"] == 1
     assert evidence_pair.TOOLS["group_list"].run(binding, {}) == listed
@@ -300,3 +302,34 @@ def test_a_dated_order_number_both_summaries_write_is_listed(number):
     found = compare_numbers(group, 1, 2)
 
     assert found.numbers["shared_datelike"] == 1 and f"{json.dumps(number)}（摘要／摘要）" in found.text, found.text
+
+
+def test_a_handle_names_a_seen_record_by_its_source_number_and_record_number(client, make_case):
+    cid, _sources = pair_case(client, make_case, ["2026-01-01 10:00:00"], ["2026-01-01 10:09:00"])
+    binding = _bind(cid, _ids(cid))
+    listed = evidence_pair.TOOLS["group_list"].run(binding, {})
+    numbers = evidence.source_numbers(cid)
+    place = listed.cited[1]
+
+    assert sorted(numbers.values()) == [1, 2] and evidence.handle(numbers, place) == "@2.1"
+    assert evidence.place_of(cid, "@2.1") == place and evidence.place_of(cid, "@3.1") is None
+    assert evidence.place_of(cid, "R1") is None
+    assert all(re.fullmatch(evidence.HANDLE_PATTERN, text) for text in ("R0", "R12", "#3", "@2.1", "@12.345678"))
+    assert not any(re.fullmatch(evidence.HANDLE_PATTERN, text) for text in ("@0.1", "@1.0", "@1", "R", "@1.1 "))
+    # Only a record the review has seen may be named; the question's own by their codes.
+    codes = {"#1": "first"}
+    assert evidence_pair.named(cid, binding, "#1", codes) == "first"
+    with pytest.raises(evidence_pair.ArgumentError):
+        evidence_pair.named(cid, binding, "@2.1", codes)
+    found = evidence_pair.named(cid, {**binding, "seen": frozenset({place})}, "@2.1", codes)
+    assert found.source == place and found.handle == "@2.1"
+    with pytest.raises(evidence_pair.ArgumentError):
+        evidence_pair.named(cid, binding, "#9", codes)
+
+
+def test_the_seen_records_stop_at_their_limit_and_say_so():
+    seen = evidence.Seen()
+    assert seen.add([("S", n) for n in range(1, evidence.SEEN_LIMIT + 1)]) is False
+    assert seen.add([("S", 1), ("S", 2, 3)]) is False and len(seen.frozen()) == evidence.SEEN_LIMIT
+    assert seen.add([("S", evidence.SEEN_LIMIT + 1)]) is True and ("S", evidence.SEEN_LIMIT + 1) not in seen
+    assert ("S", 1, 7) in seen

@@ -18,6 +18,7 @@ import re
 import unicodedata
 from typing import Mapping, NamedTuple
 
+from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
 
 # v3: rows of one ledger at one instant numbered in the order their sources state (or marked of unknown order).
@@ -64,6 +65,8 @@ class Record(NamedTuple):
     # Where rows of the record's own ledger and currency share its instant among the rows read with it: "stated"
     # when their sources state the order they are listed in, "open" when not; "" when it shares none.
     tie: str = ""
+    # How the review names the record: "@<source number>.<record number>" (`evidence.handle`).
+    handle: str = ""
     member: str = None
 
 
@@ -119,8 +122,8 @@ def _fit(head, parts, tail, limit):
 
 
 def _line(record):
-    """One record in a list: when, which way, amount, balance, serial and summary as written."""
-    return (f"{_when(record)} {_WAY[record.way]}{record.amount}{record.currency}"
+    """One record in a list: its handle, when, which way, amount, balance, serial and summary as written."""
+    return (f"{record.handle + ' ' if record.handle else ''}{_when(record)} {_WAY[record.way]}{record.amount}{record.currency}"
             + (f" 余额{record.balance}" if record.balance is not None else "")
             + (f" 流水号{_show(record.trade_no)}" if record.trade_no else "")
             + (f" 摘要{_show(record.summary)}" if record.summary else ""))
@@ -385,6 +388,37 @@ _ENDS = ("payer_account", "payee_account", "self_account", "raw_payer_account", 
          "raw_self_account", "payer_card", "payee_card", "self_card")
 
 
+_PLACE_SQL = "select flow_id from flow_sources where case_id=? and source_id=? and source_row=?"
+
+
+def at_place(case_id, place):
+    """The stored record whose registered place is `place` (source_id, record_no), as `_SOURCE_SQL` resolves it."""
+    from ... import db
+
+    ids = [int(row["flow_id"]) for row in db.q_raw(_PLACE_SQL, [case_id, place[0], int(place[1])])]
+    sources = _sources(case_id, ids)
+    found = [flow for flow in ids if sources.get(flow, ())[:2] == tuple(place)]
+    if len(found) != 1:
+        raise Unavailable("stale")
+    rows = db.q_raw(_ROW_SQL, [case_id, found])
+    if len(rows) != 1:
+        raise Unavailable("stale")
+    return _records(case_id, rows, _ENDS)[0]
+
+
+def named(case_id, binding, text, codes):
+    """The record a handle names: one of the question's own by its code (`codes`: {code: record}), or one the
+    review has seen ("@n.r", `binding["seen"]`). Anything else is sent back, never looked up."""
+    if text in codes:
+        return codes[text]
+    place = evidence.place_of(case_id, text)
+    if place is None:
+        raise ArgumentError(f"{text} 不是本题记录代号或已见记录句柄。")
+    if place not in binding.get("seen", frozenset()):
+        raise ArgumentError(f"{text} 不在本次已见记录里：只能点名本题记录，或工具结果列出过的记录。")
+    return at_place(case_id, place)
+
+
 def _money(value):
     return None if value is None else format(value, "f")
 
@@ -399,6 +433,7 @@ def _records(case_id, rows, ends_of):
     from ... import time_precision
 
     sources = _sources(case_id, [int(row["id"]) for row in rows])
+    numbers = evidence.source_numbers(case_id) if rows else {}
     minutes = time_precision.whole_minutes(case_id, {row["id"]: row["trade_time"] for row in rows})
     dated = time_precision.day_only(case_id, {str(row["id"]): row["trade_time"] for row in rows
                                               if row["trade_time_utc"] is None and row["trade_time"] is not None})
@@ -417,7 +452,8 @@ def _records(case_id, rows, ends_of):
             trade_no=row["trade_no"] or None, summary=row["summary"] or "",
             source=source[:2] if source else None, member=source[2] if source else None,
             ends=tuple(row.get(column) or "" for column in ends_of),
-            wall=row["trade_time"] or row["trade_time_utc"], minute_only=row["id"] in minutes))
+            wall=row["trade_time"] or row["trade_time_utc"], minute_only=row["id"] in minutes,
+            handle=evidence.handle(numbers, source) if source else ""))
     return found
 
 

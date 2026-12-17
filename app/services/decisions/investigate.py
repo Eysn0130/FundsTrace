@@ -184,7 +184,11 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         narrow = [code for code in options if code in set(narrow)]
         if enough is None or not narrow:
             raise ValueError("narrowing needs the program's reading and at least one option")
+    from .evidence import SEEN_FULL, Seen
+
     found, receipts, cited = [], [], []
+    # The records this investigation has seen: those its findings cite. A handle may name only these.
+    seen = Seen()
     must_look = False
     settled = False
 
@@ -244,7 +248,7 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         try:
             if active is not None and not active():
                 return ended("stale")
-            finding = tools[name].run(binding, target)
+            finding = tools[name].run({**binding, "seen": seen.frozen()}, target)
         except (TimeoutError, InterruptedError) as error:
             return ended("investigation_timeout" if isinstance(error, TimeoutError) else "investigation_interrupted")
         except EvidenceUnavailable as exc:
@@ -254,6 +258,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             receipt["tool_failure"] = "target_invalid"
             return ended("investigation_reply_invalid")
         places = _cited(finding)
+        if seen.add(places):
+            finding = finding._replace(text=finding.text + SEEN_FULL)
         cited.extend(places)
         receipt.update(finding_sha256=_digest(finding.text), numbers=_receipt_numbers(finding.numbers),
                        cited=[list(place) if isinstance(place, tuple) else place for place in places],
@@ -299,14 +305,18 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
     """The domain's tools bound to one question, for the host to offer: the
     model chooses a tool and its target, never the case or the original.
     The receipt of a call keeps what the product-run steps keep."""
+    from .evidence import SEEN_FULL, Seen
+
     errors = _argument_errors() if errors is None else tuple(errors)
+    # The records this review has seen: those its results cite. A handle may name only these.
+    seen = Seen()
 
     def bound(name):
         def run(arguments):
             if not _fits(arguments, schemas[name]):
                 raise ReviewToolFailure("target_invalid")
             try:
-                finding = tools[name].run(binding, arguments)
+                finding = tools[name].run({**binding, "seen": seen.frozen()}, arguments)
             except (TimeoutError, InterruptedError) as exc:
                 # The MCP gateway keeps only a coded failure. Preserve the
                 # same retryable outcomes as a product-run evidence read.
@@ -317,6 +327,8 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             except errors as exc:
                 # The domain's one line on what to send names tools, columns and record numbers only.
                 raise ReviewToolFailure("target_invalid", str(exc)) from None
+            if seen.add(_cited(finding)):
+                finding = finding._replace(text=finding.text + SEEN_FULL)
             # The first component can be a member path containing a holder's
             # name. The host needs only a stable locator, never that path.
             places = [[_digest(place[0]), *place[1:]] for place in _cited(finding)]
