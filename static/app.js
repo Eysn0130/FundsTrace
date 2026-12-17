@@ -3961,7 +3961,12 @@ async function loadGraph(retry = true, context = caseContext()) {
 const LEDGER_JOIN_POLL = { first: 10000, later: 30000, laterAfter: 90000 };
 function awaitLedgerJoin(graph, context) {
   const key = `${context.caseId}:${context.generation}`;
-  if (graph?.ledgers_unread !== 'pending') { if (state.ledgerJoinSince?.key === key) state.ledgerJoinSince = null; return; }
+  if (graph?.ledgers_unread !== 'pending') {
+    // Done elsewhere: a wait still under way stops at its next turn.
+    if (state.ledgerJoinSince?.key === key) state.ledgerJoinSince = null;
+    if (state.ledgerJoinWait === key) state.ledgerJoinWait = null;
+    return;
+  }
   if (graph.trace_stale || state.ledgerJoinWait === key) return;
   state.ledgerJoinWait = key;
   if (state.ledgerJoinSince?.key !== key) state.ledgerJoinSince = { key, at: Date.now() };

@@ -75,3 +75,13 @@ test('a finished, failed or trace-refreshing graph does not wait', () => {
   h.context.awaitLedgerJoin(null, context);
   assert.equal(h.timers.length, 0);
 });
+
+test('a graph read elsewhere that finds the check done ends a wait under way without an error', async () => {
+  const h = harness([new Error('offline')]);
+  const context = { caseId: 7, generation: 1 };
+  h.context.awaitLedgerJoin(pending(), context);
+  h.context.awaitLedgerJoin({ ledgers_unread: null, analysis_revision: 'r2' }, context);
+  await h.tick();
+  assert.equal(h.timers.length, 0, 'no further wait');
+  assert.equal(h.loads.length, 0, 'no graph read');
+});
