@@ -629,6 +629,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # With `last_review_stage` "tool_failed": the lent tool's fixed failure code.
         self.last_tool_failure = None
 
+    def preempt(self):
+        """As for any provider, and the review host's process ends with the requests: a review cut off
+        must not sit in its container until its own client gives up. Marks, kills and returns."""
+        super().preempt()
+        interrupt = getattr(self.host, "interrupt", None)
+        if interrupt is not None:
+            interrupt()
+
     def begin_decision(self):
         """A background decision is timed by stage, within one absolute limit for the whole of it.
 

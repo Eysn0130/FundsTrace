@@ -684,22 +684,30 @@ def test_with_little_memory_a_conversation_displaces_even_the_first_answers(lab)
         assert set(lab.pids(runtime)) == {mr.RECHECK}
 
 
-def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkeypatch):
+def test_a_large_write_cuts_background_work_but_not_a_conversation(lab, monkeypatch):
     monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
     runtime = lab.runtime()
-    with runtime.lease(mr.FIRST):
+    with runtime.lease(mr.FIRST) as provider:
         pids = lab.pids(runtime)
-        # A lease in progress is not interrupted and not waited for: the writer is told at once.
+        # A background lease gives way at once: its requests are cut, its models stop, its item is asked again.
         started = time.monotonic()
         with runtime.hold_for_write() as held:
-            assert held is False and set(lab.pids(runtime)) == set(mr.FIRST)
-        assert time.monotonic() - started < 1
+            assert held is True and runtime._processes == {} and provider.preempted
+            assert all(_gone(pid, 5) for pid in pids.values())
+            assert runtime.background_wait() == "write"
+        assert time.monotonic() - started < 3 * mr.STOP_SECONDS
+        assert runtime.take_preempted() and not runtime.take_preempted()
+        with pytest.raises(ProviderError, match="lease ended"):
+            provider.endpoints["d1-2b"]
     with runtime.front(10):
+        # A conversation is never cut: the writer is told at once and writes in smaller parts.
+        started = time.monotonic()
         with runtime.hold_for_write() as held:
-            assert held is False
+            assert held is False and mr.RECHECK in runtime._processes
+        assert time.monotonic() - started < 1
+        assert runtime.background_wait() == "conversation"
     with runtime.hold_for_write() as held:
         assert held is True and runtime._processes == {}
-        assert all(_gone(pid, 5) for pid in pids.values())
         assert runtime.background_blocked()
         # Foreground requests are told to come back; a nested hold counts.
         for kind in mr.KINDS:
@@ -719,22 +727,69 @@ def test_a_large_write_takes_the_memory_only_when_no_model_is_in_use(lab, monkey
         worker = threading.Thread(target=background)
         worker.start()
         assert not leased.wait(0.8) and runtime._processes == {}
-        # A second writer is answered at once while that lease waits: the memory is already given.
         started = time.monotonic()
         with runtime.hold_for_write() as again:
             assert again is True and time.monotonic() - started < 1
         assert not leased.is_set()
     assert leased.wait(10)
     worker.join(10)
-    assert not runtime.background_blocked()
+    assert not runtime.background_blocked() and runtime.background_wait() is None
     with runtime.front(10):
         pass
+
+
+def test_a_write_never_waits_for_a_lease_thread_stuck_on_the_database(lab):
+    # The lease's thread may be waiting for the very lock the writer holds: the writer must not wait for it.
+    runtime = lab.runtime()
+    inside, stuck = threading.Event(), threading.Event()
+
+    def background():
+        with runtime.lease(mr.FIRST):
+            inside.set()
+            stuck.wait(30)
+
+    worker = threading.Thread(target=background, daemon=True)
+    worker.start()
+    assert inside.wait(10)
+    started = time.monotonic()
+    with runtime.hold_for_write() as held:
+        assert held is True and time.monotonic() - started < 3 * mr.STOP_SECONDS
+        assert worker.is_alive()
+    stuck.set()
+    worker.join(10)
+
+
+def test_a_load_a_write_cuts_short_is_not_a_failed_start(lab):
+    lab.modes(**{"d1-2b": {"load_seconds": 30}})
+    runtime = lab.runtime()
+    errors = []
+
+    def background():
+        try:
+            with runtime.lease(("d1-2b",)):
+                pass
+        except ProviderError as error:
+            errors.append(error.args)
+
+    worker = threading.Thread(target=background)
+    worker.start()
+    for _ in range(200):
+        if "d1-2b" in runtime._processes:
+            break
+        time.sleep(0.05)
+    with runtime.hold_for_write() as held:
+        assert held is True
+        worker.join(10)
+    assert errors == [("model lease ended",)]
+    assert runtime._failed_starts == 0 and runtime.last_start_failure is None
+    assert runtime.status()["state"] == "ready"
 
 
 def test_a_runtime_without_models_holds_nothing_back():
     with mr.ABSENT.hold_for_write() as held:
         assert held is True
     assert not mr.ABSENT.background_blocked() and not mr.ABSENT.take_preempted()
+    assert mr.ABSENT.background_wait() is None
 
 
 def test_with_little_memory_the_receipt_facts_name_only_the_models_loaded_now(lab):
@@ -784,3 +839,24 @@ def test_with_little_memory_a_lease_that_gave_way_at_the_launcher_starts_nothing
     with runtime._state:
         runtime._front["chat"] -= 1
     assert errors == [("model lease ended",)] and not entered.is_set() and lab.started("d1-2b") == []
+
+
+def test_a_load_a_conversation_waits_for_is_not_stopped_by_a_write(lab, monkeypatch):
+    # The conversation was told "loading" and will come back: its load counts as a conversation in use.
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 0)
+    lab.modes(**{mr.RECHECK: {"load_seconds": 2}})
+    runtime = lab.runtime()
+    with pytest.raises(mr.FrontLoading):
+        with runtime.front(0.1):
+            pass
+    with runtime.hold_for_write() as held:
+        assert held is False and runtime.background_wait() == "conversation" and runtime.background_blocked()
+    for _ in range(100):
+        if runtime._front_loading is None:
+            break
+        time.sleep(0.05)
+    with runtime.front(10):
+        pass
+    assert runtime._failed_starts == 0
+    with runtime.hold_for_write() as held:
+        assert held is True
