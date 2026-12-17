@@ -37,7 +37,7 @@ from .evidence import Unavailable as EvidenceUnavailable
 VERSION = "investigate-v1"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
-REASONS = frozenset({"investigation_reply_invalid", "investigation_unserved", "investigation_timeout",
+REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
                      "investigation_interrupted", "investigation_tool_failed", "input_over_budget", "stale"})
 registry.register_reasons(REASONS)
 
@@ -413,6 +413,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if verdict is not None and stage in ("verdict_invalid", "host_terminal_mismatch"):
             # Refused twice, or a host whose own final text differs from the answer it handed in.
             return incomplete("investigation_reply_invalid")
+        if verdict is not None and stage == "native_parallel_calls":
+            # A turn with two calls (a submission beside another call): malformed like a bad answer, counted on
+            # its own (advisor 12-17), never handed back for another try.
+            return incomplete("investigation_mixed_turn")
         if stage == "tool_failed":
             if failure in {"investigation_timeout", "investigation_interrupted"}:
                 return incomplete(failure)
