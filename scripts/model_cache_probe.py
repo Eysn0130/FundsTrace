@@ -16,6 +16,11 @@ conversation shares the review model's process) and the four answers are compare
 argument set is fit for the product only if they agree. --only limits the run to the given prompt numbers
 (the numbers of a full run, so the prompts are the same ones).
 
+With --conversation-cache the conversation between prompts is asked as the Agent panel would ask it with its
+prompt cache on: `cache_prompt` true, every turn opening with the same long fixed prefix (as the panel's system
+prompt and tool definitions are the same from turn to turn) and ending in a different question. The review
+prompts are still sent with `cache_prompt` false. The answers must then still agree four ways.
+
 With --first the model is a first-answer model (d1-2B, D3-nano): those servers answer only the product's
 /v1/systemone route, so each prompt is sent as the product sends a single-choice question (`state` the
 material, one `choice` question with its criteria) and the server is started with the product's first-answer
@@ -74,6 +79,17 @@ def _prompt(index, size):
     return f"以下是合成流水，第 {index} 题。\\n{rows}\\n请只回答：这些合成行里借方共有几行？"
 
 
+# The Agent panel's turns open with about 10K tokens that never change (system prompt and tool definitions).
+_PREFIX = "\n".join(f"固定说明第{line}条：合成工具 tool_{line:03d} 的用途、参数与返回格式，用于虚构的文件、日程与检索任务，"
+                    f"参数 a{line}、b{line}、c{line} 均为字符串，返回一段 JSON。" for line in range(220))
+
+
+def _cached_conversation(turn):
+    """A conversation as the panel sends it with its cache on: the same long prefix, then this turn's question."""
+    return [{"role": "system", "content": _PREFIX},
+            {"role": "user", "content": f"第 {turn} 轮：请用一句话说明 tool_{turn % 220:03d} 的用途。"}]
+
+
 def _conversation(turn):
     """A long synthetic conversation unrelated to the ledger prompts, different at each turn."""
     lines = "\n".join(f"第{line}段：合成说明 {turn}-{line}，讨论一份虚构的出行安排、天气与会议日程，"
@@ -99,11 +115,11 @@ def _systemone(port, state, question):
     return json.dumps(json.loads(data).get("answers"), sort_keys=True, ensure_ascii=False)
 
 
-def _ask(port, messages, answer, first=False):
+def _ask(port, messages, answer, first=False, cache=False):
     if first:
         text = "\n".join(message["content"] for message in messages if message["role"] == "user")
         return _systemone(port, text, "借方行数是否超过一半？")
-    body = {"model": "probe", "temperature": 0, "seed": SEED, "cache_prompt": False, "max_tokens": answer,
+    body = {"model": "probe", "temperature": 0, "seed": SEED, "cache_prompt": cache, "max_tokens": answer,
             "chat_template_kwargs": {"enable_thinking": False}, "messages": messages}
     connection = HTTPConnection("127.0.0.1", port, timeout=1800)
     connection.request("POST", "/v1/chat/completions", body=json.dumps(body), headers={"Content-Type": "application/json"})
@@ -142,7 +158,10 @@ def _run(args, extra, prompts, *, between=False):
         memory, digests, seconds = [_memory(process.pid)], [], []
         for position, index in enumerate(order):
             if between and position:
-                _ask(port, _conversation(index), 64, args.first)
+                if args.conversation_cache:
+                    _ask(port, _cached_conversation(index), 64, args.first, cache=True)
+                else:
+                    _ask(port, _conversation(index), 64, args.first)
             started = time.monotonic()
             content = _ask(port, [{"role": "user", "content": _prompt(index, args.rows)}], args.answer, args.first)
             digests.append(sha256(content.encode()).hexdigest())
@@ -197,17 +216,22 @@ def main():
     parser.add_argument("--first", action="store_true",
                         help="a first-answer model: ask through /v1/systemone with the product's first-answer batch sizes "
                              "(use --context 8192, the first answers' context)")
+    parser.add_argument("--conversation-cache", action="store_true",
+                        help="with --history, ask the conversation between prompts as the Agent panel would with its prompt "
+                             "cache on (cache_prompt true, the same long prefix every turn); review prompts keep it off")
     parser.add_argument("--history", action="store_true",
                         help="check that each answer is the same from a fresh process, in order, in reverse order and in "
                              "order with a long conversation request between every two prompts")
     args = parser.parse_args()
+    if args.conversation_cache and (args.first or not args.history):
+        raise SystemExit("--conversation-cache is for --history with the conversation model, not --first")
     report = {}
     if args.history:
         sets = [("after", AFTER)] + [(text, (*BEFORE, "--cache-ram", "0", "--fit", "off", *text.split())) for text in args.variant]
         for name, extra in sets:
             report[name] = _history(args, extra)
         fresh = {name: run["answers_sha256_fresh"] for name, run in report.items()}
-        summary = {"prompts": _indexes(args), "independent_of_history": {name: run["independent_of_history"] for name, run in report.items()},
+        summary = {"prompts": _indexes(args), "conversation_cache": args.conversation_cache, "independent_of_history": {name: run["independent_of_history"] for name, run in report.items()},
                    "prompts_differing": {name: run["prompts_differing"] for name, run in report.items()},
                    "fresh_answers_differing_from_after": {name: sum(a != b for a, b in zip(fresh["after"], digests))
                                                           for name, digests in fresh.items() if name != "after"}}
