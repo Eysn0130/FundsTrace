@@ -9,6 +9,7 @@ import hashlib
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import secrets
 import threading
 import time
@@ -94,6 +95,11 @@ def _observe(event, payload):
     for key in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
         if key in usage:
             event[key] = usage[key]
+    # llama-server's own split of the time: prompt processing (prefill) and generation.
+    timings = obj.get("timings") or {}
+    for key in ("prompt_ms", "predicted_ms"):
+        if isinstance(timings.get(key), (int, float)) and math.isfinite(timings[key]):
+            event[key] = round(timings[key])
     for choice in obj.get("choices") or []:
         if choice.get("finish_reason"):
             event["finish"] = choice["finish_reason"]
