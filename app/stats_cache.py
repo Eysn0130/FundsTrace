@@ -220,4 +220,3 @@ def stop(timeout=None):
         if _worker is not None:
             _cancel.set()
     return wait_idle(timeout)
-

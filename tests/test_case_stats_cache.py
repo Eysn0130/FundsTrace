@@ -141,3 +141,69 @@ def test_statistics_computed_under_a_revision_that_moved_on_are_dropped(client, 
     key, revisions = _stored(cid)
     assert revisions == {"legacy": key}
     assert client.get(_paths(cid)["legacy"]).json()["analysis_revision"] == calls[1]
+
+
+# Each kind of write that changes what the statistics count moves a revision of their key: the stored
+# answer reads as updating until the worker has computed the new one, which equals a fresh computation.
+# A write that changes nothing they count (a main account mark) leaves the stored answer current.
+
+def _answers(client, cid):
+    return {kind: client.get(path) for kind, path in _paths(cid).items()}
+
+
+def _fresh(client, cid):
+    with db.transaction():
+        db.x("delete from case_stats_cache where case_id=?", [cid])
+    answers = {kind: response.json() for kind, response in _answers(client, cid).items()}
+    assert stats_cache.wait_idle(60)
+    return answers
+
+
+def _through_the_worker(client, cid, monkeypatch, write, *, counted=True):
+    before = {kind: response.json() for kind, response in _answers(client, cid).items()}
+    assert stats_cache.wait_idle(60) and _stored(cid)[1] == dict.fromkeys(ROUTES, _stored(cid)[0])
+    asked = []
+    with monkeypatch.context() as patched:
+        patched.setattr(stats_cache, "_large", lambda case_id: True)
+        patched.setattr(stats_cache, "schedule", lambda case_id, kinds=None: asked.append(case_id))
+        write()
+        during = _answers(client, cid)
+    for kind in ROUTES:
+        assert during[kind].status_code == 200, during[kind].text
+        expected = {**before[kind], "stats_status": "updating"} if counted else before[kind]
+        assert during[kind].json() == expected, kind
+    if not counted:
+        assert during["legacy"].json() == _fresh(client, cid)["legacy"]
+        return
+    assert cid in asked
+    stats_cache.schedule(cid)
+    assert stats_cache.wait_idle(60)
+    key, revisions = _stored(cid)
+    assert revisions == dict.fromkeys(ROUTES, key)
+    after = {kind: response.json() for kind, response in _answers(client, cid).items()}
+    assert all("stats_status" not in answer for answer in after.values())
+    assert after == _fresh(client, cid)
+
+
+def test_each_kind_of_write_brings_the_stored_statistics_up_to_its_revision(client, make_case, monkeypatch):
+    from test_identity_dedup_p0 import _import
+    from test_same_side_pending import A2, C2, REVIEW_FILES, _decide, _numbered, _upload, _withdraw
+    cid = make_case("SYN stats each write")
+    _import(client, cid, "A.csv", _numbered(REVIEW_FILES["A.csv"]))
+    # An import: SYN123 may be SYN-1-23, a pending pair (a yellow dot) between the two files.
+    upload = {}
+    _through_the_worker(client, cid, monkeypatch,
+                        lambda: upload.update(c=_upload(client, cid, "C.csv", _numbered(("SYN123",)))))
+    # The user's answer on the dot, and its withdrawal.
+    for verdict in ("same", "open"):
+        _through_the_worker(client, cid, monkeypatch,
+                            lambda: _assert_ok(_decide(client, cid, [A2[0], C2[0]], verdict)))
+    # A main account marked by hand counts nothing differently.
+    _through_the_worker(client, cid, monkeypatch, lambda: _assert_ok(client.post(
+        "/api/main-accounts", json={"case_id": cid, "account": "SYN-PAY-A", "name": "合成主账户"})), counted=False)
+    # Withdrawing an import.
+    _through_the_worker(client, cid, monkeypatch, lambda: _withdraw(client, cid, upload["c"]))
+
+
+def _assert_ok(response):
+    assert response.status_code == 200, response.text
