@@ -118,13 +118,15 @@ from .cases import ServiceError
 #      account and card above the header; a bank's query feedback).
 #  24  table-structure-reading-v7 (F79): a split income or expense heading
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
-REREAD_GENERATION = 24
+#  25  table-structure-reading-v8 (F80): a counterparty account written as the
+#      row's own account names no counterparty; the row is no longer its own payer and payee.
+REREAD_GENERATION = 25
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {24: "2b9a734f31933e4845aaed0942324078"}
+READINGS_PINNED = {25: "6dccb133bdc391263af47c34a54f1d4e"}
 
 
 def readings_digest():
