@@ -322,12 +322,12 @@ def test_writes_of_a_waiting_case_are_read_once_and_a_stop_leaves_the_case_unrea
     reads, started, go = [], threading.Event(), threading.Event()
     refresh = account_identity.refresh
 
-    def slow(case_id):
+    def slow(case_id, *compared):
         reads.append(case_id)
         started.set()
         assert go.wait(60)
         account_identity._step()
-        return refresh(case_id)
+        return refresh(case_id, *compared)
     monkeypatch.setattr(account_identity, "refresh", slow)
     with db.transaction():
         for _ in range(3):
@@ -359,9 +359,9 @@ def test_a_stop_that_times_out_leaves_the_database_alone_and_the_case_not_failed
     started, go, entered = threading.Event(), threading.Event(), []
     refresh, transaction, failed = account_identity.refresh, db.import_transaction, []
 
-    def slow(case_id):
+    def slow(case_id, *compared):
         # Stored whole before the stop, or failing as the database closes under it.
-        stored = refresh(case_id) if how == "stored" else None
+        stored = refresh(case_id, *compared) if how == "stored" else None
         started.set()
         assert go.wait(60)
         if how == "raised":
@@ -466,7 +466,7 @@ def test_a_stop_ends_the_statement_the_worker_runs(client, make_case, monkeypatc
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
     started, failed = threading.Event(), []
 
-    def slow(case_id):
+    def slow(case_id, *compared):
         started.set()
         db.q_raw(SLOW)
     monkeypatch.setattr(account_identity, "refresh", slow)
