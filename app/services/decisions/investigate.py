@@ -102,8 +102,12 @@ def _schema(step, schemas, options):
     return (shapes[0] if len(shapes) == 1 else {"anyOf": shapes}), offered
 
 
-def _fits(value, schema):
-    """`value` meets a closed target schema: an object of the required keys, each an enum member or a bounded integer."""
+def _fits(value, schema, texts=()):
+    """`value` meets a closed target schema: an object of the required keys, each an enum member, a bounded
+    integer, a short handle its anchored pattern matches or, only where the tool declares it in `texts`, an open
+    text within its length (the same rules as the review gate's `official_review_wire.fits`)."""
+    from .. import official_review_wire as wire
+
     if type(value) is not dict or set(value) != set(schema.get("required", ())):
         return False
     for key, rule in schema.get("properties", {}).items():
@@ -114,6 +118,10 @@ def _fits(value, schema):
                 return False
         elif rule.get("type") == "integer":
             if type(item) is not int or item < rule.get("minimum", item):
+                return False
+        elif key in texts and wire.text_rule(rule) or wire.handle_pattern(rule) is not None:
+            # An open text the tool declares, or a short handle: the review gate's own rule for the value.
+            if not wire.fits({key: item}, {"required": [key], "properties": {key: rule}}):
                 return False
         else:
             return False
@@ -288,6 +296,9 @@ class ReviewTool(NamedTuple):
     input_schema: Mapping[str, Any]
     # run(arguments) -> (text, receipt); raises ReviewToolFailure.
     run: Any
+    # The arguments that are open texts (`evidence.Tool.texts`): offered only here, never in the product-run
+    # steps, and recorded only by digest and length.
+    texts: tuple = ()
 
 
 # Measured with every non-ASCII character escaped and default separators, the longest way the host may write it.
@@ -307,6 +318,7 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
     """The domain's tools bound to one question, for the host to offer: the
     model chooses a tool and its target, never the case or the original.
     The receipt of a call keeps what the product-run steps keep."""
+    from .. import official_review_wire as wire
     from .evidence import SEEN_FULL, Seen
 
     errors = _argument_errors() if errors is None else tuple(errors)
@@ -314,8 +326,10 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
     seen = Seen()
 
     def bound(name):
+        texts = tuple(getattr(tools[name], "texts", ()))
+
         def run(arguments):
-            if not _fits(arguments, schemas[name]):
+            if not _fits(arguments, schemas[name], texts):
                 raise ReviewToolFailure("target_invalid")
             try:
                 finding = tools[name].run({**binding, "seen": seen.frozen()}, arguments)
@@ -334,7 +348,9 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             # The first component can be a member path containing a holder's
             # name. The host needs only a stable locator, never that path.
             places = [[_digest(place[0]), *place[1:]] for place in _cited(finding)]
-            summary = {"tool": name, "target": dict(arguments), "finding_sha256": _digest(finding.text),
+            # An open text is kept as its digest and length, as the gate keeps it.
+            summary = {"tool": name, "target": wire.recorded_target(lent[name], arguments),
+                       "finding_sha256": _digest(finding.text),
                        "numbers": _receipt_numbers(finding.numbers), "cited": places,
                        "truncated": finding.truncated}
             # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
@@ -346,8 +362,9 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             return finding.text, summary
         return run
 
-    return tuple(ReviewTool(name, tool.description, schemas[name], bound(name))
-                 for name, tool in tools.items() if schemas.get(name) is not None)
+    lent = {name: ReviewTool(name, tool.description, schemas[name], bound(name), tuple(getattr(tool, "texts", ())))
+            for name, tool in tools.items() if schemas.get(name) is not None}
+    return tuple(lent.values())
 
 
 class AgentResult(NamedTuple):

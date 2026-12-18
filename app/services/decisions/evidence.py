@@ -43,6 +43,9 @@ class Tool(NamedTuple):
     # background agent in the official host as a read-only MCP tool whose
     # arguments are `target`; the binding is never the model's to choose.
     target_schema: Mapping[str, Any]
+    # The keys of `target` that are open texts, each `{"type": "string", "minLength": 1, "maxLength": N}`: lent
+    # only to the background agent through the review gate, which records them by digest and length.
+    texts: tuple = ()
 
 
 class Unavailable(Exception):
