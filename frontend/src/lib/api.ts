@@ -74,8 +74,11 @@ export const api = {
     for (const file of files) body.append('files', file, file.webkitRelativePath || file.name);
     return request<ImportPreview>(`${casePath(id)}/imports/directory/preview`, { method: 'POST', body, signal, ...previewHeaders(previewId) });
   },
-  repreview: (id: string, importId: string, body: RepreviewRequest, signal?: AbortSignal) =>
-    request<ImportPreview>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/preview`, { ...json(body), signal }),
+  repreview: (id: string, importId: string, body: RepreviewRequest, signal?: AbortSignal, previewId?: string) => {
+    const init = json(body), progress = previewHeaders(previewId).headers as Record<string, string> | undefined;
+    return request<ImportPreview>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/preview`,
+      { ...init, signal, ...(progress ? { headers: { ...(init.headers as Record<string, string>), ...progress } } : {}) });
+  },
   importModelTrial: (id: string, importId: string, body: ImportModelTrialRequest, signal?: AbortSignal) =>
     request<ModelTrialResult>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/layout-review/model-trial`, { ...json(body), signal }),
   importReferenceTrial: (id: string, importId: string, body: ImportReferenceTrialRequest, signal?: AbortSignal) =>

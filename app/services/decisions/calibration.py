@@ -9,6 +9,8 @@ independent truth ended without a wrong adoption, in a commit of its own.
 The table holds thresholds, counts and the digest of the sealed question set:
 never a threshold without the measurement behind it.
 """
+from hashlib import sha256
+import json
 import re
 from typing import NamedTuple
 
@@ -20,6 +22,8 @@ ACTIONS = ("write", "suggest")
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CLAIM = re.compile(r"[A-Z][A-Z0-9-]{0,31}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=-]{0,127}")
+# A question version joins its parts with "|" (`card_queue.question_version`).
+_QUESTION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:=|-]{0,255}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
@@ -50,7 +54,8 @@ def _checked(entry):
     if not (type(entry.claim) is str and (_CLAIM.fullmatch(entry.claim) or _CODE.fullmatch(entry.claim))
             and type(entry.path) is str and _CODE.fullmatch(entry.path)):
         raise ValueError("a calibration entry names its conclusion type and path by codes")
-    if not all(type(value) is str and _VERSION.fullmatch(value) for value in (entry.question, entry.model)):
+    if not (type(entry.question) is str and _QUESTION.fullmatch(entry.question)
+            and type(entry.model) is str and _VERSION.fullmatch(entry.model)):
         raise ValueError("a calibration entry names the question and model versions it measured")
     thresholds = [entry.first_threshold] + ([] if entry.review_threshold is None else [entry.review_threshold])
     if not all(type(value) in (int, float) and 0 < value <= 1 for value in thresholds):
@@ -83,3 +88,48 @@ def lookup(domain, claim, path, question, model, *, entries=None):
     """The entry of exactly this unit, or None: nothing measured under another
     question or model configuration carries over."""
     return _index(ENTRIES if entries is None else entries).get((domain, claim, path, question, model))
+
+
+def model_revision(runtime, reviewer):
+    """The model configuration of a unit: the runtime revision (weights, backend, build, threads and the
+    start parameters' digest) and the review version (which also names the reasoning allowances).
+    None while the runtime cannot name its revision: then no unit can be found."""
+    from .queue import runtime_revision
+
+    revision = runtime_revision(runtime)
+    if revision is None:
+        return None
+    model = f"{revision}:{reviewer}"
+    return model if _VERSION.fullmatch(model) else None
+
+
+def checked_unit(domain, check, question, model, *, entries=None):
+    """The entry of the unit a supported domain check names (its claim type and path), or None.
+
+    A check that names no claim type or no path (the earlier bare status) has no unit and is never
+    calibrated, whatever the table holds."""
+    if not check.supported or check.claim is None or check.path is None or model is None:
+        return None
+    return lookup(domain, check.claim, check.path, question, model, entries=entries)
+
+
+def unit_entries(domain, question, model, *, entries=None):
+    """Every entry under this domain, question version and model configuration, in a stable order."""
+    found = _index(ENTRIES if entries is None else entries)
+    return sorted((entry for key, entry in found.items() if key[0] == domain and key[3:] == (question, model)),
+                  key=lambda entry: entry[:5])
+
+
+def binding(domain, question, model, *, entries=None):
+    """What a question's binding names of the table: "unmeasured" while no entry applies, else the digest of
+    the entries that do. A new or changed entry asks the pending questions again under its thresholds."""
+    found = unit_entries(domain, question, model, entries=entries)
+    if not found:
+        return "unmeasured"
+    return sha256(json.dumps([list(entry) for entry in found], separators=(",", ":")).encode()).hexdigest()
+
+
+def reviews_measured(domain, question, model, *, entries=None):
+    """Whether any unit under this question and model has measured review votes."""
+    return any(entry.review_threshold is not None
+               for entry in unit_entries(domain, question, model, entries=entries))

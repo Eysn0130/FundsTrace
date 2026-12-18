@@ -75,15 +75,16 @@ def conflict_sql(source="s", record="r"):
     )"""
 
 
-def ctes(*, scoped=False):
-    """CTEs for WITH RECURSIVE; scoped=True consumes one case-id parameter.
+def ctes(*, scoped=False, case=None):
+    """CTEs for WITH RECURSIVE; scoped=True consumes one case-id parameter, ``case`` names a SQL
+    expression of the case instead (a table macro's parameter).
 
     Start with v4 proof members, then join only their direct physical positions.
     Recursive invalidation follows witness links within that proof source.
     Materialize the cancellation lookup before its witness lookup so an
     uncommitted journal cannot be joined to itself on member identity alone.
     """
-    scope = "and p.case_id=?" if scoped else ""
+    scope = "and p.case_id=?" if scoped else f"and p.case_id={case}" if case is not None else ""
     from .source_ledger import FLOW_FIELDS
     casts = {"amount": "decimal(38,2)", "balance": "decimal(38,2)",
              "trade_time": "timestamp", "trade_time_utc": "timestamp"}

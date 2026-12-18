@@ -42,9 +42,15 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.stage === 'importing' && (!node || node.id === item.id)) {
     return { label: item.job.message?.trim() || '导入中', icon: 'import-loader', tone: 'accent', active: true };
   }
-  const reading = item.phase === 'uploading' && item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行`
-    : item.phase === 'uploading' && item.previewNote ? item.previewNote : '识别中';
+  const reading = previewProgress(item) || '识别中';
   return { label: item.phase === 'uploading' || item.phase === 'previewing' ? reading : item.job?.stage === 'importing' ? '导入中' : '识别中', icon: 'import-loader', tone: 'accent', active: true };
+}
+/** A running preview's progress, short enough for the tree: its note, else the share or rows read; '' before any. */
+export function previewProgress(item: ImportItem) {
+  if (item.phase !== 'uploading' && item.phase !== 'previewing') return '';
+  if (item.previewNote) return item.previewNote;
+  if (item.previewPercent != null) return `识别中 · ${item.previewPercent}%`;
+  return item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行` : '';
 }
 const metadataHeadings = ['数据大小', '数据行数', '处理摘要', '导入时长'];
 const notIncluded = ['non_monetary', 'cancelled', 'non_transaction', 'auxiliary', 'removed'];
@@ -164,7 +170,7 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
     const groupStatus = node.kind === 'file' || item.phase === 'done' ? '' : ` · ${state.active ? '处理中' : state.label}`;
     const live = original && state.active && item.job?.stage === 'importing';
     const stateText = item.job?.withdrawn ? state.label : childCount ? childCount + (live ? ` · ${state.label}` : groupStatus)
-      : (node.kind === 'archive' || node.kind === 'folder') && !node.fileCount ? `— 个文件 · ${state.label}`
+      : (node.kind === 'archive' || node.kind === 'folder') && !node.fileCount ? (state.active ? state.label : `— 个文件 · ${state.label}`)
         : state.label.replace(/^完成 · 待核对 (\d+) 条$/, '$1 待核对').replace(/^已导入 /, '');
     return <div key={node.id} role="none"><div ref={element => { if (element) elements.current.set(node.id, element); else elements.current.delete(node.id); }}
       role="treeitem" aria-level={level} aria-selected={node.id === selectedId} aria-expanded={node.children.length ? isOpen : undefined} aria-describedby={metadataActive ? descriptionId : undefined}
@@ -176,7 +182,7 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
       {level > 1 && <span className="ft-tree-guides" aria-hidden="true"><span className="ft-tree-elbow" />{ancestorLines.slice(1).map((continues, ancestor) => continues ? <span key={ancestor} className="ft-tree-ancestor" style={{ left: `${ancestor * 24 + 16 - ((level - 1) * 24 + (!node.children.length ? 24 : 0))}px` }} /> : null)}</span>}
       <div className="ft-tree-line"><div className="ft-tree-label">{node.children.length ? <button type="button" className="ft-tree-toggle" tabIndex={-1} aria-label={`${isOpen ? '收起' : '展开'}${node.name}`} onClick={event => { event.stopPropagation(); toggle(node.id); }}><ImportIcon name="chevron-right" className={isOpen ? 'is-expanded' : ''} /></button> : node.kind === 'folder' || node.kind === 'archive' || level === 1 ? <span className="ft-tree-toggle" /> : null}
         <ImportIcon name={importIcon(node.name, node.kind)} className={`ft-file-icon ${node.kind === 'sheet' || /\.(xls|xlsx|xlsm|et|csv)$/i.test(node.name) ? 'is-spreadsheet' : ''}`} />
-        <ImportFileName className="ft-tree-name" name={node.name} path={node.path || node.name} />
+        <ImportFileName className="ft-tree-name" name={node.name} path={node.displayPath || node.path || node.name} />
         <span className="ft-tree-state">{showTerminal ? <>
           <span className="ft-tree-terminal" data-tone={failed ? 'danger' : 'success'} aria-hidden={!metadataActive || undefined} title={state.label}>
             <ImportIcon name={failed ? 'import-circle-x' : 'import-circle-check'} />{failed ? '失败' : '完成'}

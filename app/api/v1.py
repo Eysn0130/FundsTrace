@@ -508,7 +508,8 @@ def review_pdf_cell(case_id: CaseId, import_id: ImportId, request: Request, resp
 
 @router.post("/cases/{case_id}/imports/{import_id}/preview", response_model=ImportPreview, operation_id="v1_repreview")
 def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, request: Request):
-    value = _mark_trial_preview(imports.repreview(case_id, import_id, body), request)
+    value = _mark_trial_preview(imports.repreview(case_id, import_id, body,
+                                                  request.headers.get("X-FundsTrace-Preview-Id")), request)
     if value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
 

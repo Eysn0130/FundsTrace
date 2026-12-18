@@ -7,7 +7,7 @@ import pytest
 from app import db
 from app.services.decisions import card_queue, queue, registry
 from app.services.desktop_model_trial import Choice
-from test_product_card_queue import local
+from test_product_card_queue import calibrate, local, synthetic_path
 from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, trace
 
 
@@ -111,9 +111,13 @@ def test_bulk_asks_for_the_whole_route_and_unmeasured_answers_change_nothing(cli
 
 
 def _measured(monkeypatch, local, choice="ALL"):
-    from app.services.decisions import trace_route
-    monkeypatch.setitem(card_queue._CALIBRATION, trace_route.POLICY, (.75, .90))
+    from app.services.decisions import evidence_trace, investigate, trace_route
     runtime = local()
+    question = card_queue.question_version(trace_route.POLICY, evidence_trace.VERSION, investigate.VERSION)
+    for claim in ("TRACE-DESTINATION", "TRACE-INTERVAL"):
+        calibrate(monkeypatch, runtime, "trace", claim, "synthetic_path", question)
+    # The trace check names no path until D1's next step: a synthetic one proves the mechanism until then.
+    synthetic_path(monkeypatch, policy=trace_route.POLICY)
     runtime.response = choice
     return runtime
 

@@ -1,7 +1,10 @@
 import type { ImportItem } from './import-workflow.mjs';
 
 export interface ImportTreeNode {
-  id: string; itemId: string; name: string; path: string; kind: 'file' | 'folder' | 'archive' | 'sheet';
+  id: string; itemId: string; name: string; path: string;
+  /** The path as written, for display only; `path` stays the member identity. */
+  displayPath?: string;
+  kind: 'file' | 'folder' | 'archive' | 'sheet';
   children: ImportTreeNode[]; memberPaths: string[]; fileCount: number; dispositions: Record<string, number>;
   attachment?: boolean;
   /** The member could not be read; it was retained and not imported. */
@@ -30,20 +33,25 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
     const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
+    // Display only: an archive member's name as written (a GBK name read as cp437). Paths stay raw.
+    const memberNames = tableSummary?.member_names ?? {};
     for (const member of members) {
       const parts = root.kind === 'file' && ['table.csv', item.filename].includes(member.member_path) ? [] : member.member_path.split('/');
-      if (root.kind === 'folder' && parts[0] === root.name) parts.shift();
+      const written = memberNames[member.member_path]?.split('/');
+      const shown = written?.length === parts.length ? written : [...parts];
+      if (root.kind === 'folder' && parts[0] === root.name) { parts.shift(); shown.shift(); }
       const sheetName = sheetNames.get(member.member_path);
-      if (sheetName && parts.at(-2) === 'worksheets') parts.splice(-2, 1);
-      let parent = root, path = '';
+      if (sheetName && parts.at(-2) === 'worksheets') { parts.splice(-2, 1); shown.splice(-2, 1); }
+      let parent = root, path = '', displayPath = '';
       root.memberPaths.push(member.member_path);
       for (let index = 0; index < parts.length; index++) {
         path = path ? `${path}/${parts[index]}` : parts[index];
+        displayPath = displayPath ? `${displayPath}/${shown[index]}` : shown[index];
         let node = lookup.get(path);
         if (!node) {
           const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et|html?|docx)$/i.test(parts[index]);
           const sheet = index === parts.length - 1 && sheetName;
-          node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || parts[index], path,
+          node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || shown[index], path, displayPath,
             kind: sheet ? 'sheet' : /\.(zip|rar|7z)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
             children: [], memberPaths: [], fileCount: 0, dispositions: {} };
           parent.children.push(node); lookup.set(path, node);

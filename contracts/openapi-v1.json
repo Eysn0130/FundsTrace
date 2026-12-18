@@ -3626,6 +3626,17 @@
             "title": "Message",
             "type": "string"
           },
+          "percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percent"
+          },
           "recoverable": {
             "default": false,
             "title": "Recoverable",
@@ -11987,6 +11998,13 @@
             },
             "title": "Member Failures",
             "type": "array"
+          },
+          "member_names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Member Names",
+            "type": "object"
           },
           "members": {
             "items": {

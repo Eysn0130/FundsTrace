@@ -30,6 +30,10 @@ from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
 SCOPES = ("case", "general")
+# A page polls its task's status every 0.5–1.7 seconds; one silent this long has been closed, reloaded or hidden.
+PAGE_SILENT_SECONDS = 8
+NO_EMBEDDING = "本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。"
+OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
 
 
 def spawn_worker(payload):
@@ -98,7 +102,7 @@ class KnowledgeService:
         self.issued = collections.deque(maxlen=32)
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
-                       "case": None}
+                       "case": None, "seen": 0.0}
         self.task = {"busy": False, "event": None}
         self.staging = {}
         self.last_export = {}
@@ -265,7 +269,9 @@ class KnowledgeService:
 
     def session(self, body):
         self.same_case(body)
-        return self.current(body.get("session"))
+        version = self.current(body.get("session"))
+        self.active["seen"] = time.monotonic()
+        return version
 
     def checked(self, body):
         version = self.session(body)
@@ -312,7 +318,7 @@ class KnowledgeService:
                 "reading": organize.reading(self.workspaces["general"], nine),
                 "draft": organize.draft(root, version),
                 "restorable": len(version.get("undone", [])), "nine": nine, "redo": bool(version.get("undone")), "choice": False,
-                "batch": self.models.batch_ready()}
+                "batch": self.models.batch_ready(), "embedding": bool(self.models.embedding_model_id)}
 
     def bind(self, body):
         with self.lock:
@@ -321,15 +327,24 @@ class KnowledgeService:
             window = body.get("window")
             if not isinstance(window, str) or window not in self.issued:
                 raise HTTPException(409, "原页面已关闭。")
-            if window != self.active["window"]:
-                # Another page (a reload or another window). A background bind never takes over a library that
-                # a page has bound; opening the page does, which ends the earlier page's session and task.
-                if body.get("background") is True and self.active["session"]:
-                    return {"allowed": False, "busy": True}
-                self.invalidate()
-                self.active.update(window=window, generation=-1, request=0)
             if type(generation) is not int or type(seq) is not int or generation < 0:
                 raise HTTPException(400, "无效会话")
+            if window != self.active["window"]:
+                # Another page (a reload or another window). A background bind never takes over a library that
+                # a page has bound. A running task is never taken from a page that still follows it; once that
+                # page has gone quiet, a page for the same library adopts the session and the task goes on.
+                if body.get("background") is True and self.active["session"]:
+                    return {"allowed": False, "busy": True}
+                if self.task["busy"]:
+                    quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
+                    same = (self.active["case"] == self.lookup(body.get("case"))
+                            and body.get("scope", "case") == self.active["scope"])
+                    if not (quiet and same):
+                        raise HTTPException(409, OTHER_WINDOW_BUSY)
+                    self.active.update(window=window, generation=generation, request=-1)
+                else:
+                    self.invalidate()
+                    self.active.update(window=window, generation=-1, request=0)
             if (generation, seq) <= (self.active["generation"], self.active["request"]):
                 raise HTTPException(409, "旧会话已失效")
             case = self.lookup(body.get("case"))
@@ -355,6 +370,7 @@ class KnowledgeService:
             if body.get("background") is True:
                 return {"allowed": True}
             version = self.current(self.active["session"])
+            self.active["seen"] = time.monotonic()
             self.record("bound", generation=generation, seq=version["sequence"], scope=requested)
             return {"allowed": True, "session": self.active["session"],
                     "case_name": "本案知识库" if requested == "case" else "通用资料 · 独立存储",
@@ -370,6 +386,8 @@ class KnowledgeService:
             if task["busy"]:
                 result["seconds"] = int(time.monotonic() - task["started"])
             result.pop("started", None)
+            # The page waits for the embedding model's download and opens adding as soon as it is in.
+            result["embedding"] = bool(self.models.embedding_model_id)
             if task.get("home_id"):
                 # The regular Agent owns this conversation. The knowledge page only needs read/write availability.
                 result = {"busy": task["busy"], "action": "consult", "event": "consulting"}
@@ -403,7 +421,9 @@ class KnowledgeService:
                    "relay": {"port": keys["port"], "key": keys["key"]},
                    "params": getattr(self.models, "params", None), **args}
         if action in ("upload", "compile", "ask"):
-            payload["upstream"] = self.models.upstream_spec("foreground" if action == "ask" else "batch")
+            index_only = action == "upload" and args.get("index_only") is True
+            payload["upstream"] = (self.models.upstream_spec("batch", embedding_only=True) if index_only else
+                                   self.models.upstream_spec("foreground" if action == "ask" else "batch"))
         if action == "ask":
             payload["harness"] = {k: str(v) for k, v in harness.items()}
             payload["scratch"] = str(paths.knowledge_root() / "scratch")
@@ -425,11 +445,18 @@ class KnowledgeService:
             task = self.task
             if version["sequence"] != seq or task["busy"]:
                 raise HTTPException(409, "资料正在更新或版本已变，请重新查看。")
+            # The engine indexes every chunk with the embedding model (keyword indexing too): without the local
+            # embedding model nothing can be added, and the engine's own error would mean nothing to the user.
+            if action in ("upload", "compile", "note") and not self.models.embedding_model_id:
+                raise HTTPException(409, NO_EMBEDDING)
             extracting = action == "compile" or action == "upload" and not args.get("index_only")
             if extracting and not self.models.batch_ready():
                 raise HTTPException(409, "Wiki 提炼暂未开放，可先建立索引并在主页查证。")
+            # Indexing alone needs the engine and the embedding model (checked above), not Qwen.
+            index_only = action == "upload" and args.get("index_only") is True
             if action not in ("note", "review") and (
-                    self.models.available() or model not in self.models.chat_models()):
+                    (self.models.engine_reason() if index_only else self.models.available())
+                    or model not in self.models.chat_models()):
                 raise HTTPException(400, "该模型未就绪。")
             if action == "ask" and not harness:
                 # The review's Harness tree is being prepared or a review holds it; never waited for here.
@@ -486,7 +513,8 @@ class KnowledgeService:
                         if event == "failed":
                             work["reason"] = message.get("code")
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
-                                        reason_code=message.get("code"), requests=message.get("requests"))
+                                        reason_code=message.get("code"), requests=message.get("requests"),
+                                        detail=message.get("detail"), engine_log=message.get("engine_log"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
             with self.lock:

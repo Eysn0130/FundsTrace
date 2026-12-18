@@ -508,7 +508,7 @@ def test_sparse_pair_members_read_only_requested_rows_inside_their_id_range(clie
     ranges = []
 
     def check(sql, params=None):
-        if sql == mirror_pairs._ROW_SQL:
+        if sql == mirror_pairs._ROW_SQL.format(flows=database.case_flows(cid)):
             ranges.append(params)
         return original(sql, params)
 
