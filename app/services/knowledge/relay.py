@@ -26,6 +26,10 @@ DSH_REQUESTS = 3
 # Model process failures in a row (no cut by a higher tier) after which a batch task stops instead of
 # reloading the model and sending the same request again.
 MODEL_FAILURES = 3
+# How long a question's request waits, before anything was answered, while the host says the model is
+# loading or held by a large write. The Harness gives up on its first refusal, and a cold Qwen start
+# outlasts the host's own wait. Below the Harness's request limit and the question's own limit.
+FOREGROUND_WAIT = 240
 
 
 class Relay:
@@ -36,7 +40,8 @@ class Relay:
         self.upstream, self.key, self.model, self.embedding = upstream, key, model, embedding
         # An index-only task may embed but never generate.
         self.generation = generation
-        # A batch relay holds a refused or cut request and sends the same body again later.
+        # A batch relay holds a refused or cut request and sends the same body again later; a question's request
+        # waits only for a refusal before anything was answered (FOREGROUND_WAIT).
         self.priority = priority
         self.params = params or fixed_params()
         self.calls = []
@@ -174,6 +179,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _forward(self, owner, role, params, event):
         batch = owner.priority == "batch"
+        began = time.monotonic()
         if owner.model_failed:
             # The task already failed on the model: the engine's further requests are answered at once
             # instead of starting a model that keeps failing again.
@@ -218,7 +224,7 @@ class _Handler(BaseHTTPRequestHandler):
                 event["cut"] = True
                 self.close_connection = True
                 return
-            if not batch or owner.closed.wait(wait):
+            if (not batch and time.monotonic() - began + wait > FOREGROUND_WAIT) or owner.closed.wait(wait):
                 event["code"] = 503
                 self.send_response(503)
                 self.send_header("Retry-After", str(max(1, round(wait))))

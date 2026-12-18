@@ -149,16 +149,38 @@ def test_batch_holds_and_resends_the_same_body():
     assert relay.calls[0]["held"] == 2 and relay.calls[0]["code"] == 200
 
 
-def test_foreground_yield_is_retry_later():
-    upstream = Upstream(Yield(3))
+def test_a_question_waits_while_the_model_loads():
+    # The Harness ends a question on its first refusal, and a cold Qwen start outlasts the host's own wait.
+    upstream = Upstream(Yield(0.05), Yield(0.05), Reply({"ok": 1}))
+    with Relay(upstream, "k", model="m") as relay:
+        status, data = post(relay, "/v1/chat/completions", chat(), "k")
+    assert status == 200 and json.loads(data) == {"ok": 1}
+    assert len(upstream.seen) == 3 and upstream.seen[0] == upstream.seen[2]
+    assert relay.calls[0]["held"] == 2 and relay.calls[0]["code"] == 200
+
+
+def test_a_question_stops_waiting_at_its_limit_with_retry_later():
+    from app.services.knowledge.relay import FOREGROUND_WAIT
+    upstream = Upstream(Yield(FOREGROUND_WAIT + 1))
     with Relay(upstream, "k", model="m") as relay:
         conn = HTTPConnection("127.0.0.1", relay.port, timeout=10)
         conn.request("POST", "/v1/chat/completions", json.dumps(chat()).encode(),
                      {"Authorization": "Bearer k", "Content-Type": "application/json"})
         res = conn.getresponse()
-        assert res.status == 503 and res.getheader("Retry-After") == "3"
+        assert res.status == 503 and res.getheader("Retry-After") == str(FOREGROUND_WAIT + 1)
         conn.close()
     assert len(upstream.seen) == 1 and relay.calls[0]["code"] == 503
+
+
+def test_a_question_cut_after_its_answer_began_is_not_sent_again():
+    class Cut(Reply):
+        def __iter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"a"}}]}\n'
+            raise OSError("cut")
+    upstream = Upstream(Cut(lines=[b""]), Reply())
+    with Relay(upstream, "k", model="m") as relay:
+        status, _ = post(relay, "/v1/chat/completions", chat(stream=True), "k")
+    assert status == 200 and len(upstream.seen) == 1
 
 
 def test_closing_ends_a_held_batch_request():

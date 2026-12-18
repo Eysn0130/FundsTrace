@@ -409,3 +409,20 @@ def test_a_refused_question_from_the_agent_panel_says_why_and_is_journaled(kb, m
         ("start", 409, "查证环境正在准备，请稍后再试。"), ("start", 400, "请输入要查证的问题。")]
     # The question itself never reaches the journal.
     assert "合同编号" not in service.journal.read_text("utf8")
+
+
+def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
+    opened(kb, "7")
+    service = kb.service
+    key = "1" * 8 + "-0000-0000-0000-" + "1" * 12
+    session = service.active["session"]
+    seq = service.current(session, service.workspaces["case"])["sequence"]
+    status = {"case": "7", "op": "status", "id": key, "scope": "case"}
+    for reason, text in [("harness_exit", service_module.ASK_FAILED["harness_exit"]),
+                         ("no_evidence", service_module.ASK_FAILED["no_evidence"]),
+                         ("other", "本次查询未能完成，没有可核对的答复。"), (None, "本次查询未能完成，没有可核对的答复。")]:
+        service.task.clear()
+        service.task.update(home_id=key, session=session, scope="case", seq=seq, busy=False, event="failed",
+                            **({"reason": reason} if reason else {}))
+        assert service.home(status) == {"text": text}
+    assert "模型仍在加载" in service_module.ASK_FAILED["harness_exit"]
