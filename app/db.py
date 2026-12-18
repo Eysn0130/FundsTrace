@@ -73,9 +73,10 @@ class _WritersLock:
 
     def release(self):
         # Changed only by the holder, before it lets go.
-        self._depth -= 1
-        if not self._depth:
-            self.owner = None
+        if self.owner == threading.get_ident():
+            self._depth -= 1
+            if not self._depth:
+                self.owner = None
         self._inner.release()
 
     def __enter__(self):
@@ -1297,7 +1298,10 @@ def close(timeout=10):
 
 
 def interrupt():
-    """End the statement running on the shared connection, if any (DuckDB raises it in that thread)."""
+    """End the statement running on the shared connection, if any (DuckDB raises it in that thread).
+
+    Only for a process that is ending (``close``, ``account_identity.stop``): between a look at who
+    holds the writers' lock and this call, the statement may have become another writer's."""
     connection = _con
     if connection is not None:
         connection.interrupt()
@@ -1527,7 +1531,7 @@ def con():
                       coalesce(lf.payee,k.payee_account) as payee_account)
                     from keyed k left join standing_ledger_leg_folds lf on lf.case_id=k.case_id and lf.flow_id=k.id
                       and lf.held is null and lf.payer is not null), joined as (
-                    -- Whether the two ends are one ledger is decided once, and only where a ledger joins
+                    -- Whether the two ends are one ledger is settled once, and only where a ledger joins
                     -- either end: written into each end's expression, the optimizer took seconds to plan a
                     -- query of a case none of whose keys is joined (test_closed_side_adversarial).
                     select k.*,coalesce(lp.ledger,k.payer_account) ledger_payer_,
