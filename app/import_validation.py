@@ -258,6 +258,12 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
 
 
 def verify_table_write(case_id, source_id, profile, manifest, reading_links=None):
+    """Within the writer's transaction (``imports``), whose lock covers the shared cursor."""
+    with db._lock:
+        return _verify_table_write(case_id, source_id, profile, manifest, reading_links)
+
+
+def _verify_table_write(case_id, source_id, profile, manifest, reading_links=None):
     """Read every new source link, including reused flows, before committing.
 
     Ordinary tables historically deduplicate thirteen facts, excluding self

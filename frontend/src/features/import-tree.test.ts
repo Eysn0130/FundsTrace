@@ -148,6 +148,17 @@ it('says how many documents were kept when none could be read as transactions', 
   render(createElement(TableSummary, { summary }));
   expect(screen.getByRole('status').textContent).toBe('已收下 2 份资料，暂不能读取为流水。');
 });
+it('says how far a running preview has read, its share or that it is summarizing', async () => {
+  const { previewProgress } = await import('./ImportTree');
+  const item = { ...workbook(true), phase: 'uploading' } as ImportItem;
+  expect(previewProgress(item)).toBe('');
+  expect(previewProgress({ ...item, rowsRead: 25384 })).toBe('识别中 · 已读 25,384 行');
+  expect(previewProgress({ ...item, rowsRead: 25384, previewPercent: 48 })).toBe('识别中 · 48%');
+  expect(previewProgress({ ...item, rowsRead: 50768, previewPercent: 99, previewNote: '正在汇总' })).toBe('正在汇总');
+  // A repreview from the import records reports the same way.
+  expect(previewProgress({ ...item, phase: 'previewing', previewPercent: 12 })).toBe('识别中 · 12%');
+  expect(previewProgress({ ...item, phase: 'ready', previewPercent: 12 })).toBe('');
+});
 it('shows an archive member by its written name and keeps its raw path as the identity', () => {
   const item = workbook(true), summary = item.preview!.table_summary!;
   const raw = '║╧│╔╒╦╗º/═╗┴≈.csv';
@@ -159,4 +170,21 @@ it('shows an archive member by its written name and keeps its raw path as the id
   expect([file.path, file.displayPath, file.memberPaths]).toEqual([raw, '合成账户/流水.csv', [raw]]);
   // A member without a written name keeps its own.
   expect(root.children[0].name).toBe('folder.2026');
+});
+it('names a member by its written name in the summary lists, keeping the raw path behind it', () => {
+  const raw = '║╧│╔╒╦╗º.csv';
+  const summary = { ...workbook(true).preview!.table_summary!, member_names: { [raw]: '合成流水.csv' },
+    member_failures: [{ member_path: raw, reason: '文件损坏或不完整' }],
+    unresolved_examples: [{ member_path: raw, source_row: 3, reason_code: 'missing_direction', details: {} }] };
+  render(createElement(TableSummary, { summary }));
+  expect(screen.getByRole('list', { name: '未导入的文件' }).textContent).toBe('未导入：合成流水.csv（文件损坏或不完整）');
+  expect(document.body.textContent).toContain('合成流水.csv · 原始第 3 行');
+  expect(document.body.textContent).not.toContain(raw);
+});
+it('titles a preview row by its member written name', async () => {
+  const { ImportDataPreview } = await import('./ImportDataPreview');
+  const raw = '║╧│╔╒╦╗º.csv';
+  const row = { source_member: raw, source_row: 2 } as unknown as import('../../../contracts/api-v1').PreviewFlow;
+  const { container } = render(createElement(ImportDataPreview, { rows: [row], filename: 'synthetic.zip', memberNames: { [raw]: '合成流水.csv' } }));
+  expect(container.querySelector('td')?.getAttribute('title')).toBe('合成流水.csv · 原始第 2 行');
 });

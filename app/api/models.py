@@ -992,6 +992,8 @@ class ImportJob(ContractModel):
     done: int
     total: int
     message: str
+    # "previewing" only: an estimate (0-99) of the upload interpreted, by bytes; absent before a size is known.
+    percent: int | None = Field(default=None, exclude_if=lambda percent: percent is None)
     result: ImportResult | None
     error: str | None
     error_code: str | None = None

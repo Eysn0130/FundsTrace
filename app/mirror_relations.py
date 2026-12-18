@@ -123,14 +123,17 @@ def ledger_claims(case_id):
     return pairs, accounts
 
 
-def comparison_source(books):
-    """SQL and parameters for candidate selection only; never write a node alias."""
+def comparison_source(books, case_id):
+    """SQL and parameters for candidate selection only; never write a node alias. Reads one case's
+    effective flows (``db.case_flows``)."""
+    from . import db
+    flows = db.case_flows(case_id)
     if not books:
-        return "effective_flows", []
+        return flows, []
     records = [(*numbers, *ledgers) for numbers, ledgers in books.items()]
     return """(select f.* replace(coalesce(b.payer,f.payer_account) as payer_account,
                                   coalesce(b.payee,f.payee_account) as payee_account)
-               from effective_flows f left join (
+               from """ + flows + """ f left join (
                    select unnest(?::varchar[]) p,unnest(?::varchar[]) q,
                           unnest(?::varchar[]) payer,unnest(?::varchar[]) payee
                ) b on b.p=f.raw_payer_account and b.q=f.raw_payee_account)""", list(map(list, zip(*records)))

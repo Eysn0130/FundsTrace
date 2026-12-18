@@ -518,9 +518,11 @@ class DecisionQueue:
             outcome, reason = _outcome(gate.reason)
             return self._record(item, outcome, reason, decision, revision)
         # Adoption and its receipt commit together, or neither does. A refusal
-        # rolls back whatever the domain wrote before refusing.
+        # rolls back whatever the domain wrote before refusing. An adoption may rebuild the whole case: it
+        # borrows write headroom first, outside the transaction, and a large case asks the models to make
+        # way, which never waits for anything (this item's lease has already ended).
         try:
-            with db.transaction():
+            with db.case_headroom("decision_adopt", item.case_id), db.transaction():
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
                 if item.evidence() != item.snapshot:

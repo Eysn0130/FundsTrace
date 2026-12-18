@@ -75,3 +75,54 @@ def test_every_knowledge_process_gets_the_closed_proxy(tmp_path):
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         assert env[name] == "http://127.0.0.1:1"
     assert env["NO_PROXY"] == env["no_proxy"] == "127.0.0.1,localhost" and env["NODE_USE_ENV_PROXY"] == "1"
+
+
+def _dictionaries(folder, text="词典"):
+    (folder / "dict").mkdir(parents=True)
+    for index, name in enumerate(engine.JIEBA_FILES):
+        (folder / "dict" / name).write_text(f"{text} {index}\n", encoding="utf8")
+
+
+def test_dictionaries_under_a_chinese_folder_are_named_by_an_ascii_relative_path(tmp_path):
+    # The tokenizer opens its dictionaries with narrow names that Windows reads in the system code page.
+    folder = tmp_path / "软件 测试" / "engine"
+    _dictionaries(folder)
+    library = tmp_path / "数据" / "general"
+    first, second = library / "edition-a", library / "edition-b"
+    first.mkdir(parents=True)
+    second.mkdir()
+    value = engine.WeKnora(first, folder).environment({"aes": "a" * 32})["JIEBA_DICT_DIR"]
+    assert value.isascii() and not os.path.isabs(value)
+    copy = (first / value).resolve()
+    assert copy.parent == library.resolve()
+    assert all((copy / name).read_bytes() == (folder / "dict" / name).read_bytes() for name in engine.JIEBA_FILES)
+    # Shared by every edition of the library, and nothing left over from staging it.
+    assert engine.jieba_dict(folder, second) == value
+    assert sorted(p.name for p in library.iterdir()) == sorted(["edition-a", "edition-b", copy.name])
+    # Another engine's dictionaries get their own copy rather than reusing a stale one.
+    other = tmp_path / "另一 版本" / "engine"
+    _dictionaries(other, "新词典")
+    fresh = engine.jieba_dict(other, first)
+    assert fresh != value and (first / fresh / "idf.utf8").read_text(encoding="utf8") == "新词典 3\n"
+
+
+def test_an_engine_that_exits_at_start_leaves_its_last_log_lines_on_the_error(tmp_path):
+    folder = tmp_path / "engine"
+    (folder / "config").mkdir(parents=True)
+    (folder / "migrations").mkdir()
+    (folder / "config" / "config.yaml").write_text('server:\n  host: "127.0.0.1"\n', encoding="utf8")
+    if os.name == "nt":
+        pytest.skip("the stand-in engine is a POSIX script")
+    script = folder / engine.EXECUTABLE
+    script.write_text("#!/bin/sh\necho 'starting'\necho 'open dict failed'\nprintf '%0300d\\n' 0 | tr 0 x\n"
+                      "echo \"panic: $(printf '%0300d' 0)\"\nexit 3\n", encoding="utf8")
+    script.chmod(0o755)
+    edition = tmp_path / "edition"
+    edition.mkdir()
+    # An earlier start of this edition logged text from a document; it never leaves the log.
+    (edition / "server.log").write_text("WARN chunk 合同编号 HT-001 error earlier run\n", encoding="utf8")
+    store = engine.WeKnora(edition, folder)
+    with pytest.raises(RuntimeError, match="exited 3") as caught:
+        store.start({"aes": "a" * 32, "password": "p"})
+    # Only this start's lines that name a failure, each cut to 200 characters.
+    assert caught.value.engine_log == "open dict failed\n" + ("panic: " + "0" * 300)[:200]

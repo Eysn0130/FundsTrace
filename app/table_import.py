@@ -29,7 +29,7 @@ import zipfile
 
 from .importer import (FIELD_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, SPLIT_SUFFIX_SEPARATORS,
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
-from . import money
+from . import import_progress, money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
@@ -5923,6 +5923,18 @@ def _amount_field(row, candidates, name, issues):
     return found[0] if found else None
 
 
+OWN_ACCOUNT_COUNTERPARTY_BASIS = "对手账号栏写的是本方账号或卡号，不作对手；按缺对手处理"
+
+
+def _same_account(counter, own):
+    """Whether a counterparty number is one of the row's own numbers, by the
+    identity spelling key (account_keys.spelling_key: spaces, hyphens, a
+    leading quote or ="..." aside); a number with no key is never the same."""
+    from .account_keys import spelling_key
+    key = spelling_key(counter)
+    return key is not None and key in {spelling_key(value) for value in own if value}
+
+
 def _reference_field(row, candidates, issues):
     """Separate the source transaction ID from its independent voucher."""
     references = candidates.get("trade_no", [])
@@ -6919,6 +6931,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
+    if (mode == "B" and fields["self_account"] and fields["counter_account"]
+            and table_structure_reading.own_counterparty()
+            and _same_account(fields["counter_account"], (fields["self_account"],
+                                                          *(identities.get("self_account") or ())))):
+        # F80: the row's own account or card written as its counterparty names
+        # none (interest, wealth-product income, cash); never the row's own
+        # payer and payee. Another number of the owner is a real counterparty.
+        fields["counter_account"] = ""
+        notes["counterparty_basis"] = OWN_ACCOUNT_COUNTERPARTY_BASIS
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
@@ -6929,7 +6950,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             identities[own_side + "_account"] = identities["self_account"]
             identities[counter_side + "_account"] = identities["counter_account"]
         if not fields["counter_account"]:
-            notes["counterparty_basis"] = "来源未提供对手账号；保留为空，不以姓名代造账号"
+            notes.setdefault("counterparty_basis", "来源未提供对手账号；保留为空，不以姓名代造账号")
             if split_direction == "in" and any(item.get("declared_deposit") for item in candidates.get("income_amt", ())):
                 issues.append("missing_identity")
                 notes["reason"] = "原行已报存入金额，对手账卡号仍待核。"
@@ -11057,6 +11078,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         statement_own = own_account
         for index, row in enumerate(raw_rows, start=1):
             interpreted = summable = False
+            if not index % 1024:
+                import_progress.rows_interpreted(index, len(raw_rows))
             if included is not None and index not in included:
                 continue
             if profile in EVIDENCE_PROFILES or profile in {SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES}:

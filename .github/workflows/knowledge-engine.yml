@@ -82,7 +82,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node frontend/knowledge/build.mjs static/knowledge
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $py -I scripts/knowledge/smoke_engine.py --engine (Join-Path $env:RUNNER_TEMP 'kb-engine')
+          # From a folder with Chinese characters and a space, as in a Chinese installation path: the engine's
+          # tokenizer opens its dictionaries with narrow file names.
+          $installed = Join-Path $env:RUNNER_TEMP '软件 测试\kb-engine'
+          New-Item -ItemType Directory -Force (Split-Path $installed) | Out-Null
+          Copy-Item -Recurse (Join-Path $env:RUNNER_TEMP 'kb-engine') $installed
+          & $py -I scripts/knowledge/smoke_engine.py --engine $installed
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -43,7 +43,8 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     reportsPreviewProgress: true,
     preview: (file, signal, previewId) => run(signal, combined => previewId ? transport.preview(caseId, file, combined, previewId)
       : transport.preview(caseId, file, combined)),
-    repreview: (importId, body, signal) => run(signal, combined => transport.repreview(caseId, importId, body, combined)),
+    repreview: (importId, body, signal, previewId) => run(signal, combined => previewId
+      ? transport.repreview(caseId, importId, body, combined, previewId) : transport.repreview(caseId, importId, body, combined)),
     commit: (importId, body, signal) => run(signal, combined => transport.commit(caseId, importId, body, combined)),
     job: (importId, signal) => run(signal, combined => transport.job(caseId, importId, combined)),
     imports: (signal, importId) => run(signal, combined => transport.imports(caseId, combined, importId)),

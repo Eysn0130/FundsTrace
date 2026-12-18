@@ -168,7 +168,7 @@ def test_a_bound_group_reads_its_records_and_their_ledgers_from_the_case(client,
 
     assert listed.text.startswith('待判组3笔：付方账本"SYN-A-0001"2笔，收方账本"SYN-B-0002"1笔。#1付方账本 '
                                   '2026-01-01 10:00:00 出100.00CNY 余额900.00；#2付方账本 2026-01-01 10:00:00 出100.00CNY 余额800.00'
-                                  '（与#1同刻，按原件位置排在后）；'), listed.text
+                                  '（与#1同刻，原件写明在其后）；'), listed.text
     assert all(isinstance(source, tuple) and len(source) == 2 for source in listed.cited) and len(listed.cited) == 3
     assert around.numbers["same_instant"] == 1 and around.numbers["in_group"] == 1
     assert evidence_pair.TOOLS["group_list"].run(binding, {}) == listed
@@ -231,7 +231,7 @@ def test_ties_are_named_only_within_one_ledger_and_several_accounts_of_a_side_ar
 
     assert '付方账本"SYN-A"、"SYN-Z"2笔' in found.text and "按原件位置" not in found.text, found.text
     tied = group_list(Group((_rec("1", "payer", _T), _rec("2", "payee", _T), _rec("3", "payer", _T))))
-    assert "#3付方账本 2026-01-01 10:00:00 出100.00CNY（与#1同刻，按原件位置排在后）" in tied.text, tied.text
+    assert "#3付方账本 2026-01-01 10:00:00 出100.00CNY（与#1同刻，先后不定）" in tied.text, tied.text
 
 
 @pytest.mark.parametrize("text", ["2026-01-01T10", "20260101T100000", "2026-01", "202601", "01-01-2026",
