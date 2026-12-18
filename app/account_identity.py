@@ -625,6 +625,17 @@ def _leg(row):
                row["counter"] if counterparty.given(row["counter"]) else "", bool(stamp.second or stamp.microsecond))
 
 
+def _query(sql, params=None):
+    """One statement of the comparison. Outside a transaction it runs in a short one of its own, as the
+    reading runs them (one thread, joins in the written order): the writers' lock is held for that
+    statement alone, and writers and readers go between two (``_read``)."""
+    from . import db
+    if getattr(db._transaction_state, "depth", 0):
+        return db.q_raw(sql, params)
+    with db.import_transaction(single_thread=True):
+        return db.q_raw(sql, params)
+
+
 def _coinciding(case_id):
     """``{(left, right): records}``: the pairs of ledger keys that state a leg alike.
 
@@ -635,9 +646,9 @@ def _coinciding(case_id):
     from . import db
     pairs = Counter()
     # Two statements: one that reads the records twice builds every join of the view twice at once.
-    twice = [row["h"] for row in db.q_raw(f"""select hash({_LEG}) h from ({_OWN}) where {_COUNTED}
+    twice = [row["h"] for row in _query(f"""select hash({_LEG}) h from ({_OWN}) where {_COUNTED}
         group by h having min(hash(k))<>max(hash(k))""", [case_id])]
-    for row in twice and db.q_raw(f"""select ks,count(*) shared from (
+    for row in twice and _query(f"""select ks,count(*) shared from (
             select list(distinct k order by k) ks from ({_OWN})
             where {_COUNTED} and hash({_LEG}) in (select unnest(?::ubigint[]))
             group by {_LEG} having count(distinct k)>1)
@@ -669,11 +680,11 @@ def _joined(case_id):
         parent[find(left)] = find(right)
     keys = sorted(parent)
     parts = {root: number for number, root in enumerate(sorted({find(key) for key in keys}))}
-    cards = {row["own_card"] for row in db.q_raw(
+    cards = {row["own_card"] for row in _query(
         "select distinct own_card from flow_source_cards where case_id=? and own_card in (select unnest(?::varchar[]))",
         [case_id, keys])}
     between = {}
-    for row in db.q_raw(
+    for row in _query(
             """select payer_account,payee_account,self_account,trade_time,trade_time_utc,amount,balance,
                  case when payee_account=self_account then 1 else -1 end dir from ledger_key_flows where case_id=?
                  and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
@@ -686,7 +697,7 @@ def _joined(case_id):
     # a ledger, or on ledgers that name none of the keys, tells nothing here: ``copies`` reads such rows
     # as rows without a number.
     posted = {}
-    for row in db.q_raw("""select serial,list(other) others,list(trade_time) stamps,list(amount) amounts,
+    for row in _query("""select serial,list(other) others,list(trade_time) stamps,list(amount) amounts,
             list(balance) balances
         from (select coalesce(trim(trade_no),'') serial,self_account k,trade_time,amount,balance,
                 case when payee_account=self_account then payer_account else payee_account end other,
@@ -852,7 +863,7 @@ def _leg_folds(case_id, joined, links=()):
         left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
     scope = [case_id, members, [joined[member][0] for member in members]]
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance,dir"
-    repeated = db.q_raw(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
+    repeated = _query(f"""select hash({posting}) h,any_value(hash(k,currency)) book from ({own}) where {_COUNTED}
         group by h having count(*)>1
             and (min(hash(raw_k,member))<>max(hash(raw_k,member)) or min(hash(counter))<>max(hash(counter)))""", scope)
     if not repeated:
@@ -924,7 +935,7 @@ def _leg_folds(case_id, joined, links=()):
     tables = {}
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
     for start in range(0, len(flows), 16384):
-        for row in db.q_raw("""select fs.flow_id,fs.source_id,r.member_path from flow_sources fs
+        for row in _query("""select fs.flow_id,fs.source_id,r.member_path from flow_sources fs
                 join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""",
                             [case_id, flows[start:start + 16384]]):
@@ -1010,13 +1021,13 @@ def _own_named(case_id, own, scope, joined, found, written, ends):
         return
     posting = "k,serial,trade_time,trade_time_utc,amount,currency,balance"
     ledgers = sorted({ledger for ledger, _ in joined.values()})
-    named = db.q_raw(f"""select id,hash({posting}) h,{posting} from ({own})
+    named = _query(f"""select id,hash({posting}) h,{posting} from ({own})
         where dir is null and payer=payee and payer=member and trade_time is not null and balance is not null
             and amount>0 and k in (select unnest(?::varchar[]))""", [*scope, ledgers])
     if not named:
         return
     stated = {}
-    for row in db.q_raw(f"""select id,member,payer,payee,{posting} from ({own})
+    for row in _query(f"""select id,member,payer,payee,{posting} from ({own})
             where {_COUNTED} and hash({posting}) in (select unnest(?::ubigint[]))""",
                         [*scope, sorted({row["h"] for row in named})]):
         payer, payee = _ends(row, joined)
@@ -1094,19 +1105,26 @@ def _store(case_id, table, columns, after):
     return True
 
 
-def refresh(case_id):
-    """Store the case's ledger identities, open pairs and repeated legs; True when any changed."""
-    from . import db
+def _compared(case_id):
+    """The case's ledger identities, open pairs, and repeated legs read under them."""
     found, held, links = _joined(case_id)
+    _step()
+    return found, held, _leg_folds(case_id, found, links)
+
+
+def refresh(case_id, compared=None):
+    """Store the case's ledger identities, open pairs and repeated legs (``compared``, else read now);
+    True when any changed."""
+    from . import db
+    found, held, folds = compared or _compared(case_id)
     changed = _store(case_id, "ledger_identities", (("member", "varchar"), ("ledger", "varchar"), ("basis", "varchar")), found)
     changed |= _store(case_id, "ledger_identity_pairs", (
         ("left_key", "varchar"), ("right_key", "varchar"), ("verdict", "varchar"), ("shared", "bigint"),
         ("detail", "varchar")), held)
-    _step()
     # Two exports repeat a leg only once they are one ledger: the repeated legs are read under the identities.
     changed |= _store(case_id, "ledger_leg_folds", (("flow_id", "bigint"), ("leg", "bigint"), ("held", "varchar"),
                                                     ("ledger", "varchar"), ("payer", "varchar"), ("payee", "varchar")),
-                      _leg_folds(case_id, found, links))
+                      folds)
     # Identities that stood through the write and read the same need not be taken up again.
     standing = mode() == "on" and not changed and bool(db.q_raw(
         "select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]))
@@ -1204,7 +1222,7 @@ def _read(case_id):
     budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
         "ledger_identity", relieve=upgrade_reread.large_write(case_id))
     with budget:
-        with db.import_transaction(single_thread=True):
+        with db.transaction():
             _step()
             if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
                     where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
@@ -1213,13 +1231,27 @@ def _read(case_id):
                 if case_id in _tried:
                     return
                 _tried.add(case_id)
+            begun = _written(case_id)
+        # The comparison reads the whole case one statement at a time, each in a short transaction of
+        # its own: writers and readers go between two. What it read is stored only where no write came
+        # between (the analysis revision and the state the case was read from are as they were).
+        compared = _compared(case_id)
+        _step()
+        with db.import_transaction(single_thread=True):
+            _step()
+            if _written(case_id) != begun:
+                # Compared across a write: the case is read again from the start.
+                with _guard:
+                    _tried.discard(case_id)
+                _queue([case_id])
+                return
             # Identities that stood through the write (it touched none of their numbers) stand on until
             # those read now are taken up: both in this one transaction, so that a failure leaves the
             # identities and everything derived under them as they were.
             stood = bool(db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?",
                                   [case_id, POLICY]))
             former = _marked(case_id) if stood else set()
-            refresh(case_id)
+            refresh(case_id, compared)
             if stood and _taking_up(case_id):
                 _take_up(case_id, former)
                 return
@@ -1230,6 +1262,15 @@ def _read(case_id):
             _step()
             if _taking_up(case_id):
                 _take_up(case_id)
+
+
+def _written(case_id):
+    """What a write of the case moves: its analysis revision (every public writer invalidates it) and
+    the state it was read from (``read_later``, ``readings_changed``)."""
+    from . import db
+    revision = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    state = db.q_raw("select policy,print,recheck from ledger_identity_state where case_id=?", [case_id])
+    return revision, state
 
 
 def _taking_up(case_id):

@@ -423,6 +423,37 @@ def test_a_worker_that_outlives_close_finds_the_database_closed_not_reopened(cli
 
 
 
+
+def test_a_write_between_the_comparison_and_its_store_has_the_case_read_again(client, make_case, monkeypatch):
+    """The comparison reads the case a statement at a time, with writers going between: where one
+    wrote the case (its analysis revision moved), what was compared is dropped and the case is read
+    again, never stored over the write."""
+    from app import analysis_snapshot
+    cid = make_case("identity written between")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
+    assert account_identity.wait_idle(60)
+    compared, stored, calls = account_identity._compared, account_identity.refresh, []
+
+    def written_between(case_id):
+        result = compared(case_id)
+        if not calls:
+            analysis_snapshot.invalidate(case_id)  # a writer that came between two statements
+        calls.append("compared")
+        return result
+
+    def storing(case_id, result=None):
+        calls.append("stored")
+        return stored(case_id, result)
+    monkeypatch.setattr(account_identity, "_compared", written_between)
+    monkeypatch.setattr(account_identity, "refresh", storing)
+    with db.transaction():
+        db.x("delete from ledger_identity_state where case_id=?", [cid])
+        account_identity.read_later(cid)
+    assert account_identity.wait_idle(60)
+    assert calls == ["compared", "compared", "stored"]
+    assert account_identity.unread(cid) is None and len(_read(cid)[0]) == 1
+
 SLOW = "select count(*) n from range(100000000000) t(i) where i % 7 = 3"
 
 
