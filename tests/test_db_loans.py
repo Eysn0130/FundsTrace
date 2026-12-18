@@ -100,14 +100,33 @@ def test_a_refused_reset_is_tried_again_and_nothing_is_raised_meanwhile(machine,
     assert _limit() == "1.0 GiB"
 
 
-@pytest.mark.parametrize("held", ["writers", "admission"])
-def test_a_loan_is_never_taken_after_the_writers_lock_or_the_read_admission(machine, held):
-    lock = db._lock if held == "writers" else db._read_admission
-    with lock:
-        with pytest.raises(RuntimeError, match=f"loans_lock_after_{'writers_lock' if held == 'writers' else 'read_admission'}"):
+def test_a_loan_is_never_awaited_after_the_read_admission(machine):
+    with db._read_admission:
+        with pytest.raises(RuntimeError, match="loans_lock_after_read_admission"):
             with db.memory_headroom("synthetic"):
                 pass
     db.lock_violations.clear()
+
+
+def test_under_the_writers_lock_a_loan_is_taken_only_where_free(machine):
+    """The startup's rebuilds run while ``con`` opens the database under the writers' lock: they borrow
+    where no other borrower holds the loan and never wait for one (that would be the wrong order)."""
+    with db._lock:
+        with db.memory_headroom("synthetic startup") as budget:
+            assert budget == 4 * GiB
+    assert _limit() == "1.0 GiB"
+    started, release = threading.Event(), threading.Event()
+    lender = threading.Thread(target=_lending, args=(started, release))
+    lender.start()
+    try:
+        assert started.wait(10)
+        with db._lock:
+            with db.memory_headroom("synthetic startup") as budget:
+                assert budget is None
+    finally:
+        release.set()
+        lender.join()
+    assert db.lock_violations == []
 
 
 def test_the_writers_lock_is_never_taken_after_the_read_admission(database):

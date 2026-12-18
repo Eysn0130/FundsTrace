@@ -96,7 +96,8 @@ class _LoansLock(_WritersLock):
     needs, and a writer that does not borrow never waits for a loan."""
 
     def acquire(self, blocking=True, timeout=-1):
-        if not self._inner._is_owned():
+        # A try that does not wait cannot wait on itself: it is taken in any order (``memory_headroom``).
+        if blocking and not self._inner._is_owned():
             if in_read_snapshot():
                 _violation("loans_lock_in_read_snapshot")
             elif _lock._is_owned():
@@ -343,7 +344,11 @@ def memory_headroom(reason: str, *, relieve=False, wait=True):
         # at a time) keeps no writer waiting. Set and reset under the writers' lock.
         if getattr(_transaction_state, "depth", 0):
             raise RuntimeError("memory headroom is set outside a transaction")
-        _loans.acquire()
+        # The startup's own rebuilds hold the writers' lock (``con`` opening the database): they borrow
+        # only where no other borrower holds the loan, rather than wait for it out of order.
+        if not _loans.acquire(blocking=not _lock._is_owned()):
+            yield None
+            return
         lending = True
         try:
             if _active_headroom is not None:
