@@ -107,6 +107,8 @@ def database(tmp_path, monkeypatch):
             assert not thread.is_alive(), "a background tracing refresh outlived its test"
     from app import account_identity
     assert account_identity.stop(120), "a background reading of ledger identities outlived its test"
+    from app import stats_cache
+    assert stats_cache.stop(120), "a background statistics computation outlived its test"
     with db._lock:
         if db._con is not None:
             db._con.close()

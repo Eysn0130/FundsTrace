@@ -386,7 +386,8 @@ function updateHeader() {
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
     if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留，经济事件结论见资金统计。请在“案件与导入”的导入记录中核对原行与原值。`;
   }
-  const empty = (s.funds?.observation_count ?? s.flows ?? 0) === 0 && !(s.source_ledger?.count > 0);
+  // Statistics still being computed (a large case's first reading) say nothing of an empty case.
+  const empty = s.stats_status !== 'computing' && (s.funds?.observation_count ?? s.flows ?? 0) === 0 && !(s.source_ledger?.count > 0);
   $('#emptyHint').style.display = empty ? 'flex' : 'none';
   $('#canvasWrap').classList.toggle('case-empty', empty);
   syncMinimapNavigation();

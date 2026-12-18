@@ -278,6 +278,7 @@ async function showStats() {
   try {
     const stats = await getJson(`/api/stats?case_id=${context.caseId}`);
     if (!isCurrentAnalysis(context) || request !== statsRequest) return;
+    if (stats.stats_status === 'computing') { currentStats = null; $('#caseStats').textContent = '正在读取统计…'; syncPlan(); return; }
     currentStats = stats;
     $('#caseStats').textContent = `全部导入流水，${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
     if (!lastRun && analysisPhase !== 'running' && String(stats.flows) === '0') clearResults('当前案件暂无已导入流水');

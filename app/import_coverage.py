@@ -439,7 +439,7 @@ def import_coverage(case_id, *, known_excluded=None):
               table_import.HISTORY_CONFLICT_BASIS, table_import.ARCHIVE_HISTORY_CONFLICT_BASIS,
               table_import.FINANCIAL_CONFLICT_BASIS,
               case_id] + excluded_params)[0]
-    with db._lock:
+    with db.read_lock():
         resolution_pairs = _header_resolution_pairs(case_id)
         row = read_coverage(set(), resolution_pairs)
         event_conflicts = db.q_raw("""select count(*) n from event_members m join effective_flows f

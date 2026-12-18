@@ -166,6 +166,8 @@ class CaseStats(ContractModel):
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
     import_coverage: ImportCoverage | None = None
+    # updating: the answer of an earlier revision while the current one is computed.
+    stats_status: Literal["updating"] | None = None
 
 
 class SourceBalanceChange(ContractModel):

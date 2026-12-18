@@ -489,6 +489,18 @@ describe('selected transaction summaries in existing panel', () => {
   });
 });
 
+describe('statistics still being computed', () => {
+  it('shows the ledger with the case facts unshown, as while loading', async () => {
+    const statistics = vi.fn(async () => { throw Object.assign(new Error('统计计算中，请稍后刷新'), { code: 'stats_computing', status: 503 }); });
+    const bound = session('1', 'stats-computing', 0, { stats: statistics });
+    render(<FundsPanel host={host(bound.value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    const summary = screen.getByLabelText('案件汇总');
+    expect(within(summary).getAllByText('—').length).toBeGreaterThan(0);
+    expect(screen.queryByText('统计计算中，请稍后刷新')).toBeNull();
+  });
+});
+
 describe('FundsPanel feedback ports', () => {
   it.each(['ready', 'error'] as const)('reads and displays an exact older %s task without automatically previewing or writing', async stage => {
     const older = { ...record('1', stage), filename: `synthetic-older-${stage}.csv` };

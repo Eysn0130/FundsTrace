@@ -27,6 +27,9 @@ def invalidate(case_id, *, refresh_source_index=True):
             source_ledger.refresh_index(db.con(), case_id)
         db.x("insert into analysis_state(case_id,revision) values (?,?) "
              "on conflict(case_id) do update set revision=excluded.revision", [case_id, token])
+    # The statistics answer the new revision once this write has committed (the worker waits for it).
+    from . import stats_cache
+    stats_cache.schedule(case_id)
     return token
 
 

@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import db, diagnostics, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
+from . import canvas_investigation, counterparty, evidence_resolution, stats_cache
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
 from .services import imports as import_service
@@ -85,6 +85,7 @@ async def application_lifespan(application):
     yield
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
+    stats_cache.stop(10)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -199,34 +200,50 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # Borrow write headroom for a large case's projections (see services.cases.stats).
-    with db.memory_headroom("case_stats"), db._lock:
-        from . import funds_projection
-        # Accounts are counted below (account_count); the facts need only these columns.
-        result = db.q(funds_projection.cte(
-            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
-            select
-              (select count(*) from ordinary_facts) as flows,
-              0 as accounts,
-              (select count(*) from batches where case_id = ?) as batches
-        """, [case_id, case_id])[0]
-        result["import_coverage"] = import_coverage(case_id)
-        if not db.q_raw("select 1 from cases where id=?", [case_id]):
-            return result  # Preserve the legacy empty response for a missing case.
-        from . import event_resolution, analysis_snapshot
-        result["event_summary"] = event_resolution.summary(case_id)
-        result["analysis_revision"] = analysis_snapshot.revision(case_id)
-        current_resolution = evidence_resolution.summary(case_id)
-        if current_resolution:
-            result["resolution"] = current_resolution
-            result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-        result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
-        result["statistics_policy"] = funds_projection.SELECTION_POLICY
-        from . import source_ledger
-        result["source_ledger"] = source_ledger.summary(case_id)
-        from .services.cases import account_count
-        result["accounts"] = account_count(case_id)
-        return result
+    # Read only: the answer stored for the case's current revision, or a small case's computed in
+    # its committed view; otherwise the previous answer marked updating, or none yet (computing),
+    # while the background computes it (app/stats_cache.py). Never the writers' lock or a loan.
+    found = stats_cache.read(case_id, "legacy")
+    if found is stats_cache.MISSING:
+        with db.read_snapshot():
+            return _stats(case_id)  # Preserve the legacy empty response for a missing case.
+    answer, status = found
+    if answer is None:
+        return {"case_id": case_id, "stats_status": status}
+    # A current answer is the one this route always gave; only an earlier revision's is marked.
+    return answer if status == stats_cache.CURRENT else {**answer, "stats_status": status}
+
+
+def _stats(case_id):
+    from . import funds_projection
+    # Accounts are counted below (account_count); the facts need only these columns.
+    result = db.q(funds_projection.cte(
+        "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
+        select
+          (select count(*) from ordinary_facts) as flows,
+          0 as accounts,
+          (select count(*) from batches where case_id = ?) as batches
+    """, [case_id, case_id])[0]
+    result["import_coverage"] = import_coverage(case_id)
+    if not db.q_raw("select 1 from cases where id=?", [case_id]):
+        return result  # Preserve the legacy empty response for a missing case.
+    from . import event_resolution, analysis_snapshot
+    result["event_summary"] = event_resolution.summary(case_id)
+    result["analysis_revision"] = analysis_snapshot.revision(case_id)
+    current_resolution = evidence_resolution.summary(case_id)
+    if current_resolution:
+        result["resolution"] = current_resolution
+        result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
+    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    result["statistics_policy"] = funds_projection.SELECTION_POLICY
+    from . import source_ledger
+    result["source_ledger"] = source_ledger.summary(case_id)
+    from .services.cases import account_count
+    result["accounts"] = account_count(case_id)
+    return result
+
+
+stats_cache.register("legacy", _stats)
 
 
 @app.get("/api/cases")
@@ -234,9 +251,11 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
-                    [books.canvas_id, books.case_id])
-    return db.q("select id, name, created_at from cases order by id")
+        with db.read_snapshot():
+            return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
+                        [books.canvas_id, books.case_id])
+    with db.read_snapshot():
+        return db.q("select id, name, created_at from cases order by id")
 
 
 @contextmanager

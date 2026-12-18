@@ -956,6 +956,12 @@ create table if not exists same_side_decision_members (
 );
 -- Disposable event-maintenance cache. Source journals remain authoritative;
 -- case packages exclude these tables and rebuild them after restoration.
+-- Each case's statistics, as each statistics route answers them, for the revision they were computed
+-- under (app/stats_cache.py): derived, never exported, superseded by the next revision's answer.
+create table if not exists case_stats_cache (
+    case_id integer not null, kind varchar not null, revision varchar not null, result_json varchar not null,
+    primary key (case_id, kind)
+);
 create table if not exists event_projection_cache_state (
     case_id integer primary key, version varchar not null, sources_json varchar not null default '{}'
 );
