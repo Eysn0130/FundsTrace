@@ -86,29 +86,41 @@ def account_count(case_id):
 
 
 def stats(case_id):
+    """The case's statistics as stored for its current revision (app/stats_cache.py); never waits for a writer."""
+    from app import stats_cache
+    if len(case_id) > 10 or int(case_id) > 2_147_483_647:
+        require_case(case_id)
+    found = stats_cache.read(int(case_id), "v1")
+    if found is stats_cache.MISSING:
+        require_case(case_id)
+    answer, status = found
+    if answer is None:
+        raise ServiceError(503, "stats_computing", "统计计算中，请稍后刷新")
+    answer["case_id"] = case_id
+    return answer if status == stats_cache.CURRENT else {**answer, "stats_status": status}
+
+
+def compute_stats(cid):
+    """One case's statistics in the caller's read view (a snapshot, or the shared connection under a loan)."""
     from app import analysis_snapshot, evidence_resolution, event_resolution, funds_projection
-    # A large case's projections need more than the resting budget, which may
-    # not spill: borrow write headroom as a long write does (never the models').
-    with db.memory_headroom("case_stats"), db._lock:
-        cid = require_case(case_id)
-        source = "select * from effective_flows where case_id=?"
-        funds = funds_projection.summary(source, [cid])
-        fields = funds_projection.summary(source, [cid], selected=True)
-        rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
-            (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
-        row = rows[0]
-        row["flows"] = fields["cnt"]
-        from app import source_ledger
-        row["source_ledger"] = source_ledger.summary(cid)
-        row["accounts"] = account_count(cid)
-        coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
-        resolution = evidence_resolution.summary(cid)
-        return {"case_id": case_id, "funds": funds, "event_summary": event_resolution.summary(cid),
-                "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
-                "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
-                **row, "amount_total": fields["total"],
-                "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
-                "amount_totals": fields["amount_totals"], "import_coverage": coverage}
+    source = "select * from effective_flows where case_id=?"
+    funds = funds_projection.summary(source, [cid])
+    fields = funds_projection.summary(source, [cid], selected=True)
+    rows = raw_query("""select (select count(*) from batches where case_id=?) batches,
+        (select count(*) from flows where case_id=?) raw_flows""", [cid, cid])
+    row = rows[0]
+    row["flows"] = fields["cnt"]
+    from app import source_ledger
+    row["source_ledger"] = source_ledger.summary(cid)
+    row["accounts"] = account_count(cid)
+    coverage = import_coverage(cid, known_excluded=row.pop("raw_flows") - funds["observation_count"] - source_ledger.nonpositive_count(cid))
+    resolution = evidence_resolution.summary(cid)
+    return {"case_id": str(cid), "funds": funds, "event_summary": event_resolution.summary(cid),
+            "analysis_revision": analysis_snapshot.revision(cid), "statistics_policy": funds_projection.SELECTION_POLICY,
+            "resolution": resolution, "resolution_revision": resolution["revision"] if resolution else None,
+            **row, "amount_total": fields["total"],
+            "currency": fields["amount_totals"][0]["currency"] if len(fields["amount_totals"]) == 1 else None,
+            "amount_totals": fields["amount_totals"], "import_coverage": coverage}
 
 
 TEXT_FIELDS = ("trade_no", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
@@ -242,3 +254,11 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
         readings = account_keys.readings(cid, observed)
     return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size,
             "account_readings": readings}
+
+
+def _register():
+    from app import stats_cache
+    stats_cache.register("v1", compute_stats)
+
+
+_register()

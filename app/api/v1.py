@@ -104,7 +104,8 @@ def create_case(body: CaseCreate):
     return cases.create_case(body.name)
 
 
-@router.get("/cases/{case_id}/stats", response_model=CaseStats, response_model_exclude_unset=True, operation_id="v1_case_stats")
+@router.get("/cases/{case_id}/stats", response_model=CaseStats, response_model_exclude_unset=True, operation_id="v1_case_stats",
+            responses={503: {"model": ApiError, "description": "Statistics not computed yet (stats_computing)"}})
 def stats(case_id: CaseId):
     return cases.stats(case_id)
 

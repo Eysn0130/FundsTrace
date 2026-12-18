@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import db, diagnostics, importer, sample_data, table_import
-from . import canvas_investigation, counterparty, evidence_resolution
+from . import canvas_investigation, counterparty, evidence_resolution, stats_cache
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
 from .services import imports as import_service
@@ -85,6 +85,7 @@ async def application_lifespan(application):
     yield
     # The case being read for its ledger identities ends at its next step and stays unread.
     account_identity.stop(10)
+    stats_cache.stop(10)
 
 
 app = FastAPI(title="FundsTrace", version="1.0.0", lifespan=application_lifespan)
@@ -199,19 +200,18 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # One committed view, as the graph reads it: a write in progress (a background reading of the
-    # ledgers, a re-read, an interrupted import done again) does not keep the first screen waiting.
-    from . import analysis_snapshot
-    try:
+    # Read only: the answer stored for the case's current revision, or a small case's computed in
+    # its committed view; otherwise the previous answer marked updating, or none yet (computing),
+    # while the background computes it (app/stats_cache.py). Never the writers' lock or a loan.
+    found = stats_cache.read(case_id, "legacy")
+    if found is stats_cache.MISSING:
         with db.read_snapshot():
-            known = bool(db.q_raw("select 1 from cases where id=?", [case_id]))
-        with analysis_snapshot.case_read_snapshot(case_id) if known else db.read_snapshot():
-            return _stats(case_id)
-    except db.duckdb.OutOfMemoryException:
-        # The interactive budget is short for this case's projections: borrow the write headroom,
-        # which only a writer can (see services.cases.stats), and read under the lock as before.
-        with db.memory_headroom("case_stats"), db._lock:
-            return _stats(case_id)
+            return _stats(case_id)  # Preserve the legacy empty response for a missing case.
+    answer, status = found
+    if answer is None:
+        return {"case_id": case_id, "stats_status": status}
+    # A current answer is the one this route always gave; only an earlier revision's is marked.
+    return answer if status == stats_cache.CURRENT else {**answer, "stats_status": status}
 
 
 def _stats(case_id):
@@ -241,6 +241,9 @@ def _stats(case_id):
     from .services.cases import account_count
     result["accounts"] = account_count(case_id)
     return result
+
+
+stats_cache.register("legacy", _stats)
 
 
 @app.get("/api/cases")

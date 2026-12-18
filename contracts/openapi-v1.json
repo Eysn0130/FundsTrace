@@ -592,6 +592,18 @@
               }
             ],
             "title": "Statistics Policy"
+          },
+          "stats_status": {
+            "anyOf": [
+              {
+                "const": "updating",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stats Status"
           }
         },
         "required": [
@@ -20779,6 +20791,16 @@
               }
             },
             "description": "Operation failed safely"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Statistics not computed yet (stats_computing)"
           }
         },
         "summary": "Stats",

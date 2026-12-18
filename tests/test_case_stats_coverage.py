@@ -329,7 +329,7 @@ def test_known_excluded_parameter_is_keyword_only(database, make_case):
     assert_coverage_branches(database, cid, coverage_value())
 
 
-def test_public_stats_passes_only_the_current_case_count_under_the_same_database_lock(
+def test_public_stats_passes_only_the_current_case_count_in_the_same_committed_view(
         client, database, make_case, monkeypatch):
     paired, empty = make_case("Synthetic known excluded one"), make_case("Synthetic known excluded zero")
     shared_pair(client, paired)
@@ -338,7 +338,7 @@ def test_public_stats_passes_only_the_current_case_count_under_the_same_database
     original = cases.import_coverage
 
     def locked_coverage(case_id, *, known_excluded=None):
-        assert database._lock._is_owned()
+        assert database.in_read_snapshot() or database._lock._is_owned()
         assert known_excluded == expected[case_id]["excluded_flows"]
         assert original(case_id) == expected[case_id]
         value = original(case_id, known_excluded=known_excluded)
@@ -347,11 +347,14 @@ def test_public_stats_passes_only_the_current_case_count_under_the_same_database
         return value
 
     monkeypatch.setattr(cases, "import_coverage", locked_coverage)
+    from app import stats_cache
     for cid in (paired, empty, paired):
         response = client.get(f"/api/v1/cases/{cid}/stats")
         assert response.status_code == 200, response.text
         assert response.json()["import_coverage"] == expected[cid]
-    assert checked == [(paired, 1), (empty, 0), (paired, 1)]
+        assert stats_cache.wait_idle(30)
+    # The repeated case is answered from the statistics stored for its unchanged revision.
+    assert checked == [(paired, 1), (empty, 0)]
 
 
 def test_public_stats_classifies_wide_journal_notes_before_coverage_windows(
@@ -529,9 +532,9 @@ def test_public_stats_does_not_hash_build_the_full_wide_journal(client, database
         + json.dumps(wide_builds, ensure_ascii=False))
 
 
-def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
+def test_public_stats_keeps_money_and_resolution_in_one_committed_view(
         client, database, make_case, monkeypatch):
-    """A real queued writer cannot splice its new revision into old totals."""
+    """A writer committing mid-read cannot splice its new revision into old totals."""
     import hashlib
     import json
     import threading
@@ -556,60 +559,44 @@ def test_public_stats_keeps_money_and_resolution_in_one_locked_read(
         snapshots.append(summary)
     before, after = snapshots
     database.x("insert into resolution_state(case_id,revision) values (?,?)", [cid, before["revision"]])
+    from app import analysis_snapshot
+    with database.transaction():
+        analysis_snapshot.revision(cid)  # an analysed case: its statistics read a committed view
 
-    coverage_ready, writer_attempted, writer_done, stop = (threading.Event() for _ in range(4))
-    writer_errors, lock_attempts = [], []
-    real_coverage, real_summary = cases.import_coverage, evidence_resolution.summary
+    coverage_ready, writer_done, stop = (threading.Event() for _ in range(3))
+    writer_errors = []
+    real_coverage = cases.import_coverage
 
     def queued_writer():
         try:
             assert coverage_ready.wait(5), "stats never completed the coverage read"
             if stop.is_set():
                 return
-            acquired = database._lock.acquire(blocking=False)
-            if acquired:
-                database._lock.release()
-            lock_attempts.append(acquired)
-            writer_attempted.set()
-            assert not acquired, "the stats reader must still own its lock after coverage"
+            # The reader holds no writers' lock: this commits while it is still reading.
             with database.transaction():
-                if stop.is_set():
-                    return
                 database.x("update flows set amount=2.50 where case_id=? and id=?", [cid, flow_id])
                 database.x("update resolution_state set revision=? where case_id=?", [after["revision"], cid])
-                from app import analysis_snapshot
                 analysis_snapshot.invalidate(cid)
         except BaseException as error:
             writer_errors.append(error)
         finally:
-            writer_attempted.set()
             writer_done.set()
 
-    def coverage_then_release_writer(case_id, *, known_excluded=None):
+    def coverage_then_let_the_writer_commit(case_id, *, known_excluded=None):
         value = real_coverage(case_id, known_excluded=known_excluded)
-        assert database._lock._is_owned()
+        assert database.in_read_snapshot() or database._lock._is_owned()
         if not coverage_ready.is_set():
             coverage_ready.set()
-            assert writer_attempted.wait(5), "writer never attempted the held lock"
+            assert writer_done.wait(5), "the writer waited for the stats reader"
             assert not writer_errors, repr(writer_errors)
-            assert lock_attempts == [False]
         return value
 
-    def summary_after_a_possible_commit(case_id):
-        # Only widen an already possible lock-free scheduling gap. A correctly
-        # locked reader never waits for a writer that is blocked on this lock.
-        if not database._lock._is_owned():
-            assert writer_done.wait(5), "writer could not commit in the unlocked summary gap"
-            assert not writer_errors, repr(writer_errors)
-        return real_summary(case_id)
-
-    monkeypatch.setattr(cases, "import_coverage", coverage_then_release_writer)
-    monkeypatch.setattr(evidence_resolution, "summary", summary_after_a_possible_commit)
+    monkeypatch.setattr(cases, "import_coverage", coverage_then_let_the_writer_commit)
     writer = threading.Thread(target=queued_writer, name="synthetic-stats-writer", daemon=True)
     writer.start()
     try:
         first = client.get(f"/api/v1/cases/{cid}/stats")
-        assert writer_done.wait(5), "writer remained blocked after the stats request returned"
+        assert writer_done.wait(5)
         writer.join(timeout=5)
         assert not writer.is_alive()
         assert not writer_errors, repr(writer_errors)

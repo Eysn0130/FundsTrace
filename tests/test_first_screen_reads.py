@@ -52,12 +52,12 @@ def test_the_first_screen_answers_while_a_writer_holds_the_database(client, make
 
 
 def test_statistics_short_of_the_interactive_budget_borrow_the_write_headroom(client, make_case, monkeypatch):
-    """A case whose projections outgrow the snapshot's interactive budget is read under the lock with
-    the write headroom, as before: the statistics are the same, never an error."""
-    from app import funds_projection
+    """A case whose projections outgrow the snapshot's interactive budget is computed in the
+    background under the write headroom: the route answers at once (computing), never an error,
+    and then answers what a fitting budget would have."""
+    from app import funds_projection, stats_cache
     cid = make_case("SYN first screen short")
     register(client, cid, book("ours.csv", [_line("09:00:00", OURS, THEIRS, "贷", 100, 100)]))
-    expected = client.get(f"/api/stats?case_id={cid}").json()
     summary, borrowed = funds_projection.summary, []
 
     def short(*args, **kwargs):
@@ -67,4 +67,10 @@ def test_statistics_short_of_the_interactive_budget_borrow_the_write_headroom(cl
         return summary(*args, **kwargs)
     monkeypatch.setattr(funds_projection, "summary", short)
     response = client.get(f"/api/stats?case_id={cid}")
-    assert response.status_code == 200 and response.json() == expected and borrowed == [True]
+    assert response.status_code == 200 and response.json() == {"case_id": cid, "stats_status": "computing"}
+    assert stats_cache.wait_idle(60) and borrowed == [True]
+    borrowed_answer = client.get(f"/api/stats?case_id={cid}").json()
+    monkeypatch.setattr(funds_projection, "summary", summary)
+    with db.transaction():
+        db.x("delete from case_stats_cache where case_id=?", [cid])
+    assert borrowed_answer == client.get(f"/api/stats?case_id={cid}").json()

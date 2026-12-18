@@ -73,10 +73,11 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const unlink = linkAbortSignal(session.signal, controller);
     if (controller.signal.aborted) return unlink;
     setPage(null); setStats(null); setSelectedFlow(null); setLoading(true); setError('');
-    Promise.all([runUnlessAborted(controller.signal, () => client.stats(controller.signal)), runUnlessAborted(controller.signal, () => client.flows(filters, controller.signal))])
+    // A large case's statistics still being computed leave its facts unshown ('—'); the ledger still loads.
+    Promise.all([runUnlessAborted(controller.signal, () => client.stats(controller.signal).catch((reason: unknown) => (reason as { code?: string })?.code === 'stats_computing' ? null : Promise.reject(reason))), runUnlessAborted(controller.signal, () => client.flows(filters, controller.signal))])
       .then(([nextStats, nextPage]) => {
         if (!live || controller.signal.aborted) return;
-        if (nextStats.case_id !== context.caseId || nextPage.case_id !== context.caseId || nextPage.items.some(row => row.case_id !== context.caseId)) throw new Error('返回的案件与当前案件不一致，请重新加载。');
+        if ((nextStats && nextStats.case_id !== context.caseId) || nextPage.case_id !== context.caseId || nextPage.items.some(row => row.case_id !== context.caseId)) throw new Error('返回的案件与当前案件不一致，请重新加载。');
         // A withdrawal may retire the saved page while this case is hidden.
         // Re-read only the submitted query, never the text still being edited.
         const lastPage = Math.max(1, Math.ceil(nextPage.total / nextPage.page_size));

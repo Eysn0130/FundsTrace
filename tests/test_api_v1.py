@@ -12,7 +12,7 @@ import time
 import pandas as pd
 import pytest
 
-from app import main
+from app import analysis_snapshot, main
 from app import license as licensing
 from app.services import cases, imports
 from funds_assertions import unresolved_funds
@@ -151,12 +151,15 @@ def test_case_stats_keep_currencies_separate_and_empty_case_explicit(client, dat
     assert empty["statistics_policy"] == "selected-transactions-v1"
     database.executemany("insert into flows(case_id,amount,currency) values (?,?,?)", [
         (cid, Decimal("12.34"), "CNY"), (cid, Decimal("0.01"), "CNY"), (cid, Decimal("9.87"), "USD")])
+    # Product writers move the analysis revision with their rows; these synthetic rows do it here.
+    analysis_snapshot.invalidate(cid)
     mixed = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert mixed["amount_total"] is None and mixed["currency"] is None
     assert mixed["amount_totals"] == [{"currency": "CNY", "amount": "12.35"}, {"currency": "USD", "amount": "9.87"}]
     assert mixed["flows"] == 3
     assert mixed["funds"] == unresolved_funds(3, ("CNY", "12.35"), ("USD", "9.87"))
     database.x("update flows set currency=null where currency='USD'")
+    analysis_snapshot.invalidate(cid)
     unknown = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert unknown["amount_total"] is None
     assert unknown["amount_totals"] == [{"currency": "", "amount": "9.87"}, {"currency": "CNY", "amount": "12.35"}]
