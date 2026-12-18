@@ -114,7 +114,7 @@ def test_statistics_computed_under_a_revision_that_moved_on_are_dropped(client, 
     cid = _case(client, make_case, "SYN stats moved on")
     client.get(_paths(cid)["legacy"])
     assert stats_cache.wait_idle(30)
-    monkeypatch.setattr(stats_cache, "_large", lambda case_id: True)
+    # A small case: the worker computes in a committed view, holding no lock a writer waits for.
     compute, calls, stores = stats_cache._computers["legacy"], [], []
 
     def write_midway(case_id):
@@ -124,6 +124,7 @@ def test_statistics_computed_under_a_revision_that_moved_on_are_dropped(client, 
             writer = threading.Thread(target=_write, args=(case_id,))
             writer.start()
             writer.join(30)
+            assert not writer.is_alive(), "the write waited for the statistics being computed"
         calls.append(answer["analysis_revision"])
         return answer
     monkeypatch.setitem(stats_cache._computers, "legacy", write_midway)
