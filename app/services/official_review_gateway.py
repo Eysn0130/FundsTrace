@@ -510,7 +510,7 @@ class _ReviewExchange:
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
         self._fit_witness(text)
-        self.tool_receipt = {"tool": tool.name, "target": dict(self.call.target),
+        self.tool_receipt = {"tool": tool.name, "target": wire.recorded_target(tool, self.call.target),
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "result_chars": len(text),
                              "summary": kept, "seconds": seconds,

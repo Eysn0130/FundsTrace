@@ -59,6 +59,11 @@ class _WritersLock:
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
+        elif _read_admission._is_owned() and not self._inner._is_owned():
+            _violation("writers_lock_after_read_admission")
+        return self._take(blocking, timeout)
+
+    def _take(self, blocking, timeout):
         if acquired := self._inner.acquire(blocking, timeout):
             if self.owner == threading.get_ident():
                 self._depth += 1
@@ -83,7 +88,25 @@ class _WritersLock:
         return self._inner._is_owned()
 
 
+class _LoansLock(_WritersLock):
+    """Held for one memory loan (``memory_headroom``): the budget is the instance's, so one borrower
+    at a time. Taken before the writers' lock, never after it or within a read snapshot: the order is
+    loans, writers, read admission, so a borrower that waits for another holds nothing a writer
+    needs, and a writer that does not borrow never waits for a loan."""
+
+    def acquire(self, blocking=True, timeout=-1):
+        if not self._inner._is_owned():
+            if in_read_snapshot():
+                _violation("loans_lock_in_read_snapshot")
+            elif _lock._is_owned():
+                _violation("loans_lock_after_writers_lock")
+            elif _read_admission._is_owned():
+                _violation("loans_lock_after_read_admission")
+        return self._take(blocking, timeout)
+
+
 _lock = _WritersLock()
+_loans = _LoansLock()
 _con = None
 _closed = False  # set by close(): the process ends its database and no thread opens it again
 _transaction_state = threading.local()
@@ -273,7 +296,7 @@ def set_memory_relief(factory):
 
 
 @contextmanager
-def memory_headroom(reason: str, *, relieve=False):
+def memory_headroom(reason: str, *, relieve=False, wait=True):
     """Raise DuckDB's buffer budget for one long write and put back the value it had before.
 
     An upgrade re-read keeps a whole case's new and withdrawn rows in one
@@ -288,6 +311,9 @@ def memory_headroom(reason: str, *, relieve=False):
     budget it cannot free) is recorded with ``reason`` and never changes the
     write's outcome: the budget is high for the time being, and the next
     re-read or revert, or a restart, puts back the one from before.
+    Without ``wait``, a read snapshot open elsewhere (which a reader may keep
+    until this write returns) is not waited for: nothing is borrowed, and the
+    context yields None.
     """
     global _active_headroom, _headroom_text
     _require_writable()
@@ -311,14 +337,27 @@ def memory_headroom(reason: str, *, relieve=False):
                 from . import diagnostics
                 diagnostics.record("memory_relief_failed", error=error, code=reason)
     try:
-        with _lock:
-            if getattr(_transaction_state, "depth", 0):
-                raise RuntimeError("memory headroom is set outside a transaction")
+        # The loan, not the writers' lock, is held while it lasts: a writer that does not borrow
+        # commits meanwhile, and a reader that borrows (the ledgers of a case, read one statement
+        # at a time) keeps no writer waiting. Set and reset under the writers' lock.
+        if getattr(_transaction_state, "depth", 0):
+            raise RuntimeError("memory headroom is set outside a transaction")
+        _loans.acquire()
+        lending = True
+        try:
             if _active_headroom is not None:
+                # This thread's own loan: the loans lock admits no other thread's.
                 yield _active_headroom[0]
                 return
-            with _headroom(reason) as target:
+            with _headroom(reason, wait=wait) as target:
+                if target is None:
+                    # Nothing lent (a reader's snapshot holds the admission): another borrower need not wait.
+                    _loans.release()
+                    lending = False
                 yield target
+        finally:
+            if lending:
+                _loans.release()
     finally:
         relief.close()
         if relieve:
@@ -329,28 +368,45 @@ def memory_headroom(reason: str, *, relieve=False):
 
 
 @contextmanager
-def _headroom(reason):
-    """memory_headroom's loan, under the lock; see there."""
+def _headroom(reason, *, wait=True):
+    """memory_headroom's loan, under the loans lock; see there."""
     global _active_headroom, _headroom_text, _headroom_thread
-    c = con()
-    with _read_admission:
-        text = _limit_text(c)
-        previous = _current_limit(c)
-        growth = _write_growth()
-        used = 0
-        if growth and previous >= 1024**3:
-            used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
-        target = headroom_bytes(previous, used=used, growth=growth)
-        # Allow one worker per spare 512 MiB, bounded by both actual
-        # physical headroom and the unoccupied part of the DuckDB budget.
-        workers = max(1, min(growth, target - used) // (512 * 1024**2))
-        if target != previous:
-            c.execute(f"set memory_limit='{int(target)}B'")
-        elif _memory_text is not None and text == _headroom_text:
-            # A previous reset failed and current pressure permits no
-            # increase. Restore before this write uses the old high limit.
-            _set_memory_limit(c, previous)
-            _headroom_text = None
+    with _lock:
+        c = con()
+        admitted = _read_admission.acquire(blocking=wait)
+        if admitted:
+            try:
+                text = _limit_text(c)
+                previous = _current_limit(c)
+                if _memory_text is not None and text == _headroom_text:
+                    # A previous reset failed: put back the budget from before first. While the
+                    # engine still refuses, nothing is raised further and nothing is reset after.
+                    try:
+                        _set_memory_limit(c, previous)
+                        _headroom_text = None
+                        text = _limit_text(c)
+                    except Exception as error:  # noqa: BLE001 - retried by the next loan
+                        from . import diagnostics
+                        diagnostics.record("memory_headroom_reset_failed", error=error, code=reason)
+                if _headroom_text is not None and text == _headroom_text:
+                    target = previous = memory_bytes(text)
+                    workers = 1
+                else:
+                    growth = _write_growth()
+                    used = 0
+                    if growth and previous >= 1024**3:
+                        used = c.execute("select coalesce(sum(memory_usage_bytes),0) from duckdb_memory()").fetchone()[0]
+                    target = headroom_bytes(previous, used=used, growth=growth)
+                    # Allow one worker per spare 512 MiB, bounded by both actual
+                    # physical headroom and the unoccupied part of the DuckDB budget.
+                    workers = max(1, min(growth, target - used) // (512 * 1024**2))
+                    if target != previous:
+                        c.execute(f"set memory_limit='{int(target)}B'")
+            finally:
+                _read_admission.release()
+    if not admitted:
+        yield None
+        return
     _active_headroom, _headroom_thread = (target, workers), threading.get_ident()
     try:
         yield target
@@ -359,7 +415,8 @@ def _headroom(reason):
         if target != previous:
             raised_text = None
             try:
-                with _read_admission:
+                with _lock, _read_admission:
+                    c = con()
                     raised_text = _limit_text(c)
                     _set_memory_limit(c, previous)
                     _headroom_text = None
@@ -401,7 +458,7 @@ def import_transaction(*, single_thread=False):
             return
         c = con()
         workers = 1 if single_thread else 4
-        if _active_headroom is not None and workers > 1:
+        if _active_headroom is not None and _headroom_thread == threading.get_ident() and workers > 1:
             workers = min(workers, _active_headroom[1])
             if workers > 1:
                 workers = min(workers, write_resources.idle_cpus())
@@ -1295,8 +1352,11 @@ def con():
                 # otherwise the optimizer joins every flow by case first.
                 from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
-                candidate.execute(f"""create or replace view source_effective_flows as
-                    with recursive {table_cancellation_links.ctes()},
+                def source_effective_sql(case=None):
+                    """The source-effective flows; with ``case`` (a SQL expression) only that case's,
+                    every lookup started from that case's rows (the same rows as filtering the whole)."""
+                    scope = (lambda alias: f"and {alias}.case_id={case}") if case is not None else (lambda alias: "")
+                    return f"""with recursive {table_cancellation_links.ctes(case=case)},
                     table_cancel_proofs as materialized (
                       select c.case_id,c.record_key,c.member_path,c.source_row,c.details_json,cm.sha256
                       from import_records c
@@ -1305,7 +1365,7 @@ def con():
                         and cm.member_path=c.member_path
                       where p.row_kind='table_record' and p.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
-                        and {table_cancellation_links.active_support_sql('p')}
+                        and {table_cancellation_links.active_support_sql('p')} {scope('c')}
                     ), table_cancel_positions as materialized (
                       select c.*,rm.source_id
                       from table_cancel_proofs c
@@ -1360,6 +1420,7 @@ def con():
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
+                        {scope('c')}
                     ), feedback_records as materialized (
                       select r.case_id,r.source_id,r.record_no,p.any_currency,p.currency
                       from import_records r join feedback_proofs p on p.case_id=r.case_id and p.record_key=r.record_key
@@ -1373,12 +1434,16 @@ def con():
                     ), nonfinancial as materialized (
                       select l.case_id,l.flow_id from source_ledger_index l join flows f
                         on l.case_id=f.case_id and l.flow_id=f.id
-                      where f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')=''
+                      where (f.amount<=0 or coalesce(f.payer_account,'')='' and coalesce(f.payee_account,'')='') {scope('l')}
                     )
                     select f.* from flows f
                     anti join nonfinancial n on n.case_id=f.case_id and n.flow_id=f.id
                     anti join feedback_cancelled_flows b on b.case_id=f.case_id and b.id=f.id
-                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id""")
+                    anti join table_cancelled_flows t on t.case_id=f.case_id and t.flow_id=f.id
+                    {"where f.case_id=" + case if case is not None else ""}"""
+                candidate.execute("create or replace view source_effective_flows as " + source_effective_sql())
+                candidate.execute("create or replace macro case_source_effective_flows(cid) as table "
+                                  + source_effective_sql("cid"))
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
                 # An own account written like a placeholder (000000) keeps its key;
@@ -1492,6 +1557,17 @@ def con():
                     {endpoint_joins}
                     {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
+                # One case's effective flows, computed from that case's rows alone: a reader of one case
+                # passes it here instead of filtering effective_flows, whose lookups run over every case.
+                case_projection = (effective_projection
+                                   .replace("(select * from card_account_aliases)",
+                                            "(select * from card_account_aliases where case_id=cid)", 1)
+                                   .replace("from source_effective_flows f", "from case_source_effective_flows(cid) f", 1)
+                                   .replace("left join flow_source_card_projection c on",
+                                            "left join (select * from flow_source_card_projection where case_id=cid) c on", 1))
+                if case_projection.count("cid") != 3:
+                    raise RuntimeError("case_effective_flows: the effective projection no longer has the three readers this macro scopes")
+                candidate.execute("create or replace macro case_effective_flows(cid) as table " + case_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
                     with aliases as (
@@ -1659,6 +1735,16 @@ def q(sql, params=None):
         if "trade_time" in row and row.get("trade_time_original"):
             row.update(transaction_time.public(row))
     return clean(rows)
+
+
+def case_flows(case_id):
+    """``effective_flows`` of one case, computed from that case's rows alone (``case_effective_flows``)."""
+    return f"case_effective_flows({int(case_id)})"
+
+
+def case_source_flows(case_id):
+    """``source_effective_flows`` of one case, computed from that case's rows alone."""
+    return f"case_source_effective_flows({int(case_id)})"
 
 
 def q_raw(sql, params=None):

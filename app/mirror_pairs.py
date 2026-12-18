@@ -267,7 +267,7 @@ def _two_ledger_rows(case_id, books, *, cross_basis):
     Ordinary rule keys require one basis and exclude conflicts. Neither path
     filters out same-side copies before deciding which ledgers meet.
     """
-    source, params = mirror_relations.comparison_source(books)
+    source, params = mirror_relations.comparison_source(books, case_id)
     key = "payer_account,payee_account,amount,currency"
     excluded = "m.status='confirmed'" if cross_basis else "m.status in ('confirmed','conflict')"
     basis = "case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis"
@@ -360,9 +360,9 @@ def _precision(case_id, rows):
 def _coverage(case_id, accounts):
     if not accounts:
         return {}
-    return {row["self_account"]: (row["first_day"], row["last_day"]) for row in db.q_raw("""
+    return {row["self_account"]: (row["first_day"], row["last_day"]) for row in db.q_raw(f"""
         select self_account,min(cast(trade_time as date)) first_day,max(cast(trade_time as date)) last_day
-        from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
           and trade_time is not null group by self_account""", [case_id, sorted(accounts)])}
 
 
@@ -1814,10 +1814,10 @@ def _reciprocal_gaps(case_id, found, references, classes):
 
     wanted = {row["id"] for pair in pairs for row in pair}
     accounts = sorted({row["self_account"] for pair in pairs for row in pair})
-    rows = db.q_raw("""select id, self_account, payer_account, payee_account, amount, currency,
+    rows = db.q_raw(f"""select id, self_account, payer_account, payee_account, amount, currency,
         balance, trade_time, trade_time_utc,
         case when trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from effective_flows where case_id=? and self_account in (select unnest(?::varchar[]))
+        from {db.case_flows(case_id)} where case_id=? and self_account in (select unnest(?::varchar[]))
         order by coalesce(trade_time_utc,trade_time)""", [case_id, accounts])
     # Count each payment once, including same-side judgments already in force.
     rows = [r for r in rows if r["id"] not in classes.kept]
@@ -2547,7 +2547,7 @@ def _pending_candidates(case_id, used, classes=None):
     # reading every flow whole held about 1 GiB). Both reads see one transaction.
     with nullcontext() if db.in_read_snapshot() else db.transaction():
         classes = classes or _Classes(case_id)
-        source, params = mirror_relations.comparison_source(classes.books)
+        source, params = mirror_relations.comparison_source(classes.books, case_id)
         reversals, paired = classes.reversals
         chosen = db.q_raw(f"""with ef as materialized (
                 select id,payer_account,payee_account,self_account,trim(self_name) own_name,amount,currency,trade_time,
@@ -3670,7 +3670,7 @@ def _present(case_id, flow_ids):
                 and f.trade_time is not null, false) shaped,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status='confirmed') confirmed
-        from effective_flows f
+        from {db.case_flows(case_id)} f
         where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
 
 
@@ -3747,7 +3747,7 @@ def reused_numbers(case_id, books=None, rep=None, flow_ids=None):
     posting (every known fact alike; a fact one copy leaves blank differs from nothing) are no reuse, nor
     are records of one same-side payment (``rep``). With ``flow_ids``, only the numbers these write."""
     rep = rep or (lambda flow_id: flow_id)
-    source, params = mirror_relations.comparison_source(books)
+    source, params = mirror_relations.comparison_source(books, case_id)
     only = """ and (self_account,paying,serial) in (select (self_account,paying,serial) from numbered
                     where id in (select unnest(?::bigint[])))""" if flow_ids is not None else ""
     rows = db.q_raw(f"""with numbered as materialized (
@@ -4136,7 +4136,7 @@ def _card_names(case_id, links):
     owners = defaultdict(set)
     if not links:
         return owners, {}
-    for row in db.q_raw("""select distinct self_account,trim(self_name) own_name from effective_flows
+    for row in db.q_raw(f"""select distinct self_account,trim(self_name) own_name from {db.case_flows(case_id)}
             where case_id=? and coalesce(trim(self_name),'')<>''""", [case_id]):
         owners[row["own_name"]].add(row["self_account"])
     ids = sorted({flow_id for pair in links for flow_id in pair})
@@ -4340,7 +4340,7 @@ _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amoun
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
         f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
         case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-    from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+    from {flows} f where f.case_id=? and f.id in (select unnest(?::bigint[]))
         and f.id between ?::bigint and ?::bigint"""
 
 
@@ -4350,7 +4350,7 @@ def _member_rows(case_id, flow_ids):
     ids = sorted(flow_ids)
     if not ids:
         return {}
-    return {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, ids, ids[0], ids[-1]])}
+    return {row["id"]: row for row in db.q_raw(_ROW_SQL.format(flows=db.case_flows(case_id)), [case_id, ids, ids[0], ids[-1]])}
 
 
 PAIR_PAGE = 20

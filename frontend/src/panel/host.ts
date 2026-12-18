@@ -21,11 +21,11 @@ export interface FundsCaseClientV1 {
   readonly binding: FundsScopeBindingV1;
   stats(signal?: AbortSignal): Promise<CaseStats>;
   flows(filters: FundsFlowFiltersV1, signal?: AbortSignal): Promise<FlowPage>;
-  /** When true, a previewId (32 hex) passed to preview lets job(previewId) report rows read while it runs. */
+  /** When true, a previewId (32 hex) passed to preview or repreview lets job(previewId) report rows read while it runs. */
   readonly reportsPreviewProgress?: boolean;
   preview(file: File, signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
   previewDirectory?(files: File[], signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
-  repreview(importId: string, body: RepreviewRequest, signal?: AbortSignal): Promise<ImportPreview>;
+  repreview(importId: string, body: RepreviewRequest, signal?: AbortSignal, previewId?: string): Promise<ImportPreview>;
   importModelTrial?(importId: string, body: ImportModelTrialRequest, signal?: AbortSignal): Promise<ModelTrialResult>;
   importReferenceTrial?(importId: string, body: ImportReferenceTrialRequest, signal?: AbortSignal): Promise<ModelTrialResult>;
   importColumnEvidence?(importId: string, body: ImportColumnEvidenceRequest, signal?: AbortSignal): Promise<ImportColumnEvidence>;

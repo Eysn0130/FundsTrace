@@ -179,3 +179,16 @@ def test_closing_ends_a_held_batch_request():
 def test_unknown_priority_is_refused():
     with pytest.raises(ValueError):
         Relay(Upstream(), "k", model="m", priority="urgent")
+
+
+def test_after_the_model_failed_further_requests_are_refused_without_a_model_call():
+    from app.services.knowledge.relay import MODEL_FAILURES
+    upstream = Upstream(*[Yield(0.01, failed=True)] * MODEL_FAILURES)
+    with Relay(upstream, "k", model="m", embedding="e", priority="batch") as relay:
+        status, _ = post(relay, "/v1/chat/completions", chat(), "k")
+        assert status == 502 and relay.model_failed and len(upstream.seen) == MODEL_FAILURES
+        # The engine retries and embeds on: answered at once, no model is asked (and none restarted).
+        for path in ("/v1/chat/completions", "/v1/embeddings"):
+            status, _ = post(relay, path, {"input": "x"} if "embed" in path else chat(), "k")
+            assert status == 502
+    assert len(upstream.seen) == MODEL_FAILURES and [c["code"] for c in relay.calls] == [502, 502, 502]

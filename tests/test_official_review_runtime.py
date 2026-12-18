@@ -474,9 +474,22 @@ def test_relay_reports_probe_errors_and_rejects_an_unterminated_status_line():
     assert check["pipe"] == "incomplete"
 
 
-def test_windows_review_ships_switched_off():
-    # Read from the source: the fixture above switches the loaded module on.
-    assert re.findall(r"^WINDOWS_REVIEW = (\w+)$", Path(host.__file__).read_text(), re.M) == ["False"]
+def test_windows_review_is_on_only_for_evidenced_builds(monkeypatch):
+    assert host.WINDOWS_REVIEW_BUILDS == {20348, 26100, 26200, 26300}
+
+    class Version:
+        def __init__(self, build):
+            self.platform_version = (10, 0, build)
+            # What a process without a compatibility manifest is told; never read.
+            self.build = 9200
+
+    monkeypatch.setattr(host.sys, "platform", "win32")
+    for build, on in ((19045, False), (22631, False), (20348, True), (26100, True), (26200, True), (26300, True),
+                      (26301, False)):
+        monkeypatch.setattr(host.sys, "getwindowsversion", lambda build=build: Version(build), raising=False)
+        assert host._windows_review() is on, build
+    monkeypatch.setattr(host.sys, "platform", "darwin")
+    assert host._windows_review() is False
 
 
 @windows

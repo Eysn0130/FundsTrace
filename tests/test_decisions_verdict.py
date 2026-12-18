@@ -349,3 +349,56 @@ def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
     kept, _ = _agent(submitted=[_reply(comment=fits)], verdict=_SPEC)
     assert kept.verdict.comment == fits and kept.verdict.comment_dropped is False
     assert investigate.read_verdict(long, _SPEC).comment_dropped is True
+def _counterparty_row(**changes):
+    row = evidence_trace.CounterpartyRow(
+        "synthetic.csv", 1, 5, ("S", 4),
+        [[1, "交易时间", "2026-01-01 10:00:00"], [2, "交易金额", "100.00"], [3, "对方账号", ""],
+         [4, "摘要", "转SYN-C-0003 于SYN-C-0007"], [5, "对方户名", None]],
+        4, 1, 11, "SYN-B-0002", "out", "100.00", "CNY", "2026-01-01 10:00:00")
+    return row._replace(**changes)
+
+
+def test_the_counterparty_question_lists_the_competition_the_check_enumerates():
+    row = _counterparty_row()
+    found = evidence_trace.counterparty_dossier(row)
+    # In 0.2.1 a question is asked only of a row with exactly one external number: no number:N<k> rival.
+    assert evidence_trace.counterparty_competition(row) == {"own:self": "标出的号码其实是本方号码或本方别名"}
+    assert found.rivals == tuple(evidence_trace.counterparty_competition(row)) == ("own:self",)
+    assert not any(code.startswith("number:") for code in found.rivals)
+    assert found.version == "trace-counterparty-dossier-v1" and found.over is None
+    assert found.refs == {f"C{column}": ("S", 4, column) for column in range(1, 6)}
+    assert '"标出号码所在格":"C4","标出的号码":"SYN-C-0003"' in found.text and '[5,"对方户名",null]' in found.text
+    assert found == evidence_trace.counterparty_dossier(row)
+    two = evidence_trace.counterparty_competition(row._replace(others=(5,)))
+    assert tuple(two) == ("own:self", "number:N1")
+    with pytest.raises(ValueError):
+        evidence_trace.counterparty_dossier(row._replace(candidate=9))
+    # The number is cut from its cell at the enumerated place: a cell writing two numbers shows the one asked.
+    other = evidence_trace.counterparty_dossier(row._replace(start=13, end=23))
+    assert '"标出的号码":"SYN-C-0007"' in other.text and other.digest != found.digest
+    for place in ({"start": 11, "end": 11}, {"start": 13, "end": 24}, {"start": -1, "end": 3},
+                  {"candidate": 5, "start": 0, "end": 1}):
+        with pytest.raises(ValueError):
+            evidence_trace.counterparty_dossier(row._replace(**place))
+
+
+def test_the_counterparty_answer_stands_on_the_numbers_cell_and_only_yes_excludes():
+    row = _counterparty_row()
+    spec = evidence_trace.counterparty_spec(row, evidence_trace.counterparty_dossier(row))
+    submission = investigate.Submission(tuple(evidence_trace.COUNTERPARTY_OPTIONS), spec)
+    own = {"rival": "own:self", "why": "account_differs", "refs": ["C4"]}
+    yes = {"answer": "YES", "confidence": 0.9, "basis": ["C4", "C5"], "excluded": [own]}
+    assert investigate.read_submission(yes, submission)[1] is None
+    assert investigate.read_submission({**yes, "basis": ["C5"]}, submission)[1] == "contradiction"
+    assert investigate.read_submission({**yes, "answer": "NO"}, submission)[1] == "contradiction"
+    assert investigate.read_submission({**yes, "answer": "DEFER", "basis": ["C4"], "excluded": []},
+                                       submission)[1] is None
+    assert investigate.read_submission({**yes, "basis": ["R0"]}, submission)[1] == "out_of_range"
+
+
+def test_the_counterparty_dossier_bytes_are_pinned():
+    # Changing these bytes changes trace-counterparty-dossier-v1: bump the version instead of the digest.
+    assert evidence_trace.counterparty_dossier(_counterparty_row()).digest == _PINNED_COUNTERPARTY
+
+
+_PINNED_COUNTERPARTY = "1e6bec074050471ee35905f4db2dbd7475ec99a1c5db7f1948b20da96639df04"

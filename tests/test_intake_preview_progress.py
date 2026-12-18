@@ -87,3 +87,92 @@ def test_folder_progress_adds_the_rows_of_each_member_once(client, make_case, mo
                            headers={"X-FundsTrace-Preview-Id": uuid.uuid4().hex})
     assert response.status_code == 200, response.text
     assert [sink.total for sink in sinks] == [2 * 51]
+
+
+def zip_of(count, rows):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for n in range(count):
+            archive.writestr(f"m{n}.csv", rows_csv(rows))
+    return buffer.getvalue()
+
+
+def test_an_archive_reports_an_increasing_share_and_then_summarizing(client, make_case, monkeypatch):
+    cid = make_case("SYN archive share")
+    sinks, install = [], import_progress.reporting
+
+    def capture(sink):
+        sinks.append(sink)
+        return install(sink)
+
+    shares, summarized = [], []
+    original_next, original_summary = import_progress.next_member, import_progress.summarizing
+
+    def next_member(size=None):
+        if sinks:
+            shares.append(sinks[0].percent)
+        original_next(size)
+
+    def summarizing():
+        original_summary()
+        summarized.append((sinks[0].summarizing, sinks[0].percent))
+
+    monkeypatch.setattr(import_progress, "reporting", capture)
+    monkeypatch.setattr(import_progress, "next_member", next_member)
+    monkeypatch.setattr(import_progress, "summarizing", summarizing)
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("pack.zip", zip_of(4, 2000))},
+                           headers={"X-FundsTrace-Preview-Id": uuid.uuid4().hex})
+    assert response.status_code == 200, response.text
+    # Measured against the members' expanded bytes, never the compressed archive.
+    assert shares[0] == 0 and all(later > earlier for earlier, later in zip(shares, shares[1:]))
+    assert 60 <= shares[-1] <= 80
+    assert summarized and summarized[0][0] is True and summarized[0][1] >= 95
+
+
+def test_a_repreview_reports_through_its_own_preview_id(client, make_case, monkeypatch):
+    from app.services import imports
+
+    cid = make_case("SYN repreview progress")
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("a.csv", rows_csv(5000))}).json()
+    preview_id, seen = uuid.uuid4().hex, []
+    original = imports._repreview
+
+    def observed(*args):
+        result = original(*args)
+        seen.append(imports.progress(cid, preview_id))
+        return result
+
+    monkeypatch.setattr(imports, "_repreview", observed)
+    response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview",
+                           json={"mode": view["mode"], "mapping": view["mapping"],
+                                 "ready_revision": view["ready_evidence"]["revision"]},
+                           headers={"X-FundsTrace-Preview-Id": preview_id})
+    assert response.status_code == 200, response.text
+    [job] = seen
+    assert (job["stage"], job["done"], job["message"]) == ("previewing", 5001, imports.SUMMARIZING_MESSAGE)
+    assert 0 <= job["percent"] <= 99
+    assert client.get(f"/api/v1/cases/{cid}/imports/{preview_id}").status_code == 404
+
+
+def test_the_share_never_reaches_one_hundred_before_the_preview_returns():
+    rows = import_progress.Rows()
+    assert rows.percent is None
+    rows.bytes_total, rows.member_bytes, rows.member_share = 100, 100, 1.0
+    assert rows.percent == 99
+
+
+def test_a_second_reading_pass_neither_summarizes_nor_moves_the_share_back():
+    sink = import_progress.Rows()
+    with import_progress.reporting(sink):
+        import_progress.expect(1000)
+        import_progress.rows_interpreted(800, 1000)
+        assert sink.percent == 80
+        import_progress.summarizing()
+        assert sink.summarizing and sink.percent == 99
+        # Another pass over the same original (a retry or a reference check).
+        import_progress.reading()
+        import_progress.rows_interpreted(100, 1000)
+        assert not sink.summarizing and sink.percent == 99

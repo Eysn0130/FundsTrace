@@ -24,12 +24,13 @@ from typing import Mapping, NamedTuple
 
 from . import evidence
 from .evidence import Finding, Tool, Unavailable, render
-from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _order, _records, _revision, _show,
-                            _span, _valid_id, _when, _written)
+from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _records, _revision, _show, _span,
+                            _tied, _valid_id, _when, _written, ordered)
 
-VERSION = "evidence-trace-v4"
+# v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
+VERSION = "evidence-trace-v5"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
-# either way). The tool shows and the program's check of a written counterparty uses this one horizon, so the
+# either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
 COUNTER_HORIZON = 3
 LIST = 1_500
@@ -94,7 +95,7 @@ def _day(row, arrival):
     return row.wall.date()
 
 
-_MARK = {"after": "", "same": "（同一时刻）", "overlap": "（时间范围重叠，先后不定）", "undated_arrival": "（到账仅日期，先后不定）",
+_MARK = {"after": "", "same": "（同一时刻，先后不定）", "stated_after": "（同一时刻，原件写明在到账之后）", "overlap": "（时间范围重叠，先后不定）", "undated_arrival": "（到账仅日期，先后不定）",
          "undated": "（仅日期，先后不定）", "other_basis": "（时间基准不同，先后不可比）"}
 
 
@@ -103,8 +104,16 @@ def _window(ledger, window):
         raise ArgumentError(f"window 须是 {'、'.join(WINDOWS)} 之一。")
     label, span = WINDOWS[window]
     arrival = ledger.arrival
-    placed = [(row, _after(arrival, row)) for row in ledger.rows
-              if row.id != arrival.id and 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days]
+    at = next((index for index, row in enumerate(ledger.rows) if row.id == arrival.id), None)
+    placed = []
+    for index, row in enumerate(ledger.rows):
+        if row.id == arrival.id or not 0 <= (_day(row, arrival) - arrival.wall.date()).days <= span.days:
+            continue
+        where = _after(arrival, row)
+        if where == "same" and row.tie == arrival.tie == "stated" and at is not None:
+            # One instant whose sources state the order: the row stands where they put it.
+            where = "stated_after" if index > at else None
+        placed.append((row, where))
     return label, [(row, where) for row, where in placed if where is not None]
 
 
@@ -114,13 +123,13 @@ def window_outflows(ledger, window):
     label, placed = _window(ledger, window)
     out = [(row, where) for row, where in placed if row.way == "out"]
     arrivals = [(row, where) for row, where in placed if row.way == "in"]
-    unordered = sum(1 for _row, where in arrivals if where != "after")
+    unordered = sum(1 for _row, where in arrivals if where not in ("after", "stated_after"))
     equal = sum(1 for row, _where in out if row.amount == arrival.amount and row.currency == arrival.currency)
     head = (f"{_show(_own_number(arrival))}于{_when(arrival)}{_written(arrival)}收{arrival.amount}{arrival.currency}"
             + (f"（来自{_show(_other_number(arrival))}）" if arrival.counterpart else "")
             + f"，{label}{'（按到账原件所写日期计）' if arrival.utc else ''}本账本同币种流出{len(out)}笔（其中与收入同额{equal}笔），其间另有收入{len(arrivals)}笔"
             + (f"（其中{unordered}笔与到账先后不定或不可比）" if unordered else ""))
-    parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where]}"
+    parts = [f"{'：' if index == 0 else '；'}{_line(row)}{_MARK[where] or _tied(row)}"
              + (f" 去向{_show(_other_number(row))}" if row.counterpart else "")
              for index, (row, where) in enumerate(out)]
     text, cut, shown = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
@@ -128,7 +137,8 @@ def window_outflows(ledger, window):
                "arrivals_order_unknown": unordered,
                "order_unknown": sum(1 for _row, where in placed if where in ("undated", "undated_arrival", "overlap")),
                "other_basis": sum(1 for _row, where in placed if where == "other_basis"),
-               "same_instant": sum(1 for _row, where in placed if where == "same"), "listed": shown}
+               "same_instant": sum(1 for _row, where in placed if where == "same"),
+               "stated_after": sum(1 for _row, where in placed if where == "stated_after"), "listed": shown}
     cited = tuple(row.source for row in (arrival, *(row for row, _where in out[:shown])) if row.source)
     return Finding(text, numbers, cited, cut)
 
@@ -140,19 +150,20 @@ def balance_recount(case_id, ledger, window):
 
     label, placed = _window(ledger, window)
     arrival = ledger.arrival
-    rows = [arrival, *(item for item, _ in placed)]
+    rows = [arrival, *(item for item, _ in placed)]  # in the ledger's order: its sources' where they state one
     if not arrival.account or not arrival.currency or not all(row.source for row in rows):
         raise Unavailable("source_unavailable")
     # A broad timestamp may overlap several more precise ones. Neither a tie nor
     # the physical order chosen for display establishes adjacency in time.
     mixed = any(row.utc != arrival.utc for row in rows)
     unordered, latest = set(), None
-    for row in sorted(rows, key=_order):
+    for row in rows:
         low, high = _span(row)
-        if latest and low <= latest[0]:
+        # Rows of one instant whose sources state their order are in that order: adjacent, not unordered.
+        if latest and low <= latest[0] and not (row.tie == latest[2].tie == "stated" and row.time == latest[2].time):
             unordered.update((latest[1], row.id))
         if not latest or high > latest[0]:
-            latest = high, row.id
+            latest = high, row.id, row
 
     evidence = balance_chain.ledger_evidence(case_id, [row.id for row in rows])
     numbers = {"steps": len(placed), "matches": 0, "mismatches": 0, "unknown": 0, "chain_links": 0}
@@ -231,8 +242,8 @@ def _cell(value):
 
 def mirrors(case_id, record, days=COUNTER_HORIZON):
     """(rows the other end's own ledger has, or None when the other end is unknown; its rows of the record's
-    currency and amount, the other way, within `days` of the record's written day). The check of a written
-    counterparty calls this too."""
+    currency and amount, the other way, within `days` of the record's written day). The program's check
+    of a written counterparty must call this, with the default horizon: no window of its own."""
     from ... import db
 
     if not record.counterpart or not record.currency or record.amount is None:
@@ -247,7 +258,7 @@ def mirrors(case_id, record, days=COUNTER_HORIZON):
     [count] = db.q_raw("select count(*) n from effective_flows where case_id=? and self_account=?",
                        [case_id, record.counterpart])
     opposite = {"out": "in", "in": "out"}.get(record.way)
-    rows = [row for row in sorted(_records(case_id, found, _ENDS), key=_order) if row.way == opposite]
+    rows = [row for row in ordered(case_id, _records(case_id, found, _ENDS)) if row.way == opposite]
     return int(count["n"]), tuple(rows)
 
 
@@ -257,7 +268,7 @@ def counterpart_cells(question, record):
 
 
 def counterpart(case_id, own, name):
-    """`counterpart_cells` of one stored record, named `name` in the text (shared with the same-pair tools)."""
+    """`counterpart_cells` of one stored record, named `name` in the text."""
     read = _cells(case_id, own)
     if read is None:
         raise Unavailable("source_unavailable")
@@ -273,7 +284,7 @@ def counterpart(case_id, own, name):
         tail = f"。本案没有对方{_show(_other_number(own))}自己的账本"
     else:
         tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
-                + "".join(f"；{_line(item)}" for item in mirrors_found[:MAX_ITEMS]))
+                + "".join(f"；{_line(item)}{_tied(item)}" for item in mirrors_found[:MAX_ITEMS]))
     text, cut = render(head + "".join(parts) + tail + "。", LIST)
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
                "mirror_rows": len(mirrors_found)}
@@ -310,7 +321,7 @@ def same_amount(case_id, own, name, shown, window):
                      [case_id, own.currency, own.amount, int(own.id), own.wall.date(), days, _MOST_ROWS + 1])
     if len(found) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    rows = sorted(_records(case_id, found, _ENDS), key=_order)
+    rows = ordered(case_id, _records(case_id, found, _ENDS))
     kind = lambda item: ("own" if item.account == own.account else "counter" if item.account == own.counterpart
                          else "other")
     counts = Counter(kind(item) for item in rows)
@@ -321,7 +332,7 @@ def same_amount(case_id, own, name, shown, window):
     parts = [f"；{_LEDGER[kind(item)]}"
              + (_show(_own_number(item)) if kind(item) == "other" else "")
              + (f"（{shown[item.id]}）" if item.id in shown else "")
-             + f" {_line(item)}"
+             + f" {_line(item)}{_tied(item)}"
              + (f" 对方{_show(_other_number(item))}" if item.counterpart else "")
              for item in rows]
     text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
@@ -372,6 +383,306 @@ def dossier(window, options):
     return evidence.dossier(DOSSIER, head, records, rivals, options)
 
 
+
+# --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
+
+COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v1"
+COUNTERPARTY_OPTIONS = {"YES": "标出的号码是这笔钱的对方", "NO": "标出的号码不是这笔钱的对方（属第三方，或与本笔无关）",
+                        "DEFER": "证据不足，保留待核"}
+_WAYS = {"in": "收入", "out": "支出"}
+
+
+class CounterpartyRow(NamedTuple):
+    """One row of a trace step held only by its unproven other end, as the counterparty question asks it. The
+    program enumerated the external complete numbers its cells write; the question names one of them."""
+    member: str
+    header_row: int
+    # The row as the original writes it: its physical line, registered place (source_id, record_no) and every
+    # cell [column, heading, value], values untouched.
+    line: int
+    place: tuple
+    cells: list
+    # The place of the number asked about, as the program enumerated it (``counterparty_numbers.external_numbers``)
+    # and as the question's binding names it: its column and its span [start, end) in that cell as written. The
+    # dossier cuts the number from the cell itself; a cell such as a summary may write other digits too.
+    candidate: int
+    start: int
+    end: int
+    # The own account as the original writes it; the row's way ("in"/"out"), amount, currency and booking time
+    # as written.
+    own_number: object
+    way: str
+    amount: str
+    currency: str
+    time: str
+    # Columns of the row's other external complete numbers. Always empty in 0.2.1, which asks only rows with
+    # exactly one.
+    others: tuple = ()
+
+
+def counterparty_competition(row):
+    """The counterparty question's competing explanations, by rival code, with their fixed sentences: the number
+    is the own account or an alias of it, and (when a row writes more than one) another external number of the
+    row is the other end. "A third party" is no rival: answering YES asserts it is not one, a judgment the
+    calibration vouches for. The dossier lists exactly these and the program's check enumerates exactly these:
+    both call this function."""
+    rivals = {"own:self": "标出的号码其实是本方号码或本方别名"}
+    rivals.update({f"number:N{index}": f"同一行列{column}的另一个外部号码才是对方"
+                   for index, column in enumerate(row.others, 1)})
+    return rivals
+
+
+def _cell_code(column):
+    return f"C{column}"
+
+
+def _asked_text(row):
+    """The number asked about, cut from its cell as the original writes it."""
+    [value] = [value for column, _heading, value in row.cells if column == row.candidate] or [None]
+    if not isinstance(value, str) or not 0 <= row.start < row.end <= len(value):
+        raise ValueError("the number asked about is a span of its cell of the row")
+    return value[row.start:row.end]
+
+
+def counterparty_dossier(row, options=COUNTERPARTY_OPTIONS):
+    """The counterparty question's dossier: the row's member, header row, physical line and every cell as written;
+    the cell of the number asked about and the number cut from it; the own account as written; the row's way, amount, currency and time.
+    Citations name cells ("C" and the column), each resolving to (source_id, record_no, column)."""
+    head = {"成员": row.member, "表头行": row.header_row, "标出号码所在格": _cell_code(row.candidate),
+            "标出的号码": _asked_text(row),
+            "本方账号原写法": row.own_number, "方向": _WAYS[row.way], "金额": row.amount, "币种": row.currency,
+            "记账时刻": row.time, "引文写法": "C加列号，指本行该列的格"}
+    found = evidence.dossier(COUNTERPARTY_DOSSIER, head, {"R0": {"原行": row.line, "place": row.place,
+                                                                 "cells": row.cells}},
+                             counterparty_competition(row), options)
+    return found._replace(refs={_cell_code(column): (*tuple(row.place), column)
+                                for column, _heading, _value in row.cells})
+
+
+def counterparty_spec(row, found):
+    """What the final answer of a counterparty question may name (`investigate.VerdictSpec`): cells of the row;
+    YES stands on the number's own cell and against every rival; NO and DEFER exclude nothing."""
+    from .investigate import VerdictSpec
+
+    cell = _cell_code(row.candidate)
+    return VerdictSpec(tuple(found.refs), found.rivals, {"YES": (cell,)}, comment=True, abstain=(cell,),
+                       against={"YES": found.rivals, "NO": (), "DEFER": ()})
+
+
+# --- where a number appears in the case (the counterparty question's named query) ---------------------------
+
+# Searched: registered account and card fields (the whole number, as the identity vocabulary keys it), registered
+# text fields containing it, and the issued-number cells the import stored (``source_number_cells``). Text columns
+# no import mapped are not searched, and every result says so in these fixed words (frozen with the tool set).
+NOT_SEARCHED = "未查：导入时未映射的文字列（如附言、用途、备注）。这个查询没找到，不算反证"
+_PLACES_ACCOUNTS = (("raw_self_account", "本方账号", "own"), ("self_card", "本方卡号", "own"),
+                    ("raw_payer_account", "付方账号", "end"), ("raw_payee_account", "收方账号", "end"),
+                    ("payer_card", "付方卡号", "end"), ("payee_card", "收方卡号", "end"))
+_PLACES_TEXT = (("summary", "摘要"), ("trade_no", "交易号"), ("channel", "渠道"))
+# The groups by the role the number appears in, in the order the text gives them.
+_PLACE_GROUPS = {"own": "作为本案某本账的本方", "end": "在对方账号或卡号列", "text": "在摘要、交易号、渠道等文字字段",
+                 "cells": "在流水号、凭证号等编号类原格"}
+# The SQL first sieve, as ``counterparty_numbers`` sieves holders: full-width letters and digits made narrow (as
+# NFKC does), then letters and digits only; Python then decides on the NFKC spelling. Account and card columns
+# pass any value with a character beyond ASCII (NFKC reads ① or Ⅱ as digits and letters; full-width ones are
+# among them), so they need no narrowing in SQL. Text columns, where nearly every value has one, do not: they are
+# narrowed, and only a value that writes a full-width letter or digit is (translating every row costs a large
+# case seconds), so a spelling such as ① inside a summary is not found.
+_NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
+_NARROWED = (f"case when regexp_matches({{0}},'[{_WIDE[0]}-{_WIDE[9]}{_WIDE[10]}-{_WIDE[35]}{_WIDE[36]}-{_WIDE[61]}]')"
+             f" then translate({{0}},'{_WIDE}','{_NARROW}') else coalesce({{0}},'') end")
+_STRIP = f"regexp_replace({_NARROWED},'[^0-9A-Za-z]','','g')"
+_SIEVE_TEXT = f"strpos({_STRIP},?)>0"
+_SIEVE_ACCOUNT = ("(strpos(regexp_replace(coalesce({0},''),'[^0-9A-Za-z]','','g'),?)>0"
+                  " or regexp_matches(coalesce({0},''),'[^\\x00-\\x7f]'))")
+_PLACES_SQL = """with hit as (select f.id,{columns} from effective_flows f where f.case_id=? and ({where})),
+    placed as (select hit.*,fs.source_id,fs.source_row record_no from hit
+        join flow_sources fs on fs.case_id=? and fs.flow_id=hit.id
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+        where r.disposition in ('imported','duplicate') and op.active is distinct from false
+        qualify row_number() over (partition by hit.id order by
+            (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1)
+    select * from placed order by source_id,record_no"""
+_CELLS_SQL = """select c.source_id,r.record_no,c.heading,c.literal from source_number_cells c
+    join import_records r on r.case_id=c.case_id and r.source_id=c.source_id and r.member_path=c.member_path
+        and r.source_row=c.source_row
+    left join import_source_operations op on op.case_id=c.case_id and op.source_id=c.source_id
+    where c.case_id=? and strpos({literal},?)>0 and op.active is distinct from false
+        and r.disposition in ('imported','duplicate')
+    order by c.source_id,r.record_no,c.column_index"""
+
+
+def _contains(text, key):
+    """Whether `text` writes the whole number `key` (separators the identity vocabulary drops ignored), not as
+    a part of a longer run of letters and digits."""
+    from ... import account_keys
+
+    if not isinstance(text, str):
+        return False
+    plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
+    start = plain.find(key)
+    while start >= 0:
+        end = start + len(key)
+        if not (start and plain[start - 1].isascii() and plain[start - 1].isalnum()) and not (
+                end < len(plain) and plain[end].isascii() and plain[end].isalnum()):
+            return True
+        start = plain.find(key, start + 1)
+    return False
+
+
+def number_places(case_id, number, name="标出的号码"):
+    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
+    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
+    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
+    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+    from ... import account_keys, db
+
+    key = account_keys.spelling_key(number)
+    if key is None:
+        raise Unavailable("binding_invalid")
+    columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
+    where = " or ".join([_SIEVE_ACCOUNT.format("f." + column) for column, _label, _group in _PLACES_ACCOUNTS]
+                        + [_SIEVE_TEXT.format("f." + column) for column, _label in _PLACES_TEXT])
+    rows = db.q_raw(_PLACES_SQL.format(columns=", ".join(f"f.{column}" for column in columns), where=where),
+                    [case_id, *[key] * len(columns), case_id])
+    places = []
+    for row in rows:
+        here = (row["source_id"], int(row["record_no"]))
+        own = account_keys.spelling_key(row["raw_self_account"]) == key
+        for column, label, group in _PLACES_ACCOUNTS:
+            if account_keys.spelling_key(row[column]) != key or group == "end" and own:
+                # A payer or payee side that is the own account is counted once, as the own side.
+                continue
+            places.append(((*here, label), group))
+        places += [((*here, label), "text") for column, label in _PLACES_TEXT if _contains(row[column], key)]
+    places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
+               for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
+               if _contains(row["literal"], key)]
+    counts = Counter(group for _place, group in places)
+    head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
+            + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))
+    ordered = [item for group in _PLACE_GROUPS for item in places if item[1] == group]
+    lines = [f"；{_PLACE_GROUPS[group]}：来源{_show(source)}第{record}条{_show(column)}"
+             for (source, record, column), group in ordered]
+    tail = "。" + NOT_SEARCHED + "。"
+    text, cut, shown = _fit(head, lines, lambda n: f"；另{n}处未列" if n else "", LIST - len(tail))
+    numbers = {"places": len(places), "records": len({place[:2] for place, _group in places}),
+               **{f"as_{group}": counts[group] for group in _PLACE_GROUPS}, "listed": shown}
+    return Finding(text + tail, numbers, tuple(place for place, _group in ordered[:shown]), cut)
+
+
+# --- the counterparty question's tools (bound to one row and the place of the number asked about) -----------
+
+_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空"}
+
+
+def _asked_number(case_id, own, place):
+    """(source entry, text) of the number asked about, reread from the row's original cell. The question is
+    asked of a row writing exactly this one external number; a row that no longer does is stale."""
+    from . import counterparty_numbers as numbers
+    from .evidence_pair import originals
+
+    listed = numbers.external_numbers(case_id, own)
+    if listed is None:
+        raise Unavailable("source_unavailable")
+    if [(item.column, item.start, item.end) for item in listed] != [tuple(place)]:
+        raise Unavailable("stale")
+    column, start, end = place
+    entry, _cells_read, raw = originals(case_id, [own], allow_document_header=True)[int(own.id)]
+    return entry, raw[column - 1][2][start:end]
+
+
+def counterparty_cells(case_id, own, place):
+    """`counterpart_cells` for the counterparty question: the number asked about (its place `place` =
+    (column, start, end) in the row's original cell, reread here, never bound by value) looked up as a ledger of
+    the case; its rows of the record's currency and amount the other way within COUNTER_HORIZON, each read for
+    what it writes as its own other end (``counterparty_numbers.names_us``: the check refuses on "other")."""
+    from . import counterparty_numbers as numbers
+
+    column = place[0]
+    entry, text = _asked_number(case_id, own, place)
+    where = f"本行（成员{_show(entry['member_path'])}原第{entry['source_row']}行）列{column}标出的号码"
+    numbers_out = {"counter_ledger_absent": 0, "ledger_ambiguous": 0}
+    try:
+        ledger = numbers.ledger_key(case_id, text)
+    except ValueError:
+        ledger, numbers_out["ledger_ambiguous"] = None, 1
+        body, rows = "：本案有不止一本账记在这个号码下，查不了对方账本", ()
+    else:
+        if ledger is None:
+            numbers_out["counter_ledger_absent"] = 1
+            body, rows = "：本案没有这个号码自己的账本（不查对应记录）", ()
+    if ledger is not None:
+        count, rows = mirrors(case_id, own._replace(counterpart=ledger))
+        names = Counter(numbers.names_us(case_id, own, item) for item in rows)
+        numbers_out.update({"counter_ledger_rows": count, "mirror_names_us": names["us"],
+                            "mirror_names_other": names["other"], "mirror_names_blank": names["blank"]})
+        body = (f"：本案有它自己的账本，共{count}笔记录；前后{COUNTER_HORIZON}天内同币种同金额反向{len(rows)}笔"
+                + "".join(f"，其中{_NAMES[key]}{names[key]}笔" for key in _NAMES if rows))
+        lines = [f"；{_line(item)}{_tied(item)}（{_NAMES[numbers.names_us(case_id, own, item)]}）" for item in rows]
+    else:
+        lines = []
+    numbers_out["mirror_rows"] = len(rows)
+    text_out, cut, shown = _fit(where + body, lines, lambda n: f"；另{n}笔未列" if n else "", LIST - 1)
+    cited = ((*own.source, column),) + tuple(item.source for item in rows[:shown] if item.source)
+    return Finding(text_out + "。", {**numbers_out, "listed": shown}, cited, cut)
+
+
+_COUNTERPARTY_TARGETS = {"counterpart_cells": (), "same_amount_rivals": ("window",), "number_places": ()}
+COUNTERPARTY_DESCRIPTIONS = {
+    "counterpart_cells": f"查标出的号码在本案有没有自己的账本；有则列出前后{COUNTER_HORIZON}天内同币种同金额反向的记录，"
+                         "并说明各笔写的对方是本方、别人还是空。",
+    "same_amount_rivals": "列出本行所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
+                          "分本账本、对方账本、其它账本；列表至多12笔可能不全，以计数为准。",
+    "number_places": "查标出的号码在本案登记字段和已登记编号格里以什么身份出现、在哪些位置；只给位置和计数。",
+}
+
+
+def _counterparty_question(binding):
+    """The bound row and the place of its number, read under the bound revision."""
+    from .evidence_pair import load
+
+    place = binding.get("candidate")
+    if (not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
+            or not all(type(part) is int and part >= 0 for part in place) or place[0] < 1 or place[1] >= place[2]):
+        raise Unavailable("binding_invalid")
+    [own] = load(binding["case_id"], [binding["record_id"]], neighbours=False).records
+    return own, tuple(place)
+
+
+def _counterparty_run(name):
+    def run(binding, target):
+        fields = _COUNTERPARTY_TARGETS[name]
+        if not isinstance(target, Mapping) or set(target) != set(fields):
+            raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
+        case_id = binding["case_id"]
+        own, place = _counterparty_question(binding)
+        if name == "counterpart_cells":
+            result = counterparty_cells(case_id, own, place)
+        elif name == "same_amount_rivals":
+            result = same_amount(case_id, own, "本行", {own.id: "本行"}, target["window"])
+        else:
+            result = number_places(case_id, _asked_number(case_id, own, place)[1])
+        if _revision(case_id) != binding["analysis_revision"]:
+            raise Unavailable("stale")
+        return result
+    return run
+
+
+def _counterparty_schema(name):
+    properties = {"window": {"type": "string", "enum": list(_SPANS)}} if name == "same_amount_rivals" else {}
+    return {"type": "object", "additionalProperties": False, "required": list(properties), "properties": properties}
+
+
+# The counterparty question's evidence tools (the final-answer tool is lent beside them): bound to
+# `binding["record_id"]` and `binding["candidate"]` = [column, start, end] of the number asked about.
+COUNTERPARTY_TOOLS = {name: Tool(LIST, _counterparty_run(name), COUNTERPARTY_DESCRIPTIONS[name], _counterparty_schema(name))
+                      for name in _COUNTERPARTY_TARGETS}
+
 # --- reading a bound arrival from the case ----------------------------------
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.balance,
@@ -403,7 +714,9 @@ def load(case_id, anchor_id):
                     [case_id, arrival.account, arrival.currency, first, last])
     if len(rows) > _MOST_ROWS:
         raise Unavailable("outside_limits")
-    return Ledger(arrival, tuple(sorted(_records(case_id, rows, _ENDS), key=_order)))
+    rows = ordered(case_id, _records(case_id, rows, _ENDS))
+    # The arrival as read with its ledger, so its place among rows at its instant is the one its sources state.
+    return Ledger(next((row for row in rows if row.id == arrival.id), arrival), rows)
 
 
 def _read(binding):

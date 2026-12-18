@@ -426,12 +426,19 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     reads otherwise was met (identity_complement.AFFECTED, from headers only),
     for archive members too: every member is parsed inside this block.
     """
+    if hasattr(source, "seek") and hasattr(source, "tell"):
+        # The progress estimate's denominator; an archive replaces it with its members' expanded sizes.
+        position = source.tell()
+        import_progress.expect(source.seek(0, 2))
+        source.seek(position)
+    import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
     with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
           unit_statement_reading.reading(unit_statement)):
         identity_version = identity_reading.version()
         parsed = _parse_read(source, mode, mapping, **options)
+    import_progress.summarizing()
     plan = parsed[0].attrs.get("table_plan") if parsed and hasattr(parsed[0], "attrs") else None
     if isinstance(plan, dict):
         plan[identity_reading.PLAN_FLAG] = identity_version
@@ -3098,8 +3105,18 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             _close_staging(parsed)
 
 
-def repreview(case_id, import_id, body):
-    return _repreview(case_id, import_id, body, "v1")
+def repreview(case_id, import_id, body, preview_id=None):
+    """``preview_id``: a client-chosen id whose progress reports the rows read while this runs."""
+    preview_id = _register_preview((case_id, preview_id) if preview_id else None)
+    if preview_id is None:
+        return _repreview(case_id, import_id, body, "v1")
+    _preview_progress[preview_id]["admitted"][0] = True
+    try:
+        with import_progress.reporting(_preview_progress[preview_id]["rows"]):
+            return _repreview(case_id, import_id, body, "v1")
+    finally:
+        with _preview_progress_lock:
+            _preview_progress.pop(preview_id, None)
 
 
 def _reference_history_conflicts(session, *, verified):
@@ -3570,17 +3587,18 @@ def _run(import_id, prepared=None, *, defer_events=False):
         # No other write may run between the data commit and the completion
         # report: another import reading this session as still active would
         # persist a schedule-dependent review decision.
-        completing.enter_context(db._lock)
         # A re-read already owns its transaction and memory budget. Ordinary
-        # imports need the same bounded headroom until the receipt commits.
+        # imports need the same bounded headroom until the receipt commits, and
+        # borrow it before the writers' lock (db._loans), through the completion report.
         from . import upgrade_reread
         budget = nullcontext() if getattr(db._transaction_state, "depth", 0) else db.memory_headroom(
             "import", relieve=upgrade_reread.large_write(session["case_id"], incoming=processed_total))
+        limit = completing.enter_context(budget)
+        completing.enter_context(db._lock)
         # The final ledger rebuild reads the entire case, not just the
         # new batch. Use the same worker budget as an upgrade re-read.
-        with (budget as limit,
-              db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
-                  session["case_id"], limit, incoming=processed_total)) as con):
+        with db.import_transaction(single_thread=limit is not None and upgrade_reread.serial_write(
+                session["case_id"], limit, incoming=processed_total)) as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
@@ -4539,6 +4557,9 @@ def _progress(case_id, import_id, surface):
     return result
 
 
+SUMMARIZING_MESSAGE = "正在汇总"
+
+
 def progress(case_id, import_id):
     _report_committed(wait=False)
     with db.read_snapshot():
@@ -4549,14 +4570,18 @@ def progress(case_id, import_id):
             cid = str(_cid(case_id))
             with _preview_progress_lock:
                 entry = _preview_progress.get(import_id)
-                rows = entry["rows"].total if entry is not None and entry["case_id"] == cid else None
+                own = entry is not None and entry["case_id"] == cid
+                rows = entry["rows"].total if own else None
+                percent = entry["rows"].percent if own else None
+                summarizing = own and entry["rows"].summarizing
                 waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
                            and _redo_busy[0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
             return {"case_id": cid, "import_id": import_id, "stage": "previewing", "done": rows, "total": 0,
-                    "message": REDO_WAIT_MESSAGE if waiting else "正在识别文件…", "result": None, "error": None}
+                    "message": REDO_WAIT_MESSAGE if waiting else SUMMARIZING_MESSAGE if summarizing else "正在识别文件…",
+                    "percent": percent, "result": None, "error": None}
 
 
 def legacy_progress(import_id, case_id=None):
@@ -4629,16 +4654,23 @@ def source_metadata(case_id, source_id):
 def _withdrawal(case_id):
     """A withdrawal rebuilds the same ledgers as an import, even for a tiny batch."""
     from . import upgrade_reread
-    with db._lock, ExitStack() as stack:
-        # A graph reader may keep its old snapshot until the withdrawal
-        # returns. Never wait for that reader to change global settings.
-        if getattr(db._transaction_state, "depth", 0) or not db._read_admission.acquire(blocking=False):
+    with ExitStack() as stack:
+        if getattr(db._transaction_state, "depth", 0):
             stack.enter_context(db.transaction())
             yield _cid(case_id)
             return
+        cid = _cid(case_id)
+        # A graph reader may keep its old snapshot until the withdrawal
+        # returns. Never wait for that reader to change global settings:
+        # the loan (taken before the writers' lock, db._loans) is then None.
+        limit = stack.enter_context(db.memory_headroom(
+            "import", relieve=upgrade_reread.large_write(cid), wait=False))
+        stack.enter_context(db._lock)
+        if limit is None or not db._read_admission.acquire(blocking=False):
+            stack.enter_context(db.transaction())
+            yield cid
+            return
         try:
-            cid = _cid(case_id)
-            limit = stack.enter_context(db.memory_headroom("import", relieve=upgrade_reread.large_write(cid)))
             stack.enter_context(db.import_transaction(single_thread=upgrade_reread.serial_write(cid, limit)))
         finally:
             db._read_admission.release()
