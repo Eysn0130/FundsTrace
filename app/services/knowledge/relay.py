@@ -7,13 +7,14 @@ relay never talks to a model port itself: it forwards through an injected
 """
 import hashlib
 from http.client import HTTPException
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import math
 import secrets
 import threading
 import time
 
+from ..loopback_http import LoopbackHTTPServer
 from .models import LOOP, PRIORITIES, Yield, fixed_params
 from .review import model_evidence
 
@@ -48,7 +49,7 @@ class Relay:
         self.pages = []
         self.serial = threading.Lock()
         self.closed = threading.Event()
-        self.server = ThreadingHTTPServer((LOOP, listen), _Handler)
+        self.server = LoopbackHTTPServer((LOOP, listen), _Handler)
         self.server.daemon_threads = True
         self.server.owner = self
         self.port = self.server.server_port
