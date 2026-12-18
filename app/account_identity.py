@@ -31,6 +31,7 @@ from decimal import Decimal
 import os
 import re
 import threading
+from time import monotonic
 from typing import NamedTuple
 import unicodedata
 
@@ -1547,6 +1548,7 @@ def wait_idle(timeout=None):
 def stop(timeout=None):
     """Before the database closes: drop the cases that wait, end the one being read at its next step
     (it stays unread) and wait for the worker; True when none is left running."""
+    from . import db
     _outside_transaction()
     with _guard:
         _pending.clear()
@@ -1554,4 +1556,14 @@ def stop(timeout=None):
         _retried.clear()
         if _worker is not None:
             _cancel.set()
-    return wait_idle(timeout)
+    # A statement of a large case can run for minutes: while the worker holds the writers' lock the
+    # statement on the shared connection is its own, and is ended (it rolls back, the case stays unread).
+    deadline = None if timeout is None else monotonic() + timeout
+    while (worker := _worker) is not None:
+        if db._lock.owner == worker.ident:
+            db.interrupt()
+        left = 0.1 if deadline is None else min(0.1, deadline - monotonic())
+        if left <= 0:
+            break
+        worker.join(left)
+    return _worker is None

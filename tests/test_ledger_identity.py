@@ -422,6 +422,59 @@ def test_a_worker_that_outlives_close_finds_the_database_closed_not_reopened(cli
     assert len(_read(cid)[0]) == 1
 
 
+
+SLOW = "select count(*) n from range(100000000000) t(i) where i % 7 = 3"
+
+
+def test_a_stop_ends_the_statement_the_worker_runs(client, make_case, monkeypatch):
+    """One statement of a large case can run for minutes (an exit measured 12.9 seconds, the host
+    kills at 12): a stop ends the statement the worker runs under the writers' lock. It rolls back and
+    the case stays unread, not failed."""
+    import time
+    cid = make_case("identity stop statement")
+    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
+    started, failed = threading.Event(), []
+
+    def slow(case_id):
+        started.set()
+        db.q_raw(SLOW)
+    monkeypatch.setattr(account_identity, "refresh", slow)
+    monkeypatch.setattr(account_identity, "_failed", lambda case_id, error: failed.append(error))
+    with db.transaction():
+        db.x("delete from ledger_identity_state where case_id=?", [cid])
+        account_identity.read_later(cid)
+    assert started.wait(60)
+    time.sleep(0.2)
+    begun = time.monotonic()
+    assert account_identity.stop(10) is True
+    assert time.monotonic() - begun < 3 and failed == []
+    assert account_identity.unread(cid) == "pending"
+
+
+def test_closing_ends_a_long_statement_of_another_writer(database):
+    """The process is ending: a background write inside a long statement (an upgrade re-read, say)
+    is ended and rolls back, as a kill would, rather than keep the close waiting for the lock."""
+    import time
+    started, ended = threading.Event(), []
+
+    def write():
+        try:
+            with db.transaction():
+                started.set()
+                db.q_raw(SLOW)
+        except Exception as error:  # noqa: BLE001 - the interrupted statement
+            ended.append(type(error).__name__)
+    writer = threading.Thread(target=write)
+    writer.start()
+    assert started.wait(10)
+    time.sleep(0.2)
+    begun = time.monotonic()
+    db.close(0.05)
+    assert time.monotonic() - begun < 3
+    writer.join(10)
+    assert not writer.is_alive() and ended and db._con is None
+    db._closed = False
+
 def test_the_worker_is_not_awaited_within_a_transaction():
     with db.transaction(), pytest.raises(RuntimeError):
         account_identity.wait_idle(0)

@@ -53,13 +53,24 @@ class _WritersLock:
 
     def __init__(self):
         self._inner = threading.RLock()
+        self.owner = None  # the ident of the thread holding it, None while free
+        self._depth = 0
 
     def acquire(self, blocking=True, timeout=-1):
         if in_read_snapshot():
             _violation("writers_lock_in_read_snapshot")
-        return self._inner.acquire(blocking, timeout)
+        if acquired := self._inner.acquire(blocking, timeout):
+            if self.owner == threading.get_ident():
+                self._depth += 1
+            else:
+                self.owner, self._depth = threading.get_ident(), 1
+        return acquired
 
     def release(self):
+        # Changed only by the holder, before it lets go.
+        self._depth -= 1
+        if not self._depth:
+            self.owner = None
         self._inner.release()
 
     def __enter__(self):
@@ -1215,11 +1226,24 @@ def close(timeout=10):
     from . import account_identity
     account_identity.stop(timeout)
     global _con, _closed
-    with _lock:
+    # Another background write (an upgrade re-read, say) may be inside a long statement: the
+    # process is ending, so the statement is ended and its transaction rolls back, as a kill would.
+    while not _lock.acquire(timeout=0.5):
+        interrupt()
+    try:
         _closed = True
         if _con is not None:
             _con.close()
             _con = None
+    finally:
+        _lock.release()
+
+
+def interrupt():
+    """End the statement running on the shared connection, if any (DuckDB raises it in that thread)."""
+    connection = _con
+    if connection is not None:
+        connection.interrupt()
 
 
 def con():
