@@ -390,3 +390,22 @@ def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=True)
     assert refused.value.status_code == 409 and "本机检索模型" in refused.value.detail
+
+
+def test_a_refused_question_from_the_agent_panel_says_why_and_is_journaled(kb, monkeypatch):
+    window, first = opened(kb, "7")
+    service = kb.service
+    ask = {"case": "7", "op": "start", "id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "scope": "case",
+           "question": "合同编号是什么", "model": "9b", "skipped": 0}
+    real = library.snapshot
+    monkeypatch.setattr(service_module.library, "snapshot",
+                        lambda *a, **k: {**real(*a, **k), "documents": [{"id": "d"}]})
+    # No checked Harness tree yet (this service has none): the panel gets the reason, not a generic failure.
+    assert service.home(ask) == {"text": "查证环境正在准备，请稍后再试。"}
+    assert service.home({**ask, "question": " "}) == {"text": "请输入要查证的问题。"}
+    journal = [json.loads(line) for line in service.journal.read_text("utf8").splitlines()]
+    refused = [entry for entry in journal if entry["event"] == "home_refused"]
+    assert [(e["op"], e["status"], e["reason"]) for e in refused] == [
+        ("start", 409, "查证环境正在准备，请稍后再试。"), ("start", 400, "请输入要查证的问题。")]
+    # The question itself never reaches the journal.
+    assert "合同编号" not in service.journal.read_text("utf8")
