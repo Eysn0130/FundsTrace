@@ -146,23 +146,39 @@ def numbers_in(cells, read, own, reused=lambda _key: False):
 
 # --- reading the case ------------------------------------------------------------
 
-def own_numbers(case_id, record):
-    """The keys of the record's own account: its stored and original spellings, its cards and their accounts."""
+def own_numbers(case_id, record, *, originals_only=False):
+    """The keys of the record's own account: its stored and original spellings, its cards and their accounts,
+    and the other numbers a standing ledger identity holds as its book.
+
+    ``originals_only`` leaves out what rests on a user's answer: a card alias only an answer states
+    (mirror_card_aliases) and a ledger whose numbers include one such alias. A number counts as ours on
+    that answer only to make a check more careful, never to let a conclusion stand (advisor, 2026-12-17)."""
     from ... import db
 
-    found = db.q_raw("""select self_account,raw_self_account,self_card from effective_flows where case_id=? and id=?""",
-                     [case_id, int(record.id)])
+    # The stored own account is read through every card alias and identity, an answer's included; on the
+    # originals alone the record starts from the number and card it was written with.
+    found = db.q_raw(f"""select {'' if originals_only else 'self_account,'}raw_self_account,self_card
+                        from effective_flows where case_id=? and id=?""", [case_id, int(record.id)])
     written = {value for row in found for value in row.values() if value}
     keys = {key for key in map(_key, written) if key}
     if keys:
-        aliases = db.q_raw("""select card,account from card_account_aliases where case_id=?""", [case_id])
+        aliases = db.q_raw("""select card,account from card_account_aliases a where case_id=? and (not ? or exists(
+                select 1 from card_account_bindings b where b.case_id=a.case_id and b.card=a.card and b.account=a.account))""",
+                           [case_id, originals_only])
         for row in aliases:
             pair = {_key(row["card"] or ""), _key(row["account"] or "")}
             if pair & keys:
                 keys |= {key for key in pair if key}
+        held = db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])
+        if originals_only:
+            answered = {_key(row[column] or "") for row in db.q_raw(
+                "select card,account from mirror_card_aliases where case_id=?", [case_id]) for column in ("card", "account")}
+            apart = {_key(row["ledger"]) for row in held if {_key(row["member"]), _key(row["ledger"])} & answered}
+            held = [row for row in held if _key(row["ledger"]) not in apart]
+        books = {_key(row["ledger"]) for row in held if {_key(row["member"]), _key(row["ledger"])} & keys}
+        keys |= {key for row in held if _key(row["ledger"]) in books
+                 for key in (_key(row["member"]), _key(row["ledger"])) if key}
     # Spellings of one number share its key (account_keys.spelling_key), so the keys cover them.
-    # Pending (#342): the other numbers an adopted ledger identity holds as the same book join here, and so
-    # in names_us; whichever of #342 and this module reaches main later adds them, with a test.
     return frozenset(keys)
 
 
@@ -223,6 +239,9 @@ def ledger_key(case_id, number):
     aliases = db.q_raw("select card,account from card_account_aliases where case_id=?", [case_id])
     named = {account for account in accounts if _key(account) == key}
     named |= {row["account"] for row in aliases if _key(row["card"] or "") == key and row["account"] in accounts}
+    named |= {row["ledger"] for row in db.q_raw(
+        "select member,ledger from standing_ledger_identities where case_id=?", [case_id])
+        if _key(row["member"]) == key and row["ledger"] in accounts}
     if len(named) > 1:
         raise ValueError("number_ambiguous")
     return next(iter(named), None)
@@ -230,9 +249,14 @@ def ledger_key(case_id, number):
 
 def names_us(case_id, record, mirror):
     """What the other ledger's matching row writes as its other end: "us" (the record's own account or one
-    of its spellings or cards), "blank" (nothing usable) or "other". "other" contradicts the claim."""
+    of its spellings or cards), "blank" (nothing usable) or "other". "other" contradicts the claim.
+
+    "us" supports the claim, so it rests on the originals alone: a number that is ours only through a
+    user's answer is "blank", neither for nor against."""
     written = getattr(mirror, "counterpart", "") or ""
     if account_keys.unusable_identifier(written):
         return "blank"
     key = _key(written)
-    return "us" if key and key in own_numbers(case_id, record) else "other"
+    if not key or key not in own_numbers(case_id, record):
+        return "other"
+    return "us" if key in own_numbers(case_id, record, originals_only=True) else "blank"
