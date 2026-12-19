@@ -90,12 +90,13 @@ class Pending:
     position: str
     evidence: Callable[[], "Evidence | str"]
     answer: Callable[[Any, Evidence], "Decision | str"]
-    adopt: Callable[[Decision, Evidence], "str | None"]
+    adopt: Callable[[Decision, Evidence], "str | None"] | None
     roles: tuple[str, ...] = ("d1-2b", "d3-nano")
     # Opaque live card identity. Never part of the evidence or the durable binding.
     review_owner: object | None = field(default=None, repr=False)
     # Only imports have a staging callback for suggestions. A card can only publish or stay open.
     suggestion_only: bool = False
+    stage_import: Callable[[Decision, Evidence], "str | None"] | None = None
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
     # Set by the queue.
@@ -535,12 +536,18 @@ class DecisionQueue:
                 refused = item.authorize(decision) if item.authorize is not None else None
                 if refused is not None and refused != SUGGESTION_ONLY:
                     raise _Refused(refused)
-                if refused == SUGGESTION_ONLY or (item.suggestion_only and item.domain != "import"):
-                    return self._record(item, "undecided", SUGGESTION_ONLY, decision, revision)
-                refused = item.adopt(decision, item.snapshot)
+                if refused == SUGGESTION_ONLY or item.suggestion_only:
+                    if item.domain != "import" or item.stage_import is None:
+                        return self._record(item, "undecided", SUGGESTION_ONLY, decision, revision)
+                    apply, outcome = item.stage_import, "suggested"
+                else:
+                    if item.adopt is None:
+                        raise _Refused("proof_failed")
+                    apply, outcome = item.adopt, "adopted"
+                refused = apply(decision, item.snapshot)
                 if refused is not None:
                     raise _Refused(refused)
-                self._record(item, "suggested" if item.suggestion_only else "adopted", None, decision, revision)
+                self._record(item, outcome, None, decision, revision)
         except _Refused as refusal:
             if refusal.reason == "source_changed":
                 return None  # asked again

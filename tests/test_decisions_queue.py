@@ -129,8 +129,8 @@ def test_a_missing_confidence_is_a_failed_reply_asked_again_on_the_users_click(m
     assert run(queue, domain.item(), front=True) == [True]
 
 
-@pytest.mark.parametrize("domain", ["pair", "trace"])
-def test_suggestion_only_card_never_calls_the_business_writer(make_queue, make_case, domain):
+@pytest.mark.parametrize("domain", ["import", "pair", "trace"])
+def test_a_suggestion_never_calls_the_business_writer(make_queue, make_case, domain):
     question = Domain(make_case())
     item = question.item()
     item.domain = domain

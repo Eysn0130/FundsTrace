@@ -603,7 +603,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
         return decision
 
-    def adopt(decision, _evidence):
+    def stage(decision, _evidence):
         if (refused := import_columns.refusal(asked, decision)) is not None:
             return refused
         if not _live(case_id, import_id, revision):
@@ -655,7 +655,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         _stage(case_id, import_id, revision, position, staged)
         return None
 
-    item = Pending(int(case_id), DOMAIN, position, evidence, answer, adopt, suggestion_only=True)
+    item = Pending(int(case_id), DOMAIN, position, evidence, answer, None, suggestion_only=True, stage_import=stage)
     return item
 
 
