@@ -50,7 +50,10 @@ export function apply(ctx){
     async resolveModel(key,id) {
       const found=catalog.find(item=>key===provider&&item.id===id)
       if(!found)throw Error('模型不在本机知识库目录中。')
-      return {...found,context:{contextWindow:8192},defaultMaxTokens:768}
+      // No history reaches the knowledge base: stream() sends only the latest question. The window is the
+      // Harness's measure for compaction, which a session switching here from ordinary chat prices with that
+      // session's own compactor (default 64K headroom). An 8K window failed every such switch.
+      return {...found,context:{contextWindow:262144},defaultMaxTokens:768}
     }
     async *stream(options) {
       await this.resolveModel(options.provider,options.model)

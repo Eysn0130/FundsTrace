@@ -390,3 +390,39 @@ def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=True)
     assert refused.value.status_code == 409 and "本机检索模型" in refused.value.detail
+
+
+def test_a_refused_question_from_the_agent_panel_says_why_and_is_journaled(kb, monkeypatch):
+    window, first = opened(kb, "7")
+    service = kb.service
+    ask = {"case": "7", "op": "start", "id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "scope": "case",
+           "question": "合同编号是什么", "model": "9b", "skipped": 0}
+    real = library.snapshot
+    monkeypatch.setattr(service_module.library, "snapshot",
+                        lambda *a, **k: {**real(*a, **k), "documents": [{"id": "d"}]})
+    # No checked Harness tree yet (this service has none): the panel gets the reason, not a generic failure.
+    assert service.home(ask) == {"text": "查证环境正在准备，请稍后再试。"}
+    assert service.home({**ask, "question": " "}) == {"text": "请输入要查证的问题。"}
+    journal = [json.loads(line) for line in service.journal.read_text("utf8").splitlines()]
+    refused = [entry for entry in journal if entry["event"] == "home_refused"]
+    assert [(e["op"], e["status"], e["reason"]) for e in refused] == [
+        ("start", 409, "查证环境正在准备，请稍后再试。"), ("start", 400, "请输入要查证的问题。")]
+    # The question itself never reaches the journal.
+    assert "合同编号" not in service.journal.read_text("utf8")
+
+
+def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
+    opened(kb, "7")
+    service = kb.service
+    key = "1" * 8 + "-0000-0000-0000-" + "1" * 12
+    session = service.active["session"]
+    seq = service.current(session, service.workspaces["case"])["sequence"]
+    status = {"case": "7", "op": "status", "id": key, "scope": "case"}
+    for reason, text in [("harness_exit", service_module.ASK_FAILED["harness_exit"]),
+                         ("no_evidence", service_module.ASK_FAILED["no_evidence"]),
+                         ("other", "本次查询未能完成，没有可核对的答复。"), (None, "本次查询未能完成，没有可核对的答复。")]:
+        service.task.clear()
+        service.task.update(home_id=key, session=session, scope="case", seq=seq, busy=False, event="failed",
+                            **({"reason": reason} if reason else {}))
+        assert service.home(status) == {"text": text}
+    assert "模型仍在加载" in service_module.ASK_FAILED["harness_exit"]

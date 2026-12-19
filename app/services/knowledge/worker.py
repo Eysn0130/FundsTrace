@@ -31,6 +31,15 @@ requests = []
 relay = None
 
 
+# What leaves the worker about each model request: numbers and codes only, never sizes, digests or text.
+TIMING = ("role", "code", "finish", "ms", "held", "failed", "cut", "tool_replies", "source_replies",
+          "prompt_tokens", "completion_tokens", "prompt_ms", "predicted_ms")
+
+
+def timeline(calls, last):
+    return [{k: v for k, v in x.items() if k in TIMING} for x in calls[-last:]]
+
+
 def send(event, **info):
     global phase
     phase = event
@@ -68,7 +77,8 @@ def upload(payload, root, engine, before):
         head = library.add(root, data, provider, send, before, publish=False, engine=engine,
                            embedding=payload.get("embedding_model"), transcripts=scans, index_only=fast,
                            operation=payload.get("operation"))
-        send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki")
+        send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki",
+             requests=timeline(provider.calls, 60))
 
 
 def compile_document(payload, root, engine, before):
@@ -77,7 +87,8 @@ def compile_document(payload, root, engine, before):
         head = library.add(root, [], provider, send, before, publish=False, engine=engine,
                            embedding=payload.get("embedding_model"), compile_id=payload["document"],
                            operation=payload.get("operation"))
-        send("candidate_done", head=head, counts=provider.summarize(), mode="compile")
+        send("candidate_done", head=head, counts=provider.summarize(), mode="compile",
+             requests=timeline(provider.calls, 60))
 
 
 def ask(payload, root, engine, before):
@@ -117,8 +128,7 @@ def main():
         # The message and the engine's last log lines go to the local task journal only, never to a receipt.
         log = {"engine_log": error.engine_log} if getattr(error, "engine_log", None) else {}
         send("failed", reason=type(error).__name__, stage=phase, code=code, detail=str(error)[:300], **log,
-             requests=[{k: v for k, v in x.items() if k in ("role", "code", "finish", "ms", "tool_replies",
-                       "source_replies", "prompt_tokens", "completion_tokens")} for x in requests[-6:]])
+             requests=timeline(requests, 6))
         raise SystemExit(1)
 
 

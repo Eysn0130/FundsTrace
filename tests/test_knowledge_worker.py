@@ -107,3 +107,11 @@ def test_an_engine_that_would_not_start_hands_its_last_log_lines_to_the_local_jo
                                           "engine": "/engine"})
     assert events == [{"event": "failed", "reason": "RuntimeError", "stage": "starting", "code": "other",
                        "detail": "fundstrace-kb.exe exited 3", "engine_log": "open dict failed", "requests": []}]
+
+
+def test_the_timeline_leaves_out_sizes_digests_and_anything_else():
+    calls = [{"role": "wiki", "code": 200, "ms": 9, "size": 9, "sha256": "x", "held": 2, "cut": True,
+              "prompt_tokens": 5, "prompt_ms": 7, "predicted_ms": 3, "tools": ["t"]}, {"role": "embedding"}]
+    assert worker.timeline(calls, 1) == [{"role": "embedding"}]
+    assert worker.timeline(calls, 60)[0] == {"role": "wiki", "code": 200, "ms": 9, "held": 2, "cut": True,
+                                             "prompt_tokens": 5, "prompt_ms": 7, "predicted_ms": 3}

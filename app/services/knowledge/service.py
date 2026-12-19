@@ -34,6 +34,14 @@ SCOPES = ("case", "general")
 PAGE_SILENT_SECONDS = 8
 NO_EMBEDDING = "本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。"
 OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
+# Why a question ended without an answer, by the worker's failure code; anything else keeps the general text.
+ASK_FAILED = {
+    "harness_exit": "本机查证助手中途停止，可能是本机模型仍在加载或正被其他任务占用。请稍后重试。",
+    "model_failed": "本机模型多次未能响应，本次查证已停止。请稍后重试。",
+    "no_evidence": "这次没有查到可核对的原文。请换个说法，或先在知识库中补充资料。",
+    "stale": "知识库版本已更新，请重新提问。",
+    "source": "知识库原文已变化，请重新提问。",
+}
 
 
 def spawn_worker(payload):
@@ -533,7 +541,7 @@ class KnowledgeService:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],
                                 counts=result["counts"], model=payload["model"], seq=payload["base"]["sequence"] + 1,
-                                elapsed=round(time.monotonic() - started, 1))
+                                elapsed=round(time.monotonic() - started, 1), requests=result.get("requests"))
                 else:
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
                                       "blocked": result["trace"]["source_guard"], "model": payload["model"]}
@@ -771,6 +779,20 @@ class KnowledgeService:
     # -- the regular Agent's questions, through Electron Main
 
     def home(self, body):
+        # A refusal is answered as text: the Agent panel shows it in place of a generic failure, and the local
+        # task journal keeps which step refused (op, status and the user-facing reason, never the question).
+        try:
+            return self._home(body)
+        except HTTPException as refused:
+            self.record("home_refused", op=body.get("op"), status=refused.status_code, reason=refused.detail)
+            return {"text": refused.detail}
+        except Exception as error:
+            # The type and errno only: a message can carry a path with the user's name.
+            self.record("home_failed", op=body.get("op"), error=type(error).__name__,
+                        errno=getattr(error, "errno", None))
+            raise
+
+    def _home(self, body):
         with self.lock:
             op = body.get("op")
             case = self.active["case"]
@@ -816,7 +838,7 @@ class KnowledgeService:
                 return {"busy": True}
             answer = task.get("answer")
             if not answer:
-                return {"text": "本次查询未能完成，没有可核对的答复。"}
+                return {"text": ASK_FAILED.get(task.get("reason"), "本次查询未能完成，没有可核对的答复。")}
             documents = library.snapshot(workspace, version["head"])["documents"]
             for doc in documents:
                 if doc["id"] in answer["ids"]:
