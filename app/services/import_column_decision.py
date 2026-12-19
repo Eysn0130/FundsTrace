@@ -29,7 +29,7 @@ a choice the user confirmed follows the rules of a manual mapping.
 from datetime import datetime, timezone
 import json
 
-from app import analysis_snapshot, db, table_import
+from app import analysis_snapshot, db, import_balance_proof, table_import
 
 from .cases import ServiceError
 from .decisions import import_agreement
@@ -99,12 +99,24 @@ def supersede(request):
                      [header, entry["field"], entry["column"]])
 
 
-def release_unqualified_summary(request):
+def expired_balance_choices(request):
+    """A retained preview can outlive the reading that proved a physical column."""
+    return [item for item in frozen(request) if item["basis"] == RULE
+            and (item["decision"].get("proof") or {}).get("version") != import_balance_proof.POLICY]
+
+
+def require_current_balance_rule(request):
+    if expired_balance_choices(request):
+        raise ServiceError(409, "preview_changed", "余额链核证规则已更新，请用原件重新预览")
+
+
+def release_unqualified(request, expired_rules):
     """A changed qualification is not a user rejection. Preserve the earlier decision."""
     current = request.get(KEY) or {}
     decisions = frozen(request)
-    expired = [entry for entry in decisions if entry["field"] == "summary" and entry["basis"] == AGREED
-               and not import_agreement.summary_admitted(entry["decision"])]
+    expired = expired_rules + [entry for entry in decisions
+                               if entry["field"] == "summary" and entry["basis"] == AGREED
+                               and not import_agreement.summary_admitted(entry["decision"])]
     if expired:
         _store(request, [item for item in decisions if item not in expired],
                [*current.get("superseded", ()), *expired], list(current.get("rejected", ())))
@@ -299,6 +311,7 @@ def _entry(choice, staged, rejected):
 
 def check_applied(request, plan):
     """Every frozen choice must be read as decided in its own region; otherwise nothing is frozen."""
+    require_current_balance_rule(request)
     evidence = {(item.get("member_path"), item.get("header_row"), item.get("field"), item.get("column_index"),
                  item.get("basis"))
                 for item in (plan or {}).get("mapping_evidence", ())}
