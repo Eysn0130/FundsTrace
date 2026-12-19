@@ -29,8 +29,8 @@ Direction order (D4) for one own-ledger row (mode B):
    cells and candidate directions (``QUESTION``).
 5. Unadmitted: a no-money source observation; with a flag and both ends,
    its source relation carries the yellow dot.
-6. A written, mutually consistent direction is never overturned by the
-   balance chain: a contradiction only records a breakpoint.
+6. A contradiction records a breakpoint. Only an independently established
+   inverted flag segment can replace the direction of a flag-only row.
 
 Pairs (D6): a reversal-worded or ``是否冲正`` marked row, or two rows of one
 own ledger and currency with the same issued number and absolute amount and
@@ -53,16 +53,17 @@ SESSION_KEY = "_amount_sign_interpretation"
 # unique-preceding-record difference, broken at the reversal class. 4 (advisor
 # ruling 2026-12-17, case 19): a flag column whose every closing balance-chain
 # step in one own account and currency runs against it states the other side
-# there (``flag_inverted_segments``).
-VERSION = 4
+# there. 5: keep barriers in their stream and never read across a gap.
+VERSION = 5
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v4"
+READING = "amount-sign-reading-v5"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
-STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3", "amount-sign-reading-v4"))
+STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
+                             "amount-sign-reading-v4", "amount-sign-reading-v5"))
 
 
 def session_read(request):
@@ -565,52 +566,63 @@ def chain_breaks(facts, paired=()):
     return breaks
 
 
-def flag_inverted_segments(members):
-    """{(path, row): the balance's direction} for the rows of the own account and
-    currency segments of one region whose written flags the balance chain
-    contradicts at every closing step (advisor ruling of 2026-12-17); a row of
-    such a segment the chain does not close maps to None.
+def flag_inverted_segments(members, breaks=()):
+    """Directions established against a flag-only column, by original row.
 
-    Only rows whose direction a flag column states (no 收入/支出 column, no
-    code, not held) with a time and a book balance count. The segment is read
-    in time order (the physical row breaks a tie): a step closes where the
-    balance moved by exactly the row's amount one way only, from a row
-    strictly earlier; rows of one instant are not ordered, so no step into,
-    between or out of them counts or closes (such a row waits in a segment
-    read the other way round). A segment qualifies with at least
-    INVERTED_MIN_STEPS closing steps, INVERTED_MIN_AMOUNTS distinct amounts,
-    both directions and no closing step that agrees with its flag. One
-    agreeing step keeps D4 as it is.
+    Keep *every* row in time order within its own book. A held row, an
+    unreadable balance or a tie cannot be an endpoint of a closing step.
+    Dropping it first could fabricate either an agreeing or an opposing
+    step. Only flag-only rows take part in the inversion, and only their
+    own directly closed steps can supply a direction. Other such rows of
+    a proved segment wait for review.
     """
+    def flag_only(fact):
+        return (fact["status"] == DECIDED and fact["flag"] and fact["direction"] == fact["flag"]
+                and not fact["column"] and fact.get("code") is None and not fact.get("coded")
+                and not fact.get("held") and not fact.get("reversal") and not fact.get("status_unknown")
+                and not fact.get("sign_read") and not fact.get("declared") and not fact.get("signed_heading")
+                and not fact.get("reason") and fact.get("chain_balance") and fact.get("amount") is not None
+                and (fact["path"], fact["row"]) not in breaks)
+
     segments = defaultdict(list)
     for fact in members:
-        if (fact["status"] != DECIDED or not fact["flag"] or fact["column"] or fact.get("held")
-                or fact.get("code") is not None or not fact["own"] or not fact["currency"]
-                or not fact.get("time") or fact.get("balance") is None or not fact.get("chain_balance")
-                or fact.get("amount") is None):
-            continue
-        segments[fact["own"], fact["currency"]].append(fact)
+        if not fact.get("own") or not fact.get("currency") or not fact.get("time"):
+            return {}  # Cannot place this row relative to the others.
+        segments[fact["own"], fact.get("card"), fact["currency"]].append(fact)
     result = {}
     for facts in segments.values():
-        ordered = sorted(facts, key=lambda fact: (_clock(fact), fact["row"]))
-        # Rows of one instant are not ordered: no step into, between or out of them counts or closes.
-        instants = Counter(_clock(fact) for fact in facts)
-        moved = {}
-        for earlier, fact in zip(ordered, ordered[1:]):
-            if instants[_clock(earlier)] > 1 or instants[_clock(fact)] > 1:
-                continue
-            amount = abs(Decimal(fact["amount"]))
-            change = Decimal(fact["balance"]) - Decimal(earlier["balance"])
-            if amount and change in (amount, -amount):
-                moved[fact["path"], fact["row"]] = ("in" if change > 0 else "out", fact)
-        if (len(moved) < INVERTED_MIN_STEPS
-                or any(direction == fact["direction"] for direction, fact in moved.values())
-                or {direction for direction, _ in moved.values()} != {"in", "out"}
-                or len({abs(Decimal(fact["amount"])) for _, fact in moved.values()}) < INVERTED_MIN_AMOUNTS):
+        if (len(facts) <= INVERTED_MIN_STEPS or any(fact.get("midnight") for fact in facts)
+                or len({bool(fact.get("utc")) for fact in facts}) != 1):
             continue
-        for fact in facts:
+        ordered = sorted(facts, key=_clock)
+        instants = Counter(map(_clock, ordered))
+        targets = {}
+        moved = {}
+        previous = None
+        for fact in ordered:
+            if not flag_only(fact):
+                previous = None
+                continue
             key = fact["path"], fact["row"]
-            result[key] = moved[key][0] if key in moved else None
+            targets[key] = None
+            if fact.get("balance") is None or instants[_clock(fact)] > 1:
+                previous = None
+                continue
+            balance = Decimal(fact["balance"])
+            if previous is not None:
+                change = balance - previous
+                amount = abs(Decimal(fact["amount"]))
+                if amount and abs(change) == amount:
+                    direction = "in" if change > 0 else "out"
+                    if direction == fact["flag"] or (fact.get("witness") and fact["witness"] != direction):
+                        break  # A single contrary witness defeats the whole inference.
+                    moved[key] = (direction, amount)
+            previous = balance
+        else:
+            if (len(moved) >= INVERTED_MIN_STEPS and {side for side, _ in moved.values()} == {"in", "out"}
+                    and len({amount for _, amount in moved.values()}) >= INVERTED_MIN_AMOUNTS):
+                result.update(targets)
+                result.update((key, side) for key, (side, _) in moved.items())
     return result
 
 
@@ -958,7 +970,8 @@ def decide(facts, unlocated):
     candidates = {(fact["path"], fact["row"]): candidates[fact["path"], fact["row"]] for fact in facts
                   if watched(fact) and (fact["path"], fact["row"]) in candidates}
     # The shared balance chain (F16), broken at the reversal class (F69).
-    proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
+    breaks = chain_breaks(facts, paired)
+    proven = _chain_movements(facts, unlocated, breaks)
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
@@ -1005,7 +1018,7 @@ def decide(facts, unlocated):
             if fact["sign_read"] and direction and direction != fact["direction"]:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
-        inverted = flag_inverted_segments(members)
+        inverted = {} if region in unlocated else flag_inverted_segments(members, breaks)
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             for fact in members):
             positive = False
@@ -1058,7 +1071,7 @@ def decide(facts, unlocated):
             else:
                 written_basis = fact["basis"]
             if key in inverted:
-                # v4: the segment's flags state the other side; the balance
+                # The segment's flags state the other side; the balance
                 # reads each closing row, an unclosed row is not guessed.
                 outcomes[key] = (("direction", inverted[key], RUNNING_BASIS) if inverted[key]
                                  else ("question", FLAG_INVERTED))

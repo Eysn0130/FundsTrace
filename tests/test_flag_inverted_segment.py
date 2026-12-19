@@ -1,11 +1,15 @@
-"""amount-sign-reading-v4: a flag column the balance chain contradicts at every
+"""amount-sign-reading-v5: a flag column the balance chain contradicts at every
 closing step of one own account and currency (advisor ruling 2026-12-17).
 Synthetic data only."""
 from decimal import Decimal
+import json
+
+import pytest
 
 from app import table_amount_sign
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
+from test_signed_amount_direction import _observations, _records
 
 HEADING = "交易时间,交易金额,借贷标志,交易余额,本方账号,交易对方账号\n"
 AMOUNTS = ("100.25", "22.50", "3.00", "48.10", "7.77", "250.00", "19.99", "61.30")
@@ -48,7 +52,7 @@ def actual_directions(count=24):
 
 def test_a_segment_contradicted_at_every_step_reads_by_the_chain(client):
     case, view, job = imported(client, "inverted", book(rows("SYN-B")))
-    assert job["result"]["readings"]["amount_sign"] == table_amount_sign.READING == "amount-sign-reading-v4"
+    assert job["result"]["readings"]["amount_sign"] == table_amount_sign.READING == "amount-sign-reading-v5"
     # The first row has no earlier balance: it waits, the rest read by the chain.
     found = [direction for _, direction in directions(client, case, "SYN-B")]
     assert found == actual_directions()[1:]
@@ -69,23 +73,54 @@ def test_too_few_steps_keep_the_flags(client):
 
 
 def test_an_unclosed_row_in_an_inverted_segment_waits(client):
-    import json
-
-    from app import db
-
-    case, view, _ = imported(client, "unclosed", book(rows("SYN-B", count=30, blank_at=15)))
+    content = book(rows("SYN-B", count=30, blank_at=15))
+    case, view, job = imported(client, "unclosed", content)
     summary = view["table_summary"]
-    counts = summary["reason_counts"]
-    assert counts.get(table_amount_sign.FLAG_INVERTED, 0) >= 2
-    # Not lost: counted among the rows awaiting review, kept with the original
-    # and its question, either side open for the user at the row.
-    assert summary["unresolved"] >= counts[table_amount_sign.FLAG_INVERTED]
-    held = db.q_raw("select source_row, details_json from import_records where case_id=? and reason_code=?",
-                    [int(case), table_amount_sign.FLAG_INVERTED])
-    assert len(held) == counts[table_amount_sign.FLAG_INVERTED]
-    for row in held:
-        question = json.loads(json.loads(row["details_json"])[table_amount_sign.QUESTION])
-        assert question["candidates"] == ["in", "out"] and question["reason"] == table_amount_sign.FLAG_INVERTED_REASON
+    # Physical rows: first, missing closing balance and missing opening balance.
+    held = {2, 17, 18}
+    assert summary["unresolved"] == summary["reason_counts"][table_amount_sign.FLAG_INVERTED] == len(held)
+    assert job["result"]["ok"] == 27
+    records = _records(client, case, view)
+    assert set(records) == set(range(2, 32))
+    flows = {flow["id"]: flow for flow in _observations(client, case)}
+    assert len(flows) == 27
+    for n, actual in enumerate(actual_directions(30)):
+        record = records[n + 2]
+        if n + 2 in held:
+            assert (record["disposition"], record["reason_code"], record["flow_id"]) == (
+                "unresolved", table_amount_sign.FLAG_INVERTED, None)
+            question = json.loads(record["details"][table_amount_sign.QUESTION])
+            assert question["candidates"] == ["in", "out"] and question["reason"] == table_amount_sign.FLAG_INVERTED_REASON
+        else:
+            assert record["details"]["direction_basis"] == "source_running_balance"
+            flow = flows[record["flow_id"]]
+            own, peer = "SYN-B", f"SYN-PEER{n % 4}"
+            assert (flow["payer_account"], flow["payee_account"]) == ((peer, own) if actual == "in" else (own, peer))
+            assert flow["amount"] == AMOUNTS[n % len(AMOUNTS)]
+    assert client.get(f"/api/v1/cases/{case}/sources/{view['import_id']}/file").content == content
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_gap_never_makes_an_agreeing_or_closing_step(client, cancel):
+    lines = rows("SYN-B", count=21)  # exactly 20 independently closed steps
+    balance = Decimal(lines[-1].split(",")[3])
+    if cancel:
+        # Two missing balances cancel out. The apparent +3.00 over the gap
+        # does not prove the last step even though it fits the inversion.
+        lines += ["2026-01-01 10:21:00,22.50,出,,SYN-B,SYN-X",
+                  "2026-01-01 10:22:00,22.50,进,,SYN-B,SYN-Y",
+                  f"2026-01-01 10:23:00,3.00,出,{balance + 3},SYN-B,SYN-Z"]
+    else:
+        # +45.00 then -22.50 appears to agree with the last flag (+22.50)
+        # only if the row without a balance disappears from the chain.
+        lines += ["2026-01-01 10:21:00,45.00,出,,SYN-B,SYN-X",
+                  f"2026-01-01 10:22:00,22.50,进,{balance + Decimal('22.50')},SYN-B,SYN-Y"]
+    case, view, job = imported(client, "false step", book(lines))
+    assert job["result"]["ok"] == 20
+    assert [d for _, d in directions(client, case, "SYN-B")] == actual_directions(21)[1:]
+    records = _records(client, case, view)
+    assert {row for row, item in records.items() if item["reason_code"] == table_amount_sign.FLAG_INVERTED} == (
+        {2, 23, 24, 25} if cancel else {2, 23, 24})
 
 
 def test_an_account_read_as_written_beside_an_inverted_one_is_untouched(client):
@@ -164,3 +199,73 @@ def test_no_step_into_or_out_of_an_instant_counts_even_where_amounts_happen_to_c
     assert inverted["t.csv", 40] is None and inverted["t.csv", 41] is None
     # The row after the instant does not close from it either.
     assert inverted["t.csv", 42] is None
+
+
+def _stream(count=22):
+    """Hand-checked flag-only facts, in their own account and currency."""
+    balance = Decimal("1000")
+    facts = []
+    for n, side in enumerate(actual_directions(count)):
+        amount = Decimal(AMOUNTS[n % len(AMOUNTS)])
+        balance += amount if side == "in" else -amount
+        flag = "out" if side == "in" else "in"
+        facts.append(dict(path="sheet", row=n+2, status=table_amount_sign.DECIDED,
+                          flag=flag, direction=flag, column=None, own="SYN-B",
+                          currency="CNY", time=f"2026-01-01 10:{n:02d}:00", balance=str(balance),
+                          chain_balance=True, amount=str(amount)))
+    return facts
+
+
+@pytest.mark.parametrize("barrier", [dict(balance=None), dict(held=True), dict(code="1"),
+                                     dict(status="other"), dict(reversal=True),
+                                     dict(status_unknown=True), dict(column="income")])
+def test_a_row_not_available_to_the_flag_rule_keeps_its_place(barrier):
+    facts = _stream(21)
+    balance = Decimal(facts[-1]["balance"])
+    for n, delta in enumerate((10, -10, 3)):
+        balance += delta
+        flag = "out" if delta > 0 else "in"
+        facts.append(dict(facts[0], row=23+n, time=f"2026-01-01 10:{21+n}:00",
+                          flag=flag, direction=flag, amount=str(abs(delta)), balance=str(balance)))
+    for fact in facts[-3:-1]:
+        fact.update(barrier)
+    result = table_amount_sign.flag_inverted_segments(facts)
+    assert result["sheet", 3] == "in"
+    assert result["sheet", 25] is None  # Two balancing movements cannot vanish.
+
+
+@pytest.mark.parametrize("change", [dict(currency="USD"), dict(own="SYN-C"), dict(card="SYN-CARD")])
+def test_different_books_do_not_share_an_inversion_threshold(change):
+    facts = _stream(21)
+    for fact in facts[12:]:
+        fact.update(change)
+    assert not table_amount_sign.flag_inverted_segments(facts)
+
+
+def test_upgrade_keeps_the_old_receipt_and_reverts_flag_only_postings(client, database, monkeypatch):
+    """Simulate a source from before flag inversion, then run P5 on its retained bytes."""
+    from app.services import upgrade_reread
+    from test_upgrade_reread import facts, status
+
+    original = book(rows("SYN-B", count=30, blank_at=15))
+    with monkeypatch.context() as prior:
+        prior.setattr(upgrade_reread, "REREAD_GENERATION", 25)
+        prior.setattr(table_amount_sign, "flag_inverted_segments", lambda *args: {})
+        prior.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
+        cid, view, job = imported(client, "before inversion", original)
+    assert job["result"]["ok"] == 30
+    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v3"
+    before = facts(database, cid)
+    base = f"/api/v1/cases/{cid}"
+    task = base + f"/imports/{view['import_id']}"
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert status(client, cid)["revert_available"] is True
+    assert [d for _, d in directions(client, cid, "SYN-B")] == [
+        side for n, side in enumerate(actual_directions(30)) if n not in {0, 15, 16}]
+    assert client.get(task).raise_for_status().json()["result"] == job["result"]
+    assert client.get(base + f"/sources/{view['import_id']}/file").content == original
+    assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+    assert facts(database, cid) == before
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+    assert not _observations(client, cid)
