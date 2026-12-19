@@ -52,6 +52,8 @@ def test_only_the_checked_destinations_write_grant_can_draw(
         assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
         [ended] = client.get(f"/api/v1/cases/{cid}/decisions/status").raise_for_status().json()["ended"]
         assert (ended["position"], ended["reason"]) == (row["position"], reason)
+        if action == "suggest":
+            assert ended["reason_class"] == "improvable"
 
 
 @pytest.mark.parametrize("before,after", [("write", None), ("write", "suggest"), ("suggest", "write")])

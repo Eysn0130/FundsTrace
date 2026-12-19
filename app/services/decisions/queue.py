@@ -43,7 +43,8 @@ _YIELD_SECONDS = 0.2
 RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
 SUGGESTION_ONLY = "suggestion_only"
-registry.register_reasons({SUGGESTION_ONLY})
+# The check completed. Its calibration permits a suggestion, pending a qualified write rule.
+registry.register_reasons({SUGGESTION_ONLY}, kind="improvable")
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
