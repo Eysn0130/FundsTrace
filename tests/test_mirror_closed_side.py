@@ -255,13 +255,12 @@ def test_a_rebuild_passes_the_pairs_it_has_established_so_far_instead_of_the_sto
         case, [(row["id"], payer["id"]) for row in elsewhere] + [(payer["id"], payer["id"])]))[0].proved
 
 
-def test_known_limit_erratic_clocks_between_two_closed_ledgers_can_swap_two_equal_transfers(proved):
-    """The remaining risk of C, recorded as it is: the count, the amounts and the ends are right, the two
-    receipts are exchanged. It needs one receipt booked early by more than the skew and another late enough
-    to take its place, between the same two accounts, for the same amount."""
+def test_erratic_clocks_cannot_settle_competing_assignments(proved):
+    """The actual receipts in booking order belong to transfers 1 and 0 respectively.
+    Matching by clock order would swap them, even though the total is correct."""
     outcome, pairs = proved("erratic_clocks")
-    # In booking order the receipts are (second transfer's, first transfer's): the truth is [(0, 1), (1, 0)].
-    assert outcome.proved and pairs == [(0, 0), (1, 1)] and outcome.numbers["closed_side_records"] == 2
+    assert not outcome.proved and not pairs and outcome.reason == "clock_order_inconsistent"
+    assert outcome.count == 2 and outcome.numbers["closed_side_records"] == 2
 
 
 @pytest.mark.parametrize("name,pairs", [("single", [(0, 0)]), ("two", [(0, 0), (1, 1)]), ("named_other", [(0, 0)])])
@@ -340,3 +339,39 @@ def test_the_count_is_the_closed_ledgers_records_whatever_the_order_of_the_clock
 def test_nothing_is_counted_where_the_closed_side_or_the_texts_do_not_hold(proved, name):
     outcome, _ = proved(name)
     assert outcome.count is None and not outcome.proved
+
+
+def test_snapshot_covers_shifted_windows_and_rejects_the_wrong_scope(database, make_case):
+    """The exact window is on the ledger clock, even for a conflicting offset of three days."""
+    from app import mirror_closed_side, mirror_pairs
+    cid = make_case("SYN closed side stray zone")
+    at = START + timedelta(seconds=1)
+
+    def add(own, payer, payee, stamp, zoned=None, currency="CNY"):
+        return database.q("""insert into flows(case_id,trade_time,trade_time_utc,payer_account,payee_account,
+            self_account,amount,currency) values (?,?,?,?,?,?,100,?) returning id""",
+                          [cid, stamp, zoned, payer, payee, own, currency])[0]["id"]
+
+    paid = add("SYN-A", "SYN-A", "SYN-B", at, at)
+    received = add("SYN-B", "SYN-A", "SYN-B", at, at + timedelta(days=3))
+    scan = mirror_closed_side.SCAN
+    # Past scan + 2 days from local time, at the first reachable instant of the shifted window.
+    start = at - scan - timedelta(days=3)
+    rival = add("SYN-B", "", "SYN-B", start)
+    add("SYN-B", "", "SYN-B", start - timedelta(microseconds=1))
+    add("SYN-B", "", "SYN-B", start, currency="USD")
+    add("SYN-B", "SYN-B", "", start)
+    group = mirror_pairs._GroupPairs(cid, {paid: "payer", received: "payee"})
+    sample = group.rows[received]
+    _, _, low, high = mirror_closed_side.closure_spans(group, scan)["payee"]
+    assert low == start
+    args = (cid, "SYN-B", "SYN-A", sample, low, high, set())
+    snap = mirror_closed_side.snapshot(cid, [group])
+    assert mirror_closed_side._competitors(*args) == {received, rival}
+    assert mirror_closed_side._competitors(*args, snap) == {received, rival}
+    with pytest.raises(ValueError, match="another case"):
+        mirror_closed_side.snapshot(int(cid) + 1, [group])
+    with pytest.raises(ValueError, match="Snapshot"):
+        mirror_closed_side.prove(cid, group, snapshot=mirror_closed_side.snapshot(cid, []))
+    with pytest.raises(ValueError, match="Snapshot"):
+        mirror_closed_side.prove(cid, group, snapshot=snap, scan=scan + timedelta(seconds=1))
