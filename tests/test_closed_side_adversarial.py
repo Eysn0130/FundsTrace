@@ -102,6 +102,11 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     # run early for one transfer and late for another between two closed ledgers; the generator's cells give
     # every transfer of a cell the same delay, so it is held by its own test in test_mirror_closed_side.
     print("wrong where C is broken:", sum(1 for item in wrong if "C" in item["outside"].split("+")))
+    # pytest does not show what a passing test prints: the statistics also go to the CI run's summary.
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"closed-side adversarial seed {seed}, {CELLS} cells: `{dict(sorted(stats.items()))}`, "
+                         f"wrong {len(wrong)}, miscounted {len(miscounted)}\n\n")
     assert wrong == [], (dict(stats), wrong[:5])
     # A proved count is the number of true transfers, in every cell: with one ledger open, with unequal
     # numbers of records, inside the axioms and outside them.

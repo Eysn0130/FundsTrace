@@ -223,6 +223,32 @@ def test_an_established_pair_with_an_early_receipt_refutes_the_order_for_these_t
     assert proved("two")[0].proved
 
 
+def test_a_rebuild_passes_the_pairs_it_has_established_so_far_instead_of_the_stored_ones(proved, database):
+    from app import mirror_closed_side
+
+    cell = CELLS["order_refuted"]
+    found = database.q("""select case_id, id, self_account from effective_flows where amount=77 and self_account in (?, ?)""",
+                       [cell.account("A"), cell.account("B")])
+    case = found[0]["case_id"]
+    payer, payee = sorted(found, key=lambda row: row["self_account"] != cell.account("A"))
+    # Nothing is stored yet (a first import): the stored pairs refute nothing, the pairs passed in do.
+    assert proved("order_refuted")[0].proved
+    known = mirror_closed_side.established(case, [(payee["id"], payer["id"])])
+    outcome, _ = proved("order_refuted", established=known)
+    assert not outcome.proved and outcome.reason == "clock_order_refuted"
+    # Passed in, the pairs replace the stored ones: an empty index refutes nothing even where a pair is stored.
+    database.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'decided_same'),(?,?,?,?,'decided_same')""",
+               [case, payee["id"], payer["id"], payer["id"], case, payer["id"], payer["id"], payee["id"]])
+    assert not proved("order_refuted")[0].proved
+    assert proved("order_refuted", established=mirror_closed_side.established(case, []))[0].proved
+    # Only pairs of these two ledgers count, and a pair that is no payment and its receipt is left out.
+    other = CELLS["two"]
+    elsewhere = database.q("select id from effective_flows where case_id=? and self_account=? limit 2",
+                           [case, other.account("A")])
+    assert proved("order_refuted", established=mirror_closed_side.established(
+        case, [(row["id"], payer["id"]) for row in elsewhere] + [(payer["id"], payer["id"])]))[0].proved
+
+
 def test_known_limit_erratic_clocks_between_two_closed_ledgers_can_swap_two_equal_transfers(proved):
     """The remaining risk of C, recorded as it is: the count, the amounts and the ends are right, the two
     receipts are exchanged. It needs one receipt booked early by more than the skew and another late enough
