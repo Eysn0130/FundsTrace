@@ -281,7 +281,8 @@ def _verify_rule(case_id, import_id, session, staged):
     region = import_queue._whole_region(case_id, import_id, staged["scope"])
     if not region:
         return False
-    chosen, proof = import_queue.balance_rule(region, staged["proof"].get("fields", ()), imports._table_profile(session))
+    chosen, proof = import_queue.balance_rule(region, staged["proof"].get("fields", ()),
+                                              imports._table_profile(session), session=session)
     return bool(proof) and chosen.get(staged["field"]) == staged["column"] and proof == staged["proof"]
 
 
