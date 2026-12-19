@@ -9,27 +9,28 @@ region's columns are decided only where exactly one combination closes:
   balance ± movement = balance``, in exact decimals with no tolerance; a row
   whose balance is blank carries its movement to the next written balance;
 - the rows close in physical order or in its reverse, not both;
-- each own account and currency segment closes on its own; without a
-  decided own account or currency the region is one chain for it;
+- each actual own-account and currency segment closes on its own;
 - where a transaction time column is decided, the times never run against the
   chain's order; where the chain alone would decide both an income and an
   expense column, the times must also move forward somewhere (advisor ruling
   2026-12-17: a balance before the posting read in reverse with income and
   expense swapped is the same equation as the true reading);
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
-  movements both ways;
+  movements both ways. Only a single posting between two balances can
+  witness an individual amount and its direction;
 - two combinations that both close prove nothing, even with equal values.
 
 The functions here are pure: the caller reads the cells, excludes non-book
 balance columns (可用余额 ...) and records the result; nothing is written here.
 """
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import NamedTuple
 
 from . import balance_chain
 
-POLICY = "import-balance-proof-v1"
+# v1 attached blanks to the next physical row even when the book ran backwards.
+POLICY = "import-balance-proof-v2"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 
@@ -42,6 +43,12 @@ class Combination(NamedTuple):
     balance: int
     direction: int | None
 
+    def columns(self):
+        """The parser uses separate names for the two split amount fields."""
+        return {role: number for role, number in (("amount", self.amount), ("income_amt", self.income),
+                                                   ("expense_amt", self.expense), ("balance", self.balance),
+                                                   ("direction", self.direction)) if number is not None}
+
 
 class Proof(NamedTuple):
     combination: Combination
@@ -51,7 +58,11 @@ class Proof(NamedTuple):
     order: str
 
 
-def _movement(row, combination, money, direction):
+def _as_read(value):
+    return value
+
+
+def movement(row, combination, money=_as_read, direction=_as_read):
     """The signed movement the combination reads on one row, or None where it cannot."""
     if combination.amount is not None:
         amount = money(row.get(combination.amount))
@@ -60,63 +71,75 @@ def _movement(row, combination, money, direction):
         if combination.direction is None:
             return amount
         side = direction(row.get(combination.direction))
-        if side is None:
+        if side not in ("in", "out"):
             return None
         return abs(amount) if side == "in" else -abs(amount)
     income, expense = money(row.get(combination.income)), money(row.get(combination.expense))
-    if income is None and expense is None:
+    if (income is None and expense is None) or (income and expense):
         return None
     return (income or Decimal(0)) - (expense or Decimal(0))
 
 
-def _segment(rows, combination, money, direction):
-    """(steps, order, amounts) when the segment closes one way, else None."""
-    entries, carried, amounts, signs = [], Decimal(0), set(), set()
-    for row in rows:
-        movement = _movement(row, combination, money, direction)
-        if movement is None:
-            return None
-        balance = money(row.get(combination.balance))
+def _posted(entries):
+    """Try one posting order. A gap proves a net change, never its individual signs."""
+    previous, carried, steps, count = None, Decimal(0), 0, 0
+    amounts, signs = set(), set()
+    for movement, balance in entries:
         carried += movement
+        count += 1
         if balance is None:
             continue
-        if movement:
-            amounts.add(abs(movement))
-            signs.add(movement > 0)
-        entries.append(balance_chain.Entry(balance, (carried,)))
-        carried = Decimal(0)
-    if len(entries) < 2:
+        current = balance_chain.Entry(balance, (carried,))
+        if previous is not None:
+            if balance_chain._closes(previous, current) is None:
+                return None
+            steps += 1
+            if count == 1 and movement:
+                amounts.add(abs(movement))
+                signs.add(movement > 0)
+        previous, carried, count = current, Decimal(0), 0
+    return (steps, amounts, signs) if steps else None
+
+
+def _segment(rows, combination, money, direction):
+    """Carry each blank towards the next *posted* balance, separately in each order."""
+    entries = []
+    with localcontext(prec=50):
+        for row in rows:
+            change = movement(row, combination, money, direction)
+            if change is None:
+                return None
+            entries.append((change, money(row.get(combination.balance))))
+        forward = _posted(entries)
+        reverse = _posted(reversed(entries))
+    if bool(forward) == bool(reverse):
         return None
-    chain = balance_chain.analyse(entries)
-    orders = set(chain.order)
-    if chain.breaks or None in orders or len(orders) != 1 or len(set(chain.segment)) != 1:
-        return None
-    return len(entries) - 1, orders.pop(), amounts, signs
+    steps, amounts, signs = forward or reverse
+    return steps, "forward" if forward else "reverse", amounts, signs
 
 
 def _clock(rows, order, when):
     """Whether the times follow the chain's order: True where they move forward
     somewhere and never back, False where they run back, None where they cannot tell."""
-    times = [when(row) for row in rows]
-    if any(time is None for time in times):
-        return None
+    times = [stamp for row in rows if (stamp := when(row)) is not None]
     if order == "reverse":
         times.reverse()
     pairs = list(zip(times, times[1:]))
     if any(later < earlier for earlier, later in pairs):
         return False
-    return True if any(later > earlier for earlier, later in pairs) else None
+    return True if len(times) == len(rows) and any(later > earlier for earlier, later in pairs) else None
 
 
-def prove(rows: Sequence[Mapping[int, str]], combinations: Iterable[Combination], *,
-          money: Callable[[str | None], Decimal | None], direction: Callable[[str | None], str | None],
-          segment: Callable[[Mapping[int, str]], object] | None = None,
-          when: Callable[[Mapping[int, str]], object] | None = None,
+def prove(rows: Sequence[Mapping], combinations: Iterable[Combination], *,
+          money: Callable = _as_read, direction: Callable = _as_read,
+          segment: Callable[[Mapping], object] | None = None,
+          when: Callable[[Mapping], object] | None = None,
           timed: Callable[[Combination], bool] = lambda combination: False) -> Proof | None:
     """The one combination the balance chain proves, or None.
 
     ``rows`` are the region's data rows in physical order, column number ->
-    original text. ``segment`` names each row's own account and currency key
+    Decimal amounts and in/out flags (or original text with readers supplied).
+    ``segment`` names each row's own account and currency key
     where they are decided; the rows of each key form one chain. ``when`` reads
     a row's decided transaction time (None without one); a combination for which
     ``timed`` holds needs the times to prove its order.
