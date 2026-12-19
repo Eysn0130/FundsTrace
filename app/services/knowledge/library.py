@@ -10,6 +10,7 @@ import time
 import re
 
 from . import paths
+from .evidence import check_citations
 from .materials import carriers, reread, save_original, read_original
 from .review import folded_slug
 from .engine import WeKnora, read, write, port
@@ -32,6 +33,8 @@ def seed(root):
 
 
 def state(root):
+    if (root / "current.json").is_symlink():
+        raise ValueError("Invalid revision pointer")
     data = read(root / "current.json")
     layout = data.get("format", 1)
     if type(layout) is not int or layout < 1:
@@ -53,6 +56,8 @@ def state(root):
 def snapshot(root, head):
     if head is None:
         return {"pages": [], "documents": [], "graph": {"nodes": [], "edges": []}}
+    if (root / head / "view.json").is_symlink():
+        raise ValueError("Invalid edition view")
     return read(root / head / "view.json")
 
 
@@ -84,22 +89,6 @@ def original_copy(store, item):
     if hashlib.sha256(source).hexdigest() != (item.get("engine_sha256") or item["sha256"]):
         raise RuntimeError("Source revision mismatch")
     return source
-
-
-def check_citations(view):
-    by_doc = {part["id"]: d for d in view["documents"] for part in d.get("parts") or [d]}
-    if len(by_doc) != sum(len(d.get("parts") or [d]) for d in view["documents"]):
-        raise ValueError("Ambiguous engine input")
-    chunks = {c["id"]: c.get("knowledge_id", doc["id"]) for doc in view["documents"] for c in doc["chunks"]}
-    if len(chunks) != sum(len(d["chunks"]) for d in view["documents"]):
-        raise ValueError("Ambiguous source chunk")
-    for page in view["pages"]:
-        docids = {x.partition("|")[0] for x in page.get("source_refs") or []}
-        if docids - by_doc.keys():
-            raise ValueError("Unknown source")
-        for cid in page.get("chunk_refs") or []:
-            if cid not in chunks or chunks[cid] not in docids:
-                raise ValueError("Unknown evidence chunk")
 
 
 def collect(store, docs):

@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from .evidence import CODE, amounts_in_yuan, asserts_paid, statements
+from .evidence import CODE, asserts_paid, attributed_statements, check_citations, statements, unsupported_amount
 from .materials import reread
 from .wiki_links import rewrite
 
@@ -41,16 +41,16 @@ _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不�
 
 
 def results(text):
-    for clause in statements(text):
+    for clause, codes in attributed_statements(text):
         for match in _RESULT.finditer(clause):
             before = clause[max(0,match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
             if _UNCERTAIN.search(before) or re.match(r"(?:的说法|与否)?(?:尚未确认|仍待核实|待核|未证实|不详|存疑)",after):
                 continue
-            yield match.lastgroup, not bool(_DENIED.search(before)), match[0], set(CODE.findall(clause))
+            yield match.lastgroup, not bool(_DENIED.search(before)), match[0], codes
 
 
-def unsupported_result(text, evidence):
+def unsupported_result(text, evidence, question=""):
     stated=list(results(text))
     if not stated:
         return ""
@@ -58,14 +58,16 @@ def unsupported_result(text, evidence):
     for kind,positive,phrase,codes in stated:
         # A positive for another identifier cannot establish this one. If multiple
         # alternatives conflict without an identifier, retain the excerpt for review.
-        related=[polarity for name,polarity,_,refs in found if kind==name and (not codes or not refs or codes & refs)]
+        codes = {v.casefold() for v in codes or CODE.findall(question)}
+        related = [polarity for name, polarity, _, refs in found
+                   if kind == name and (not codes or codes == {v.casefold() for v in refs})]
         if not related or set(related)!={positive}:
             return phrase
     return ""
 
 
-def risk(text, evidence):
-    if unsupported_result(text,evidence):
+def risk(text, evidence, question=""):
+    if unsupported_result(text, evidence, question):
         return "result"
     if any(term in text and term not in evidence for term in TERMS):
         return "qualification"
@@ -73,7 +75,7 @@ def risk(text, evidence):
         return "custody"
     if asserts_paid(text) and not asserts_paid(evidence):
         return "payment"
-    if amounts_in_yuan(text) - amounts_in_yuan(evidence):
+    if unsupported_amount(text, evidence, question):
         return "amount"
     if set(CODE.findall(text)) - set(CODE.findall(evidence)):
         return "identifier"
@@ -95,8 +97,8 @@ def risk_text(reason, text, evidence):
     return ""
 
 
-def ungrounded_claim(text, evidence):
-    return risk(text, evidence) is not None
+def ungrounded_claim(text, evidence, question=""):
+    return risk(text, evidence, question) is not None
 
 
 def decision_key(page, sources):
@@ -112,7 +114,7 @@ def folded_slug(slug):
     return re.sub("[A-Z]", lambda m: m[0].lower(), slug)
 
 
-def link_view(view):
+def link_view(view, *, allow_helper=True):
     """Resolve only unique, engine-parsed case variants inside this snapshot.
 
     The official graph can already contain a same-source edge between the
@@ -137,7 +139,7 @@ def link_view(view):
             key, separator, label = match[1].replace("\\|","|").partition("|")
             target = corrected.get(folded_slug(key.strip()))
             return "[[" + target + separator + label + "]]" if target else match[0]
-        page["content"] = rewrite(page["content"], canonical)
+        page["content"] = rewrite(page["content"], canonical, allow_helper=allow_helper)
         page["out_links"] = list(dict.fromkeys(corrected.get(k,k) for k in page["out_links"]))
         for target in corrected.values():
             incoming = rows[target].get("in_links") or []
@@ -150,9 +152,10 @@ def link_view(view):
             "resolved_links":resolved}
 
 
-def project(view, folder):
+def project(view, folder, *, allow_helper=True):
     """Return a reader/export projection, never overwrite the raw semantic fingerprint."""
-    view = link_view(view)
+    check_citations(view)
+    view = link_view(view, allow_helper=allow_helper)
     docs, visible, decisions = {}, [], {}
     for d in view["documents"]:
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
@@ -240,7 +243,7 @@ def project(view, folder):
     for p in safe:
         sources = cited(p)
         if p.get("id") in notes:
-            pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link)})
+            pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link, allow_helper=allow_helper)})
             continue
         if not sources or p["page_type"] in ("index", "overview"):
             # WeKnora's index can repeat summaries from other pages. Navigation
@@ -253,7 +256,7 @@ def project(view, folder):
         excerpt = "\n\n".join(f"## {name}　{block['where']}\n\n{block['text']}"
                               for name, blocks in sources for block in blocks)
         origin = body(sources)
-        plain = rewrite(p["content"], lambda m: m[1].split("|")[-1])
+        plain = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
         spans = anchors(p)
         where = {key:sorted({i for i, _, _ in entries}) for key,entries in spans.items()}
         slices = {key:entries for key, entries in spans.items() if any(
@@ -277,7 +280,7 @@ def project(view, folder):
             pages.append({**p, "content": excerpt, "draft": p["content"], "summary": "", "risk": reason, "riskText":risk_text(reason,plain,origin),
                           "pending": not resolved, "excerpt": True, "reviewed": resolved})
         else:
-            pages.append({**p, "content": rewrite(p["content"], link)})
+            pages.append({**p, "content": rewrite(p["content"], link, allow_helper=allow_helper)})
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
         nodes = [replace_keys(n) for n in graph["nodes"]]

@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from ... import paths as app_paths
-from . import engine as engine_files, evidence, intake, library, materials, notes, offline, organize, paths, review
+from . import engine as engine_files, evidence, intake, library, lookup, materials, notes, offline, organize, paths, review
 from . import staging as staging_files, vault
 
 CHANGED = "当前案件或会话已经改变。"
@@ -128,6 +128,7 @@ class KnowledgeService:
         self.scan_lock = threading.Lock()
         self.journal = paths.knowledge_root() / "events.jsonl"
         self.journal_failed = False
+        lookup.owners[paths.knowledge_root()] = self
 
     # -- bookkeeping
 
@@ -271,7 +272,18 @@ class KnowledgeService:
 
     def valid(self):
         case = self.active["case"]
-        return bool(case) and self.lookup(case["id"]) == case
+        root = self.workspaces["case"]
+        if not case or not root:
+            return False
+        try:
+            marker = paths.check_workspace(root) / "case.json"
+            expected = {"case_id": case["id"], "created_at": case["created_at"]}
+            if self.lookup(case["id"]) == case and not marker.is_symlink() and engine_files.read(marker) == expected:
+                return True
+        except (OSError, ValueError):
+            pass
+        self.invalidate("case_changed")
+        return False
 
     def same_case(self, body):
         case = self.active["case"]
@@ -556,7 +568,8 @@ class KnowledgeService:
                                 elapsed=round(time.monotonic() - started, 1), requests=result.get("requests"))
                 else:
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
-                                      "blocked": result["trace"]["source_guard"], "model": payload["model"]}
+                                      "blocked": result["trace"]["source_guard"], "model": payload["model"],
+                                      "head": payload["base"]["head"]}
                     work["event"] = "answered"
                     self.record("answered", sources=len(result["ids"]), trace=result["trace"])
         except Exception as error:
@@ -811,7 +824,7 @@ class KnowledgeService:
         with self.lock:
             op = body.get("op")
             case = self.active["case"]
-            if not case or body.get("case") != case["id"] or not self.valid():
+            if not case or not self.active["session"] or body.get("case") != case["id"] or not self.valid():
                 return {"enabled": False, "text": "当前案件没有挂载知识库。"}
             if op == "catalog":
                 return {"enabled": True, "case_key": case["id"] + "-" + case["created_at"], "nine": self.nine()}
@@ -841,7 +854,8 @@ class KnowledgeService:
                            question=q.strip(), home_id=key, skipped=skipped)
                 return {"busy": True}
             if (task.get("home_id") != key or task.get("session") != session or task.get("scope") != scope
-                    or task.get("seq") != version["sequence"]):
+                    or task.get("seq") != version["sequence"]
+                    or (task.get("answer") and task["answer"].get("head") != version["head"])):
                 raise HTTPException(409, "查证请求已经失效。")
             if op == "cancel":
                 if task["busy"]:
@@ -864,6 +878,8 @@ class KnowledgeService:
                 references, cited = evidence.reference_links(documents, answer)
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 raise HTTPException(409, SOURCE_UNAVAILABLE) from None
+            if self.current(session, workspace) != version:
+                raise HTTPException(409, "查证请求已经失效。")
             self.record("home_return", seq=version["sequence"], model=answer["model"], sources=len(references),
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))

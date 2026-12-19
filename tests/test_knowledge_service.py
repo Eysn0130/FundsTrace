@@ -11,7 +11,7 @@ import pytest
 
 from app import paths as app_paths
 from app.services import knowledge as knowledge_package
-from app.services.knowledge import engine, library, paths, routes, service as service_module
+from app.services.knowledge import engine, library, lookup, paths, routes, service as service_module
 from app.services.knowledge.service import KnowledgeService
 
 P = routes.PREFIX
@@ -137,6 +137,92 @@ def test_deleted_and_recreated_case_is_not_read(kb):
     again = bind(kb, window, "7", request=2)
     assert again.status_code == 409 and "已删除" in again.json()["detail"]
     assert engine.read(root / "case.json")["created_at"] == CREATED
+
+
+def test_case_marker_is_rechecked_after_binding(kb):
+    from knowledge_fixtures import edition
+    _, bound = opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "e" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    assert lookup.wiki_page("7", "guide")
+    engine.write(root / "case.json", {"case_id": "7", "created_at": "other"})
+    res = kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 0})
+    assert res.status_code == 409
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+    engine.write(root / "case.json", {"case_id": "7", "created_at": CREATED})
+    assert kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 1}).status_code == 409
+
+
+def test_background_read_refuses_a_recreated_case(kb):
+    from knowledge_fixtures import edition
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "d" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    assert lookup.wiki_page("7", "guide")
+    kb.cases["7"] = "2026-12-19T10:30:00"
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+
+
+def test_lookup_rebind_and_undo_restore_require_fresh_permission(kb, monkeypatch):
+    from knowledge_fixtures import edition
+    window, first = opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "c" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    grant = lookup.bind("7")
+    assert lookup.wiki_page("7", "guide", binding=grant)
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("8", "guide", binding=grant)
+    # Only the cold external engine is substituted. Restore re-reads the snapshot and originals.
+    monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
+    body = {"case": "7", "session": first["session"], "seq": 1}
+    assert kb.post(P + "/rollback", json=body).json()["seq"] == 2
+    assert lookup.wiki_page("7", "guide") is None
+    assert kb.post(P + "/restore", json={**body, "seq": 2}).json()["seq"] == 3
+    assert lookup.bind("7").head == head
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide", binding=grant)
+    restored = lookup.bind("7")
+    assert lookup.wiki_page("7", "guide", binding=restored)
+    assert bind(kb, window, "8", request=2).json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+    assert bind(kb, window, "7", request=3).json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide", binding=restored)
+    assert lookup.wiki_page("7", "guide")
+    assert bind(kb, window, "7", request=4, scope="general").json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+
+
+def test_a_reopened_service_must_bind_the_published_library_again(kb):
+    from knowledge_fixtures import edition
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "a" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    grant = lookup.bind("7")
+    kb.service.close()
+    reopened = KnowledgeService(kb.service.engine, Models(), kb.service.case_lookup)
+    try:
+        with pytest.raises(lookup.Unavailable):
+            lookup.wiki_page("7", "guide")
+        window = re.fullmatch(r'window\.FTKB="([0-9a-f]{32})";', reopened.open_page())[1]
+        assert reopened.bind({"window": window, "generation": 0, "request": 1, "case": "7"})["seq"] == 1
+        with pytest.raises(lookup.Unavailable):
+            lookup.wiki_page("7", "guide", binding=grant)
+        assert "QH-GD-11" in lookup.wiki_page("7", "guide")["content"]
+    finally:
+        reopened.close()
 
 
 def test_general_and_case_libraries_are_separate(kb):
@@ -453,6 +539,8 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
         assert poll() == refused
         m.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
         m.setattr(service, "current", lambda *_: {"head": "edition-test", "sequence": 0})
+        assert poll() == {"text": "查证请求已经失效。"}
+        service.task["answer"]["head"] = "edition-test"
         m.setattr(service_module.materials, "reread", unreadable)
         assert poll() == refused
         assert poll(op="SYN-RAW") == {"text": "无效操作。"}

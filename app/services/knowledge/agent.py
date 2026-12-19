@@ -134,7 +134,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
     answer, refs, guard = verified_answer(store.root, documents, provider.tool_evidence, question, answer,
                                           diagnostics=stats)
     matched = matched_chunks(documents, provider.tool_evidence)
-    if not guard and ungrounded_claim(answer, "\n".join(c["content"] for d, c in matched)):
+    if not guard and ungrounded_claim(answer, "\n".join(c["content"] for d, c in matched), question):
         answer = "现有原文没有提供足以核实这一判断的依据。请查看下列来源。"
         guard = True
         stats["guard_reason"] = "unsupported_qualification"
