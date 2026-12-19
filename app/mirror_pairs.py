@@ -77,7 +77,8 @@ from .table_import import _ISO_CURRENCIES
 # v30: a model's "same" answer states no card alias (advisor ruling of 2026-12-16).
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
 # v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
-POLICY = "ledger-mirror-pairs-v32"
+# v33: a pending group one closed ledger proves pair by pair folds by rule (closed_side, mirror_closed_side).
+POLICY = "ledger-mirror-pairs-v33"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -323,9 +324,10 @@ class _Dated(set):
     minute = frozenset()
 
 
-def _precision(case_id, rows):
+def _precision(case_id, rows, evidence=None):
     """Date-only records among midnight candidates, judged like trace review; with ``minute``, the records
-    of a whole minute (seconds 0 and no seconds written in the source cell)."""
+    of a whole minute (seconds 0 and no seconds written in the source cell). ``evidence``: the records'
+    ``time_precision.evidence``, when already read for a wider set (each record's own is the same)."""
     days = defaultdict(set)
     for row in rows:
         if row["trade_time"] is not None:
@@ -345,7 +347,8 @@ def _precision(case_id, rows):
                 and row["trade_time"].microsecond == 0 and opposite_near(row)]
     whole = {row["id"]: row["trade_time"] for row in timed if row["trade_time"].second == 0 and row["trade_time"].microsecond == 0
              and (row["trade_time"].hour or row["trade_time"].minute or row.get("trade_time_utc") is not None)}
-    evidence = time_precision.evidence(case_id, {*midnight, *whole})
+    if evidence is None:
+        evidence = time_precision.evidence(case_id, {*midnight, *whole})
     dated = _Dated()
     for row in timed:
         if row["id"] in midnight:
@@ -4252,7 +4255,8 @@ def rebuild(case_id):
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held | classes.retired, set(), frozenset(apart), classes, serials, withheld,
                              proof_order=long_order)
-    if disputed := _cross_window_conflicts(short_order, long_order) | classes.retired:
+    disputed = _cross_window_conflicts(short_order, long_order) | classes.retired
+    if disputed:
         # Put both sides back in the ordinary pending groups, still bound
         # to the user's standing decisions. Never retry the disputed folds.
         found = [pair for pair in found if disputed.isdisjoint(pair[:2])]
@@ -4267,7 +4271,13 @@ def rebuild(case_id):
     # Until judged, a possible same transfer stays as the records show it
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
-    del classes, serials
+    del serials
+    # Use this rebuild's complete groups before persisting them. No old group or
+    # previous closed-side decision is evidence for this pass.
+    closed, settled = _closed_side_folds(case_id, groups, found, classes, apart, disputed)
+    found += closed
+    groups = [group for group in groups if group["key"] not in settled]
+    del classes
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
@@ -4309,6 +4319,31 @@ def rebuild(case_id):
     return before != after or changed_groups or aliased
 
 
+def _closed_side_folds(case_id, groups, found, classes, apart, disputed):
+    """Only a unique assignment settles a whole group. A proved count alone changes nothing."""
+    from . import mirror_closed_side
+    candidates = [group for group in groups if group["verdict"] is None and not group["oversize"]
+                  and not group["facts"].get("ambiguous_accounts")
+                  and not group["facts"].get("reciprocal_balance_gaps")
+                  and disputed.isdisjoint(group["members"])]
+    if not candidates:
+        return [], set()
+    established = mirror_closed_side.established(case_id, [(a, b) for a, b, _ in found])
+    batch = _GroupBatch(case_id, candidates, classes, apart)
+    pending = {group["key"]: _GroupPairs(case_id, group["sides"], batch=batch) for group in candidates
+               if all(key in batch.rows for key in group["members"])}
+    snapshot = mirror_closed_side.snapshot(case_id, list(pending.values()), reversals=classes.reversals)
+    proofs, settled = [], set()
+    for key, group in pending.items():
+        outcome = mirror_closed_side.prove(case_id, group, established=established, snapshot=snapshot)
+        if not outcome.proved or not outcome.pairs:
+            continue
+        settled.add(key)
+        for pair in outcome.pairs:
+            proofs.append(("closed_side", *((classes.rep(i), (False, group.rows[i]["trade_time"])) for i in pair)))
+    return _keeping(proofs, classes), settled
+
+
 def ensure():
     """Startup: compute pairs for cases written before this policy existed."""
     from . import analysis_snapshot
@@ -4329,7 +4364,7 @@ def ensure():
             db.con().execute("checkpoint")
 
 
-_ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+_ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.payer_name,f.payee_name,
         f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
         f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
@@ -4359,6 +4394,22 @@ def _by_time(row):
     return row["trade_time"], row.get("_order", ()), row["id"]
 
 
+class _GroupBatch:
+    """Read the pending records once. Precision, number comparisons and matching remain per group."""
+
+    def __init__(self, case_id, groups, classes, apart):
+        from . import event_resolution
+        members = {key for group in groups for key in group["members"]}
+        self.rows = _member_rows(case_id, members)
+        _mark_reused(self.rows.values(), classes.reused_numbers)
+        self.stable = classes.stable(members)
+        self.references = event_resolution.declared_references(case_id, sorted(members))
+        timed = [key for key, row in self.rows.items() if row["trade_time"] is not None
+                 and not row["trade_time"].second and not row["trade_time"].microsecond]
+        self.evidence = time_precision.evidence(case_id, timed)
+        self.apart = classes.expand(apart)
+
+
 class _GroupPairs:
     """The adjacent payer/payee pairs of one stored group, produced on demand,
     so a page or one named pair costs work in the group's records, never in
@@ -4368,24 +4419,34 @@ class _GroupPairs:
     groups of at most SUGGEST_LIMIT members; ``judged`` a standing "separate"
     fact about the pair."""
 
-    def __init__(self, case_id, sides, unpaired=False):
+    def __init__(self, case_id, sides, unpaired=False, *, batch=None):
+        from . import event_resolution, same_side_pairs
+        self.case_id = case_id
         self.unpaired = unpaired
-        self.rows = rows = _member_rows(case_id, sides)
+        if batch is None:
+            rows = _member_rows(case_id, sides)
+            _mark_reused(rows.values(), reused_numbers(case_id, flow_ids=set(rows)))
+            self.keys = same_side_pairs.stable_keys(case_id, list(rows))
+            self.references = event_resolution.declared_references(case_id, list(rows))
+            standing, _ = _standing_facts(case_id)
+            apart = (pair for pair, (relation, _) in standing.items() if relation == "separate")
+        else:
+            rows = {key: batch.rows[key] for key in sides}
+            self.keys = {key: batch.stable[key] for key in rows if key in batch.stable}
+            self.references = {key: batch.references[key] for key in rows if key in batch.references}
+            apart = batch.apart
+        self.rows = rows
+        self.apart = frozenset(pair for pair in apart if pair <= rows.keys())
         # Records of one time or day are ordered by their original rows, as _pending orders them.
-        from . import same_side_pairs
-        self.keys = same_side_pairs.stable_keys(case_id, list(rows))
         for key, row in rows.items():
             row["_order"] = self.keys.get(key, ())
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
-        self.dated = _precision(case_id, [*self.payers, *self.payees]) if self.payers and self.payees else set()
+        self.dated = (_precision(case_id, [*self.payers, *self.payees], None if batch is None else batch.evidence)
+                      if self.payers and self.payees else _Dated())
         self.ranges, _ = _index(self.payees, self.dated)
-        from . import event_resolution
-        self.references = event_resolution.declared_references(case_id, list(rows))
         self.orders = _order_numbers(list(rows.values()))
-        standing, _ = _standing_facts(case_id)
-        self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
         self._suggested = None
 
     def suggested(self):
@@ -4765,14 +4826,14 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则"}
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则",
+              "closed_side": "一侧账本闭合与记账先后逐笔核证"}
 
 
 @db.read_lock()
 def rule_pairs(case_id, flow_ids):
-    """``{record: {"peer_id", "rule", "same_serial", "statement"}}`` for these records the 120-second,
-    same-day or three-day rule folded with a record of the other ledger. Every review reads this one
-    conclusion (ruling of 2026-12-04 on S2b): a pair the rules folded is shown as one transfer by that
+    """``{record: {"peer_id", "rule", "same_serial", "statement"}}`` for records folded with the other ledger.
+    Every review reads this one conclusion (ruling of 2026-12-04 on S2b): a pair is shown as one transfer by that
     rule, which the user may answer two payments, never as pending."""
     named = sorted({int(value) for value in flow_ids})
     if not named:
@@ -4781,7 +4842,7 @@ def rule_pairs(case_id, flow_ids):
         from mirror_pairs p join flows f on f.case_id=p.case_id and f.id=p.flow_id
         join flows o on o.case_id=p.case_id and o.id=p.peer_id
         where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
-          and p.rule in ('120s','same_day','three_day')""", [case_id, named])
+          and p.rule in ('120s','same_day','three_day','closed_side')""", [case_id, named])
     from . import event_resolution
     result = {}
     members = sorted({int(row[key]) for row in found for key in ("flow_id", "peer_id")})
@@ -4790,7 +4851,7 @@ def rule_pairs(case_id, flow_ids):
     reused = reused_numbers(case_id, flow_ids=members) if found else frozenset()
     for row in found:
         row["number_reused"] = row["flow_id"] in reused or row["peer_id"] in reused
-    timed = [row for row in found if row["rule"] != "three_day" and _plain_serial(row)
+    timed = [row for row in found if row["rule"] in ("120s", "same_day") and _plain_serial(row)
              and _plain_serial(row) == (row["peer_trade_no"] or "").strip()]
     serial_pairs = {tuple(sorted((row["flow_id"], row["peer_id"]))) for row in timed}
     card_proofs = _card_proofs(case_id, serial_pairs)
@@ -4802,12 +4863,12 @@ def rule_pairs(case_id, flow_ids):
         basis = RULE_NAMES[row["rule"]]
         if same_reference:
             basis += "，参考号相同"
-        elif same_serial and row["rule"] != "three_day":
+        elif same_serial and row["rule"] in ("120s", "same_day"):
             proof = card_proofs.get(row["flow_id"])
             basis += f"，{proof or '双方余额依记账顺序闭合'}（原行流水号相同）"
         elif row["rule"] == "three_day":
             basis += "，流水号相同且双方余额闭合"
-        else:
+        elif row["rule"] != "closed_side":
             basis += "，依 W5 按时刻序闭合"
         result[int(row["flow_id"])] = {"peer_id": str(row["peer_id"]), "rule": row["rule"], "same_serial": same_serial,
                                        "statement": f"已按{basis}认定为同一笔，可改答为两笔"}
@@ -4824,7 +4885,7 @@ def rule_conclusions(case_id, flow_ids):
 
 
 def rule_groups(case_id, flow_ids):
-    """Pairs the 120-second, same-day or three-day rule folded that hold these records,
+    """Rule pairs that hold these records,
     each shown as an answered group of its two records (second recheck,
     item 2): verdict "same", the rule in its facts. The user may answer it
     "separate": that is stored as a fact about the pair, which the rules never
@@ -4833,7 +4894,7 @@ def rule_groups(case_id, flow_ids):
         return []
     named = sorted({int(value) for value in flow_ids})
     found = db.q_raw("""select kept_id,peer_id,rule from mirror_pairs where case_id=? and flow_id=kept_id
-        and rule in ('120s','same_day','three_day') and (kept_id in (select unnest(?::bigint[])) or peer_id in (select unnest(?::bigint[])))
+        and rule in ('120s','same_day','three_day','closed_side') and (kept_id in (select unnest(?::bigint[])) or peer_id in (select unnest(?::bigint[])))
         order by kept_id""", [case_id, named, named])
     if not found:
         return []

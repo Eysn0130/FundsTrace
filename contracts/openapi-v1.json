@@ -8111,7 +8111,8 @@
             "enum": [
               "120s",
               "same_day",
-              "three_day"
+              "three_day",
+              "closed_side"
             ],
             "title": "Rule",
             "type": "string"
