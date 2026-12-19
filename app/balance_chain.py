@@ -417,8 +417,8 @@ def pending_entry(facts, disposition=None):
     return (value["account"], value["currency"]), Entry(balance, movements)
 
 
-def _member(case_id, source_id, member_path):
-    """Chain facts of one retained member: ({flow_id: (scopes, ranks)}, breaks)."""
+def _member_streams(case_id, source_id, member_path):
+    """Complete physical streams, including barriers where no posting can be read."""
     from . import db
     # The record notes are read in their own projection, before any join and
     # only where they can hold a chain field: a member's notes never pass
@@ -445,7 +445,7 @@ def _member(case_id, source_id, member_path):
         order by r.source_row,r.record_no""",
         [case_id, source_id, member_path, list(DATA_DISPOSITIONS), list(SOURCE_ROW_KINDS)])
     if not rows or (heading := _balance_heading(rows[0]["mapping_json"])) is not None and not eligible_heading(heading):
-        return {}, set(), {}
+        return {}
 
     def placed():
         for row in rows:
@@ -474,8 +474,13 @@ def _member(case_id, source_id, member_path):
             yield key, row, Entry(row["balance"], movements,
                                   clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None))
 
+    return streams(placed())
+
+
+def _member(case_id, source_id, member_path):
+    """Chain facts of one retained member, its breaks and statement coverage."""
     found, breaks, timelines = defaultdict(list), set(), {}
-    for key, stream in streams(placed()).items():
+    for key, stream in _member_streams(case_id, source_id, member_path).items():
         chain = analyse(entry for _, entry in stream)
         for index, (row, _) in enumerate(stream):
             if row is None:
@@ -494,6 +499,44 @@ def _member(case_id, source_id, member_path):
         points.sort()
         segments[scope] = (account, currency, tuple(points))
     return {flow_id: tuple(sorted(set(items))) for flow_id, items in found.items()}, breaks, segments
+
+
+def unregistered(case_id, ids):
+    """A legacy own ledger with neither batches nor original-row links."""
+    from . import db
+    return not db.q_raw("""select 1 from flows f left join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+            where f.case_id=? and f.id in (select unnest(?::bigint[])) and (f.batch_id is not null or s.flow_id is not null)
+            limit 1""", [case_id, list(ids)])
+
+
+def trace_streams(case_id, ids, *, complete=False):
+    """Locate trace witnesses together in their own physical book, never across members or table areas.
+
+    Only read a layout when a trace needs to check a new balance link. Reuse the chain's exclusions
+    for non-book headings, pending rows, reversals and liability books, including at physical seams.
+    """
+    from . import db
+    areas = defaultdict(set)
+    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,
+                json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') area
+            from flow_sources fs join import_records r
+              on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""", [case_id, list(ids)]):
+        areas[row["source_id"], row["member_path"], row["area"]].add(row["flow_id"])
+    if complete and len(areas) != 1:
+        return
+    for (source, member, area), wanted in areas.items():
+        if len(wanted) < 2 or (complete and (not area or wanted != set(ids))):
+            continue
+        for key, stream in _member_streams(case_id, source, member).items():
+            positions = {}
+            for index, (row, entry) in enumerate(stream):
+                if row and entry.movements and entry.clock and row["flow_id"] in wanted:
+                    fid = row["flow_id"]
+                    positions[fid] = index if fid not in positions else None
+            positions = {fid: pos for fid, pos in positions.items() if pos is not None}
+            if len(positions) >= 2:
+                yield key, stream, positions
 
 
 def reversal_break(details):
@@ -646,6 +689,122 @@ def closed_rows(case_id, account, currency, start, end, *, after=True):
     return None if found is None else _closed(found, ledger_evidence(case_id, found))
 
 
+def closed_rows_by_time(case_id, account, currency, start, end, *, after=True):
+    """Read a complete trace interval with opening balance and optional closing witness.
+
+    The recorded ledger must agree row for row with the effective one. A tie, an
+    unresolved observation or a negative balance cannot settle a retention claim.
+    """
+    from . import principal_ledger, time_precision
+    found = _span_rows(case_id, account, currency, start, end, after)
+    if not found:
+        return None
+    rows = sorted(found.values(), key=lambda row: row["trade_time"])
+    stamps = {row["id"]: row["trade_time"] for row in rows}
+    if (time_precision.day_only(case_id, stamps)
+            or len({stamp.replace(microsecond=0) for stamp in stamps.values()}) != len(rows)
+            or any(row["balance"] is None or row["balance"] < 0 for row in rows)):
+        return None
+    first, last = rows[0]["trade_time"], rows[-1]["trade_time"]
+    ledger = principal_ledger.read(case_id, account, currency, first, last)
+    if ledger["status"] != "ready" or [int(row["id"]) for row in ledger["rows"]] != list(stamps):
+        return None
+    if not _chains_by_time(rows, [(stamp, stamp) for stamp in stamps.values()], TIE_ORDERS):
+        return None
+    if unregistered(case_id, stamps):
+        # Legacy own ledgers have no physical registration. Do not splice in any imported row.
+        return rows if after else None
+    if time_precision.whole_minutes(case_id, stamps):
+        return None
+    if not declared_order_allows(case_id, rows):
+        return None
+    for key, stream, positions in trace_streams(case_id, stamps, complete=True):
+        if positions.keys() != stamps.keys():
+            continue
+        if after:
+            # Retention requires the complete posting chain on both sides of the cutoff.
+            return rows if _closed(found, ledger_evidence(case_id, found)) == rows else None
+        if not _whole_blocks(stream, positions, stamps):
+            continue
+        statements = _statements(case_id)
+        if statements:
+            # Include both the new links and the existing posting segments they touch.
+            _, _, _, segments = _ledger_segments(case_id, stamps)
+            segments["time"] = (*key, tuple((*_wall_span(row), row["id"]) for row in rows))
+            if _withheld_segments(case_id, segments, statements):
+                return None
+        return rows
+    return None
+
+
+def declared_order_allows(case_id, rows):
+    """Do not compare ranks from different segments. Respect explicit source scopes."""
+    from . import event_resolution
+    declared = event_resolution._explicit_metadata(case_id, [row["id"] for row in rows])
+    previous = {}
+    for row in rows:
+        note = declared.get(str(row["id"]))
+        if not note or note.get("undeclared"):
+            continue
+        if note.get("conflict"):
+            return False
+        if note["posting_order"]:
+            number = int(note["posting_order"])
+            for scope in note["order_scopes"]:
+                if scope in previous and previous[scope] >= number:
+                    return False
+                previous[scope] = number
+    return True
+
+
+def _whole_blocks(stream, positions, stamps):
+    """Time may join whole printed blocks. It may not rearrange a block or skip an unknown seam."""
+    ordered = [positions[key] for key in stamps]
+    physical = set(ordered)
+    if max(physical) - min(physical) + 1 == len(physical):
+        return False
+    if ordered != sorted(physical):
+        # The printed sequence may itself reconcile, even though the clocks
+        # prevented it becoming a posting segment. Do not choose between two
+        # closing orders, with or without the intervening period on the page.
+        for sequence in (sorted(physical), range(min(physical), max(physical) + 1)):
+            if all(stream[i][1].balance is not None and stream[j][1].balance is not None
+                   and stream[j][1].balance - stream[i][1].balance in stream[j][1].movements
+                   for i, j in zip(sequence, sequence[1:])):
+                return False
+    for i, place in enumerate(ordered):
+        if place - 1 in physical and (not i or ordered[i - 1] != place - 1):
+            return False
+        for other in (place - 1, place + 1):
+            if other in physical or not 0 <= other < len(stream):
+                continue
+            row, entry = stream[other]
+            if not row or not entry.movements or not entry.clock:
+                return False
+    low, high = min(stamps.values()), max(stamps.values())
+    for index, (row, entry) in enumerate(stream):
+        if index in physical or not row:
+            continue
+        if not entry.clock or entry.clock[0] != "wall" or low <= entry.clock[1] <= high:
+            return False
+    return True
+
+
+def closed_rows_read(case_id, account, currency, start, end, *, after=False):
+    """Preserve the posting proof. A distinct closing time order must not decide the step."""
+    physical = closed_rows(case_id, account, currency, start, end, after=after)
+    # With strictly increasing clocks there cannot be a second time order.
+    if physical and all(row.get("trade_time") is not None for row in physical) and all(
+            a["trade_time"] < b["trade_time"] for a, b in zip(physical, physical[1:])):
+        return physical, "posting"
+    timed = closed_rows_by_time(case_id, account, currency, start, end, after=after)
+    if physical:
+        if timed and [row["id"] for row in timed] != [row["id"] for row in physical]:
+            return None, "readings_disagree"
+        return physical, "posting"
+    return (timed, "time") if timed else (None, None)
+
+
 # Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.
 NEIGHBOUR_TIES = 64
 
@@ -746,10 +905,13 @@ TIE_ORDERS = 6
 
 # Also used by the trace window. A journal row with no usable time
 # is absent from effective_flows but can compete with any covered period.
-UNTIMED_SQL = """select json_extract_string(r.details_json,'$.source_ledger_evidence') evidence
+_UNTIMED_ROWS = """select json_extract_string(r.details_json,'$.source_ledger_evidence') evidence
         from import_records r join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
-        where op.active is distinct from false and r.case_id=? and r.disposition='unresolved' and r.reason_code in ('missing_time','invalid_time')"""
+        where r.case_id=? and r.disposition='unresolved' and r.reason_code in ('missing_time','invalid_time')"""
+UNTIMED_SQL = _UNTIMED_ROWS + " and op.active is distinct from false"
+# Reconsider both endpoints even when this is the operation just withdrawn.
+BATCH_UNTIMED_SQL = _UNTIMED_ROWS + " and op.batch_id=?"
 
 
 def untimed_records(rows):

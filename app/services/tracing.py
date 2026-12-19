@@ -30,7 +30,10 @@ BATCH_STEP_LIMIT = 10
 # the record (counterparty_value_mismatch); spellings of one number support it.
 # v12: a joint account-or-card counterparty column (账卡号) is checked by the
 # written number's shape (account_keys.identifier_shape).
-TRACE_POLICY = "trace-window-v12"
+# v13: an exact opposite balance movement vetoes both directions of an amount match.
+# v14: a closed ledger can establish retention up to (but not including) the next debit.
+# v15: a single book printed in separate blocks can supply a verified time chain.
+TRACE_POLICY = "trace-window-v15"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -422,8 +425,9 @@ def _removed(case_id, canvas_id):
 
 
 def _barred(decision):
-    """A step another ledger's records keep from being proven (``ledger_navigation.OTHER_LEDGER``)."""
-    return decision["status"] == "pending" and decision.get("note") == ledger_navigation.OTHER_LEDGER
+    """Evidence against drawing an automatic step stays visible on a tracked anchor."""
+    return decision["status"] == "pending" and (
+        decision.get("note") == ledger_navigation.OTHER_LEDGER or decision["rule"] == "direction_contradicted")
 
 
 def _auto_decision(case_id, decision, mains, removed):
@@ -834,7 +838,10 @@ def traced_steps(case_id, canvas_id, anchor_id):
             step["row_ids"] = [str(key) for key, receipt in receipts.items()
                                if receipt["evidence_status"] == "refuted" and receipt.get("anchor_id") == str(anchor_id)]
         if decision["status"] == "none":
-            step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+            if decision["rule"] == "retained_until":
+                step.update(basis="retained_until", until=decision["until"])
+            else:
+                step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
         if decision["status"] == "proven":
             # Its grade (余额可证 / 等额对应), read here and never stored: it changes no decision (T-A, I3).
             step["row_ids"] = [str(row["id"]) for row in decision["rows"]]
@@ -948,6 +955,13 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
+                if (anchor.get("balance") is not None and first < len(out_clocks)
+                        and out_clocks[first] > nxt):
+                    # Retention also depends on the first posting past the debit.
+                    cutoff = out_clocks[first]
+                    witnesses = [clocks[i] for clocks in (in_clocks, out_clocks)
+                                 if (i := bisect_right(clocks, cutoff)) < len(clocks)]
+                    high = end(min(witnesses)) if witnesses else None
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
@@ -1044,7 +1058,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
                     select ?,f.id,? from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                       and {counterparty.SQL_DRAWABLE}""", [case_id, canvas_id, case_id, draw])
         # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn), unless
-        # another ledger's records bar it; its dot shows when its inflow is on the canvas (v21).
+        # other records contradict it; its dot shows when its inflow is on the canvas.
         record(case_id, canvas_id, anchor_id, direction,
                {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic and not _barred(decision)
                else decision)
@@ -1089,12 +1103,24 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate')
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         return accounts
-    return accounts | {row["account"] for row in db.q_raw("""select distinct f.payee_account account from trace_requests t
+    # An untimed posting can compete with any amount match of either
+    # endpoint, even when all the dated rows of this batch lie outside.
+    from app import balance_chain
+    for item in balance_chain.untimed_records(db.q_raw(balance_chain.BATCH_UNTIMED_SQL, [case_id, batch_id])):
+        accounts.update(item[role] for role in ("payer_account", "payee_account") if isinstance(item.get(role), str))
+    # Revisit retained steps (no drawn rows or pending reason) and their
+    # still-open counterparts on a new or withdrawn source gap too.
+    return accounts | {row["account"] for row in db.q_raw("""select distinct
+                case when t.direction='target' then f.payee_account else f.payer_account end account
+            from trace_requests t
             join effective_flows f on f.case_id=t.case_id and f.id=t.anchor_id
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
-            where t.case_id=? and t.direction='target' and t.origin='user'
-              and (t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts'))""",
+            where t.case_id=? and (
+                p.reason in ('direction_contradicted','order_unknown')
+                or (t.direction='target' and t.origin='user' and (
+                    t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts')
+                    or (f.balance is not null and (p.reason='window_empty' or (p.reason is null and t.drawn_ids='[]'))))))""",
             [case_id])}
 
 

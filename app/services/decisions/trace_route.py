@@ -13,7 +13,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from ... import analysis_snapshot, balance_chain, db, ledger_navigation, principal, principal_ledger
-from ... import event_resolution, source_ledger, table_financial, table_import, table_time_formats, transaction_time
+from ... import source_ledger, table_financial, table_import, table_time_formats, transaction_time
 from ...table_mapping import ACCOUNT_CARD_FIELDS
 from .. import import_column_decision, import_report, trace_group_evidence, trace_review, tracing
 from ..cases import ServiceError
@@ -504,22 +504,8 @@ def _closed_blocks(case_id, rows):
     for pair in (ordered[:2], ordered[2:]):
         if balance_chain._closed({r["id"]: r for r in pair}, evidence) != pair:
             return False
-    # The ranks of independent balance segments start again at one.
-    # Compare only declared posting numbers within their own source scope.
-    declared = event_resolution._explicit_metadata(case_id, list(span))
-    previous = {}
-    for row in ordered:
-        note = declared.get(str(row["id"]))
-        if not note or note.get("undeclared"):
-            continue
-        if note.get("conflict"):
-            return False
-        if note["posting_order"]:
-            number = int(note["posting_order"])
-            for scope in note["order_scopes"]:
-                if scope in previous and previous[scope] >= number:
-                    return False
-                previous[scope] = number
+    if not balance_chain.declared_order_allows(case_id, ordered):
+        return False
     # All four must be present in each supporting table area. Never splice
     # partially overlapping extracts or two sub-accounts sharing an alias.
     books = {}
@@ -576,10 +562,13 @@ def _assess(case_id, rows, verdicts, *, share_only=False):
     times = [row["trade_time"] for row in rows]
     if None in times:
         return None, "部分原行缺少记账时刻"
-    closed = balance_chain.closed_rows(case_id, account, anchor["currency"], min(times), max(times), after=False)
-    if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
-        if share_only or not _closed_blocks(case_id, rows):
-            return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+    chain = group.get("own_balance_chain")
+    if chain != "time":
+        closed, chain = balance_chain.closed_rows_read(case_id, account, anchor["currency"], min(times), max(times))
+        if not closed or [str(row["id"]) for row in closed[-len(ids):]] != ids:
+            if chain == "readings_disagree" or share_only or not _closed_blocks(case_id, rows):
+                return None, "从入账前一笔到末笔候选出账的余额衔接或原行顺序未通过核对"
+            chain = None
     entries = [{"id": str(row["id"]), "direction": "out" if index else "in",
                 "amount": principal_ledger.units(row["amount"]), "post_balance": principal_ledger.units(row["balance"])}
                for index, row in enumerate(rows)]
@@ -606,7 +595,8 @@ def _assess(case_id, rows, verdicts, *, share_only=False):
                       "score_basis": "已核实程度", "sentence": sentence,
                       "basis": "balance_certain" if forced else "balance_range",
                       "lower": joint["min"], "upper": joint["max"], "total": group["observed_out"],
-                      "currency": group["currency"], "allocations": ranges}}, None
+                      "currency": group["currency"], "allocations": ranges,
+                      **({"chain": "time"} if chain == "time" else {})}}, None
 
 
 def rule_result(case_id, window):

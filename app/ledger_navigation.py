@@ -319,8 +319,10 @@ def proven(case_id, account, anchor, direction):
     (``several_exact_amounts``), a record of the anchor's kind arriving before
     any candidate (``window_empty``), a window past its bound
     (``window_limit``) or anything else (``no_exact_amount``) leave the step
-    undecided. No candidate at all is nothing to decide. ``candidates`` are
-    the records the rule considered.
+    undecided. An opposite balance movement vetoes the step even when
+    the amounts match. An empty target window can establish retention up
+    to the next debit, never a share of it. ``candidates`` are the records
+    the rule considered.
     """
     with db.read_lock():
         return _proven(case_id, account, anchor, direction)
@@ -353,6 +355,8 @@ def _proven(case_id, account, anchor, direction):
                            until=_shift(start, _SKEW + width + timedelta(microseconds=999_999)), limit=1):
             return {**pending("order_unknown"), "note": OTHER_LEDGER}
     ledger = _StepLedger(case_id, account, anchor)
+    if ledger.undated:
+        return pending("order_unknown")
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
     day_end = day + timedelta(days=1, microseconds=-1)
@@ -436,7 +440,13 @@ def _proven(case_id, account, anchor, direction):
         if len(window) > PROOF_WINDOW:
             return pending("window_limit", window)
         if not window:
-            return pending("window_empty") if boundary and beyond else {"status": "none", "rule": None, "rows": [], "candidates": []}
+            if not (boundary and beyond):
+                return {"status": "none", "rule": None, "rows": [], "candidates": []}
+            if not before and not unplaced and (until := _retained_until(ledger, anchor_span)):
+                return {"status": "none", "rule": "retained_until", "until": until, "rows": [], "candidates": []}
+            return pending("window_empty")
+        if _direction_contradicted(ledger, anchor, window):
+            return pending("direction_contradicted", window)
         amount = money_decimal(anchor["amount"])
         amounts = [money_decimal(row["amount"]) for row in window]
         exact = [row for row, value in zip(window, amounts) if value == amount]
@@ -894,6 +904,96 @@ _NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_me
 _COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
 
+def _retained_until(ledger, anchor_span):
+    """No debit before this cutoff. This proves nothing about funding the debit itself."""
+    from . import balance_chain
+    anchor, case_id, account = ledger.anchor, ledger.case_id, ledger.account
+    if anchor.get("self_account") != account or anchor.get("balance") is None:
+        return None
+    following = ledger.records("out", ">", anchor_span[1], limit=1, full=True)
+    if not following:
+        return None
+    [debit] = following
+    start, end = anchor_span[0], transaction_time.clock(debit)
+    if _other_ledgers_between(case_id, account, anchor, start, end, [int(anchor["id"])], others=ledger.others):
+        return None
+    rows = balance_chain.closed_rows_by_time(case_id, account, ledger.currency, start, end, after=True)
+    if not rows or [rows[1]["id"], rows[-2]["id"]] != [int(anchor["id"]), int(debit["id"])]:
+        return None
+    if any(row["payee_account"] != account for row in rows[1:-2]):
+        return None
+    if not balance_chain.closed_by_time(case_id, [(account, ledger.currency, start, end)])[0]:
+        return None
+    return transaction_time.text(end)
+
+
+def _direction_contradicted(ledger, anchor, window):
+    """Veto a step only for an exact opposite movement of the anchor or a window row.
+
+    The first leg needs the preceding balance, including across midnight. Read whole boundary
+    days so an imprecise third clock cannot be hidden behind a more precise neighbour. Neither
+    the opening witness nor earlier records are themselves movements under review.
+    """
+    from . import balance_chain
+    from .money import money_decimal
+    account, case_id = ledger.account, ledger.case_id
+    own = {int(row["id"]): row for row in [anchor, *window] if row.get("self_account") == account}
+    if not any(row.get("balance") is not None for row in own.values()):
+        return False
+    ordered = sorted(own.values(), key=transaction_time.clock)
+    first, last = transaction_time.clock(ordered[0]), transaction_time.clock(ordered[-1])
+    previous = ledger.records("any", "<", first, order="desc", limit=1, full=True)
+    # Most steps have no opposite movement. Only expand the boundary days
+    # to check for hidden ties if the arithmetic first finds a possible veto.
+    possible = set()
+    stretch = previous + ordered
+    for left, right in zip(stretch, stretch[1:]):
+        if (left.get("balance") is None or right.get("balance") is None
+                or left.get("self_account") != account
+                or (left.get("trade_time_utc") is None) != (right.get("trade_time_utc") is None)):
+            continue
+        amount = money_decimal(right["amount"])
+        movement = -amount if right.get("payer_account") == account else amount
+        if movement and money_decimal(left["balance"]) - money_decimal(right["balance"]) == movement:
+            possible.add((int(left["id"]), int(right["id"])))
+    if not possible or _untimed(case_id, account, ledger.currency):
+        return False
+    start = transaction_time.clock(stretch[0])
+    rows = ledger.records("any", ">=", datetime.combine(start.date(), time.min),
+                          until=datetime.combine(last.date(), time.max), full=True)
+    if int(anchor["id"]) in own:
+        rows.append(anchor)
+    dated, minutes = _dated(case_id, rows), _minutes(case_id, rows)
+    spans = sorted((_clock_span(row, dated, minutes), int(row["id"])) for row in rows)
+    # A whole day/minute can overlap several otherwise distinct records.
+    latest, prior, pairs = None, None, []
+    for index, ((low, high), key) in enumerate(spans):
+        isolated = (key not in dated and (latest is None or latest < low)
+                    and (index + 1 == len(spans) or high < spans[index + 1][0][0]))
+        if (isolated and (prior, key) in possible
+                and spans[index - 1][0][0].replace(microsecond=0) != low.replace(microsecond=0)):
+            pairs.append((prior, key))
+        prior = key if isolated else None
+        latest = max(latest, high) if latest else high
+    if not pairs:
+        return False
+    ids = {key for pair in pairs for key in pair}
+    if balance_chain.unregistered(case_id, ids):
+        return True
+    statements = balance_chain._statements(case_id)
+    for key, stream, positions in balance_chain.trace_streams(case_id, ids):
+        for left, right in pairs:
+            a, b = positions.get(left), positions.get(right)
+            if a is None or b is None or abs(a - b) != 1:
+                continue
+            if statements:
+                points = sorted((*balance_chain._wall_span(stream[i][0]), stream[i][0]["flow_id"]) for i in (a, b))
+                if balance_chain._withheld_segments(case_id, {"pair": (*key, points)}, statements):
+                    continue
+            return True
+    return False
+
+
 class _StepLedger:
     """Read a small account once, for exactly one anchor in the caller's locked view.
 
@@ -907,6 +1007,7 @@ class _StepLedger:
         self.currency = anchor.get("currency") or ""
         self.own = self.others = None
         self.mixed = True
+        self.undated = False
         if not account:
             return
         rows = db.q(f"""select f.*,cast({transaction_time.sql_clock("f")} as varchar) _clock,
@@ -915,6 +1016,8 @@ class _StepLedger:
                 and payer_account is distinct from payee_account limit ?""",
             [anchor["id"], case_id, anchor["id"], case_id, anchor["id"], case_id, account, account, PROOF_WINDOW + 1])
         if len(rows) > PROOF_WINDOW:
+            self.undated = bool(db.q_raw(f"""select 1 from {db.case_flows(case_id)} where case_id=?
+                and self_account=? and currency=? and trade_time is null limit 1""", [case_id, account, self.currency]))
             return
         keeps = _keeps_ledger(case_id, account)
         self.mixed = any((row["trade_time_utc"] is None) != (anchor.get("trade_time_utc") is None) for row in rows)
@@ -922,6 +1025,8 @@ class _StepLedger:
         for row in rows:
             clock, candidate = row.pop("_clock"), row.pop("_candidate")
             if row["self_account"] == account or not keeps and not row["self_account"]:
+                if clock is None and row["currency"] == self.currency:
+                    self.undated = True
                 if candidate and clock is not None:
                     row["trade_time"] = clock
                     self.own.append((transaction_time.parsed(clock), row))
@@ -1090,7 +1195,7 @@ def _proof(case_id, account, anchor, decision, direction):
     if len(clocks) != len(ids) or any(value is None for value in clocks.values()) or _dated(case_id, [
             {"id": key, "trade_time": value, "trade_time_utc": None} for key, value in clocks.items()]):
         return unverified()
-    rows = balance_chain.closed_rows(case_id, account, currency, min(clocks.values()), max(clocks.values()), after=False)
+    rows, chain = balance_chain.closed_rows_read(case_id, account, currency, min(clocks.values()), max(clocks.values()))
     if rows is None:
         return unverified()
     try:
@@ -1134,6 +1239,8 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     if allocated["status"] != "ok":
         return unverified()
+    if chain == "time":
+        result["chain"] = chain
     bounds = allocated["targets"][0]
     lower, upper = bounds["min"], bounds["max"]
     result.update(lower=principal_ledger.money(lower), upper=principal_ledger.money(upper))

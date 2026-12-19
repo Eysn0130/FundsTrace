@@ -7358,8 +7358,12 @@ function renderSuggestions(rows) {
     const reviewedRange = step?.status === 'pending' && (step.route_result === 'range' || step.conditional_range === true);
     const proof = (step?.status === 'proven' || reviewedRange) && !step.withdrawn && visible.has(String(selection.flowId))
       && step.row_ids?.length && step.row_ids.every(id => visible.has(String(id))) && step.proof;
-    const refusal = step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
-      ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>' : '';
+    const stepNote = step?.rule === 'direction_contradicted'
+      ? '<p class="sg-step-proof">账面余额变动与收付方向相反，需核对原始流水，未按金额追加。</p>'
+      : settled && step.basis === 'retained_until'
+        ? `<p class="sg-step-proof">按本方账面记录，本笔全额留存至 ${esc(step.until)} 下一笔转出前。转出后的归属待核。</p>`
+        : step?.rule === 'original_refuted' && !step.row_ids?.some(id => visible.has(String(id)))
+          ? '<p class="sg-step-proof">原件与自动对应结果不符，未按这一步追加流水。</p>' : '';
     const withdrawn = step?.rule === 'destination_withdrawn'
       ? `<p class="sg-step-proof">此前选定的${role === 'source' ? '入账' : '出账'}所属批次已撤回。</p>` : '';
     const grade = proof && Number.isInteger(proof.score) && proof.sentence
@@ -7383,7 +7387,7 @@ function renderSuggestions(rows) {
     </section>` : '';
     const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
-      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${refusal}${withdrawn}${grade}${allocations}${observed}${list || (refusal || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${stepNote}${withdrawn}${grade}${allocations}${observed}${list || (stepNote || withdrawn || observed || grade ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
   wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');

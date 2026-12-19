@@ -155,7 +155,7 @@ _PAIR_TRACE = {
                    "number_against_order", "number_out_of_time", "number_ahead", "number_reused", "number_outside_window",
                    "text_gate", "names_another", "text_points_elsewhere", "joint_payment", "reversal",
                    "several_exact_amounts", "no_exact_amount", "reverse_ambiguous", "order_unknown",
-                   "destination_withdrawn", "judgment_record_gone"},
+                   "direction_contradicted", "destination_withdrawn", "judgment_record_gone"},
     "undecidable": {"event_conflict", "window_empty", "original_refuted"},
 }
 

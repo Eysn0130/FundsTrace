@@ -3,7 +3,7 @@ from datetime import time, timezone
 from itertools import groupby
 import json
 
-from .. import db, event_resolution, ledger_navigation, principal_ledger, table_import, transaction_time
+from .. import balance_chain, db, event_resolution, ledger_navigation, principal_ledger, table_import, transaction_time
 
 
 _CLOCK_COLUMNS = frozenset(map(table_import._norm, (
@@ -168,6 +168,7 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
         return {**result, "reasons": ["currency_evidence_unknown"]}
     [currency] = currencies
     result.update(principal_ledger.read(case_id, account, currency, start, end))
+    result["chain_key"] = (case_id, account, currency)
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
     result["spans"] = _clock_spans(case_id, result["rows"])
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
@@ -179,11 +180,11 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     return result
 
 
-def _own_balances(rows, metadata):
+def _own_balances(rows, metadata, *, timed=False):
     if not rows:
         return None, None, False
     first, last = rows[0], rows[-1]
-    book = lambda row: metadata.get(row["id"], {}).get("balance_kind") == "post_book"
+    book = lambda row: timed or metadata.get(row["id"], {}).get("balance_kind") == "post_book"
     try:
         opening = principal_ledger.units(first["balance"]) if book(first) and first["balance"] is not None else None
         closing = principal_ledger.units(last["balance"]) if book(last) and last["balance"] is not None else None
@@ -365,6 +366,13 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     # re-evaluated for the card's own narrower interval using the source gaps.
     ledger_ready = interval["status"] == "ready" or (
         interval["status"] == "unknown" and interval["reasons"] == ["source_currency_unproved"])
+    timed = False
+    if (not reconciled and located and ledger_ready and not unproved_interval and interval.get("chain_key")
+            and all(row.get("balance") is not None and row.get("trade_time") for row in rows)):
+        closed, basis = balance_chain.closed_rows_read(*interval["chain_key"], rows[0]["trade_time"], rows[-1]["trade_time"])
+        if basis == "time" and [str(row["id"]) for row in closed[1:]] == [row["id"] for row in rows]:
+            opening, closing, reconciled = _own_balances(rows, metadata, timed=True)
+            timed = reconciled
     checks["own_balance"] = bool(reconciled and ledger_ready and not unproved_interval)
     nearby = interval["side_balances"]
     opposite = {side: [nearby[key] for key in ids if key in nearby] for side, ids in
@@ -448,6 +456,7 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
             "source_ids": source_ids, "target_ids": target_ids, "currency": currency,
             "observed_in": _money(sum(intake)) if checks["currency_amount"] else None,
             "observed_out": _money(sum(outtake)) if checks["currency_amount"] else None,
+            **({"own_balance_chain": "time"} if timed else {}),
             "opening_balance": _money(opening) if checks["own_balance"] else None,
             "closing_balance": _money(closing) if checks["own_balance"] else None,
             "other_entries": competitors, "adjacent_balances": opposite,
