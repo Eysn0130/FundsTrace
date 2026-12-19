@@ -34,7 +34,8 @@ def test_an_accepted_answer_ends_the_review_on_the_gates_own_closing_turn():
     assert len(seen) == 2
     receipt = provider.official_review_receipt
     assert receipt["terminal_tool"] is True and receipt["verdict_refused"] == 0 and receipt["verdict_deduped"] == 1
-    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED))
+    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED)) and receipt["comment_chars"] == 0
+    assert receipt["tool_calls"][1]["target"] == {"accepted_sha256": receipt["verdict_sha256"]}
     assert [turn.get("synthetic", False) for turn in receipt["native_turns"]] == [False, False, True]
     assert receipt["tool_count"] == 2 and receipt["tool_calls"][1]["summary"] == {"accepted": True}
     assert "verdict_first_refusal" not in receipt
@@ -58,16 +59,25 @@ def test_a_second_refusal_closes_the_review():
     assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
 
 
-def test_the_last_turn_keeps_only_the_final_answer_tool_and_it_is_outside_the_budget():
+def test_the_last_turn_withdraws_every_tool_and_reads_its_text_answer_under_the_answer_schema():
     tool, _ = _tool()
-    answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2")], (tool, _submit()),
-                                     tool_budget=1)
-    assert answer == ACCEPTED
-    assert [item["function"]["name"] for item in seen[1]["tools"]] == ["mcp__fundstrace__" + wire.SUBMIT]
-    assert "json_schema" not in seen[1]
-    # The last turn must call it (the setting tried on the bundled server); an ordinary turn may not be forced.
-    assert seen[1]["tool_choice"] == "required" and "tool_choice" not in seen[0]
-    assert "tool_choice" in provider.official_review_receipt["native_turns"][1]["added_fields"]
+    schema = investigate.submission_schema(SUBMISSION)
+    answer, provider, seen = _review([calls(GROUP, "G1"), gate.says(GOOD)], (tool, _submit()), tool_budget=1,
+                                     answer_schema=schema)
+    assert answer == GOOD
+    # The server holds a text answer to its schema, not a tool call to its parameters (seen 12-17).
+    assert "tools" not in seen[1] and "json_schema" in seen[1] and "tool_choice" not in seen[1]
+    receipt = provider.official_review_receipt
+    assert (receipt["final_round_constrained"], receipt["terminal_tool"]) == (True, False)
+    assert receipt["verdict_sha256"] == gate._digest(wire._json(ACCEPTED)) and receipt["verdict_deduped"] == 1
+    assert receipt["native_turns"][1]["tools_withdrawn"] is True
+
+
+def test_a_last_text_answer_that_does_not_hold_closes_the_review():
+    tool, _ = _tool()
+    answer, provider, _ = _review([calls(GROUP, "G1"), gate.says({**GOOD, "answer": "R9"})], (tool, _submit()),
+                                  tool_budget=1, answer_schema=investigate.submission_schema(SUBMISSION))
+    assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
 
 
 def test_a_text_answer_is_recorded_as_not_handed_in():
@@ -149,3 +159,89 @@ def test_a_comment_that_does_not_fit_is_dropped_and_receipted_not_handed_back():
     assert answer == ACCEPTED and len(seen) == 1
     receipt = provider.official_review_receipt
     assert receipt["comment_dropped"] is True and receipt["verdict_refused"] == 0
+
+
+def test_a_refused_hand_in_leaves_no_digest_of_its_values_only_its_shape():
+    # A synthetic long number written where a record code belongs: refused, and nothing in the receipt
+    # digests it (a digest of a short, fixed-shape JSON with one number in it can be enumerated back).
+    number = "6200000000000000017"
+    bad = {**GOOD, "basis": [number], "extra": number}
+    answer, provider, _ = _review([calls(wire.SUBMIT, bad), calls(wire.SUBMIT, GOOD, "call_2")], (_submit(),))
+
+    assert answer == ACCEPTED
+    receipt = provider.official_review_receipt
+    shown = json.dumps(receipt, ensure_ascii=False)
+    assert number not in shown
+    for value in (bad, {"basis": [number]}, [number], number, {**bad, "extra": None}):
+        assert gate._digest(wire._json(value)) not in shown
+    assert receipt["tool_calls"][0]["target"] == {"refused_shape": {
+        "fields": {"answer": {"type": "str", "length": 2}, "basis": {"type": "list", "length": 1},
+                   "excluded": {"type": "list", "length": 1}, "confidence": {"type": "float"}},
+        "other_keys": 1}}
+
+
+def test_the_comment_stays_out_of_the_verdict_digest():
+    with_comment, without = {**ACCEPTED, "comment": "6200000000000000017"}, dict(ACCEPTED)
+    assert investigate.verdict_digest(with_comment) == investigate.verdict_digest(without)
+    assert investigate.verdict_digest(without) == gate._digest(wire._json(ACCEPTED))
+
+
+def _text(content):
+    return gate._stream(gate._chunk({"role": "assistant", "content": content}), gate._chunk({}, "stop"), gate._USAGE,
+                        "[DONE]")
+
+
+@pytest.mark.parametrize("early", [
+    # Seen 12-17: prose around a fenced object, on a turn that still offered tools; and a bare object.
+    "核对完毕，结论如下：\n```json\n" + json.dumps({"answer": "R1", "confidence": 0.8}) + "\n```",
+    json.dumps(GOOD)])
+def test_an_answer_written_before_the_budget_is_spent_is_asked_again_under_the_answer_schema(early):
+    tool, _ = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), _text(early), gate.says(GOOD)], (tool, _submit()),
+                                     answer_schema=investigate.submission_schema(SUBMISSION))
+
+    assert answer == GOOD and len(seen) == 3
+    assert "tools" in seen[1] and "tools" not in seen[2] and "json_schema" in seen[2]
+    receipt = provider.official_review_receipt
+    assert (receipt["final_round_constrained"], receipt["terminal_tool"]) == (True, False)
+    turn = receipt["native_turns"][1]
+    assert (turn["tools_withdrawn"], turn["withdrawn_because"]) == (True, "early_answer")
+    assert set(turn["early_answer"]) == {"forwarded_sha256", "response_sha256"} and len(receipt["native_turns"]) == 2
+    assert "R1" not in json.dumps(turn["early_answer"])
+
+
+def test_the_budget_turn_says_why_its_tools_were_withdrawn():
+    tool, _ = _tool()
+    _, provider, _ = _review([calls(GROUP, "G1"), gate.says(GOOD)], (tool, _submit()), tool_budget=1,
+                             answer_schema=investigate.submission_schema(SUBMISSION))
+    assert provider.official_review_receipt["native_turns"][1]["withdrawn_because"] == "budget"
+
+
+def test_no_refusal_line_carries_any_value_the_model_sent():
+    # A synthetic long number in every kind of refused argument: a tool's enumerated target, a handle, a target
+    # the domain refuses, and a final answer. Each refusal says which rule, never what was sent.
+    from app.services.decisions import evidence_pair
+    from app.services.decisions.investigate import ReviewToolFailure
+
+    number = "6222000011112222"
+    handle = {"type": "object", "additionalProperties": False, "required": ["a"],
+              "properties": {"a": {"type": "string", "pattern": "^(R[0-9]{1,2}|@[1-9][0-9]{0,3}\\.[1-9][0-9]{0,8})$",
+                                   "maxLength": 16}}}
+
+    def domain(arguments):
+        try:
+            evidence_pair.named(1, {"seen": frozenset()}, arguments["a"], {})
+        except evidence_pair.ArgumentError as error:
+            raise ReviewToolFailure("target_invalid", str(error)) from None
+        return "合成结论", {"rows": 1}
+
+    cases = [((_tool()[0],), calls(GROUP, number)),
+             ((_tool("look", schema=handle)[0],), calls("look", {"a": "@1." + number})),
+             ((_tool("look", schema=handle, run=domain)[0],), calls("look", {"a": "@9.12345678"})),
+             ((_submit(),), calls(wire.SUBMIT, {**GOOD, "basis": [number], number: number}))]
+    for tools, call in cases:
+        _, provider, seen = _review([call, gate.says(gate.ANSWER)], tools)
+        refusal = seen[1]["messages"][-1]["content"]
+        assert "未执行" in refusal or refusal in investigate.REFUSALS.values(), refusal
+        for sent in (number, "12345678"):
+            assert sent not in refusal and sent not in json.dumps(provider.official_review_receipt), refusal

@@ -110,14 +110,38 @@ def test_tools_ride_beside_the_source_pages_in_one_listing():
     assert provider.last_review_tool_progress == (1, 1)
 
 
-@pytest.mark.parametrize("name,target", [(GROUP, "G9"), ("other_tool", "G1")])
-def test_a_tool_or_target_the_review_did_not_lend_closes_it(name, target):
+def test_a_tool_the_review_did_not_lend_closes_it():
     tool, ran = _tool()
-    answer, provider, _ = _review([calls(name, target), gate.says(gate.ANSWER)], (tool,))
+    answer, provider, _ = _review([calls("other_tool", "G1"), gate.says(gate.ANSWER)], (tool,))
 
-    assert (answer, ran) == (None, [])
-    assert provider.last_review_stage == ("review_unavailable" if name == GROUP else "native_stream_rejected")
+    assert (answer, ran, provider.last_review_stage) == (None, [], "native_stream_rejected")
     assert provider.last_review_tool_progress == (0, 0)
+
+
+def test_a_target_outside_the_lent_schema_is_answered_with_its_rule_and_spends_no_budget():
+    # The model's server does not hold a call to the tool's schema: the gate refuses it with one fixed line,
+    # runs nothing, and the next call may still use the whole budget.
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G9"), calls(GROUP, "G2", "call_2"), gate.says(gate.ANSWER)],
+                                     (tool,), tool_budget=1)
+
+    assert (answer, ran) == (gate.ANSWER, ["G2"])
+    refusal = seen[1]["messages"][-1]["content"]
+    assert refusal == f"{GROUP} 未执行：target 须是所列取值之一：G1、G2。请按工具说明改正后再调用一次；再不合规本次复核即结束。"
+    receipt = provider.official_review_receipt
+    assert receipt["tool_refused"] == 1 and receipt["tool_count"] == 2
+    assert receipt["tool_calls"][0]["target"] == {"refused_shape": {"fields": {"target": {"type": "str", "length": 2}},
+                                                                    "other_keys": 0}}
+    assert receipt["tool_calls"][0]["summary"] == {"refused": True} and "G9" not in json.dumps(receipt)
+
+
+def test_a_second_refused_target_closes_the_review():
+    tool, ran = _tool()
+    answer, provider, _ = _review([calls(GROUP, "G9"), calls(GROUP, "G8", "call_2"), gate.says(gate.ANSWER)],
+                                  (tool,))
+
+    assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
+    assert provider.last_review_paths["tool_refused"] == 2
 
 
 @pytest.mark.parametrize("sent", [False, True])
@@ -238,13 +262,30 @@ def test_tools_without_arguments_or_with_two_closed_arguments_are_served():
 
 @pytest.mark.parametrize("arguments", [{"column": 3}, {"column": 3, "other": 5}, {"column": True, "other": 4},
                                        {"column": "3", "other": 4}, {"column": 3, "other": 4, "more": 1}])
-def test_arguments_outside_the_closed_schema_close_the_review(arguments):
+def test_arguments_outside_the_closed_schema_are_refused_and_twice_close_the_review(arguments):
     schema = {"type": "object", "additionalProperties": False, "required": ["column", "other"],
               "properties": {"column": {"type": "integer", "enum": [1, 3]}, "other": {"type": "integer", "enum": [4]}}}
     tool, ran = _tool("compare_columns", schema=schema)
-    answer, provider, _ = _review([calls("compare_columns", arguments), gate.says(gate.ANSWER)], (tool,))
+    answer, provider, seen = _review([calls("compare_columns", arguments), gate.says(gate.ANSWER)], (tool,))
 
-    assert (answer, ran, provider.last_review_stage) == (None, [], "review_unavailable")
+    assert (answer, ran, provider.official_review_receipt["tool_refused"]) == (gate.ANSWER, [], 1)
+    assert seen[1]["messages"][-1]["content"].startswith("compare_columns 未执行：")
+    answer, provider, _ = _review([calls("compare_columns", arguments),
+                                   calls("compare_columns", arguments, "call_2"), gate.says(gate.ANSWER)], (tool,))
+    assert (answer, ran, provider.last_review_stage) == (None, [], "tool_arguments_invalid")
+
+
+@pytest.mark.parametrize("column", [0, 1000, "3", True, 3.0])
+def test_a_bounded_integer_is_held_to_its_range_by_the_gate(column):
+    schema = {"type": "object", "additionalProperties": False, "required": ["column"],
+              "properties": {"column": {"type": "integer", "minimum": 1, "maximum": 999}}}
+    tool, ran = _tool("number_places", schema=schema)
+    answer, provider, seen = _review([calls("number_places", {"column": column}),
+                                      calls("number_places", {"column": 7}, "call_2"), gate.says(gate.ANSWER)], (tool,))
+
+    assert (answer, ran) == (gate.ANSWER, [{"column": 7}])
+    assert "column 须是 1 到 999 之间的整数。" in seen[1]["messages"][-1]["content"]
+    assert provider.official_review_receipt["tool_calls"][1]["target"] == {"column": 7}
 
 
 def _open(**rule):
@@ -729,3 +770,25 @@ def test_with_little_time_left_the_review_gets_its_result_and_must_answer(monkey
     turns = provider.official_review_receipt["native_turns"]
     assert "tools" in seen[0] and "tools" not in seen[1]
     assert turns[1].get("tools_withdrawn") is True and "tools_withdrawn" not in turns[0]
+
+
+def test_a_target_the_domain_refuses_is_answered_with_its_line_and_counts_as_a_refusal():
+    from app.services.decisions.investigate import ReviewToolFailure
+
+    def refuse(arguments):
+        if arguments["target"] == "G1":
+            raise ReviewToolFailure("target_invalid", "target 须是结果里列出过的记录。")
+        return "合成结论", {"rows": 1}
+
+    tool, _ = _tool(run=refuse)
+    answer, provider, seen = _review([calls(GROUP, "G1"), calls(GROUP, "G2", "call_2"), gate.says(gate.ANSWER)],
+                                     (tool,), tool_budget=1)
+
+    assert answer == gate.ANSWER
+    assert seen[1]["messages"][-1]["content"] == (f"{GROUP} 未执行：target 须是结果里列出过的记录。"
+                                                  "请按工具说明改正后再调用一次；再不合规本次复核即结束。")
+    receipt = provider.official_review_receipt
+    assert receipt["tool_refused"] == 1 and receipt["tool_calls"][0]["target"] == {"target": "G1"}
+    answer, provider, _ = _review([calls(GROUP, "G1"), calls(GROUP, "G1", "call_2"), gate.says(gate.ANSWER)],
+                                  (tool,))
+    assert (answer, provider.last_review_stage) == (None, "tool_arguments_invalid")

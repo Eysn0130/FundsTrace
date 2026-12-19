@@ -378,7 +378,7 @@ def test_schema_closes_each_column_key_to_the_question_candidates():
     ("compare_columns", {"column": 2}, [5, 2], 'compare_columns 参数只要 column、other，例：{"column": 2, "other": 5}。'),
     ("compare_columns", {"column": 2, "other": 5}, [2], "本题可查的列不足2列，不能用 compare_columns。"),
     ("declarations", {"column": 2}, [5, 2], "declarations 不带参数，传 {}。"),
-    ("lookup", {}, [5, 2], "没有工具 lookup；可用：column_profile、compare_columns、declarations、direction_balance。"),
+    ("lookup", {}, [5, 2], "没有这个工具，可用：column_profile、compare_columns、declarations、direction_balance。"),
 ])
 def test_a_wrong_call_gets_one_line_saying_what_to_send(name, target, columns, message):
     with pytest.raises(evidence_import.ArgumentError) as raised:

@@ -109,9 +109,7 @@ class _Provider:
                                         "tool_calls": [], "native_turns": [{}]}
 
     def review_counterparty(self, prompt, *_args, answer_schema, tools=(), **_kwargs):
-        from hashlib import sha256
         from app.services import official_review_wire as wire
-        from app.services.desktop_model_trial import _json as _wire_json
 
         self.prompt, self.schema, self.tools = prompt, answer_schema, tools
         if not self.submitted:
@@ -128,7 +126,8 @@ class _Provider:
             "native_turns": [{} for _ in calls] + ([{"synthetic": True}] if accepted is not None else [{}]),
             "terminal_tool": accepted is not None, "verdict_deduped": deduped,
             "comment_dropped": accepted is not None and "comment" in arguments and "comment" not in accepted,
-            "verdict_sha256": accepted and sha256(_wire_json(accepted).encode()).hexdigest()}
+            "verdict_sha256": accepted and investigate.verdict_digest(accepted),
+            "comment_chars": accepted and len(accepted.get("comment") or "")}
         self.reply_accepted = accepted
         return accepted if accepted is not None else self.reply
 
@@ -155,11 +154,46 @@ def test_the_agent_lends_the_final_answer_tool_only_when_the_domain_gives_a_spec
     schema = _submit(provider).input_schema
     assert {"basis", "excluded"} <= set(schema["required"]) and "submit_verdict" in provider.prompt
     assert schema["properties"]["excluded"]["items"]["properties"]["why"]["enum"] == list(investigate.WHY)
-    assert "basis" not in provider.schema["properties"]
+    # The last turn, without tools, answers as text under the same schema the tool takes.
+    assert provider.schema == schema
 
     plain, provider = _agent({"answer": "R1", "confidence": 0.9})
     assert plain.answer == "R1" and plain.verdict is None and "basis" not in provider.schema["properties"]
     assert not any(tool.name == "submit_verdict" for tool in provider.tools)
+
+
+def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
+    provider = _Provider()
+    decision = SimpleNamespace(first={})
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    def constrained(prompt, *_args, answer_schema, tools=(), **_kwargs):
+        from app.services import official_review_wire as wire
+
+        accepted = wire.read_submission(next(tool for tool in tools if tool.name == wire.SUBMIT),
+                                        _reply(basis=["R1", "R0", "R1"]))[0]
+        provider.official_review_receipt = {
+            "native_and_host_proposal_identical": True, "tool_count": 0, "tool_calls": [], "native_turns": [{}],
+            "terminal_tool": False, "final_round_constrained": True, "verdict_deduped": 1,
+            "verdict_sha256": investigate.verdict_digest(accepted), "comment_chars": 0}
+        return _reply(basis=["R1", "R0", "R1"])
+
+    provider.review_counterparty = constrained
+    found = investigate.agent(provider, decision, "卷宗", "问题", _OPTIONS, {"t": tool}, {"t": tool.target_schema},
+                              {}, lambda: True, require_confidence=True, verdict=_SPEC)
+    assert found.answer == "R1" and found.verdict.basis == ("R0", "R1") and found.reason is None
+    assert {key: found.counts[key] for key in ("review_final_constrained", "review_early_answer",
+                                                 "review_tool_refused", "review_verdict_refused")} == {
+        "review_final_constrained": 1, "review_early_answer": 0, "review_tool_refused": 0, "review_verdict_refused": 0}
+
+
+def test_an_answer_written_early_is_counted_apart_from_one_handed_in_at_once():
+    early = {"final_round_constrained": True, "tool_refused": 1, "verdict_refused": 0,
+             "native_turns": [{}, {"tools_withdrawn": True, "withdrawn_because": "early_answer"}]}
+    assert investigate._paths(early) == {"review_tool_refused": 1, "review_verdict_refused": 0,
+                                         "review_early_answer": 1, "review_final_constrained": 0}
+    assert investigate._paths({"terminal_tool": True, "native_turns": [{}, {"synthetic": True}]}) == {
+        "review_tool_refused": 0, "review_verdict_refused": 0, "review_early_answer": 0, "review_final_constrained": 0}
 
 
 def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
@@ -196,6 +230,26 @@ def test_a_submission_beside_another_call_is_counted_on_its_own():
                                             require_confidence=True, verdict=verdict)
     assert run(_SPEC).reason == "investigation_mixed_turn" and "investigation_mixed_turn" in investigate.REASONS
     assert run(None).reason != "investigation_mixed_turn"
+
+
+def test_a_review_ended_by_a_second_refusal_still_counts_how_it_went():
+    # D1 counts the reviews refused once and still failing: their counts come from the gate, not a receipt.
+    from app.services.desktop_model_trial import ProviderError
+
+    class Refused(_Provider):
+        last_review_stage = "tool_arguments_invalid"
+        last_review_paths = {"tool_refused": 2, "verdict_refused": 0, "final_round_constrained": False,
+                             "native_turns": [{}, {}, {}]}
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    found = investigate.agent(Refused(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True,
+                              verdict=_SPEC)
+    assert found.reason == "investigation_reply_invalid"
+    assert (found.counts["review_tool_refused"], found.counts["review_early_answer"]) == (2, 0)
 
 
 def test_a_refused_final_answer_may_be_handed_in_once_more():
@@ -305,10 +359,11 @@ def _trial():
              # The same question told to break the schema: if the server builds a grammar from the final-answer
              # tool's parameters, the call still comes back inside them; otherwise the gate's refusal is all.
              "prompt-provoke.txt": provider.prompt + _PROVOKE + "\n"}
+    # The last turn, once the budget is spent: no tool, the answer as text under this schema.
+    files["answer-schema-final.json"] = json.dumps(provider.schema, ensure_ascii=False, indent=2) + "\n"
     for protocol, label in ((wire.CHAT, "chat"), (wire.RESPONSES, "responses")):
-        for suffix, table in (("", wire.offered_tools(protocol, (), tools, name=wire.TOOL)),
-                              ("-final", wire.final_tools(protocol, tools))):
-            files[f"tools-{label}{suffix}.json"] = json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+        table = wire.offered_tools(protocol, (), tools, name=wire.TOOL)
+        files[f"tools-{label}.json"] = json.dumps(table, ensure_ascii=False, indent=2) + "\n"
         files[f"closing-{label}.sse"] = wire.closing(protocol, provider.reply_accepted).decode("utf-8")
     return files
 

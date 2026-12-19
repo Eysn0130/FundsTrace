@@ -34,7 +34,9 @@ from . import registry, review
 from .evidence import Unavailable as EvidenceUnavailable
 
 
-VERSION = "investigate-v1"
+# v2: tool arguments and the final answer are held by the gate alone (one refusal answered), the last turn and an
+# early text answer are asked under the answer schema without tools, and the seen records may be named by handle.
+VERSION = "investigate-v2"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -192,7 +194,11 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         narrow = [code for code in options if code in set(narrow)]
         if enough is None or not narrow:
             raise ValueError("narrowing needs the program's reading and at least one option")
+    from .evidence import SEEN_FULL, Seen
+
     found, receipts, cited = [], [], []
+    # The records this investigation has seen: those its findings cite. A handle may name only these.
+    seen = Seen()
     must_look = False
     settled = False
 
@@ -252,7 +258,7 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         try:
             if active is not None and not active():
                 return ended("stale")
-            finding = tools[name].run(binding, target)
+            finding = tools[name].run({**binding, "seen": seen.frozen()}, target)
         except (TimeoutError, InterruptedError) as error:
             return ended("investigation_timeout" if isinstance(error, TimeoutError) else "investigation_interrupted")
         except EvidenceUnavailable as exc:
@@ -262,6 +268,8 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
             receipt["tool_failure"] = "target_invalid"
             return ended("investigation_reply_invalid")
         places = _cited(finding)
+        if seen.add(places):
+            finding = finding._replace(text=finding.text + SEEN_FULL)
         cited.extend(places)
         receipt.update(finding_sha256=_digest(finding.text), numbers=_receipt_numbers(finding.numbers),
                        cited=[list(place) if isinstance(place, tuple) else place for place in places],
@@ -311,8 +319,11 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
     model chooses a tool and its target, never the case or the original.
     The receipt of a call keeps what the product-run steps keep."""
     from .. import official_review_wire as wire
+    from .evidence import SEEN_FULL, Seen
 
     errors = _argument_errors() if errors is None else tuple(errors)
+    # The records this review has seen: those its results cite. A handle may name only these.
+    seen = Seen()
 
     def bound(name):
         texts = tuple(getattr(tools[name], "texts", ()))
@@ -321,7 +332,7 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             if not _fits(arguments, schemas[name], texts):
                 raise ReviewToolFailure("target_invalid")
             try:
-                finding = tools[name].run(binding, arguments)
+                finding = tools[name].run({**binding, "seen": seen.frozen()}, arguments)
             except (TimeoutError, InterruptedError) as exc:
                 # The MCP gateway keeps only a coded failure. Preserve the
                 # same retryable outcomes as a product-run evidence read.
@@ -332,6 +343,8 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
             except errors as exc:
                 # The domain's one line on what to send names tools, columns and record numbers only.
                 raise ReviewToolFailure("target_invalid", str(exc)) from None
+            if seen.add(_cited(finding)):
+                finding = finding._replace(text=finding.text + SEEN_FULL)
             # The first component can be a member path containing a holder's
             # name. The host needs only a stable locator, never that path.
             places = [[_digest(place[0]), *place[1:]] for place in _cited(finding)]
@@ -363,6 +376,8 @@ class AgentResult(NamedTuple):
     terminal_matched: bool = False
     # The structured final answer, when the domain asked for one (`agent(..., verdict=spec)`).
     verdict: "Verdict | None" = None
+    # How the answer came (`_paths`): counted apart, never folded into "handed in at once".
+    paths: dict = {}
 
     @property
     def counts(self):
@@ -370,7 +385,8 @@ class AgentResult(NamedTuple):
         # Partial progress never contributes to the existing receipt count.
         executed, forwarded = (self.calls, self.calls) if self.terminal_matched else self.partial
         return {"review_tool_calls": self.calls, "review_tools_executed": executed,
-                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched)}
+                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched),
+                **self.paths}
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
@@ -411,10 +427,14 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         submission = Submission(tuple(options), verdict, require_confidence)
         lent += (wire.ReviewTool(wire.SUBMIT, SUBMIT_DESCRIPTION, submission_schema(submission), _never,
                                  submission=submission),)
+        # The turn after the budget offers no tool: the answer comes as text under this schema (answer mode), read
+        # by the same rules as a hand-in. The server holds an answer to its schema; it does not hold a tool call.
+        schema = submission_schema(submission)
 
     def incomplete(reason):
         # Only consult the provider after this exchange has started.
-        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)))
+        return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)),
+                           paths=_paths(getattr(provider, "last_review_paths", None) or {}))
 
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
@@ -428,8 +448,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if not active() or failure == "stale":
             return incomplete("stale")
         stage = getattr(provider, "last_review_stage", None)
-        if verdict is not None and stage in ("verdict_invalid", "host_terminal_mismatch"):
-            # Refused twice, or a host whose own final text differs from the answer it handed in.
+        if stage == "tool_arguments_invalid" or verdict is not None and stage in ("verdict_invalid",
+                                                                                  "host_terminal_mismatch"):
+            # A tool's arguments or a final answer refused twice (the gate answers the first refusal for another
+            # try), or a host whose own final text differs from the answer it handed in: malformed.
             return incomplete("investigation_reply_invalid")
         if verdict is not None and stage == "native_parallel_calls":
             # A turn with two calls (a submission beside another call): malformed like a bad answer, counted on
@@ -451,32 +473,48 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     # ends on a call, every other one on a turn of text.
     turns = [turn for turn in receipt.get("native_turns", ()) if not turn.get("synthetic")]
     handed = verdict is not None and receipt.get("terminal_tool") is True
+    # The last turn's answer, given as text under the final answer's schema once the tools were withdrawn.
+    constrained = verdict is not None and not handed and receipt.get("final_round_constrained") is True
     if (receipt.get("native_and_host_proposal_identical") is not True
             or receipt.get("tool_count") != len(calls)
             or len(turns) != len(calls) + (0 if handed else 1)
             or len(turns) + handed != len(receipt.get("native_turns", ()))
             or any(call.get("mcp_method") != "tools/call" for call in calls)):
         return incomplete("investigation_unserved")
+    paths = _paths(receipt)
     if verdict is not None:
         # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
         # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
-        from ..desktop_model_trial import _json as _wire_json
-
-        accepted = read_submission(reply, submission)[0] if handed else None
-        if (accepted is None or accepted != reply
-                or receipt.get("verdict_sha256") != sha256(_wire_json(reply).encode()).hexdigest()):
-            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
+        accepted = read_submission(reply, submission)[0] if handed or constrained else None
+        if (accepted is None or handed and accepted != reply
+                or receipt.get("verdict_sha256") != verdict_digest(accepted)
+                or receipt.get("comment_chars") != len(accepted.get("comment") or "")):
+            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
+        reply = accepted
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
         return AgentResult(reply["answer"], None, len(calls),
                            normalized_confidence(reply["confidence"]) if require_confidence else None,
-                           terminal_matched=True, verdict=read)
+                           terminal_matched=True, verdict=read, paths=paths)
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
     if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= set(schema["required"])
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
-        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True)
-    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True)
+        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
+    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True, paths=paths)
+
+
+def _paths(receipt):
+    """How a served review came to its answer, from the gate's receipt, each counted on its own: calls refused
+    for their arguments, final answers refused, an answer written early and asked again without tools, and a
+    last turn answered under the answer schema once the budget or the time was spent."""
+    turns = receipt.get("native_turns", ())
+    because = [turn.get("withdrawn_because") for turn in turns if isinstance(turn, dict)]
+    return {"review_tool_refused": int(receipt.get("tool_refused") or 0),
+            "review_verdict_refused": int(receipt.get("verdict_refused") or 0),
+            "review_early_answer": int("early_answer" in because),
+            "review_final_constrained": int(receipt.get("final_round_constrained") is True
+                                            and "early_answer" not in because)}
 
 
 # --- the structured final answer ---------------------------------------------
@@ -524,7 +562,7 @@ class Verdict(NamedTuple):
 
 SUBMIT_PROMPT = ("\n查证结束后，单独一轮调用 submit_verdict 提交终答（不要和其它工具同轮），不要直接回复文字。"
                  "basis 写结论所依据的记录号；excluded 逐项写出排除了竞争清单里的哪些代码、排除理由代码和所据记录号；"
-                 "先后分不出的竞争不能算排除，不要列。")
+                 "先后分不出的竞争不能算排除，不要列。取证次数用完时工具会全部撤下，届时直接按 submit_verdict 的同样字段输出一个 JSON 对象。")
 
 
 def _never(_arguments):
@@ -641,6 +679,22 @@ def submission_schema(submission):
         properties["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}
         required.insert(1, "confidence")
     return {"type": "object", "additionalProperties": False, "required": required, "properties": properties}
+
+
+def verdict_digest(answer):
+    """The receipt's digest of an accepted, normalized answer: every field but the comment. The other fields
+    are codes and a confidence; a short free comment could write a number whose digest is enumerable, so the
+    receipt keeps only its length (`comment_chars`) and the comment itself stays with the card that shows it."""
+    from ..desktop_model_trial import _json as _wire_json
+
+    return sha256(_wire_json({key: value for key, value in answer.items() if key != "comment"}).encode()).hexdigest()
+
+
+def submission_shape(arguments, submission):
+    """What a refused hand-in looked like (`official_review_wire.argument_shape`): no value, no digest of one."""
+    from .. import official_review_wire as wire
+
+    return wire.argument_shape(arguments, submission_schema(submission))
 
 
 def read_submission(arguments, submission):

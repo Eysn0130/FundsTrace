@@ -180,6 +180,18 @@ def text_rule(rule):
             and type(rule["maxLength"]) is int and 1 <= rule["maxLength"] <= TEXT_LIMIT)
 
 
+# A bounded whole number (a column number, say): recorded as given, so its range stays small.
+INTEGER_LIMIT = 9999
+
+
+def integer_rule(rule):
+    """Whether `rule` is exactly a bounded integer's: `{"type": "integer", "minimum": m, "maximum": n}`,
+    0 <= m <= n <= `INTEGER_LIMIT`."""
+    return (type(rule) is dict and rule.keys() == {"type", "minimum", "maximum"} and rule["type"] == "integer"
+            and type(rule["minimum"]) is int and type(rule["maximum"]) is int
+            and 0 <= rule["minimum"] <= rule["maximum"] <= INTEGER_LIMIT)
+
+
 def _closed_schema(schema, texts=()):
     """Whether `schema` is a closed object, every key required, of enumerated integers and strings, pattern-bound
     handles and the declared open `texts`, each argument under exactly the rule of its kind."""
@@ -201,6 +213,10 @@ def _closed_schema(schema, texts=()):
             continue
         if "pattern" in rule:
             if handle_pattern(rule) is None:
+                return False
+            continue
+        if "minimum" in rule:
+            if not integer_rule(rule):
                 return False
             continue
         if (rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
@@ -235,11 +251,6 @@ def read_submission(tool, arguments):
     return investigate.read_submission(arguments, tool.submission)
 
 
-def final_tools(protocol, tools):
-    """The tool table of a review's last turn, once its budget is spent: the final-answer tool alone."""
-    return [_product_tool(protocol, tool) for tool in tools if tool.name == SUBMIT]
-
-
 # The closing turn asks no model: it uses no token.
 _CLOSING_USAGE = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
@@ -269,21 +280,48 @@ def closing(protocol, answer):
 
 def fits(arguments, schema):
     """Whether a call's arguments are exactly one choice of the closed schema: an enumerated value, a handle its
-    pattern matches, or an open text within its length."""
+    pattern matches, a whole number in its range, or an open text within its length."""
+    return refusal(arguments, schema) is None
+
+
+def refusal(arguments, schema):
+    """Why a call's arguments are not one choice of the closed schema, as one fixed line naming the argument and
+    the rule it breaks, never what was sent; None when they fit. The model's server does not hold a tool call to
+    its schema (seen 12-17: values outside an enum, a pattern or a length came through), so this is the check."""
+    names = "、".join(schema["required"]) or "（不带参数）"
     if type(arguments) is not dict or arguments.keys() != set(schema["required"]):
-        return False
+        return f"参数须正好是：{names}。"
     for key, value in arguments.items():
         rule = schema["properties"][key]
         if "enum" in rule:
             if type(value) is not (int if rule["type"] == "integer" else str) or value not in rule["enum"]:
-                return False
+                return f"{key} 须是所列取值之一：{'、'.join(map(str, rule['enum']))}。"
         elif "pattern" in rule:
             if (type(value) is not str or len(value) > rule["maxLength"] or not value.isascii()
                     or not handle_pattern(rule).fullmatch(value)):
-                return False
+                return f"{key} 须是工具说明里的记录代码写法（如 R1、#2、@3.120），至多{rule['maxLength']}个字符。"
+        elif "minimum" in rule:
+            if type(value) is not int or not rule["minimum"] <= value <= rule["maximum"]:
+                return f"{key} 须是 {rule['minimum']} 到 {rule['maximum']} 之间的整数。"
         elif type(value) is not str or not rule["minLength"] <= len(value) <= rule["maxLength"]:
-            return False
-    return True
+            return f"{key} 须是 {rule['minLength']} 到 {rule['maxLength']} 个字的文字。"
+    return None
+
+
+def argument_shape(arguments, schema):
+    """What refused arguments looked like, without any value or a digest of one: the schema's own argument
+    names they carried with each one's JSON type and length, and how many other keys. Refused values are not
+    held to any rule, and may write a number."""
+    if type(arguments) is not dict:
+        return {"type": type(arguments).__name__}
+
+    def kind(value):
+        return {"type": type(value).__name__,
+                **({"length": len(value)} if isinstance(value, (str, list, dict)) else {})}
+
+    known = schema["properties"]
+    return {"fields": {key: kind(arguments[key]) for key in known if key in arguments},
+            "other_keys": sum(key not in known for key in arguments)}
 
 
 def recorded_target(tool, arguments):
@@ -452,7 +490,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
-                      reasoning_tokens=0, direction_choice=False, require_call=False):
+                      reasoning_tokens=0, direction_choice=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -472,13 +510,6 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
         # Ask llama-server for that shape, and still reject parallel replies.
         body["parallel_tool_calls"] = False
         added.append("parallel_tool_calls")
-    if require_call:
-        # The last turn of a review with the final-answer tool: that tool alone, which the model must call (the
-        # setting the bundled server was tried with; verdict-v2).
-        if not body.get("tools") or len(body["tools"]) != 1:
-            raise ValueError("Invalid final-answer turn")
-        body["tool_choice"] = "required"
-        added.append("tool_choice")
     if answer_budget is not None:
         # Keep the same local context allowance as the thinking experiment.
         # Do not send a reasoning budget in non-thinking mode.

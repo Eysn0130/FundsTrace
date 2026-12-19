@@ -174,7 +174,7 @@ def _column(region, column):
     if type(column) is not int or column not in region.headings:
         columns = sorted(region.headings)
         listed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
-        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{listed}。")
+        raise ArgumentError(f"所选列不在本表区内，本表区的列：{listed}。")
     return column
 
 
@@ -777,7 +777,7 @@ def schema(name, columns):
 def check(name, target, columns):
     """The target as the tool takes it, or ArgumentError naming the fix in one line."""
     if name not in _TARGETS:
-        raise ArgumentError(f"没有工具 {name}；可用：{'、'.join(_TARGETS)}。")
+        raise ArgumentError(f"没有这个工具，可用：{'、'.join(_TARGETS)}。")
     keys, columns = _TARGETS[name], sorted(set(columns))
     if len(columns) < len(keys):
         raise ArgumentError(f"本题可查的列不足{len(keys)}列，不能用 {name}。")
