@@ -2795,7 +2795,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
-        released_summary = False
+        expired_rules = import_column_decision.expired_balance_choices(request)
+        released = False
         if (apply_physical_layout or column_edits is not None or body.mode != session["mode"]
                 or body.mapping != json.loads(session["mapping_json"] or "{}")):
             # The user decides this mapping now; a frozen model choice no longer applies.
@@ -2804,7 +2805,10 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
-            released_summary = import_column_decision.release_unqualified_summary(request)
+            released = import_column_decision.release_unqualified(request, expired_rules)
+        elif expired_rules:
+            # A choice for another field must not freeze a proposal on an obsolete revision.
+            import_column_decision.require_current_balance_rule(request)
         if column_choice is not None:
             if ("reference_policy" in body.model_fields_set
                     and body.reference_policy != request.get("reference_policy")
@@ -2974,6 +2978,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 if is_table and (echoes := _legacy_identity_echoes(session, request, profile, frozen_mapping)):
                     chosen_mapping = {k: v for k, v in chosen_mapping.items()
                                       if k not in echoes or v != frozen_mapping.get(k)}
+                # Editing a different field is not confirmation of an expired balance rule.
+                if expired_rules:
+                    expired_fields = {entry["field"] for entry in expired_rules}
+                    chosen_mapping = {k: v for k, v in chosen_mapping.items()
+                                      if k not in expired_fields or v != frozen_mapping.get(k)}
                 # The frozen fields' own echo stays a model choice, not a manual one.
                 chosen_mapping = import_column_decision.mapping_without_frozen(request, chosen_mapping)
             parsed = _parse(source, body.mode if use_request_mapping else None,
@@ -3093,16 +3102,21 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 session["request_json"] = _json(request)
             result = _preview_result(session, parsed, legacy=surface == "legacy")
             from .import_posting_overlap import HOLD
-            if (released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+            if (released or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
             if surface == "v1":
                 import_ready_evidence.remember_preview(import_id, result)
-            return result
         finally:
             _close_staging(parsed)
+    if released and expired_rules and result.get("ready_evidence"):
+        # The ordinary admission path verifies the retained original again. Run it only
+        # after the new preview revision has committed and its staging lock is released.
+        from .decisions import import_queue
+        return import_queue.apply_rules(case_id, import_id, result)
+    return result
 
 
 def repreview(case_id, import_id, body, preview_id=None):
@@ -4260,6 +4274,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if import_column_trial.mapping_conflict(session):
                     raise ServiceError(409, "trial_source_role_conflict", "原件说明与已登记映射冲突，请核对原件并重新预览")
             stored = json.loads(session.get("request_json") or "{}")
+            import_column_decision.require_current_balance_rule(stored)
             if stored.get("_table_profile") in {table_import.AMBIGUOUS_CSV_SOURCE_PROFILE,
                                                table_import.reported_account_material.PREVIOUS_LISTING_PROFILE}:
                 raise ServiceError(409, "preview_changed", "请用留存原件重新预览，核对当前来源用途")
