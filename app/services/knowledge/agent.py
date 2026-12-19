@@ -36,11 +36,18 @@ def vectors_used(calls, tool_names):
     return bool(embeddings) or not any(name.endswith("search_knowledge") for name in tool_names)
 
 
+class HarnessExit(RuntimeError):
+    def __init__(self, result):
+        self.diagnostic = {"exit": result.returncode, "reason": harness_reason(result.stderr),
+                           "digest": hashlib.sha256(result.stderr).hexdigest()[:12]}
+        super().__init__("DSH exit " + str(result.returncode))
+
+
 def harness_reason(stderr):
     """Why the Harness stopped, as codes only: its own `dsh: KIND: status` line, and whether the library's
     tools failed to start. Never a message text, which can carry a path or the engine's words."""
     text = stderr.decode("utf8", "replace")
-    found = re.findall(r"^dsh: ([A-Z_]{2,40}):(?: (\d{3})\b)?", text, re.M)
+    found = re.findall(r"^dsh: (SERVER|TRANSPORT|TIMEOUT|AUTH|RATE_LIMIT|CLIENT):(?: ([1-5][0-9]{2})\b)?", text, re.M)
     parts = [kind + ("_" + status if status else "") for kind, status in found[-2:]]
     if re.search(r"^mcp-\S+ \(@deepseek-ai/dsh-mcp-client\): Error", text, re.M):
         parts.insert(0, "MCP_START")
@@ -102,8 +109,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         result = subprocess.run([str(node), str(cli), "--profile", PROFILE], input=task.encode(),
                                 capture_output=True, cwd=work, env=env, timeout=480)
         if result.returncode:
-            raise RuntimeError("DSH exit " + str(result.returncode) + " " + harness_reason(result.stderr) + " " +
-                               hashlib.sha256(result.stderr).hexdigest()[:12])
+            raise HarnessExit(result)
     calls = [c for c in provider.calls[pos:] if c["role"] == "dsh"]
     answer = result.stdout.decode("utf8").strip()
     stats = {"elapsed": round(time.monotonic() - started, 1), "model_requests": len(calls),

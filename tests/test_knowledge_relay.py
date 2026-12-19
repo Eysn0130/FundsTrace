@@ -229,3 +229,14 @@ def test_the_servers_own_prefill_and_generation_times_are_kept():
     with Relay(Upstream(odd), "k", model="m", priority="batch") as relay:
         assert post(relay, "/v1/chat/completions", chat(), "k")[0] == 200
     assert "prompt_ms" not in relay.calls[0] and "predicted_ms" not in relay.calls[0]
+
+
+@pytest.mark.parametrize("timings", ["raw", [1], {"prompt_ms": 10**400, "predicted_ms": True}])
+def test_bad_stats_never_mask_truncation_or_copy_raw_values(timings):
+    from app.services.knowledge.relay import _observe
+    from app.services.knowledge.worker import timeline
+    event = {"role": "wiki"}
+    _observe(event, json.dumps({"timings": timings, "usage": {"prompt_tokens": "raw"},
+                                "choices": [{"finish_reason": "length"}]}))
+    _observe(event, b'{"choices":[{"finish_reason":"raw"}],"usage":["prompt_tokens"]}')
+    assert timeline([event], 1) == [{"role": "wiki", "finish": "length"}]

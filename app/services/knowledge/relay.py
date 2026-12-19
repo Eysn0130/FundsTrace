@@ -91,23 +91,31 @@ class Relay:
 
 def _observe(event, payload):
     try:
-        obj = json.loads(payload)
+        obj = json.loads(payload, parse_int=lambda s: int(s) if len(s) <= 19 else None)
     except ValueError:
         return
     if not isinstance(obj, dict):
         return
-    usage = obj.get("usage") or {}
-    for key in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
-        if key in usage:
-            event[key] = usage[key]
-    # llama-server's own split of the time: prompt processing (prefill) and generation.
-    timings = obj.get("timings") or {}
-    for key in ("prompt_ms", "predicted_ms"):
-        if isinstance(timings.get(key), (int, float)) and math.isfinite(timings[key]):
-            event[key] = round(timings[key])
-    for choice in obj.get("choices") or []:
-        if choice.get("finish_reason"):
-            event["finish"] = choice["finish_reason"]
+    # A truncated response disqualifies the whole batch, even if later chunks report
+    # a different finish reason or contain malformed optional counters.
+    choices = obj.get("choices")
+    if isinstance(choices, list):
+        for choice in choices:
+            reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+            if reason and event.get("finish") != "length":
+                event["finish"] = reason
+    usage = obj.get("usage")
+    if isinstance(usage, dict):
+        for key in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
+            value = usage.get(key)
+            if type(value) is int and value >= 0:
+                event[key] = value
+    timings = obj.get("timings")
+    if isinstance(timings, dict):
+        for key in ("prompt_ms", "predicted_ms"):
+            value = timings.get(key)
+            if type(value) in (int, float) and 0 <= value < math.inf:
+                event[key] = round(value)
     if isinstance(obj.get("error"), dict):
         event["error_type"] = str(obj["error"].get("type", "unknown"))[:60]
 

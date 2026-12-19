@@ -45,7 +45,7 @@ def test_a_relay_on_a_fixed_port_can_be_bound_again_at_once():
 def test_no_other_http_server_class_is_used():
     # Every server of the application and of its evidence scripts goes through LoopbackHTTPServer; the knowledge
     # smoke check cannot import the application before its arguments are read and repeats the same bind.
-    found = [str(path.relative_to(ROOT)) for folder in ("app", "scripts") for path in (ROOT / folder).rglob("*.py")
+    found = [path.relative_to(ROOT).as_posix() for folder in ("app", "scripts") for path in (ROOT / folder).rglob("*.py")
              if path.name != "loopback_http.py" and re.search(r"\b(Threading)?HTTPServer\b",
                                                                 path.read_text(encoding="utf8"))]
     assert found == ["scripts/knowledge/smoke_engine.py"]

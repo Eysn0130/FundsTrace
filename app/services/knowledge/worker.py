@@ -32,12 +32,22 @@ relay = None
 
 
 # What leaves the worker about each model request: numbers and codes only, never sizes, digests or text.
-TIMING = ("role", "code", "finish", "ms", "held", "failed", "cut", "tool_replies", "source_replies",
+TIMING = ("code", "ms", "held", "failed", "tool_replies", "source_replies",
           "prompt_tokens", "completion_tokens", "prompt_ms", "predicted_ms")
 
 
 def timeline(calls, last):
-    return [{k: v for k, v in x.items() if k in TIMING} for x in calls[-last:]]
+    result = []
+    for call in calls[-last:]:
+        row = {k: v for k, v in call.items() if k in TIMING and type(v) is int and v >= 0}
+        if call.get("role") in ("wiki", "embedding", "dsh"):
+            row["role"] = call["role"]
+        if call.get("finish") in ("stop", "length", "tool_calls", "content_filter", "function_call"):
+            row["finish"] = call["finish"]
+        if call.get("cut") is True:
+            row["cut"] = True
+        result.append(row)
+    return result
 
 
 def send(event, **info):
@@ -125,8 +135,10 @@ def main():
         if relay is not None and relay.model_failed:
             # Whatever the engine made of the refused request, the cause is the model process.
             code = "model_failed"
-        # The message and the engine's last log lines go to the local task journal only, never to a receipt.
+        # Private IPC diagnostics. The service filters them before writing the journal.
         log = {"engine_log": error.engine_log} if getattr(error, "engine_log", None) else {}
+        if isinstance(error, agent.HarnessExit):
+            log["harness"] = error.diagnostic
         send("failed", reason=type(error).__name__, stage=phase, code=code, detail=str(error)[:300], **log,
              requests=timeline(requests, 6))
         raise SystemExit(1)

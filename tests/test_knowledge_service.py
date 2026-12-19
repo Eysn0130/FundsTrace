@@ -220,7 +220,8 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     # A valid preview starts one worker with everything it needs in its payload.
     ticket = plan(kb, rebound).json()["ticket"]
     started = fake_worker(monkeypatch, 'import json;print(json.dumps({"event":"failed","code":"capacity",'
-                                       '"reason":"RuntimeError","stage":"loading","requests":[]}))')
+                                       '"reason":"RuntimeError","stage":"loading","requests":[],'
+                                       '"detail":"SYN-RAW path","engine_log":"SYN-RAW document"}))')
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).json() == {"started": True}
     payload = started[0]
     assert payload["root"] == str(paths.case_root("7")) and payload["action"] == "upload"
@@ -229,6 +230,8 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     assert payload["relay"] == {"port": keys["port"], "key": keys["key"]} and payload["operation"]
     status = wait(kb, rebound, lambda s: not s["busy"])
     assert status["event"] == "failed" and status["reason"] == "capacity"
+    journal = kb.service.journal.read_text("utf8")
+    assert "worker_error" in journal and "capacity" in journal and "SYN-RAW" not in journal
     # The preview is spent.
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
 
@@ -426,3 +429,35 @@ def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
                             **({"reason": reason} if reason else {}))
         assert service.home(status) == {"text": text}
     assert "模型仍在加载" in service_module.ASK_FAILED["harness_exit"]
+
+
+@pytest.mark.parametrize("failure", [OSError, ValueError, KeyError])
+def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, monkeypatch, failure):
+    window, first = opened(kb)
+    service = kb.service
+    key = "a" * 36
+    status = {"op": "status", "id": key, "case": "7", "scope": "case"}
+    service.task.update(home_id=key, session=first["session"], scope="case", seq=0, busy=False,
+                        answer={"ids": ["d"], "text": "SYN-RAW", "positions": {}, "blocked": False, "model": "9b"})
+    headers = {"x-ftkb-owner": "desktop-main"}
+
+    def poll(**patch):
+        return kb.post(P + "/home", headers=headers, json={**status, **patch}).json()
+
+    def unreadable(*args):
+        raise failure("SYN-RAW")
+
+    with monkeypatch.context() as m:
+        m.setattr(library, "snapshot", lambda *_: {"documents": []})
+        refused = {"text": "未找到可核对的原件，或文件内容已改变。"}
+        assert poll() == refused
+        m.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+        m.setattr(service, "current", lambda *_: {"head": "edition-test", "sequence": 0})
+        m.setattr(service_module.materials, "reread", unreadable)
+        assert poll() == refused
+        assert poll(op="SYN-RAW") == {"text": "无效操作。"}
+    assert bind(kb, window, "8", request=2).json()["allowed"]
+    assert poll()["enabled"] is False
+    assert bind(kb, window, "7", request=3).json()["allowed"]
+    assert poll() == {"text": "查证请求已经失效。"}
+    assert "SYN-RAW" not in service.journal.read_text("utf8")

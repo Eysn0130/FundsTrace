@@ -141,3 +141,30 @@ test('switching an ordinary chat to 知识库查证 leaves the session compactor
   assert.ok(pressure > 0, 'the default headroom fits');
   assert.ok(Math.floor((window - output) * 0.16) < Math.min(window * 0.8, pressure), 'retention stays below the threshold');
 });
+
+test('switching providers forwards only the latest question once, even with an auxiliary title', async () => {
+  // Keep the provider implementation, substituting the Harness base class and its IPC peer.
+  const source = fs.readFileSync(path.join(__dirname, '../harness/knowledge/home-provider.mjs'), 'utf8');
+  const apply = require('node:vm').compileFunction(
+    source.slice(source.indexOf('const provider=')).replaceAll('export ', '') + '\nreturn apply;',
+    ['process', 'LlmAdapter', 'randomUUID']);
+  const peer = new (require('node:events').EventEmitter)();
+  const sent = [];
+  peer.connected = true;
+  peer.send = message => {
+    sent.push(message);
+    queueMicrotask(() => peer.emit('message', { type: 'ftkb.result', id: message.id, text: 'SYN result' }));
+  };
+  let adapter;
+  apply(peer, class {}, crypto.randomUUID)({ llm: { registerAdapter(_, value) { adapter = value; } } });
+  const user = text => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+  const options = { provider: 'fundstrace-knowledge', model: 'qwen35-9b',
+    messages: [user('SYN previous chat'), user('SYN latest'), { role: 'user', content: [] }] };
+  const events = await Array.fromAsync(adapter.stream(options));
+  assert.equal(events.find(event => event.type === 'text-delta').text, 'SYN result');
+  await Array.fromAsync(adapter.stream({ ...options, purpose: 'title' }));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].question, 'SYN latest');
+  assert.equal(sent[0].scope, 'case');
+  assert.equal(peer.listenerCount('message'), 0);
+});
