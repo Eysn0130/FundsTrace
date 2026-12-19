@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hmac
 import json
 import re
@@ -13,6 +13,7 @@ from threading import Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
 from .cases import ServiceError
+from .loopback_http import LoopbackHTTPServer
 
 
 _WITNESS_PATH = "/read_source_witness"
@@ -964,7 +965,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     with guard:
                         session.failed = True
 
-        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        with LoopbackHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             ended = None

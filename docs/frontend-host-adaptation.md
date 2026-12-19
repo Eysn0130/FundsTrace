@@ -38,9 +38,11 @@ HTTP adapter 捕获案件和绑定，组合每次请求的 `AbortSignal` 与 ses
 
 ### 开发期合成宿主
 
-`npm run dev` 的 `/workspace/host-preview/` 使用内存 transport 和合成案件，不请求 HTTP 或业务数据库。可操作换案、同案重新绑定、撤销、600px 分栏及 800ms 查询延迟，并与外部宿主按钮／标题同屏比较。它不授予图谱或下载动作；导入方法返回明确的 fixture 不可用错误，不能把该页当真实导入验证。[入口](../frontend/src/main.tsx)、[合成宿主](../frontend/src/host-demo/HostPreview.tsx)
+从仓库根运行 `npm --prefix frontend run dev`，访问 `/workspace/host-preview/`。面板使用内存 transport 和合成案件，不调用业务 API 或数据库。可操作换案、同案重新绑定、撤销、600px 分栏及 800ms 查询延迟，并与外部宿主按钮／标题同屏比较。它不授予图谱或下载动作；导入方法返回明确的 fixture 不可用错误，不能把该页当真实导入验证。[入口](../frontend/src/main.tsx)、[合成宿主](../frontend/src/host-demo/HostPreview.tsx)
 
-入口只从 `import.meta.env.DEV` 分支加载；生产构建还须检查没有 fixture 内容。源码里有此条件不替代构建证据。独立合成后端由 Vite 的 `FUNDS_TRACE_DEV_API_PORT` 选择，固定主机 `127.0.0.1`、默认 8300，允许端口 1–65535；图谱和分析页面仍走精确代理，独立导航不硬编码开发端口。[Vite 配置](../frontend/vite.config.ts)
+预览只从 `import.meta.env.DEV` 分支加载。Vite 在开发时直接提供入口引用的共享样式、脚本和站点图标，弹窗所用 SVG 从本地 `static/ui-icons/` 加载。按[资源回归](../frontend/src/vite.config.test.ts)核对响应类型和原文件，生产构建另检不含演示夹具。
+
+独立合成后端由 Vite 的 `FUNDS_TRACE_DEV_API_PORT` 选择，固定主机 `127.0.0.1`、默认 8300，允许端口 1–65535；图谱和分析页面仍走精确代理，独立导航不硬编码开发端口。[Vite 配置](../frontend/vite.config.ts)
 
 ## 原业务功能地图与 React 缺口
 

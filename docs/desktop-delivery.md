@@ -35,7 +35,7 @@ Windows 候选安装检查分别在首次解包与再次启动后关闭应用，
 
 ## 运行与数据边界
 
-[desktop/main.cjs](../desktop/main.cjs) 负责窗口、受限导航／下载和自己创建的服务。受 sandbox 和 contextIsolation 保护的 [preload](../desktop/preload.cjs) 暴露展示偏好 get/set/remove、固定更新动作、固定[模型下载](#本地模型后台下载与-16-gb-检测)动作及状态订阅，并仅转发固定的工作台 `ready`／`failed` 单向通知；Main 校验窗口归属、主框架及当前精确 origin，只将案件选择、线型、标签、证件／照片显示开关和侧栏宽度写入 `userData/preferences.json`。同一文件里的 `fund_window_state` 和模型“自动下载”开关 `fund_model_auto` 由 Main 独占，renderer 的偏好 IPC 不能读写这两项。随机端口和临时 session 不变；不持久化 token、流水、快照或任意 renderer 键，不提供通用 IPC。G6 `/` 保留完整业务，`/analysis` 为分析，`/workspace/` 为共享 React 试点。业务数据在 Electron 自身 `userData/data`，不写安装资源，不打开 Analytix 数据根。保留单实例，窗口尺寸以当前显示器的 DIP 工作区为准。
+[desktop/main.cjs](../desktop/main.cjs) 负责窗口、受限导航／下载和自己创建的服务。受 sandbox 和 contextIsolation 保护的 [preload](../desktop/preload.cjs) 暴露展示偏好 get/set/remove、固定更新动作、固定[模型下载](#本地模型后台下载与-16-gb-检测)动作及状态订阅，并仅转发固定的工作台 `ready`／`failed` 单向通知；Main 校验窗口归属、主框架及当前精确 origin，只将案件选择、线型、标签、证件／照片显示开关和侧栏宽度写入 `userData/preferences.json`。同一文件里的 `fund_window_state` 和模型“自动下载”开关 `fund_model_auto` 由 Main 独占，renderer 的偏好 IPC 不能读写这两项。随机端口和临时 session 不变；不持久化 token、流水、快照或任意 renderer 键，不提供通用 IPC。G6 `/` 保留完整业务，`/analysis` 为分析，`/workspace/` 为共享 React 试点。0.2.1 的普通桌面案件库在 Electron 自身 `userData/data-v2`，不读取、迁移或清理旧 `data` 中的案件。数据不写入安装资源，不打开 Analytix 数据根。保留单实例，窗口尺寸以当前显示器的 DIP 工作区为准。
 
 首次打开在工作区内居中采用接近16:9的比例（上限1440×810 DIP），正常最小1280×720，工作区更小时同时收紧最小值。用户可自由改变比例；主窗口的正常尺寸、位置与最大化状态保存在同一用户的 `preferences.json`，由 Main 独占管理 `fund_window_state`，renderer IPC 无权读写。调整窗口后及关闭前保存，下次从启动页恢复；分析子窗不覆盖主窗口偏好，最小化与全屏不作为下次默认状态。显示器断开或DPI变化时按当前工作区限制可见窗口，不用临时受限尺寸覆盖用户偏好。`fund_sidebar_width` 在用户拖动结束或键盘调整后保存，跨随机端口重开仍恢复；较窄工作区临时限制显示，不永久缩小原宽度。偏好无效或不可写时应用仍使用可操作的默认布局。
 
@@ -107,7 +107,7 @@ PDF 原页预览使用试用运行环境中的 Poppler。单页文本账簿须�
 
 ## 本地模型后台下载与 16 GB 检测
 
-约 9.3 GB 的三个 GGUF 模型（`d1-2b`、`d3-nano`、`qwen35-9b`，llama.cpp b12548）不进安装包，由已安装应用的 Main 在后台下载。Windows 存放在 `%LOCALAPPDATA%\FundsTrace\models`，不放 Roaming，以免漫游配置文件同步约 9.3 GB；文件夹名取现有用户数据目录 `%APPDATA%\FundsTrace` 的名字，不引入新的 appId 或品牌名。`LOCALAPPDATA` 不可用时，退回 Roaming 同级的 `Local`。其他平台为 `userData/models`。目录只在下载或导入时创建。卸载默认保留；NSIS 的 `--delete-app-data` 只清理 Roaming 数据目录，也不会删除模型。源码、`--synthetic` 和 `--model-trial` 运行不下载。
+当前清单共四份 GGUF 权重（9,971,661,440 字节，约 9.3 GiB，llama.cpp b12548），由已安装应用的 Main 在后台下载，安装包不含权重。`d1-2b` 和 `d3-nano` 负责首判，`qwen35-9b` 负责条件复审，`qwen3-embedding-06b` 仅用于检索。离线恢复验收先核四份摘要。移出一份后重开，面板显示已暂停和进度百分比，验收脚本回读的 `ready/total` 应为 3/4。导入匹配文件后，状态恢复 4/4，下载入口隐藏。Windows 存放在 `%LOCALAPPDATA%\FundsTrace\models`，不放 Roaming，以免漫游配置文件同步约 9.3 GiB；文件夹名取现有用户数据目录 `%APPDATA%\FundsTrace` 的名字，不引入新的 appId 或品牌名。`LOCALAPPDATA` 不可用时，退回 Roaming 同级的 `Local`。其他平台为 `userData/models`。目录只在下载或导入时创建。卸载默认保留；NSIS 的 `--delete-app-data` 只清理 Roaming 数据目录，也不会删除模型。源码、`--synthetic` 和 `--model-trial` 运行不下载。
 
 [desktop/models.cjs](../desktop/models.cjs) 读取随包的 [model-manifest.json](../desktop/model-manifest.json)，其中记录文件名、字节数、sha256 和下载源。清单有三个免费公共源：ModelScope 为首选，hf-mirror 和 Hugging Face 官方站为备用。两个首判模型此前在前两个源经 E0 v3 实测；Hugging Face 官方源由维护者 12-02 决定加入，与 hf-mirror 使用相同修订，调研与本机 2026-12-02 的 16 字节 Range 均返回 206、总长正确。以后增加源，须先实测速度与完整下载哈希。9B 权重使用 Unsloth 的 Q4_K_M 量化文件。三个源的首、中、末段分别核过 256 KiB，内容一致。安装时核对完整文件大小和 SHA-256。历史 4B 评测不能作为 9B 标定。
 
