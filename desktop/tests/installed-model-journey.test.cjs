@@ -68,6 +68,43 @@ test('a visible switch, accepted action, model directory or saved switch fails l
     await assert.rejects(fixture(failure).run('--low-memory-only'), { code: 'ERR_ASSERTION' });
 });
 
+// Replay the real installed checks from the end of the download to the
+// offline import. The fourth file is for search, not a fourth decision role.
+const restore = vm.compileFunction(
+  'return (async () => {' + source.slice(source.indexOf('for(const file of files)await verify(file)'),
+    source.indexOf('await checkFrozenBackend();')) + '})();',
+  ['assert', 'files', 'first', 'verify', 'phase', 'stop', 'path', 'fs', 'root', 'local',
+    'start', 'until', 'snapshot', 'state', 'panel', 'choose', 'evaluate']);
+
+test('the installed journey verifies all four downloads, one absent file and a complete offline restore', async () => {
+  const files = require('../model-manifest.json').files;
+  const first = files[0], local = path.join('models', first.name);
+  assert.equal(files.length, 4);
+  async function replay({ remaining = 3, restored = 4, total = 4 } = {}) {
+    const state = { phase: 'ready', ready: 4, total, auto: false };
+    const verified = [];
+    const disk = {
+      mkdtemp: async () => 'offline',
+      async rename(from, to) {
+        assert.equal(from, local);
+        assert.equal(to, path.join('offline', first.name));
+        Object.assign(state, { phase: 'paused', ready: remaining });
+      },
+    };
+    const noop = () => {};
+    await restore(assert, files, first, file => verified.push(file.id), noop, noop, path,
+      disk, 'models', local, noop, async check => assert.ok(await check(), 'state never reached'),
+      async () => state, state, noop, async selected => {
+        assert.equal(selected, path.join('offline', first.name));
+        Object.assign(state, { phase: 'ready', ready: restored, importCode: 'IMPORTED' });
+      }, async () => true);
+    assert.deepEqual(verified, [...files.map(file => file.id), first.id]);
+  }
+  await replay();
+  for (const wrong of [{ remaining: 2 }, { restored: 3 }, { total: 3 }])
+    await assert.rejects(replay(wrong), { code: 'ERR_ASSERTION' });
+});
+
 // Exercise the same CDP evaluations and process checks as the installed run,
 // with only the API replies and the native observations supplied by this test.
 const frozen = vm.compileFunction(
@@ -268,3 +305,21 @@ test('the Windows probe checks the owned executable, CPU command and all model D
     assert.deepEqual(servers.map(s => s.alias), ['d1-2b', 'd3-nano', 'qwen35-9b']);
     assert.equal(servers[2].weight, 'C:\\SYN weights\\qwen35-9b.gguf');
   });
+
+test('the installed verifier rejects missing, truncated and same-size corrupt weights', async t => {
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ft-weights-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { createHash } = require('node:crypto');
+  const verify = vm.compileFunction(source.slice(source.indexOf('async function verify(file)'),
+    source.indexOf('async function progress()')) + 'return verify;',
+    ['fs', 'path', 'root', 'assert', 'createHash', 'createReadStream'])(
+    fs.promises, path, root, assert, createHash, fs.createReadStream);
+  const file = { name: 'fixture.gguf', bytes: 3, sha256: createHash('sha256').update('abc').digest('hex') };
+  await assert.rejects(verify(file), { code: 'ENOENT' });
+  for (const content of ['ab', 'abd']) {
+    fs.writeFileSync(path.join(root, file.name), content);
+    await assert.rejects(verify(file), { code: 'ERR_ASSERTION' });
+  }
+  fs.writeFileSync(path.join(root, file.name), 'abc');
+  await verify(file);
+});
