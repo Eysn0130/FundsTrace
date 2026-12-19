@@ -28,6 +28,7 @@ async function transport(t, { waitForReady = false } = {}) {
   class Executor extends ElectronHttpExecutor {
     createRequest(options, callback) {
       const request = new EventEmitter();
+      request.options = options;
       request.aborts = 0;
       request.abort = () => { if (!request.aborts) { request.aborts++; request.emit('abort'); } };
       request.end = () => {
@@ -96,4 +97,15 @@ test('a deadline before app readiness prevents the retired updater from starting
   await retiredCheck;
   assert.equal(controller.snapshot().errorCode, 'ERR_UPDATER_CHECK_TIMEOUT');
   assert.equal(requests.length, 0);
+});
+
+test('a feed request carries no per-installation staging ID', async t => {
+  const { controller, requests } = await transport(t);
+  await controller.action('check');
+  assert.ok(requests.length >= 1);
+  for (const request of requests) {
+    const names = Object.keys(request.options.headers || {}).map(name => name.toLowerCase());
+    assert.ok(!names.includes('x-user-staging-id'), names.join());
+    assert.doesNotMatch(request.options.path, /[?&](?!noCache=)[^=]+=/, 'only the updater\'s time-based noCache query');
+  }
 });
