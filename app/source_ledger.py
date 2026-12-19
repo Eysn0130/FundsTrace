@@ -202,7 +202,8 @@ def install_source_views(connection):
     # each source role/account and every card, rather than max(card) per flow.
     columns = {row[0] for row in connection.execute("""select column_name from information_schema.columns
         where table_schema='main' and table_name='flow_source_cards'""").fetchall()}
-    if columns and not {"role", "own_account"} <= columns:
+    dropped = bool(columns) and not {"role", "own_account"} <= columns
+    if dropped:
         connection.execute("drop table flow_source_cards")
     connection.execute("""create table if not exists flow_source_cards (
         case_id bigint not null,flow_id bigint not null,role varchar not null,
@@ -228,7 +229,14 @@ def install_source_views(connection):
           on f.case_id=c.case_id and f.source_id=c.source_id and f.source_row=c.record_no
         join flows w on w.case_id=f.case_id and w.id=f.flow_id
         where c.side='counter' and coalesce(c.account_value,'')<>'' and coalesce(c.card_value,'')<>''""")
-    refresh_index(connection)
+    connection.execute("""create table if not exists source_index_refreshes (
+        case_id bigint not null,source_id varchar not null,logic_version varchar not null,
+        schema_version varchar not null,generation integer not null,program varchar not null,
+        fingerprint varchar not null,primary key(case_id,source_id))""")
+    if dropped:
+        # The cards of every source went with the old table: no mark stands for them.
+        connection.execute("delete from source_index_refreshes")
+    refresh_stale(connection)
     # The import planner builds the right side. Stream flows and build
     # only the card records, not all postings for each card view.
     connection.execute("""create or replace view flow_source_card_aliases as
@@ -298,8 +306,128 @@ def _source_record_pages(connection, case_id, source_id=None):
             yield source_case, source_id, record_nos
 
 
+# What refresh_index and refresh_cards write from the same source rows. Add one
+# when that changes without a change to the profiles, the schema of the tables
+# read or REREAD_GENERATION (those are recorded beside it on their own).
+INDEX_LOGIC_VERSION = 1
+
+
+_program = None
+
+
+def _program_identity():
+    """This program (its build's version and source digest, app/code_identity.py) and its
+    DuckDB: any update rebuilds every case once. Unreadable counts as different."""
+    global _program
+    if _program is None:
+        import duckdb
+        from . import code_identity
+        identity = {"build": code_identity.load() or code_identity.unknown(), "duckdb": duckdb.__version__}
+        _program = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
+    return _program
+
+
+def _index_versions(connection):
+    """(logic, schema, generation, program) the stored refresh of a source was made under."""
+    from .services.upgrade_reread import REREAD_GENERATION
+    logic = hashlib.sha256("|".join((
+        str(INDEX_LOGIC_VERSION), FIELD, UNORIENTED_POLICY, SOURCE_OBSERVATION_POLICY,
+        _profiles(), _profiles(unoriented=True), _profiles(extended=True))).encode()).hexdigest()[:16]
+    columns = connection.execute("""select table_name,column_name,data_type from information_schema.columns
+        where table_schema='main' and table_name in ('import_sources','import_records','import_members',
+          'flow_sources','import_source_operations','batches','source_ledger_index','flow_source_cards')
+        order by table_name,column_name""").fetchall()
+    schema = hashlib.sha256(repr(columns).encode()).hexdigest()[:16]
+    return logic, schema, REREAD_GENERATION, _program_identity()
+
+
+def _source_fingerprints(connection, case_id=None, source_id=None):
+    """Every input the index reads for a source, hashed: its profile and standing,
+    its records (with disposition and evidence), members and flow links. A write to
+    any of them changes the fingerprint, whichever path wrote it."""
+    from .table_cancellation_links import active_support_sql
+    scope = "where case_id=? and (?::varchar is null or source_id=?::varchar)" if case_id is not None else ""
+    parameters = [case_id, source_id, source_id] if case_id is not None else []
+    rows = connection.execute(f"""with s as (
+            select p.case_id,p.source_id,p.parser_version,{active_support_sql('p')} active
+            from (select * from import_sources {scope}) p),
+        r as (select case_id,source_id,count(*) n,sum(hash(record_no,member_path,disposition,reason_code,details_json)) h
+              from import_records {scope} group by all),
+        m as (select case_id,source_id,count(*) n,sum(hash(member_path,sha256)) h
+              from import_members {scope} group by all),
+        f as (select case_id,source_id,count(*) n,sum(hash(source_row,flow_id,disposition)) h
+              from flow_sources {scope} group by all)
+        select s.case_id,s.source_id,md5(concat_ws('|',s.parser_version,s.active::varchar,
+            coalesce(r.n,0),coalesce(r.h,0),coalesce(m.n,0),coalesce(m.h,0),coalesce(f.n,0),coalesce(f.h,0)))
+        from s left join r using(case_id,source_id) left join m using(case_id,source_id)
+        left join f using(case_id,source_id)""", parameters * 4).fetchall()
+    return {(case, source): fingerprint for case, source, fingerprint in rows}
+
+
+def _mark(connection, fingerprints, case_id=None, source_id=None):
+    logic, schema, generation, program = _index_versions(connection)
+    if source_id is None:
+        scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+        connection.execute("delete from source_index_refreshes" + scope, parameters)
+    if fingerprints:
+        keys = sorted(fingerprints)
+        connection.execute("""insert or replace into source_index_refreshes
+            (case_id,source_id,logic_version,schema_version,generation,program,fingerprint)
+            select unnest(?::bigint[]),unnest(?::varchar[]),?,?,?,?,unnest(?::varchar[])""",
+            [[case for case, _ in keys], [source for _, source in keys], logic, schema, generation, program,
+             [fingerprints[key] for key in keys]])
+
+
+def stale_cases(connection):
+    """(stale, known): the cases whose stored refresh does not stand for their sources as
+    they are now (a source unmarked or marked under other inputs or versions, a marked
+    source gone, or index rows left for a case with no source), and every case that has
+    sources, marks or index rows."""
+    versions = _index_versions(connection)
+    current = _source_fingerprints(connection)
+    stored = {(case, source): (logic, schema, generation, program, fingerprint)
+              for case, source, logic, schema, generation, program, fingerprint in connection.execute(
+                  """select case_id,source_id,logic_version,schema_version,generation,program,fingerprint
+                  from source_index_refreshes""").fetchall()}
+    stale = {key[0] for key, fingerprint in current.items() if stored.get(key) != (*versions, fingerprint)}
+    stale |= {case for case, source in stored if (case, source) not in current}
+    sourced = {case for case, _ in current}
+    indexed = {row[0] for row in connection.execute("""select case_id from source_ledger_index
+        union select case_id from flow_source_cards""").fetchall()}
+    stale |= indexed - sourced
+    return sorted(stale), sourced | indexed | {case for case, _ in stored}
+
+
+def refresh_stale(connection):
+    """At start: rebuild only the cases stale_cases names, or everything at once when
+    more than half the known cases are stale (as after an update); refresh_index()
+    with no case stays the complete rebuild."""
+    stale, known = stale_cases(connection)
+    if len(stale) * 2 > len(known):
+        refresh_index(connection)
+        return
+    for case_id in stale:
+        refresh_index(connection, case_id)
+
+
 def refresh_index(connection, case_id=None, source_id=None):
-    """Rebuild by default; a source scope only adds immutable source support."""
+    """Rebuild by default; a source scope only adds immutable source support.
+
+    The scope's marks are removed first and stored again only after the rebuild:
+    a rebuild cut short outside a transaction leaves those sources unmarked, which
+    the next start rebuilds. The fingerprints are read before the rebuild: a write in
+    between leaves an older fingerprint, which the next start sees as stale."""
+    fingerprints = _source_fingerprints(connection, case_id, source_id)
+    if source_id is not None:
+        connection.execute("delete from source_index_refreshes where case_id=? and source_id=?", [case_id, source_id])
+    else:
+        scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
+        connection.execute("delete from source_index_refreshes" + scope, parameters)
+    _refresh_index(connection, case_id, source_id)
+    _mark(connection, fingerprints, case_id, source_id)
+
+
+def _refresh_index(connection, case_id=None, source_id=None):
     if source_id is None:
         scope, parameters = (" where case_id=?", [case_id]) if case_id is not None else ("", [])
         connection.execute("delete from source_ledger_index" + scope, parameters)

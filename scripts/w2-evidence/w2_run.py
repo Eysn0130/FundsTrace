@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from multiprocessing.connection import Listener
 from pathlib import Path
 
@@ -147,7 +147,9 @@ class ClosedGate:
 
             do_GET = do_POST = _refuse
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # The product's server class: no getfqdn, whose PTR query would show in the capture.
+        from app.services.loopback_http import LoopbackHTTPServer
+        self.server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         return self.server.server_port
 

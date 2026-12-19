@@ -7,12 +7,14 @@ relay never talks to a model port itself: it forwards through an injected
 """
 import hashlib
 from http.client import HTTPException
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
+import math
 import secrets
 import threading
 import time
 
+from ..loopback_http import LoopbackHTTPServer
 from .models import LOOP, PRIORITIES, Yield, fixed_params
 from .review import model_evidence
 
@@ -47,7 +49,7 @@ class Relay:
         self.pages = []
         self.serial = threading.Lock()
         self.closed = threading.Event()
-        self.server = ThreadingHTTPServer((LOOP, listen), _Handler)
+        self.server = LoopbackHTTPServer((LOOP, listen), _Handler)
         self.server.daemon_threads = True
         self.server.owner = self
         self.port = self.server.server_port
@@ -93,6 +95,11 @@ def _observe(event, payload):
     for key in ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens"):
         if key in usage:
             event[key] = usage[key]
+    # llama-server's own split of the time: prompt processing (prefill) and generation.
+    timings = obj.get("timings") or {}
+    for key in ("prompt_ms", "predicted_ms"):
+        if isinstance(timings.get(key), (int, float)) and math.isfinite(timings[key]):
+            event[key] = round(timings[key])
     for choice in obj.get("choices") or []:
         if choice.get("finish_reason"):
             event["finish"] = choice["finish_reason"]
