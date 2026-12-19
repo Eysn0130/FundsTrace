@@ -15,7 +15,6 @@ from hashlib import sha256
 import json
 import logging
 import re
-from decimal import Decimal
 import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
@@ -879,108 +878,37 @@ BALANCE_PROOF = "balance_chain_rule"
 _CHAIN_FIELDS = ("amount", "income_amt", "expense_amt", "balance")
 # The fields the rule can decide: the chain's money columns and the direction that reads them.
 RULE_FIELDS = (*_CHAIN_FIELDS, "direction")
-# A balance heading that names a balance other than the book's never feeds the chain.
-# A balance before the posting is the same equation as the book balance after
-# it read in reverse with the movements negated: never a candidate either.
-_NOT_BOOK_BALANCE = re.compile(r"可用|可支取|可使用|可提现|冻结|透支|avl|available|usable"
-                               r"|交易前|记账前|发生前|上次|上笔|上一|前次|期初|原余额|before|opening|previous",
-                               re.IGNORECASE)
 
 
-def _chain_money(text):
-    if text is None or not str(text).strip():
-        return None
-    amount, error = table_import._money(str(text), {"factor": Decimal(1)})
-    return None if error else amount
-
-
-def _chain_flag(text):
-    marker = table_import._enum(text)
-    return "in" if marker in table_import._IN else "out" if marker in table_import._OUT else None
-
-
-def balance_rule(region, fields, profile):
-    """{field: column} the import's balance-chain rule proves in one region, the proof, or ({}, None).
-
-    Runs before any question: the open money fields of a region whose rules
-    left them unmapped are tried with every money-shaped, undecided column
-    under a plain unit, beside the decided or a flag-shaped direction column
-    (import_balance_proof). Only exactly one closing combination decides.
-    """
+def balance_rule(region, fields, profile, *, session=None):
+    """Prove the same whole-region decision at preview and again before freezing it."""
     from app import import_balance_proof
+    from . import import_balance
 
-    open_fields = set(fields) & set(RULE_FIELDS)
+    open_fields = set(fields).intersection(RULE_FIELDS)
     if not region or not open_fields:
         return {}, None
-    decided = dict(region.decided)
-    by_field = {field: column for column, field in decided.items()}
-
-    def plain(column):
-        return table_import._header_parts(region.headings.get(column, ""), profile)[2] == "元/默认基础单位"
-
-    def shaped(column):
-        written = [text for text in region.cells.get(column, ()) if text is not None and str(text).strip()]
-        return bool(written) and all(_chain_money(text) is not None and not re.fullmatch(
-            r"\d{8,}", table_import._enum(text)) for text in written)
-
-    money = [column for column in sorted(region.cells) if column not in decided and plain(column) and shaped(column)]
-    def choices(field):
-        if field in by_field:
-            return [by_field[field]]
-        if field not in open_fields:
-            return []
-        if field == "balance":
-            return [c for c in money if not _NOT_BOOK_BALANCE.search(region.headings.get(c, ""))]
-        return money
-    flags = ([by_field["direction"]] if "direction" in by_field else
-             [c for c in sorted(region.cells) if c not in decided and (written := [
-                 t for t in region.cells[c] if t is not None and str(t).strip()]) and all(_chain_flag(t) for t in written)])
-    combinations = []
-    for balance in choices("balance"):
-        for amount in choices("amount"):
-            if amount != balance:
-                for flag in flags or [None]:
-                    combinations.append(import_balance_proof.Combination(amount, None, None, balance, flag))
-        for income in choices("income_amt"):
-            for expense in choices("expense_amt"):
-                if len({income, expense, balance}) == 3:
-                    combinations.append(import_balance_proof.Combination(None, income, expense, balance, None))
+    combinations = import_balance.combinations(region, open_fields, profile)
     if not combinations:
         return {}, None
-    rows = [{column: texts[index] for column, texts in region.cells.items()} for index in range(len(region.rows))]
-    keys = [column for column in (by_field.get("self_account"), by_field.get("currency")) if column is not None]
-    clock = by_field.get("trade_time")
-    proof = import_balance_proof.prove(
-        rows, combinations, money=_chain_money, direction=_chain_flag,
-        segment=(lambda row: tuple(row.get(column) for column in keys)) if keys else None,
-        when=(lambda row: table_import._time(row[clock]) if row.get(clock) else None) if clock is not None else None,
-        # Income and expense both from the chain: only the clock tells them from their swap.
-        timed=lambda combination: (combination.income is not None and "income_amt" in open_fields
-                                   and "expense_amt" in open_fields))
+    proof = import_balance.prove(region, combinations, open_fields, profile, session=session)
     if proof is None:
         return {}, None
-    # A direction column is decided with them where it is the one flag
-    # column whose reading closes the chain (advisor ruling 6).
-    chosen = {field: column for field, column in (("amount", proof.combination.amount),
-                                                  ("income_amt", proof.combination.income),
-                                                  ("expense_amt", proof.combination.expense),
-                                                  ("balance", proof.combination.balance),
-                                                  ("direction", proof.combination.direction))
-              if column is not None and field in open_fields}
+    reading = proof.combination
+    chosen = {field: column for field, column in reading.columns().items() if field in open_fields}
     record = {"kind": BALANCE_PROOF, "version": import_balance_proof.POLICY, "steps": proof.steps,
               "rows": proof.rows, "breaks": 0, "amounts": proof.amounts, "order": proof.order,
-              "columns": {field: column for field, column in proof.combination._asdict().items() if column},
+              "columns": {field: column for field, column in reading._asdict().items() if column},
               "rivals": len(combinations) - 1, "fields": sorted(open_fields)}
     return chosen, record
 
 
-def _balance_ruled(case_id, import_id, revision, prefix, scope, headings, profile, *, region=None):
+def _balance_ruled(case_id, import_id, revision, prefix, scope, region, profile, session):
     """Stage the balance-chain rule's columns of one region; returns {field: column}."""
     if not set(scope["region_fields"]) & set(RULE_FIELDS):
         return {}
-    if region is None:
-        region = _whole_region(case_id, import_id, scope)
-    chosen, proof = balance_rule(region, scope["region_fields"], profile)
+    headings = region.headings
+    chosen, proof = balance_rule(region, scope["region_fields"], profile, session=session)
     if not chosen or not _live(case_id, import_id, revision):
         return {}
     header = _header_digest(headings)
@@ -1042,7 +970,7 @@ def apply_rules(case_id, import_id, preview):
         if not region:
             continue
         prefix = f"{revision[:12]}:{members.index(member)}:{header}"
-        chosen = _balance_ruled(case_id, import_id, revision, prefix, scope, region.headings, profile, region=region)
+        chosen = _balance_ruled(case_id, import_id, revision, prefix, scope, region, profile, session)
         receipts += [f"{prefix}:{field}" for field in chosen]
     if not receipts:
         return preview
