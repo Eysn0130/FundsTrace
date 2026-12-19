@@ -137,7 +137,8 @@ class Established:
     """The pairs already established between ledgers, by (payer account, payee account), each with the clocks
     of its two records. Built once by `established`; opaque to the caller."""
 
-    def __init__(self, by_relation):
+    def __init__(self, case_id, by_relation):
+        self.case_id = case_id
         self._by_relation = by_relation
 
     def between(self, payer_account, payee_account):
@@ -168,7 +169,7 @@ def established(case_id, pairs):
             "payer_id": int(paying["id"]), "payee_id": int(receiving["id"]),
             "paid": paying["trade_time"], "paid_utc": paying["trade_time_utc"],
             "received": receiving["trade_time"], "received_utc": receiving["trade_time_utc"]})
-    return Established(by_relation)
+    return Established(case_id, by_relation)
 
 
 def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known=None):
@@ -226,6 +227,8 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
     passes the pairs it has established so far, since the stored ones are the previous rebuild's. Without
     it the stored pairs are read.
     """
+    if established is not None and str(established.case_id) != str(case_id):
+        raise ValueError("Established pairs belong to another case")
     payers, payees, rows = group.payers, group.payees, group.rows
     numbers = {"payers": len(payers), "payees": len(payees)}
     if not payers or not payees or len(rows) > MOST:

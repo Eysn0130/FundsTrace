@@ -105,7 +105,7 @@ def test_the_closed_side_proof_never_pairs_two_transfers(client, database, make_
     # pytest does not show what a passing test prints: the statistics also go to the CI run's summary.
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as stream:
-            stream.write(f"closed-side adversarial seed {seed}, {CELLS} cells: `{dict(sorted(stats.items()))}`, "
+            stream.write(f"closed-side adversarial seed {seed}, part {part + 1}/{PARTS}, {len(cells)} cells: `{dict(sorted(stats.items()))}`, "
                          f"wrong {len(wrong)}, miscounted {len(miscounted)}\n\n")
     assert wrong == [], (dict(stats), wrong[:5])
     # A proved count is the number of true transfers, in every cell: with one ledger open, with unequal

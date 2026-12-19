@@ -241,6 +241,12 @@ def test_a_rebuild_passes_the_pairs_it_has_established_so_far_instead_of_the_sto
                [case, payee["id"], payer["id"], payer["id"], case, payer["id"], payer["id"], payee["id"]])
     assert not proved("order_refuted")[0].proved
     assert proved("order_refuted", established=mirror_closed_side.established(case, []))[0].proved
+    # A foreign empty index must not suppress this case's stored counterexample.
+    foreign = mirror_closed_side.established(int(case) + 1, [(payer["id"], payee["id"])])
+    assert not foreign.between(cell.account("A"), cell.account("B"))
+    with pytest.raises(ValueError, match="another case"):
+        proved("order_refuted", established=foreign)
+    assert proved("order_refuted")[0].reason == "clock_order_refuted"
     # Only pairs of these two ledgers count, and a pair that is no payment and its receipt is left out.
     other = CELLS["two"]
     elsewhere = database.q("select id from effective_flows where case_id=? and self_account=? limit 2",
