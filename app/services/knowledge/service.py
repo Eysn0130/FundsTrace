@@ -33,7 +33,26 @@ SCOPES = ("case", "general")
 # A page polls its task's status every 0.5–1.7 seconds; one silent this long has been closed, reloaded or hidden.
 PAGE_SILENT_SECONDS = 8
 NO_EMBEDDING = "本机检索模型尚未下载完成，下载完成后才能导入资料和写笔记。"
+SOURCE_UNAVAILABLE = "未找到可核对的原件，或文件内容已改变。"
 OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再打开。"
+# Why a question ended without an answer, by the worker's failure code; anything else keeps the general text.
+ASK_FAILED = {
+    "harness_exit": "本机查证助手中途停止，可能是本机模型仍在加载或正被其他任务占用。请稍后重试。",
+    "model_failed": "本机模型多次未能响应，本次查证已停止。请稍后重试。",
+    "no_evidence": "本次查证未完成，未能形成可核对的答复。请稍后重试。",
+    "stale": "知识库版本已更新，请重新提问。",
+    "source": SOURCE_UNAVAILABLE,
+}
+
+
+def _ask_documents(workspace, head):
+    try:
+        documents = library.snapshot(workspace, head)["documents"]
+        if not isinstance(documents, list):
+            raise ValueError("Invalid document list")
+        return documents
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(409, SOURCE_UNAVAILABLE) from None
 
 
 def spawn_worker(payload):
@@ -463,7 +482,7 @@ class KnowledgeService:
                 raise HTTPException(409, "查证环境正在准备，请稍后再试。")
             if action in ("upload", "review", "compile") and organize.draft(self.root, version):
                 raise HTTPException(409, "请先保存或放弃未完成的笔记。")
-            if action == "ask" and not library.snapshot(workspace, version["head"])["documents"]:
+            if action == "ask" and not _ask_documents(workspace, version["head"]):
                 raise HTTPException(409, "还没有可查询的资料。")
             payload = self.payload(workspace, version, action, model, scope, args, harness)
             task.clear()
@@ -512,9 +531,10 @@ class KnowledgeService:
                             work["calls"] = message["calls"].get("wiki")
                         if event == "failed":
                             work["reason"] = message.get("code")
+                            # Exception messages and engine output may quote paths or originals.
                             self.record("worker_error", kind=message.get("reason"), stage=message.get("stage"),
                                         reason_code=message.get("code"), requests=message.get("requests"),
-                                        detail=message.get("detail"), engine_log=message.get("engine_log"))
+                                        harness=message.get("harness"))
                 if proc.wait() or not result:
                     raise RuntimeError("Child failed")
             with self.lock:
@@ -533,7 +553,7 @@ class KnowledgeService:
                         work["change"] = result["change"]
                     self.record("published", action=payload["action"], scope=payload["scope"],
                                 counts=result["counts"], model=payload["model"], seq=payload["base"]["sequence"] + 1,
-                                elapsed=round(time.monotonic() - started, 1))
+                                elapsed=round(time.monotonic() - started, 1), requests=result.get("requests"))
                 else:
                     work["answer"] = {"text": result["text"], "ids": result["ids"], "positions": result["positions"],
                                       "blocked": result["trace"]["source_guard"], "model": payload["model"]}
@@ -587,7 +607,7 @@ class KnowledgeService:
                 self.record("readback", bytes=len(original), source=item["sha256"])
                 return {"blocks": where}
             except (OSError, ValueError):
-                raise HTTPException(409, "未找到可核对的原件，或文件内容已改变。")
+                raise HTTPException(409, SOURCE_UNAVAILABLE)
 
     def reading(self, body):
         with self.lock:
@@ -771,6 +791,23 @@ class KnowledgeService:
     # -- the regular Agent's questions, through Electron Main
 
     def home(self, body):
+        # A refusal is answered as text: the Agent panel shows it in place of a generic failure, and the local
+        # task journal keeps which step refused (op, status and the user-facing reason, never the question).
+        op = body.get("op")
+        if op not in ("start", "status", "cancel", "catalog"):
+            op = "invalid"
+        try:
+            return self._home(body)
+        except HTTPException as refused:
+            self.record("home_refused", op=op, status=refused.status_code, reason=refused.detail)
+            return {"text": refused.detail}
+        except Exception as error:
+            # The type and errno only: a message can carry a path with the user's name.
+            self.record("home_failed", op=op, error=type(error).__name__,
+                        errno=getattr(error, "errno", None))
+            raise
+
+    def _home(self, body):
         with self.lock:
             op = body.get("op")
             case = self.active["case"]
@@ -794,7 +831,7 @@ class KnowledgeService:
                     raise HTTPException(400, "请输入要查证的问题。")
                 if task["busy"]:
                     return {"text": "本案资料正在处理，请在当前任务完成后再查询。"}
-                if not library.snapshot(workspace, version["head"])["documents"]:
+                if not _ask_documents(workspace, version["head"]):
                     name = "通用知识库" if scope == "general" else "本案知识库"
                     return {"text": name + "还没有原文。请先在左侧知识库中添加文档。"}
                 skipped = body.get("skipped")
@@ -816,12 +853,17 @@ class KnowledgeService:
                 return {"busy": True}
             answer = task.get("answer")
             if not answer:
-                return {"text": "本次查询未能完成，没有可核对的答复。"}
-            documents = library.snapshot(workspace, version["head"])["documents"]
-            for doc in documents:
-                if doc["id"] in answer["ids"]:
-                    doc["locations"] = materials.reread(workspace / version["head"], doc)
-            references, cited = evidence.reference_links(documents, answer)
+                return {"text": ASK_FAILED.get(task.get("reason"), "本次查询未能完成，没有可核对的答复。")}
+            try:
+                documents = _ask_documents(workspace, version["head"])
+                if not set(answer["ids"]).issubset(doc["id"] for doc in documents):
+                    raise ValueError("Missing answer source")
+                for doc in documents:
+                    if doc["id"] in answer["ids"]:
+                        doc["locations"] = materials.reread(workspace / version["head"], doc)
+                references, cited = evidence.reference_links(documents, answer)
+            except (OSError, ValueError, KeyError, TypeError, IndexError):
+                raise HTTPException(409, SOURCE_UNAVAILABLE) from None
             self.record("home_return", seq=version["sequence"], model=answer["model"], sources=len(references),
                         scope=scope, cited=[d["ordinal"] for d in cited], guarded=answer["blocked"],
                         positioned=len(answer["positions"]))

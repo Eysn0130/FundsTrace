@@ -35,6 +35,12 @@ function createUpdater() {
   // This instance's token also rejects requests started after it is retired.
   class CheckProvider extends GenericProvider {
     httpRequest(url, headers) { return super.httpRequest(url, headers, token); }
+    // The updater adds its per-installation staging ID (userData/.updaterId) to every feed request.
+    // No release is staged, so the feed never needs it: a check carries nothing that identifies the user.
+    setRequestHeaders(headers) {
+      const { 'x-user-staging-id': _staging, ...rest } = headers || {};
+      super.setRequestHeaders(rest);
+    }
   }
   return {
     updater: new NsisUpdater({ provider: 'custom', updateProvider: CheckProvider, url: FEED }),

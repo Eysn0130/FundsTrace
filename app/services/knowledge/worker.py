@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 from .. import model_runtime
-from . import agent, library, notes, paths
+from . import agent, library, materials, notes, paths
 from .models import fixed_params, open_upstream
 from .relay import Relay
 
@@ -29,6 +29,25 @@ KNOWN = {"Insufficient space": "capacity", "Stale review": "stale", "Changed sou
 phase = "starting"
 requests = []
 relay = None
+
+
+# What leaves the worker about each model request: numbers and codes only, never sizes, digests or text.
+TIMING = ("code", "ms", "held", "failed", "tool_replies", "source_replies",
+          "prompt_tokens", "completion_tokens", "prompt_ms", "predicted_ms")
+
+
+def timeline(calls, last):
+    result = []
+    for call in calls[-last:]:
+        row = {k: v for k, v in call.items() if k in TIMING and type(v) is int and v >= 0}
+        if call.get("role") in ("wiki", "embedding", "dsh"):
+            row["role"] = call["role"]
+        if call.get("finish") in ("stop", "length", "tool_calls", "content_filter", "function_call"):
+            row["finish"] = call["finish"]
+        if call.get("cut") is True:
+            row["cut"] = True
+        result.append(row)
+    return result
 
 
 def send(event, **info):
@@ -68,7 +87,8 @@ def upload(payload, root, engine, before):
         head = library.add(root, data, provider, send, before, publish=False, engine=engine,
                            embedding=payload.get("embedding_model"), transcripts=scans, index_only=fast,
                            operation=payload.get("operation"))
-        send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki")
+        send("candidate_done", head=head, counts=provider.summarize(), mode="index" if fast else "wiki",
+             requests=timeline(provider.calls, 60))
 
 
 def compile_document(payload, root, engine, before):
@@ -77,7 +97,8 @@ def compile_document(payload, root, engine, before):
         head = library.add(root, [], provider, send, before, publish=False, engine=engine,
                            embedding=payload.get("embedding_model"), compile_id=payload["document"],
                            operation=payload.get("operation"))
-        send("candidate_done", head=head, counts=provider.summarize(), mode="compile")
+        send("candidate_done", head=head, counts=provider.summarize(), mode="compile",
+             requests=timeline(provider.calls, 60))
 
 
 def ask(payload, root, engine, before):
@@ -111,14 +132,17 @@ def main():
         run(json.loads(sys.stdin.buffer.read()))
     except Exception as error:
         code = next((key for text, key in KNOWN.items() if str(error).startswith(text)), "other")
-        if relay is not None and relay.model_failed:
+        if isinstance(error, materials.SourceUnavailable):
+            code = "source"
+        elif relay is not None and relay.model_failed:
             # Whatever the engine made of the refused request, the cause is the model process.
             code = "model_failed"
-        # The message and the engine's last log lines go to the local task journal only, never to a receipt.
+        # Private IPC diagnostics. The service filters them before writing the journal.
         log = {"engine_log": error.engine_log} if getattr(error, "engine_log", None) else {}
+        if isinstance(error, agent.HarnessExit):
+            log["harness"] = error.diagnostic
         send("failed", reason=type(error).__name__, stage=phase, code=code, detail=str(error)[:300], **log,
-             requests=[{k: v for k, v in x.items() if k in ("role", "code", "finish", "ms", "tool_replies",
-                       "source_replies", "prompt_tokens", "completion_tokens")} for x in requests[-6:]])
+             requests=timeline(requests, 6))
         raise SystemExit(1)
 
 

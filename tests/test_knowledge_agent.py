@@ -39,3 +39,16 @@ def test_an_answer_whose_search_lost_its_vectors_is_not_shown_as_complete():
     assert not vectors_used([dsh], ["mcp__fundstrace__search_knowledge"])
     # Reading a Wiki page needs no embedding.
     assert vectors_used([dsh], ["mcp__fundstrace__read_wiki"])
+
+
+def test_the_harness_exit_reason_is_kept_as_codes_only():
+    # The Harness's own lines, as it writes them when the model or the library's tools refuse.
+    loading = b'dsh: SERVER: 503: {"type":"loading","message":"The local model is loading"}\n'
+    assert agent.harness_reason(loading) == "SERVER_503"
+    assert agent.harness_reason(b"dsh: SERVER: 503 status code (no body)\n") == "SERVER_503"
+    tools = (b"dsh: warning: 1 entry did not activate\n"
+             b"mcp-fundstrace (@deepseek-ai/dsh-mcp-client): Error: mcp-client(fundstrace): initial connection or "
+             b"tool synchronization failed\n    at Object.apply (file:///C:/Users/someone/x.js:1:1)\n"
+             b"dsh: TRANSPORT: Connection error.: connect ECONNREFUSED 127.0.0.1:9\n")
+    assert agent.harness_reason(tools) == "MCP_START+TRANSPORT"
+    assert agent.harness_reason(b"\xff\xfe broken") == "unknown"

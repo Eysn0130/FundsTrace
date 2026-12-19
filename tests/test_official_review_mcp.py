@@ -1577,7 +1577,7 @@ def test_interruption_uses_the_deadline_at_host_exit_before_gateway_cleanup(monk
     monkeypatch.setattr(gateway, "monotonic", lambda: clock[0])
     monkeypatch.setattr(models, "monotonic", lambda: clock[0])
     monkeypatch.setattr(review, "monotonic", lambda: clock[0])
-    shutdown = gateway.ThreadingHTTPServer.shutdown
+    shutdown = gateway.LoopbackHTTPServer.shutdown
 
     class Interrupted(Host):
         def run(self, material, **kwargs):
@@ -1588,7 +1588,7 @@ def test_interruption_uses_the_deadline_at_host_exit_before_gateway_cleanup(monk
         clock[0] += 0.5
         shutdown(server)
 
-    monkeypatch.setattr(gateway.ThreadingHTTPServer, "shutdown", cleanup)
+    monkeypatch.setattr(gateway.LoopbackHTTPServer, "shutdown", cleanup)
     provider = OfficialReviewProvider({}, Interrupted(None), wire.CHAT)
     with pytest.raises(ReviewEnded) as failure:
         provider.review_counterparty(PROMPT, {}, None, lambda: None, None)

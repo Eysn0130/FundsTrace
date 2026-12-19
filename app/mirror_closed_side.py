@@ -133,18 +133,63 @@ def _run_closed(case_id, side):
     return mirror_pairs._chain_by_time(rows)[0]
 
 
-def _order_refuted(case_id, payer_account, payee_account, group_ids, skew):
+class Established:
+    """The pairs already established between ledgers, by (payer account, payee account), each with the clocks
+    of its two records. Built once by `established`; opaque to the caller."""
+
+    def __init__(self, case_id, by_relation):
+        self.case_id = case_id
+        self._by_relation = by_relation
+
+    def between(self, payer_account, payee_account):
+        return self._by_relation.get((payer_account, payee_account), ())
+
+
+def established(case_id, pairs):
+    """An index of `pairs` ((flow id, flow id), in either order) for `prove(..., established=)`: the pairs this
+    rebuild has established by a number, by two closed ledgers or by the user's word, never by this proof.
+    One query. A pair whose two records are not one payer's and one payee's own booking is left out."""
+    pairs = [(int(a), int(b)) for a, b in pairs]
+    ids = sorted({flow for pair in pairs for flow in pair})
+    rows = {int(row["id"]): row for row in db.q_raw("""select id, self_account, payer_account, payee_account,
+            trade_time, trade_time_utc from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+                                                     [case_id, ids])} if ids else {}
+    by_relation = {}
+    for first, second in pairs:
+        if first not in rows or second not in rows or first == second:
+            continue
+        paying, receiving = rows[first], rows[second]
+        if paying["self_account"] != paying["payer_account"]:
+            paying, receiving = receiving, paying
+        relation = (paying["payer_account"], paying["payee_account"])
+        if (paying["self_account"] != paying["payer_account"] or receiving["self_account"] != receiving["payee_account"]
+                or (receiving["payer_account"], receiving["payee_account"]) != relation):
+            continue
+        by_relation.setdefault(relation, []).append({
+            "payer_id": int(paying["id"]), "payee_id": int(receiving["id"]),
+            "paid": paying["trade_time"], "paid_utc": paying["trade_time_utc"],
+            "received": receiving["trade_time"], "received_utc": receiving["trade_time_utc"]})
+    return Established(case_id, by_relation)
+
+
+def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known=None):
     """Whether a pair already established between these two ledgers books its receipt before its payment
     by more than the skew. Such a pair stands on a number, a closure or the user's word, not on C; it
-    shows that these two ledgers' time columns do not run as C assumes."""
-    rows = db.q_raw("""select a.trade_time paid, a.trade_time_utc paid_utc, b.trade_time received, b.trade_time_utc received_utc
-        from mirror_pairs m join effective_flows a on a.case_id=m.case_id and a.id=m.flow_id
-        join effective_flows b on b.case_id=m.case_id and b.id=m.peer_id
-        where m.case_id=? and m.flow_id<>m.peer_id and a.self_account=? and b.self_account=?
-          and a.payer_account=? and a.payee_account=? and b.payer_account=? and b.payee_account=?
-          and a.id not in (select unnest(?::bigint[])) and b.id not in (select unnest(?::bigint[]))""",
-                    [case_id, payer_account, payee_account, payer_account, payee_account, payer_account, payee_account,
-                     list(group_ids), list(group_ids)])
+    shows that these two ledgers' time columns do not run as C assumes. `known` (`Established`) gives
+    those pairs; without it they are read from the stored pairs."""
+    group_ids = set(group_ids)
+    if known is not None:
+        rows = [row for row in known.between(payer_account, payee_account)
+                if row["payer_id"] not in group_ids and row["payee_id"] not in group_ids]
+    else:
+        rows = db.q_raw("""select a.trade_time paid, a.trade_time_utc paid_utc, b.trade_time received, b.trade_time_utc received_utc
+            from mirror_pairs m join effective_flows a on a.case_id=m.case_id and a.id=m.flow_id
+            join effective_flows b on b.case_id=m.case_id and b.id=m.peer_id
+            where m.case_id=? and m.flow_id<>m.peer_id and a.self_account=? and b.self_account=?
+              and a.payer_account=? and a.payee_account=? and b.payer_account=? and b.payee_account=?
+              and a.id not in (select unnest(?::bigint[])) and b.id not in (select unnest(?::bigint[]))""",
+                        [case_id, payer_account, payee_account, payer_account, payee_account, payer_account,
+                         payee_account, list(group_ids), list(group_ids)])
     for row in rows:
         utc = row["paid_utc"] is not None and row["received_utc"] is not None
         if (row["paid_utc"] is None) != (row["received_utc"] is None):
@@ -173,12 +218,17 @@ def _unique(small, large, allowed):
     return matched, None
 
 
-def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
+def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=None):
     """The pairs of this pending group one closed ledger proves, or why none.
 
     `group` is `mirror_pairs._GroupPairs`. Nothing is written. A refusal names
     the first condition that failed; `numbers` holds what was counted so far.
+    `established` (from `established`) gives the pairs the refutation check (condition 4) reads; a rebuild
+    passes the pairs it has established so far, since the stored ones are the previous rebuild's. Without
+    it the stored pairs are read.
     """
+    if established is not None and str(established.case_id) != str(case_id):
+        raise ValueError("Established pairs belong to another case")
     payers, payees, rows = group.payers, group.payees, group.rows
     numbers = {"payers": len(payers), "payees": len(payees)}
     if not payers or not payees or len(rows) > MOST:
@@ -247,7 +297,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN):
     # C excludes only under the four conditions of this module's head.
     equal = len(payers) == len(payees)
     run = equal and (len(alone) == 2 or _run_closed(case_id, other_rows))
-    refuted = equal and run and _order_refuted(case_id, payer_account, payee_account, ids, skew)
+    refuted = equal and run and _order_refuted(case_id, payer_account, payee_account, ids, skew, established)
     ordered = equal and run and not refuted
     numbers["both_closed"] = int(len(alone) == 2)
     numbers["open_side_run_closed"] = int(bool(run))
