@@ -66,3 +66,47 @@ def edition(root, head):
             "graph": {"nodes": [{"slug": p["slug"]} for p in pages], "edges": []}}
     engine.write(folder / "view.json", view)
     return view
+
+
+def damage_original(original, mode):
+    if mode.endswith("_changed"):
+        original.write_bytes(b"changed")
+    else:
+        original.unlink()
+
+
+def question_worker(mode, data_dir):
+    """Child process with synthetic engine and Harness boundaries, real worker protocol and readback."""
+    from contextlib import nullcontext
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from app import paths
+    from app.services.knowledge import agent, library, worker
+
+    paths.DATA_DIR = Path(data_dir)
+    agent.check_runtime = lambda harness: "synthetic-cli"
+    library.serve = lambda root, head, **kw: nullcontext(SimpleNamespace(root=root / head, p=9, kb="syn"))
+    relay = worker._relay
+
+    def synthetic(payload):
+        provider = relay(payload)
+
+        def respond(*args, **kwargs):
+            folder = Path(payload["root"]) / payload["base"]["head"]
+            doc = engine.read(folder / "view.json")["documents"][0]
+            chunk = doc["chunks"][0]
+            if mode.startswith("during"):
+                damage_original(folder / "originals" / doc["sha256"], mode)
+            provider.calls.append({"role": "dsh", "tools": ["read_wiki"], "tool_replies": int(mode != "no_tool")})
+            if mode not in ("no_hit", "no_tool"):
+                provider.tool_evidence = [json.dumps(
+                    f'<chunk chunk_id="{chunk["id"]}" chunk_index="0"><content>{chunk["content"]}</content></chunk>')]
+            return SimpleNamespace(returncode=0, stdout=b"" if mode == "empty" else b"SYN answer")
+
+        agent.subprocess = SimpleNamespace(run=respond)
+        return provider
+
+    worker._relay = synthetic
+    worker.main()

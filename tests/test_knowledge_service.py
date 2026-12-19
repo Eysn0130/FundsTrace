@@ -461,3 +461,79 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
     assert bind(kb, window, "7", request=3).json()["allowed"]
     assert poll() == {"text": "查证请求已经失效。"}
     assert "SYN-RAW" not in service.journal.read_text("utf8")
+
+
+@pytest.mark.parametrize("mode", ["before", "before_changed", "during", "during_changed", "after", "after_changed",
+                                  "no_tool", "empty", "no_hit", "ok"])
+def test_panel_question_through_worker(kb, monkeypatch, mode):
+    from knowledge_fixtures import damage_original, document
+
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    doc = document(folder, 1, "SYN.txt", b"SYN answer from the source")
+    engine.write(folder / "view.json", {"documents": [doc], "pages": []})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+    original = folder / "originals" / doc["sha256"]
+    if mode.startswith("before"):
+        damage_original(original, mode)
+
+    def spawn(payload):
+        command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
+                   "from knowledge_fixtures import question_worker; question_worker(*sys.argv[1:])",
+                   mode, str(app_paths.DATA_DIR)]
+        proc = subprocess.Popen(command, cwd=app_paths.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        proc.stdin.write(json.dumps(payload).encode())
+        proc.stdin.close()
+        return proc
+
+    kb.service.harness = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+
+    def home(op):
+        return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
+                       json={"case": "7", "scope": "case", "op": op, "id": "b" * 36, "model": "9b",
+                             "question": "SYN question", "skipped": 0}).json()
+
+    assert home("start") == {"busy": True}
+    for _ in range(400):
+        if not kb.service.task["busy"]:
+            break
+        time.sleep(0.05)
+    assert not kb.service.task["busy"]
+    if mode.startswith("after"):
+        assert kb.service.task["event"] == "answered"
+        damage_original(original, mode)
+    result = home("status")
+    if mode.startswith(("before", "during", "after")):
+        assert result == {"text": "未找到可核对的原件，或文件内容已改变。"}
+    elif mode in ("no_tool", "empty"):
+        assert result == {"text": "本次查证未完成，未能形成可核对的答复。请稍后重试。"}
+    elif mode == "no_hit":
+        assert result["text"].startswith("本次没有取得可回查的原文分块") and result["references"] == []
+    else:
+        assert result["text"] == "SYN answer" and result["references"][0]["ordinal"] == 0
+    journal = kb.service.journal.read_text("utf8")
+    assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
+
+
+def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatch):
+    opened(kb)
+    kb.service.harness = {"node": "syn"}
+    reads = []
+
+    def snapshot(*_):
+        reads.append(1)
+        if len(reads) == 1:
+            return {"documents": [{"id": "d"}]}
+        raise OSError("SYN private path")
+
+    monkeypatch.setattr(library, "snapshot", snapshot)
+    assert kb.service.home({"op": "start", "case": "7", "scope": "case", "id": "c" * 36, "model": "9b",
+                            "skipped": 0, "question": "SYN question"}) == {"text": "未找到可核对的原件，或文件内容已改变。"}
+    assert len(reads) == 2 and not kb.service.task["busy"]
+    assert "SYN" not in kb.service.journal.read_text("utf8")

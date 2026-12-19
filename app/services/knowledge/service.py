@@ -39,10 +39,20 @@ OTHER_WINDOW_BUSY = "另一个窗口正在处理知识库任务，完成后再�
 ASK_FAILED = {
     "harness_exit": "本机查证助手中途停止，可能是本机模型仍在加载或正被其他任务占用。请稍后重试。",
     "model_failed": "本机模型多次未能响应，本次查证已停止。请稍后重试。",
-    "no_evidence": "这次没有查到可核对的原文。请换个说法，或先在知识库中补充资料。",
+    "no_evidence": "本次查证未完成，未能形成可核对的答复。请稍后重试。",
     "stale": "知识库版本已更新，请重新提问。",
-    "source": "知识库原文已变化，请重新提问。",
+    "source": SOURCE_UNAVAILABLE,
 }
+
+
+def _ask_documents(workspace, head):
+    try:
+        documents = library.snapshot(workspace, head)["documents"]
+        if not isinstance(documents, list):
+            raise ValueError("Invalid document list")
+        return documents
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(409, SOURCE_UNAVAILABLE) from None
 
 
 def spawn_worker(payload):
@@ -472,7 +482,7 @@ class KnowledgeService:
                 raise HTTPException(409, "查证环境正在准备，请稍后再试。")
             if action in ("upload", "review", "compile") and organize.draft(self.root, version):
                 raise HTTPException(409, "请先保存或放弃未完成的笔记。")
-            if action == "ask" and not library.snapshot(workspace, version["head"])["documents"]:
+            if action == "ask" and not _ask_documents(workspace, version["head"]):
                 raise HTTPException(409, "还没有可查询的资料。")
             payload = self.payload(workspace, version, action, model, scope, args, harness)
             task.clear()
@@ -821,11 +831,7 @@ class KnowledgeService:
                     raise HTTPException(400, "请输入要查证的问题。")
                 if task["busy"]:
                     return {"text": "本案资料正在处理，请在当前任务完成后再查询。"}
-                try:
-                    documents = library.snapshot(workspace, version["head"])["documents"]
-                except (OSError, ValueError, KeyError, TypeError):
-                    raise HTTPException(409, SOURCE_UNAVAILABLE) from None
-                if not documents:
+                if not _ask_documents(workspace, version["head"]):
                     name = "通用知识库" if scope == "general" else "本案知识库"
                     return {"text": name + "还没有原文。请先在左侧知识库中添加文档。"}
                 skipped = body.get("skipped")
@@ -849,7 +855,7 @@ class KnowledgeService:
             if not answer:
                 return {"text": ASK_FAILED.get(task.get("reason"), "本次查询未能完成，没有可核对的答复。")}
             try:
-                documents = library.snapshot(workspace, version["head"])["documents"]
+                documents = _ask_documents(workspace, version["head"])
                 if not set(answer["ids"]).issubset(doc["id"] for doc in documents):
                     raise ValueError("Missing answer source")
                 for doc in documents:

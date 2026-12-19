@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 from .. import model_runtime
-from . import agent, library, notes, paths
+from . import agent, library, materials, notes, paths
 from .models import fixed_params, open_upstream
 from .relay import Relay
 
@@ -132,7 +132,9 @@ def main():
         run(json.loads(sys.stdin.buffer.read()))
     except Exception as error:
         code = next((key for text, key in KNOWN.items() if str(error).startswith(text)), "other")
-        if relay is not None and relay.model_failed:
+        if isinstance(error, materials.SourceUnavailable):
+            code = "source"
+        elif relay is not None and relay.model_failed:
             # Whatever the engine made of the refused request, the cause is the model process.
             code = "model_failed"
         # Private IPC diagnostics. The service filters them before writing the journal.
