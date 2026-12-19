@@ -298,23 +298,7 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
         originals = evidence_pair.originals(case_id, records)
         if not originals:
             return unavailable(_MISSING)
-        materials, options, targets = {}, {}, {}
-        for index, record in enumerate(records, 1):
-            flow = int(record.id)
-            entry, _, raw = originals[flow]
-            alias = f"R{index}"
-            side = "付方账本" if flow in group.payer_ids else "收方账本"
-            materials[alias] = {"侧别": side, "文件": entry["filename"], "成员": entry["member_path"],
-                                "工作表": entry["sheet"], "表头行": int(entry["header_scope"]),
-                                "原行": entry["source_row"], "列号、表头、原值": raw}
-            if flow == anchor_id:
-                anchor = alias
-                continue
-            pair = (anchor_id, flow) if anchor_id in group.payer_ids else (flow, anchor_id)
-            found = group.find(*pair)
-            if found and not found["judged"]:
-                options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
-                targets[alias] = pair
+        packet, options, targets = _question(records, originals, group, anchor_id)
         if not targets:
             return
         scope = {"case_id": case_id, "analysis_revision": current.revision, "policy": mirror_pairs.POLICY,
@@ -356,16 +340,192 @@ def schedule(app, case_id, canvas_id, anchor_id, card, *, check_only=False):
                                     member_ids=folded[0]["member_ids"])
         return True
 
-    packet = {"锚点": anchor, "账簿原行": materials}
-    _, over_budget = card_queue._offer(card_queue._json(packet), options)
-    if over_budget:
-        packet = _compact(records, originals, group.payer_ids, anchor)
     return card_queue._schedule(
-        app, "pair", position, body, current.revision, source, POLICY, packet,
-        "哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
-        "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。",
-        options, evidence_pair.TOOLS,
+        app, "pair", position, body, current.revision, source, POLICY, packet, _QUESTION, options, evidence_pair.TOOLS,
         {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
         scope, verify, publish, check_only=check_only, review_owner=current,
         versions=(evidence_pair.VERSION, investigate.VERSION),
         model_path=MODEL_PATH, pending_reason=pending["facts"].get("reason"))
+
+
+# The card and the background ask the same question of a group, about the same originals.
+_QUESTION = ("哪条对侧原行和锚点是同一笔账面收付？R 后数字与工具的记录号一致。核对双方账号、原时刻、币种、金额、"
+             "余额和独立引用，考虑组内每个竞争对手。仅同额、时间接近、同一流水号或排列顺序均不足。无法唯一确定选 DEFER。")
+
+
+def _question(records, originals, group, anchor_id):
+    """The packet, the options and the pair each option names, for one anchor of a group."""
+    materials, options, targets = {}, {}, {}
+    anchor = None
+    for index, record in enumerate(records, 1):
+        flow = int(record.id)
+        entry, _, raw = originals[flow]
+        alias = f"R{index}"
+        side = "付方账本" if flow in group.payer_ids else "收方账本"
+        materials[alias] = {"侧别": side, "文件": entry["filename"], "成员": entry["member_path"],
+                            "工作表": entry["sheet"], "表头行": int(entry["header_scope"]),
+                            "原行": entry["source_row"], "列号、表头、原值": raw}
+        if flow == anchor_id:
+            anchor = alias
+            continue
+        pair = (anchor_id, flow) if anchor_id in group.payer_ids else (flow, anchor_id)
+        found = group.find(*pair)
+        if found and not found["judged"]:
+            options[alias] = f"{side} #{index}，原第 {entry['source_row']} 行"
+            targets[alias] = pair
+    packet = {"锚点": anchor, "账簿原行": materials}
+    _, over_budget = card_queue._offer(card_queue._json(packet), options)
+    if over_budget:
+        packet = _compact(records, originals, group.payer_ids, anchor)
+    return packet, options, targets
+
+
+# -- Background: the groups the rules left, asked without a review card.
+
+def _background_order(case_id):
+    """The case's undecided groups: those with a member on the most recently saved canvas first, then the
+    rest, each part by group key."""
+    rows = db.q_raw("""select g.group_key, exists(
+            select 1 from mirror_group_members m join tracked_flows t
+              on t.case_id=m.case_id and t.flow_id=m.flow_id
+             where m.case_id=g.case_id and m.group_key=g.group_key
+               and t.canvas_id=(select id from canvases where case_id=? order by updated_at desc, id desc limit 1)) shown
+        from mirror_groups g where g.case_id=? and g.verdict is null and not g.oversize
+        order by g.group_key""", [case_id, case_id])
+    return [row["group_key"] for row in rows if row["shown"]] + [row["group_key"] for row in rows if not row["shown"]]
+
+
+def enqueue_pending(case_id):
+    """After a writer committed a change to this case's sources: queue every group the rules left
+    undecided, in each running application that serves models (`apps.serve`), on a thread of its own so the
+    writer never waits for it (`apps.start`: one per case, a later trigger merged into one more round).
+    Never inside a transaction: it may still roll back, and its owner calls this once it has committed.
+    Never raises: a failure is the background work's, recorded under its own name, never the writer's."""
+    from ... import db as database, diagnostics
+    from .. import decisions
+    from . import apps
+
+    try:
+        if getattr(database._transaction_state, "depth", 0):
+            return
+        if not any(decisions.runtime_present(app.state) for app in apps.served()):
+            return
+        return apps.start(case_id, _ask_pending, "pair-background")
+    except Exception as error:
+        diagnostics.record("pair_background_failed", error=error)
+
+
+def _ask_pending(case_id):
+    """One round over the case's undecided groups. Ends at the next group once the database is about to
+    close; what it was reading then is not a failure."""
+    from ... import diagnostics
+    from .. import decisions
+    from . import apps
+
+    try:
+        for key in _background_order(case_id):
+            for app in apps.served():
+                if apps.stopping():
+                    return
+                if decisions.runtime_present(app.state):
+                    background(app, case_id, key)
+    except Exception as error:
+        if not apps.stopping():
+            diagnostics.record("pair_background_failed", error=error)
+
+
+def background(app, case_id, key):
+    """Ask one undecided group in the background, anchored on its first paying record. Its state reads
+    from the case's decision status: pending at `group:<key>` while queued or running, ended there with a
+    reason when no answer could be adopted, and gone (the group folded, the analysis revision changed)
+    once adopted. Returns that state, as a card's check does, or None when nothing could be asked."""
+    from fastapi import HTTPException
+
+    from ... import analysis_snapshot
+
+    position = registry.pair_position(key)
+    with db._lock:
+        revision = analysis_snapshot.revision(case_id)
+        group = mirror_pairs._group_pairs(case_id, key)
+        if not group or not group.payer_ids or key != mirror_pairs.group_key(group.rows):
+            return
+        members = sorted(map(str, group.rows), key=int)
+        anchor_id = min(group.payer_ids)
+        live = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+        if not live or live[0]["group_key"] != key or live[0]["verdict"] is not None:
+            return
+        reason = live[0]["facts"].get("reason")
+        source = mirror_pairs._model_revision(case_id)
+        if not MODEL_PATH:
+            # No check of the model's own here: nothing is read or queued, the group keeps its rule reason.
+            return card_queue._schedule(
+                app, "pair", position, None, revision, source, POLICY, {}, _QUESTION, {}, {}, {},
+                {"case_id": case_id}, None, None, check_only=False, review_owner=None,
+                model_path=False, pending_reason=reason)
+        if pending_clock.over_budget(case_id):
+            return _ended(case_id, position, revision, "input_over_budget")
+        try:
+            records = evidence_pair.load(case_id, members, neighbours=False).records
+        except Unavailable:
+            return _ended(case_id, position, revision, _MISSING)
+        originals = evidence_pair.originals(case_id, records)
+        if not originals:
+            return _ended(case_id, position, revision, _MISSING)
+        packet, options, targets = _question(records, originals, group, anchor_id)
+        if not targets:
+            return
+        scope = {"case_id": case_id, "analysis_revision": revision, "policy": mirror_pairs.POLICY,
+                 "member_ids": members, "group_key": key}
+
+    def standing():
+        # Under db._lock: the same analysis and the same undecided group, with the same members.
+        if analysis_snapshot.revision(case_id) != revision:
+            return False
+        found = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+        return bool(found and found[0]["group_key"] == key and found[0]["verdict"] is None
+                    and found[0]["member_ids"] == members and not found[0]["facts"].get("reciprocal_balance_gaps"))
+
+    def active():
+        with db._lock:
+            try:
+                return standing()
+            except HTTPException:
+                return False
+
+    def prove(code):
+        with db._lock:
+            if not standing():
+                return None
+            reread = evidence_pair.originals(case_id, records)
+            if not reread or reread != originals:
+                return None
+            proof = _proof(case_id, group, targets[code], reread)
+            return proof if proof and proof["revision"] == source else None
+
+    def verify(code):
+        if prove(code):
+            return claims.Verified("supported", claim="PAIR-SAME", path="ledger_closure")
+        return claims.Verified("insufficient", claim="PAIR-SAME", reason="proof_failed")
+
+    def publish(code):
+        proof = prove(code)
+        if not proof:
+            return False
+        pair = targets[code]
+        mirror_pairs.decide(case_id, key, pair, "same", revision, scope="pair", actor="model", model_proof=proof)
+        folded = mirror_pairs.groups_for_rows(case_id, [anchor_id])
+        return bool(folded and folded[0]["verdict"] == "same" and folded[0]["group_key"] == mirror_pairs.group_key(pair))
+
+    return card_queue._schedule(
+        app, "pair", position, None, revision, source, POLICY, packet, _QUESTION, options, evidence_pair.TOOLS,
+        {name: evidence_pair.schema(name, len(members)) for name in evidence_pair.TOOLS},
+        scope, verify, publish, check_only=False, review_owner=None, validate=active,
+        versions=(evidence_pair.VERSION, investigate.VERSION), model_path=True, pending_reason=reason)
+
+
+def _ended(case_id, position, revision, reason):
+    """A group that cannot be asked: its reason is recorded where the decision status reads it."""
+    digest = sha256(card_queue._json([POLICY, position, revision, reason]).encode()).hexdigest()
+    registry.record(case_id, "pair", position, binding_sha256=digest, reason=reason,
+                    outcome="over_budget" if reason == "input_over_budget" else "undecided")
+    return {"domain": "pair", "position": position, "state": "unresolved"}

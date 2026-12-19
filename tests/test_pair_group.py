@@ -261,6 +261,9 @@ def test_pair_packet_counts_defer_before_compacting(client, make_case, local, mo
     # Only the abstention makes the uncompressed packet exceed this budget.
     budget = len(text) + len(card_queue._json(options)) - 1
     monkeypatch.setattr(card_queue, "MAX_CARD_CHARS", budget)
+    # The models are on now: keep the import's background question out of this card's count.
+    from app.services.decisions import apps
+    monkeypatch.setattr(apps, "served", lambda: [])
     other, key, _, _ = _books(client, lambda name: make_case(name + " compact"), "forced")
     review(client, other, key)
     assert _settled(client, other, "pair")["reason"] == "first_abstained"
