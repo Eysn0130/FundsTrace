@@ -107,7 +107,7 @@ PDF 原页预览使用试用运行环境中的 Poppler。单页文本账簿须�
 
 ## 本地模型后台下载与 16 GB 检测
 
-当前清单共四份 GGUF 权重（9,971,661,440 字节，约 9.3 GiB，llama.cpp b12548），由已安装应用的 Main 在后台下载，安装包不含权重。`d1-2b` 和 `d3-nano` 负责首判，`qwen35-9b` 负责条件复审，`qwen3-embedding-06b` 仅用于检索。离线恢复验收先核四份摘要，移出一份后重开应显示 3/4，导入匹配文件后恢复 4/4。Windows 存放在 `%LOCALAPPDATA%\FundsTrace\models`，不放 Roaming，以免漫游配置文件同步约 9.3 GiB；文件夹名取现有用户数据目录 `%APPDATA%\FundsTrace` 的名字，不引入新的 appId 或品牌名。`LOCALAPPDATA` 不可用时，退回 Roaming 同级的 `Local`。其他平台为 `userData/models`。目录只在下载或导入时创建。卸载默认保留；NSIS 的 `--delete-app-data` 只清理 Roaming 数据目录，也不会删除模型。源码、`--synthetic` 和 `--model-trial` 运行不下载。
+当前清单共四份 GGUF 权重（9,971,661,440 字节，约 9.3 GiB，llama.cpp b12548），由已安装应用的 Main 在后台下载，安装包不含权重。`d1-2b` 和 `d3-nano` 负责首判，`qwen35-9b` 负责条件复审，`qwen3-embedding-06b` 仅用于检索。离线恢复验收先核四份摘要。移出一份后重开，面板显示已暂停和进度百分比，验收脚本回读的 `ready/total` 应为 3/4。导入匹配文件后，状态恢复 4/4，下载入口隐藏。Windows 存放在 `%LOCALAPPDATA%\FundsTrace\models`，不放 Roaming，以免漫游配置文件同步约 9.3 GiB；文件夹名取现有用户数据目录 `%APPDATA%\FundsTrace` 的名字，不引入新的 appId 或品牌名。`LOCALAPPDATA` 不可用时，退回 Roaming 同级的 `Local`。其他平台为 `userData/models`。目录只在下载或导入时创建。卸载默认保留；NSIS 的 `--delete-app-data` 只清理 Roaming 数据目录，也不会删除模型。源码、`--synthetic` 和 `--model-trial` 运行不下载。
 
 [desktop/models.cjs](../desktop/models.cjs) 读取随包的 [model-manifest.json](../desktop/model-manifest.json)，其中记录文件名、字节数、sha256 和下载源。清单有三个免费公共源：ModelScope 为首选，hf-mirror 和 Hugging Face 官方站为备用。两个首判模型此前在前两个源经 E0 v3 实测；Hugging Face 官方源由维护者 12-02 决定加入，与 hf-mirror 使用相同修订，调研与本机 2026-12-02 的 16 字节 Range 均返回 206、总长正确。以后增加源，须先实测速度与完整下载哈希。9B 权重使用 Unsloth 的 Q4_K_M 量化文件。三个源的首、中、末段分别核过 256 KiB，内容一致。安装时核对完整文件大小和 SHA-256。历史 4B 评测不能作为 9B 标定。
 
