@@ -1,0 +1,29 @@
+{
+  "name": "fundstrace-knowledge-desktop-lab",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "engines": {
+    "node": "22.22.1"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "6.20.1",
+    "@codemirror/commands": "6.10.2",
+    "@codemirror/lang-markdown": "6.5.0",
+    "@codemirror/language": "6.12.2",
+    "@codemirror/state": "6.5.4",
+    "@codemirror/view": "6.39.16",
+    "@fontsource-variable/inter": "5.3.2",
+    "@lezer/markdown": "1.8.3",
+    "@phosphor-icons/react": "2.1.10",
+    "d3-force": "3.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@blocknote/core": "0.46.2",
+    "@blocknote/react": "0.46.2",
+    "@blocknote/mantine": "0.46.2"
+  }
+}
