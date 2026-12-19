@@ -42,6 +42,8 @@ _YIELD_SECONDS = 0.2
 # that import preview is opened again); nothing scans for it at start-up.
 RUN_BUDGET_SECONDS = 4 * 3600
 OVER_BUDGET = "input_over_budget"
+SUGGESTION_ONLY = "suggestion_only"
+registry.register_reasons({SUGGESTION_ONLY})
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
@@ -91,8 +93,10 @@ class Pending:
     roles: tuple[str, ...] = ("d1-2b", "d3-nano")
     # Opaque live card identity. Never part of the evidence or the durable binding.
     review_owner: object | None = field(default=None, repr=False)
-    # A suggestion is a successful proposal, never a formal business write.
+    # Only imports have a staging callback for suggestions. A card can only publish or stay open.
     suggestion_only: bool = False
+    # Checked in the final transaction before calling adopt. A reason withholds permission.
+    authorize: Callable[[Decision], "str | None"] | None = None
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -527,6 +531,11 @@ class DecisionQueue:
                     raise _Refused(cut)
                 if item.evidence() != item.snapshot:
                     raise _Refused("evidence_changed")
+                refused = item.authorize(decision) if item.authorize is not None else None
+                if refused is not None and refused != SUGGESTION_ONLY:
+                    raise _Refused(refused)
+                if refused == SUGGESTION_ONLY or (item.suggestion_only and item.domain != "import"):
+                    return self._record(item, "undecided", SUGGESTION_ONLY, decision, revision)
                 refused = item.adopt(decision, item.snapshot)
                 if refused is not None:
                     raise _Refused(refused)
