@@ -35,7 +35,7 @@ Windows 候选安装检查分别在首次解包与再次启动后关闭应用，
 
 ## 运行与数据边界
 
-[desktop/main.cjs](../desktop/main.cjs) 负责窗口、受限导航／下载和自己创建的服务。受 sandbox 和 contextIsolation 保护的 [preload](../desktop/preload.cjs) 暴露展示偏好 get/set/remove、固定更新动作、固定[模型下载](#本地模型后台下载与-16-gb-检测)动作及状态订阅，并仅转发固定的工作台 `ready`／`failed` 单向通知；Main 校验窗口归属、主框架及当前精确 origin，只将案件选择、线型、标签、证件／照片显示开关和侧栏宽度写入 `userData/preferences.json`。同一文件里的 `fund_window_state` 和模型“自动下载”开关 `fund_model_auto` 由 Main 独占，renderer 的偏好 IPC 不能读写这两项。随机端口和临时 session 不变；不持久化 token、流水、快照或任意 renderer 键，不提供通用 IPC。G6 `/` 保留完整业务，`/analysis` 为分析，`/workspace/` 为共享 React 试点。业务数据在 Electron 自身 `userData/data`，不写安装资源，不打开 Analytix 数据根。保留单实例，窗口尺寸以当前显示器的 DIP 工作区为准。
+[desktop/main.cjs](../desktop/main.cjs) 负责窗口、受限导航／下载和自己创建的服务。受 sandbox 和 contextIsolation 保护的 [preload](../desktop/preload.cjs) 暴露展示偏好 get/set/remove、固定更新动作、固定[模型下载](#本地模型后台下载与-16-gb-检测)动作及状态订阅，并仅转发固定的工作台 `ready`／`failed` 单向通知；Main 校验窗口归属、主框架及当前精确 origin，只将案件选择、线型、标签、证件／照片显示开关和侧栏宽度写入 `userData/preferences.json`。同一文件里的 `fund_window_state` 和模型“自动下载”开关 `fund_model_auto` 由 Main 独占，renderer 的偏好 IPC 不能读写这两项。随机端口和临时 session 不变；不持久化 token、流水、快照或任意 renderer 键，不提供通用 IPC。G6 `/` 保留完整业务，`/analysis` 为分析，`/workspace/` 为共享 React 试点。0.2.1 的普通桌面案件库在 Electron 自身 `userData/data-v2`，不读取、迁移或清理旧 `data` 中的案件。数据不写入安装资源，不打开 Analytix 数据根。保留单实例，窗口尺寸以当前显示器的 DIP 工作区为准。
 
 首次打开在工作区内居中采用接近16:9的比例（上限1440×810 DIP），正常最小1280×720，工作区更小时同时收紧最小值。用户可自由改变比例；主窗口的正常尺寸、位置与最大化状态保存在同一用户的 `preferences.json`，由 Main 独占管理 `fund_window_state`，renderer IPC 无权读写。调整窗口后及关闭前保存，下次从启动页恢复；分析子窗不覆盖主窗口偏好，最小化与全屏不作为下次默认状态。显示器断开或DPI变化时按当前工作区限制可见窗口，不用临时受限尺寸覆盖用户偏好。`fund_sidebar_width` 在用户拖动结束或键盘调整后保存，跨随机端口重开仍恢复；较窄工作区临时限制显示，不永久缩小原宽度。偏好无效或不可写时应用仍使用可操作的默认布局。
 
