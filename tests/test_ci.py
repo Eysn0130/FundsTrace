@@ -101,6 +101,8 @@ class ClassificationTests(unittest.TestCase):
         paths = [
             "README.md", "CONTRIBUTING.md", "app/README.md",
             ".github/pull_request_template.md", "docs/source-boundaries.md",
+            "docs/examples/SKILL.md", "docs/skills/example.md", "app/not.agents/skills/a/SKILL.md",
+            "docs/examples/resources/review-skills/demo/SKILL.md",
             "docs/brand/logo.svg", "docs/showcase/demo.mp4",
             "docs/brand/font.woff2", "docs/brand/licenses/NotoSansSC-OFL.txt",
             "LICENSE",
@@ -140,6 +142,12 @@ class ClassificationTests(unittest.TestCase):
     def test_governance_shared_inputs_and_unknown_paths_fail_closed(self):
         paths = [
             "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "frontend/CLAUDE.md",
+            "AGENTS.override.md", "app/services/AGENTS.override.md",
+            ".agents/skills/review/SKILL.md", "app/.agents/skills/review/SKILL.md",
+            "frontend/.agents/skills/review/references/criteria.md",
+            "resources/review-skills/trace-counterparty/SKILL.md",
+            "resources/review-skills/new-procedure/unregistered.md",
+            "docs/decision-acceptance.md",
             "requirements.txt", "requirements-dev.in", "requirements-dev.lock",
             "pyproject.toml", ".python-version", "scripts/test.py", "scripts/ci.py",
             ".github/workflows/ci.yml", ".gitignore", "new-module/logic.py",

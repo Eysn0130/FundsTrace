@@ -220,7 +220,8 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     # A valid preview starts one worker with everything it needs in its payload.
     ticket = plan(kb, rebound).json()["ticket"]
     started = fake_worker(monkeypatch, 'import json;print(json.dumps({"event":"failed","code":"capacity",'
-                                       '"reason":"RuntimeError","stage":"loading","requests":[]}))')
+                                       '"reason":"RuntimeError","stage":"loading","requests":[],'
+                                       '"detail":"SYN-RAW path","engine_log":"SYN-RAW document"}))')
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).json() == {"started": True}
     payload = started[0]
     assert payload["root"] == str(paths.case_root("7")) and payload["action"] == "upload"
@@ -229,6 +230,8 @@ def test_preview_ticket_is_bound_to_session_and_expires(kb, monkeypatch):
     assert payload["relay"] == {"port": keys["port"], "key": keys["key"]} and payload["operation"]
     status = wait(kb, rebound, lambda s: not s["busy"])
     assert status["event"] == "failed" and status["reason"] == "capacity"
+    journal = kb.service.journal.read_text("utf8")
+    assert "worker_error" in journal and "capacity" in journal and "SYN-RAW" not in journal
     # The preview is spent.
     assert kb.post(P + "/upload", json=upload_body(rebound, ticket)).status_code == 409
 
@@ -390,3 +393,147 @@ def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         kb.service.begin(bound["session"], 0, "upload", "9b", inputs=[], index_only=True)
     assert refused.value.status_code == 409 and "本机检索模型" in refused.value.detail
+
+
+def test_a_refused_question_from_the_agent_panel_says_why_and_is_journaled(kb, monkeypatch):
+    window, first = opened(kb, "7")
+    service = kb.service
+    ask = {"case": "7", "op": "start", "id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "scope": "case",
+           "question": "合同编号是什么", "model": "9b", "skipped": 0}
+    real = library.snapshot
+    monkeypatch.setattr(service_module.library, "snapshot",
+                        lambda *a, **k: {**real(*a, **k), "documents": [{"id": "d"}]})
+    # No checked Harness tree yet (this service has none): the panel gets the reason, not a generic failure.
+    assert service.home(ask) == {"text": "查证环境正在准备，请稍后再试。"}
+    assert service.home({**ask, "question": " "}) == {"text": "请输入要查证的问题。"}
+    journal = [json.loads(line) for line in service.journal.read_text("utf8").splitlines()]
+    refused = [entry for entry in journal if entry["event"] == "home_refused"]
+    assert [(e["op"], e["status"], e["reason"]) for e in refused] == [
+        ("start", 409, "查证环境正在准备，请稍后再试。"), ("start", 400, "请输入要查证的问题。")]
+    # The question itself never reaches the journal.
+    assert "合同编号" not in service.journal.read_text("utf8")
+
+
+def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
+    opened(kb, "7")
+    service = kb.service
+    key = "1" * 8 + "-0000-0000-0000-" + "1" * 12
+    session = service.active["session"]
+    seq = service.current(session, service.workspaces["case"])["sequence"]
+    status = {"case": "7", "op": "status", "id": key, "scope": "case"}
+    for reason, text in [("harness_exit", service_module.ASK_FAILED["harness_exit"]),
+                         ("no_evidence", service_module.ASK_FAILED["no_evidence"]),
+                         ("other", "本次查询未能完成，没有可核对的答复。"), (None, "本次查询未能完成，没有可核对的答复。")]:
+        service.task.clear()
+        service.task.update(home_id=key, session=session, scope="case", seq=seq, busy=False, event="failed",
+                            **({"reason": reason} if reason else {}))
+        assert service.home(status) == {"text": text}
+    assert "模型仍在加载" in service_module.ASK_FAILED["harness_exit"]
+
+
+@pytest.mark.parametrize("failure", [OSError, ValueError, KeyError])
+def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, monkeypatch, failure):
+    window, first = opened(kb)
+    service = kb.service
+    key = "a" * 36
+    status = {"op": "status", "id": key, "case": "7", "scope": "case"}
+    service.task.update(home_id=key, session=first["session"], scope="case", seq=0, busy=False,
+                        answer={"ids": ["d"], "text": "SYN-RAW", "positions": {}, "blocked": False, "model": "9b"})
+    headers = {"x-ftkb-owner": "desktop-main"}
+
+    def poll(**patch):
+        return kb.post(P + "/home", headers=headers, json={**status, **patch}).json()
+
+    def unreadable(*args):
+        raise failure("SYN-RAW")
+
+    with monkeypatch.context() as m:
+        m.setattr(library, "snapshot", lambda *_: {"documents": []})
+        refused = {"text": "未找到可核对的原件，或文件内容已改变。"}
+        assert poll() == refused
+        m.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+        m.setattr(service, "current", lambda *_: {"head": "edition-test", "sequence": 0})
+        m.setattr(service_module.materials, "reread", unreadable)
+        assert poll() == refused
+        assert poll(op="SYN-RAW") == {"text": "无效操作。"}
+    assert bind(kb, window, "8", request=2).json()["allowed"]
+    assert poll()["enabled"] is False
+    assert bind(kb, window, "7", request=3).json()["allowed"]
+    assert poll() == {"text": "查证请求已经失效。"}
+    assert "SYN-RAW" not in service.journal.read_text("utf8")
+
+
+@pytest.mark.parametrize("mode", ["before", "before_changed", "during", "during_changed", "after", "after_changed",
+                                  "no_tool", "empty", "no_hit", "ok"])
+def test_panel_question_through_worker(kb, monkeypatch, mode):
+    from knowledge_fixtures import damage_original, document
+
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    doc = document(folder, 1, "SYN.txt", b"SYN answer from the source")
+    engine.write(folder / "view.json", {"documents": [doc], "pages": []})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    engine.write(root / "current.json", dict(library.state(root), head=head, sequence=1, lineage=[head]))
+    original = folder / "originals" / doc["sha256"]
+    if mode.startswith("before"):
+        damage_original(original, mode)
+
+    def spawn(payload):
+        command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
+                   "from knowledge_fixtures import question_worker; question_worker(*sys.argv[1:])",
+                   mode, str(app_paths.DATA_DIR)]
+        proc = subprocess.Popen(command, cwd=app_paths.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        proc.stdin.write(json.dumps(payload).encode())
+        proc.stdin.close()
+        return proc
+
+    kb.service.harness = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+
+    def home(op):
+        return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
+                       json={"case": "7", "scope": "case", "op": op, "id": "b" * 36, "model": "9b",
+                             "question": "SYN question", "skipped": 0}).json()
+
+    assert home("start") == {"busy": True}
+    for _ in range(400):
+        if not kb.service.task["busy"]:
+            break
+        time.sleep(0.05)
+    assert not kb.service.task["busy"]
+    if mode.startswith("after"):
+        assert kb.service.task["event"] == "answered"
+        damage_original(original, mode)
+    result = home("status")
+    if mode.startswith(("before", "during", "after")):
+        assert result == {"text": "未找到可核对的原件，或文件内容已改变。"}
+    elif mode in ("no_tool", "empty"):
+        assert result == {"text": "本次查证未完成，未能形成可核对的答复。请稍后重试。"}
+    elif mode == "no_hit":
+        assert result["text"].startswith("本次没有取得可回查的原文分块") and result["references"] == []
+    else:
+        assert result["text"] == "SYN answer" and result["references"][0]["ordinal"] == 0
+    journal = kb.service.journal.read_text("utf8")
+    assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
+
+
+def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatch):
+    opened(kb)
+    kb.service.harness = {"node": "syn"}
+    reads = []
+
+    def snapshot(*_):
+        reads.append(1)
+        if len(reads) == 1:
+            return {"documents": [{"id": "d"}]}
+        raise OSError("SYN private path")
+
+    monkeypatch.setattr(library, "snapshot", snapshot)
+    assert kb.service.home({"op": "start", "case": "7", "scope": "case", "id": "c" * 36, "model": "9b",
+                            "skipped": 0, "question": "SYN question"}) == {"text": "未找到可核对的原件，或文件内容已改变。"}
+    assert len(reads) == 2 and not kb.service.task["busy"]
+    assert "SYN" not in kb.service.journal.read_text("utf8")

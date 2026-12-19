@@ -63,7 +63,7 @@ cd ..
 
 入口覆盖继承的数据目录与签名设置，使用公开合成许可、一次性数据库及 CSV，打印随机本地地址和上传样例路径；Ctrl-C 后删除临时状态，不连接原业务服务。
 
-Vite 开发服务的 `/workspace/host-preview/` 提供纯内存合成宿主，用于换案、同案重绑定、撤销、600px 分栏和迟到响应检查，不请求 HTTP 或业务库。导入等真实用例仍在独立合成版验证。该入口由 `import.meta.env.DEV` 分支加载；生产产物须另检不含 fixture，见 [前端宿主适配](docs/frontend-host-adaptation.md)。
+从仓库根运行 `npm --prefix frontend run dev`，在 Vite 打印的本机地址访问 `/workspace/host-preview/`。换案、同案重绑、撤销、600px 分栏和迟到响应可用内存合成数据检查，无需业务后端。导入在独立合成版验证。生产产物须另检不含演示夹具，见[前端宿主适配](docs/frontend-host-adaptation.md#开发期合成宿主)。
 
 独立桌面开发预览也使用一次性合成数据：
 
@@ -71,10 +71,12 @@ Vite 开发服务的 `/workspace/host-preview/` 提供纯内存合成宿主，�
 uv pip install --python .venv/bin/python --require-hashes -r requirements-desktop.lock
 npm --prefix desktop ci
 npm --prefix desktop test
-npm --prefix desktop run synthetic
+preview_dir=$(mktemp -d) && npm --prefix desktop run synthetic -- "--user-data-dir=$preview_dir"
 ```
 
-Electron 44 运行时会在首次运行时下载；安装 NPM 包本身不证明二进制已安装。普通桌面启动为 `npm --prefix desktop start`，数据在自身 `userData/data`，无需配置产品授权。Windows x64 原生构建与 `-Installer`、手动 Actions、安装生命周期证据统一见 [桌面交付](docs/desktop-delivery.md)；不要将本机源码预览当作 Windows 安装验收。已发布 alpha.3 的历史授权与保留的 FT2／HMAC 验签、私钥和独立 Issuer 见 [历史授权维护](docs/activation-history.md)。
+以上为 POSIX shell 示例。Electron 44 缺少运行时时首次启动可能下载。`--synthetic` 使用临时案件库，另用新目录隔离用户配置。核对实际 `userData` 和 `sessionData`，退出后仅清理本次创建的目录。
+
+普通桌面启动 `npm --prefix desktop start` 使用自身数据，0.2.1 的案件库位于 `userData/data-v2`，不从旧 `data` 自动迁入。正常启动无需配置产品授权。Windows x64 构建与安装按[桌面交付](docs/desktop-delivery.md)另验。历史 FT2／HMAC 验签、私钥和独立 Issuer 见[历史授权维护](docs/activation-history.md)。
 
 需要普通浏览器服务时，显式选择独立运行目录：
 
@@ -252,11 +254,13 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 
 | 检查组 | 自动验证及边界 |
 | --- | --- |
-| Python／G6 | 只在车次 PR（`train/` 分支）或加了 `full-ci` 标签的 PR 上运行；按排序后的测试用例 ID 轮流分成二十四片执行全部合成回归，同一慢用例的各组参数分散到不同片；API 生成契约和固定 G6 校验由第一片执行。每片回报全量收集摘要、片号和本片用例数，必需检查核对二十四片收集一致、各片都按片号跑了自己应得的那一份，合计恰好覆盖全部用例。每片均安装 Node 运行旧界面 harness |
+| Python／G6 | 只在车次 PR（`train/` 分支）或带 `full-ci` 标签的 PR 运行。按排序后的用例 ID 轮流分片，分散同一慢用例的参数。分片数以[工作流矩阵](.github/workflows/pull-request.yml)为准，当前为 28。第一片另验 API 生成契约和固定 G6。每片均安装 Node 运行旧界面 harness，并回报收集摘要、片号及用例数。必需检查核对各片收集一致、分工正确且合计覆盖全部用例。 |
 | React | 锁定依赖安装、包含类型检查的 build、前端测试；共享 API／契约变更同时验证调用方 |
 | Desktop | Windows 上的桌面 Node 检查，不下载 Electron；相关 sidecar／资源变更同时验证 Python。它不是包内或安装后验收 |
 
-纯说明文档免业务测试，仍核对实际差异、引用、路径和必要源码事实；文档下的脚本、配置及样例数据不能冒充纯文档。`AGENTS.md`／`CLAUDE.md` 是执行输入，当前选择器在 `.md` 豁免前识别它们并选择 Python／React／Desktop 三组。共享配置和未知源码路径保守扩大检查，不维护逐测试文件依赖图。独立 `PR required` 始终回报结果：选中的组必须成功，只有明确无关的组可跳过；计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，其余组照常检查，`PR required` 以“等待集成车次”判未通过，所以未跑全量的 Python 改动不能进入 main；成员 PR 上的这一未通过是预期的。加标签会按当前标签重跑；Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
+纯说明文档免业务测试，仍核对差异、引用、路径和必要源码事实。脚本、配置和样例数据按实际用途检查。各层的 `AGENTS.md`、`AGENTS.override.md`、`CLAUDE.md`、`.agents/skills/` 中的技能及配套文件、`resources/review-skills/` 中的产品复核规程和[三域决策与验收](docs/decision-acceptance.md)都是执行输入，先于 Markdown 豁免选中 Python、React、Desktop 三组。共享配置和未知源码路径保守扩大检查。
+
+独立 `PR required` 始终回报结果。选中的组必须成功，只有明确无关的组可跳过。计划失败、取消或意外跳过均不能通过。选中 Python 而本次不跑全量时，其余组照常检查，`PR required` 以“等待集成车次”判未通过，防止漏跑全量的改动进入 main。成员 PR 上这一状态符合预期。添加标签时按当前标签重跑，单独移除标签不触发。Fork PR 的作者无权加标签，由维护者加或随车次验证。Fork PR 使用 `pull_request`，不使用带发布权限的 `pull_request_target` 执行贡献者代码。
 
 检查选择按整个实际交付候选的变化集合判断，包含实际新增文件。`ci.py plan` 读取提交间 diff；未提交候选须另核对实际 tracked／staged／untracked 清单，不能以 `HEAD...HEAD` 空 diff 宣称无需检查。普通说明修正且选择器未变、无新 CI 疑点时，不额外要求本机重跑分类器测试；远端既有 required 门槛仍保留。
 

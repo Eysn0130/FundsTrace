@@ -45,7 +45,10 @@ def classify(paths):
     for path in paths:
         name = PurePosixPath(path).name
         suffix = PurePosixPath(path).suffix.lower()
-        if name.lower() in {"agents.md", "claude.md"}:
+        if (name.lower() in {"agents.md", "agents.override.md", "claude.md"}
+                or "/.agents/skills/" in "/" + path.lower()
+                or path.startswith("resources/review-skills/")
+                or path == "docs/decision-acceptance.md"):
             required.update(GROUPS)
         elif suffix == ".md" or path == "LICENSE":
             continue

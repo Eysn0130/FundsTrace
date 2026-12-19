@@ -306,14 +306,21 @@ def save_original(folder, sha, data):
     verify(target, sha)
 
 
+class SourceUnavailable(ValueError):
+    """The registered original cannot be read and verified."""
+
+
 def read_original(folder, doc):
-    sha = doc["sha256"]
-    if not re.fullmatch(r"[a-f0-9]{64}", sha):
-        raise ValueError("Source ID invalid")
+    sha = doc.get("sha256")
+    if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
+        raise SourceUnavailable("Source ID invalid")
     source = folder / "originals" / sha
-    data = source.read_bytes()
+    try:
+        data = source.read_bytes()
+    except OSError:
+        raise SourceUnavailable("Source unavailable") from None
     if sha256(data).hexdigest() != sha:
-        raise ValueError("Source bytes changed")
+        raise SourceUnavailable("Source bytes changed")
     return data
 
 
