@@ -15,6 +15,9 @@ const SENTINEL = 'FundsTrace synthetic installer lifecycle v1\n';
 const EMPTY_CASE = 'SYN prior installer lifecycle case';
 const CASE = 'SYN prior compatibility populated case';
 const OTHER_CASE = 'SYN prior compatibility isolated case';
+const CSV_NAME = 'synthetic-prior-compatibility.csv';
+// Both pinned readers register this plain CSV under v69 (including P5).
+const CSV_PROFILE = 'funds-trace-table-v69';
 const CANVAS = 'SYN prior compatibility saved canvas';
 const ACCOUNTS = ['SYN-UP-A', 'SYN-UP-B', 'SYN-UP-C'];
 const NAMES = ['合成兼容甲', '合成兼容乙', '合成兼容丙'];
@@ -113,7 +116,7 @@ async function json(ready, endpoint, options, status) { return (await response(r
 async function bytes(ready, endpoint, options) { return Buffer.from(await (await response(ready, endpoint, options)).arrayBuffer()); }
 async function upload(ready, caseId, isolated = false) {
   const body = new FormData(), csv = fixtureCsv(isolated);
-  body.append('file', new Blob([csv], { type: 'text/csv' }), 'synthetic-prior-compatibility.csv');
+  body.append('file', new Blob([csv], { type: 'text/csv' }), CSV_NAME);
   const base = `/api/v1/cases/${caseId}`, preview = await json(ready, `${base}/imports/preview`, { method: 'POST', body });
   assert.equal(preview.stats.ok, isolated ? 1 : 5); assert.equal(preview.stats.skipped, 0);
   const endpoint = `${base}/imports/${preview.import_id}`;
@@ -126,6 +129,14 @@ async function upload(ready, caseId, isolated = false) {
     assert.notEqual(job.stage, 'error'); assert.ok(Date.now() < deadline); await delay(100);
   }
   return { sourceId: preview.import_id, sha256: digest(csv), relative: `uploads/${preview.import_id}.csv` };
+}
+async function verifyCaseNames(ready, stored) {
+  const { items } = await json(ready, '/api/v1/cases');
+  for (const [id, name] of [[stored.emptyCaseId, EMPTY_CASE], [stored.original.caseId, CASE], [stored.isolated.caseId, OTHER_CASE]]) {
+    // Selecting by name and reopening the saved ID must resolve to the same single case.
+    assert.deepEqual(items.filter(item => item.id === id || item.name === name)
+      .map(item => [item.id, item.name]), [[id, name]]);
+  }
 }
 async function capture(ready, caseId) {
   const base = `/api/v1/cases/${caseId}`;
@@ -156,7 +167,7 @@ async function assertSources(ready, dataDir, stored) {
 // Each synthetic case has one CSV. Its journal starts at 1, its physical rows
 // at 2 (header). P5 and package restore may allocate all three IDs anew.
 async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = false) {
-  const sha256 = digest(fixtureCsv(isolated));
+  const csv = fixtureCsv(isolated), sha256 = digest(csv);
   const base = `/api/v1/cases/${caseId}`;
   assert.equal(rows.length, isolated ? 1 : MONEY.length);
   const batchId = rows[0].batch_id;
@@ -169,6 +180,9 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = fal
     const result = await json(ready, `${base}/flows/${row.id}/sources`);
     assert.deepEqual([result.case_id, result.flow_id, result.total, result.items.length], [caseId, row.id, 1, 1]);
     const [source] = result.items;
+    assert.deepEqual([source.row_kind, source.parser_version, source.sheet, source.filename, source.size_bytes,
+      source.record_details?.sheet, source.record_details?.source_row],
+      ['table_record', CSV_PROFILE, '', CSV_NAME, csv.length, '', String(index + 2)]);
     assert.deepEqual([source.origin, source.source_available, source.sha256, source.source_row, source.disposition,
       source.member_path, source.member_row], [origin, origin === 'upload', sha256, index + 1, 'imported', 'table.csv', index + 2]);
     assert.deepEqual([source.observation_flow_id, source.observation_amount, source.observation_balance, source.observation_currency],
@@ -178,6 +192,31 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = fal
   }
   assert.equal(sources.size, 1);
   const [sourceId] = sources;
+  const members = [{ member_path:'table.csv', role:'table', sha256, size_bytes:csv.length, encoding:'utf-8-sig', row_count:rows.length }];
+  const report = await json(ready, `${base}/sources/${sourceId}/report`);
+  assert.deepEqual([report.case_id, report.source_id, report.filename, report.sha256, report.profile,
+    report.source_available, report.source_files, report.members, report.items.length],
+    [caseId, sourceId, CSV_NAME, sha256, CSV_PROFILE, origin === 'upload', 'not_included', members, rows.length]);
+  for (const [i, record] of report.items.entries()) {
+    const physical = i + 2;
+    // The occurrence key uses the stable table identity profile, independent of the reader version.
+    const key = digest(JSON.stringify(['funds-trace-table-v5', 'table.csv', sha256, physical]));
+    assert.deepEqual([record.record_no, record.flow_id, record.member_path, record.source_row, record.record_key,
+      record.disposition, record.details?.sheet, record.details?.source_row],
+      [i + 1, rows[i].id, 'table.csv', physical, key, 'imported', '', String(physical)]);
+  }
+  const sessions = await json(ready, `${base}/imports?import_id=${sourceId}`);
+  assert.equal(sessions.case_id, caseId);
+  if (origin === 'package') {
+    assert.deepEqual(sessions.items, []);
+  } else {
+    assert.equal(sessions.items.length, 1);
+    const [session] = sessions.items;
+    assert.deepEqual([session.case_id, session.import_id, session.surface, session.filename, session.stage,
+      session.source_state, session.source_available, session.result?.source_id, session.result?.batch_id,
+      session.result?.table_summary?.profile, session.result?.table_summary?.members],
+      [caseId, sourceId, 'v1', CSV_NAME, 'done', 'retained', true, sourceId, batchId, CSV_PROFILE, members]);
+  }
   return { caseId, sourceId, batchId, sha256 };
 }
 
@@ -246,6 +285,7 @@ async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } 
   }
 }
 async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = false) {
+  await verifyCaseNames(ready, stored);
   const links = [];
   for (const original of [stored.original, stored.isolated]) {
     const current = await capture(ready, original.caseId);
@@ -278,7 +318,8 @@ async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = fa
     }
     links.push(link);
   }
-  const empty = await json(ready, `/api/v1/cases/${stored.emptyCaseId}/stats`); assert.equal(empty.flows, 0);
+  const empty = await json(ready, `/api/v1/cases/${stored.emptyCaseId}/stats`);
+  assert.deepEqual([empty.case_id, empty.flows, empty.batches], [stored.emptyCaseId, 0, 0]);
   await assertSources(ready, dataDir, stored);
   return links;
 }
@@ -518,6 +559,7 @@ async function exercise(args) {
       for (const canvasId of [0, canvas.canvas_id]) await json(ready, '/api/track', post({ case_id: Number(caseId), canvas_id: canvasId, flow_ids: cnyIds }));
       const stored = { schemaVersion: 1, emptyCaseId, original: await capture(ready, caseId), isolated: await capture(ready, otherId),
         sources: [{ ...source, caseId }, { ...otherSource, caseId: otherId }] };
+      await verifyCaseNames(ready, stored);
       assert.equal(stored.original.canvases.length, 1); assert.deepEqual(stored.original.defaultTrackedIds, cnyIds.map(String).sort());
       checks.priorCanvasAndTracking = true;
       stage = 'priorPackageExport'; const exported = await bytes(ready, `/api/cases/${caseId}/export`);
@@ -576,4 +618,4 @@ if (require.main === module) main().catch(error => {
   process.stderr.write(`Upgrade data smoke failed at ${stage} line ${line}.\n`); process.exitCode = 1;
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
-  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyFlowSources };
+  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources };
