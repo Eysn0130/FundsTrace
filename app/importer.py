@@ -845,7 +845,8 @@ SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1", "posting-orde
                                                   "posting-identity-v8+unmapped-source-reference-v5",
                                                   "posting-identity-v9+unmapped-source-reference-v5",
                                                   "posting-identity-v10+unmapped-source-reference-v5",
-                                                  "posting-identity-v11+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v11+unmapped-source-reference-v5",
+                                                  "posting-identity-v12+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
@@ -856,7 +857,7 @@ SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1", "posting-orde
                                              "amount-sign-reading-v11", "amount-sign-reading-v12",
                                              "amount-sign-reading-v13", "amount-sign-reading-v14",
                                              "amount-sign-reading-v15", "amount-sign-reading-v16",
-                                             "amount-sign-reading-v17"}),
+                                             "amount-sign-reading-v17", "amount-sign-reading-v18"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

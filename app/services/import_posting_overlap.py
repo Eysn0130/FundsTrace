@@ -622,7 +622,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v9: Check optional summary readings and the issuer’s 交易唯一编码.
 # v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
 # v11: register physical number cells for RAR and 7z as for ZIP members.
-POSTING_IDENTITY_VERSION = 11
+# v12: a reused number cannot disambiguate incomplete competing registrations.
+POSTING_IDENTITY_VERSION = 12
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
