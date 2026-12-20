@@ -2153,7 +2153,7 @@ def _ordinary_value(field, heading, cell):
     return None
 
 
-def _ordinary_role_columns(headers, profile, found, region_rows):
+def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=False):
     """Validate exact v3 headings against this region, never rows of the next table."""
     amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
     if not found.get("trade_time") or not amounts or any(
@@ -2181,13 +2181,21 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
             pending.pop(field, None)
     # A column already chosen by the earlier rules keeps its position. Another
     # explicit label of that role can contradict a row, never fill a blank in it.
+    joined = physical and any(item.get("own_mixed") for item in found.get("self_account", ()))
     for field in pending.keys() & found.keys():
+        if joined and field == "self_account":
+            # A joined value is not an independent account. Validate the
+            # literal account heading against the rows of this region first.
+            continue
         columns = pending.pop(field)
         for item in found[field]:
             if field.endswith("_account") and names[item["index"]] in _CARD_HEADERS:
                 continue
             item["ordinary_checks"] = tuple((index, names[index]) for index in columns if index != item["index"])
-    choices = {columns[0]: field for field, columns in pending.items() if len(columns) == 1}
+    choices = {index: field for field, columns in pending.items()
+               if len(columns) == 1 or (physical and field in {"self_account", "self_card"}
+                                        and len({names[i] for i in columns}) == len(columns))
+               for index in columns}
     if not choices:
         return
     # A new own identifier cannot turn a source-only table with competing
@@ -2198,7 +2206,8 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
     blocking = ({"query", "history", "possible"} if table_structure_reading.own_identity_headings()
                 else {"card", "mixed", "query", "history", "possible"})
     if not (found.get("self_account") or found.get("self_card")) and any(
-            counter_instrument_role(name) in blocking and name not in _ORDINARY_ROLES for name in names):
+            counter_instrument_role(name, variants=physical, physical=physical) in blocking
+            and name not in _ORDINARY_ROLES for name in names):
         return
     rows, first = region_rows
     seen = set()
@@ -2222,20 +2231,21 @@ def _ordinary_role_columns(headers, profile, found, region_rows):
                 del choices[index]
         if not choices:
             return
-    usable = {field: index for index, field in choices.items() if index in seen}
-    roles = set(found) | set(usable)
+    usable = [(field, index) for index, field in choices.items() if index in seen]
+    roles = set(found) | {field for field, _ in usable}
     if not (roles & {"self_account", "self_card"} and roles & {"direction", "income_amt", "expense_amt"}):
         return
-    for field, index in usable.items():
+    for field, index in usable:
         if field.startswith("self_") and not names[index].startswith("本人") and not roles.intersection(
                 {"counter_account", "counter_card", "counter_name"}):
             continue
-        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
-                         "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
-                         "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC}]
+        found.setdefault(field, []).append({
+            "index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
+            "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
+            "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC})
 
 
-def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
+def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None, physical=False):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
     # F79: one suffix naming the other side makes every suffixed split heading of the row the user's.
@@ -2306,6 +2316,11 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
                 and (field := _SPLIT_SUFFIXED.get(base))):
             fields, basis = [field], table_structure_reading.SPLIT_SUFFIX_BASIS
         own_mixed = False
+        if not fields and physical and reading and table_structure_reading.own_identity_headings():
+            if base in {"交易帐号", "本方银行账号", "本方银行帐号", "本方银行账户", "本方银行帐户"}:
+                fields, basis = ["self_account"], table_structure_reading.OWN_IDENTITY_BASIS
+            elif base == "本方银行卡号":
+                fields, basis = ["self_card"], table_structure_reading.OWN_IDENTITY_BASIS
         if not fields and reading and table_structure_reading.own_identity_headings() and (
                 field := _OWN_IDENTITY_FIELDS.get(base) or _own_identity_heading(base)):
             own_mixed = field == "self_mixed"
@@ -2369,9 +2384,10 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
         _paired_split_columns(headers, found, profile)
     if reading and not query_owner and region_rows is not None and table_structure_reading.role_headers():
-        _ordinary_role_columns(headers, profile, found, region_rows)
+        _ordinary_role_columns(headers, profile, found, region_rows, physical=physical)
     if reading:
-        _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers))
+        _reading_roles(headers, found, family=_identity_family(headers, profile) or _query_feedback_header(headers),
+                       physical=physical)
     elif identity_complement.active() and _identity_family(headers, profile):
         _same_class_roles([_norm(_text(header)) for header in headers], found, family=True)
     return found
@@ -2447,7 +2463,7 @@ def _identity_family(headers, profile):
     return frozenset(names) == _UNIFORM37_NAMES and len(names) == len(_UNIFORM37_NAMES)
 
 
-def _reading_roles(headers, found, *, family=False):
+def _reading_roles(headers, found, *, family=False, physical=False):
     """Roles the structure reading settles from the whole header (F21, F48, P1).
 
     人民币金额 states its currency. A payment account (支付账号) is the own
@@ -2468,7 +2484,7 @@ def _reading_roles(headers, found, *, family=False):
             found["self_account"] = [item for item in owners if item not in cards]
             found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
     queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
-    if identity_complement.active() and _same_class_roles(names, found, family=family):
+    if identity_complement.active() and _same_class_roles(names, found, family=family, physical=physical):
         # I1: every column of a class is read row by row, by its tier.
         pass
     elif (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
@@ -2518,7 +2534,7 @@ IDENTITY_FAMILY_PROFILES = frozenset((BANK_SOURCE_PROFILE, BANK_SOURCE_XLS_PROFI
 _UNSORTED_RANK = 10 ** 9
 
 
-def _same_class_roles(names, found, *, family=False):
+def _same_class_roles(names, found, *, family=False, physical=False):
     """Register every own account and card column with its tier (identity_complement); False keeps the former reading.
 
     A payment-institution layout, a uniform transaction contract and a
@@ -2559,7 +2575,7 @@ def _same_class_roles(names, found, *, family=False):
     tiers = {tier for _kind, tier in present.values()}
     # Two or more own columns of either class (even 本方账号 and 本方卡号 alone)
     # are read by tier, as is a near-end column (H-1 of the review of 95d5c5bb).
-    if not present or not (len(present) > 1 or 2 in tiers
+    if not present or not (len(present) > 1 or 2 in tiers or physical and any(item.get("own_mixed") for item in owners)
                            or _NEAR_END_HEADINGS.intersection(names[index] for index in present)):
         return False
     if _NEAR_END_HEADINGS.intersection(names[index] for index in present):
@@ -5262,7 +5278,18 @@ def _field(row, candidates, name, issues, *, normalize=None):
                 other = _field(row, {name: [{"index": index}]}, name, issues)
                 if other and not _identity_placeholder(other) and not _same_identity(text, other):
                     issues.append("conflicting_field")
-        if text and candidate.get("ordinary_checks"):
+        if candidate.get("physical_endpoint") and candidate.get("ordinary_checks"):
+            # Even a blank primary cannot make two contradictory witnesses
+            # agree. These columns can veto, never supply a missing key.
+            witness = text if not _identity_placeholder(text) else ""
+            for index, heading in candidate["ordinary_checks"]:
+                other = _field(row, {name: [{"index": index}]}, name, issues)
+                if not _ordinary_value(name, heading, other):
+                    continue
+                if witness and not _same_identity(witness, other):
+                    issues.append("conflicting_field")
+                witness = witness or other
+        elif text and candidate.get("ordinary_checks"):
             for index, heading in candidate["ordinary_checks"]:
                 other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
                 if other and not (_same_identity(text, other) if name in ACCOUNT_CARD_FIELDS else text == other):
@@ -5303,6 +5330,15 @@ def _identity_columns(candidates, field):
 def _ranked(candidates):
     """Whether a region's own columns are read by tier (identity_complement)."""
     return any("identity_rank" in item for field in ("self_account", "self_card") for item in candidates.get(field, ()))
+
+
+def _own_competition(candidates, field):
+    """An independent peer of the primary column survives a manual selection."""
+    if field not in {"self_account", "self_card"}:
+        return False
+    items = candidates.get(field, ())
+    return (sum(item.get("identity_fill", "primary") == "primary" for item in items) > 1
+            or any(item.get("ordinary_checks") for item in items))
 
 
 _IDENTITY_KEYS = ("identity_rank", "identity_fill", "identity_tiers", "merchant_columns")
@@ -5514,25 +5550,32 @@ def _identity_pair(row, candidates, field, issues, trace=None):
     if mixed:
         # Each value of a joined own column is registered by its own kind, apart.
         rest = {**candidates, field: [item for item in candidates[field] if not item.get("own_mixed")]}
-        account, card = _identity_pair(row, rest, field, issues, trace) if rest[field] else ("", "")
-        value = _text(_field(row, {field: mixed}, field, issues))
-        if not value or _identity_placeholder(value):
-            return account, card
+        physical = mixed[0].get("physical_endpoint")
+        account, card = (_identity_pair(row, rest, field, issues, trace)
+                         if rest[field] or physical and rest.get("self_card") else ("", ""))
         # The shape only labels the value (card or not); it is never evidence
         # that a card belongs to an account (identity rules decide that).
         compare = all(item.get("compare_own_kind") for item in mixed)
-        if _identifier_shape(value) == "card":
-            if compare and card and not _same_identity(card, value):
-                issues.append("conflicting_field")
-            card = card or value
-        elif hold := _own_mixed_hold(value):
-            issues.append(hold)
-        else:
-            # Any other written key with a digit (a short or lettered number) keys the row, as an account.
-            if compare and account and not _same_identity(account, value):
-                issues.append("conflicting_field")
-            account = account or value
-        return account, card
+        groups = ([item] for item in mixed) if physical else (mixed,)
+        explicit_card = card
+        for group in groups:
+            value = _text(_field(row, {field: group}, field, issues))
+            if not value or _identity_placeholder(value):
+                continue
+            if _identifier_shape(value) == "card":
+                if compare and card and not _same_identity(card, value):
+                    issues.append("conflicting_field")
+                card = card or value
+            elif hold := _own_mixed_hold(value):
+                issues.append(hold)
+            else:
+                # A short or lettered number with a digit can also key the row.
+                if compare and account and not _same_identity(account, value):
+                    issues.append("conflicting_field")
+                account = account or value
+        # A card-shaped joined value is a fallback key, not a second
+        # instrument in the account's resolution evidence.
+        return account, explicit_card if physical and account else card
     pair = _identity_pair_plain(row, candidates, field, issues, trace)
     if field != "self_account":
         return pair
@@ -5554,6 +5597,14 @@ def _identity_pair_plain(row, candidates, field, issues, trace=None):
     accounts, cards = _identity_columns(candidates, field)
     return (_field(row, {field: accounts}, field, issues),
             _field(row, {field: cards}, field, issues))
+
+
+def _ledger_card(row, candidates, trace):
+    """A user can correct a key without certifying a new card/account link."""
+    if any(item.get("manual_instrument") for field in ("self_account", "self_card")
+           for item in candidates.get(field, ())):
+        return ""
+    return trace["own_card"] if trace else _field(row, candidates, "self_card", [])
 
 
 def _bank_identity_proof(row, candidates, adopted, cells):
@@ -5779,13 +5830,20 @@ def _pending_row_facts(row, candidates, headers, candidate, *, booked=None):
     if candidate is not None:
         result = candidate["result"]
         return balance_chain.pending_facts(result["self_account"], result["currency"], result["amount"], balance)
-    owners = candidates.get("self_account", ())
-    if _ranked(candidates):
-        # By tier, as the row's own identity is read (identity_complement).
-        owners = [item for items in _identity_columns(candidates, "self_account") for item in items
-                  if item.get("identity_fill") != "dot"]
-    account = next((text for item in owners if (text := _text(_value(row, item)))
-                    and (not _ranked(candidates) or _literal_identity(text))), None)
+    owners = candidates.get("self_account", ()) or candidates.get("self_card", ())
+    if owners and owners[0].get("physical_endpoint"):
+        # The gap must interrupt the very same book as the posted rows,
+        # including leading zeroes supplied by that account's Excel format.
+        issues = []
+        number, card = _identity_pair(row, candidates, "self_account", issues)
+        account = None if issues else number or card
+    else:
+        owners = candidates.get("self_account", ())
+        if _ranked(candidates):
+            owners = [item for items in _identity_columns(candidates, "self_account") for item in items
+                      if item.get("identity_fill") != "dot"]
+        account = next((text for item in owners if (text := _text(_value(row, item)))
+                        and (not _ranked(candidates) or _literal_identity(text))), None)
     if booked:
         return balance_chain.pending_facts(account, booked[1], booked[0], balance)
     currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
@@ -7157,7 +7215,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         snapshot = ledger.capture(fields, amount=amount, balance=balance, currency=currency,
             source_currency=currencies[0] if currencies else "", stamp=times[0] if times else None,
             direction=explicit_direction, raw_direction=raw_direction,
-            card=identity_trace["own_card"] if identity_trace else _field(row, candidates, "self_card", []),
+            card=_ledger_card(row, candidates, identity_trace),
             issues=issues, signed=signed, mode=mode, reported_status=notes.get("reported_status"), before=before, zoned=zoned_fields,
             allow_unoriented=any(item.get("allow_unoriented") for item in candidates.get("direction", [])),
             allow_source_observation=any(item.get("allow_source_observation") for item in candidates.get("direction", [])),
@@ -8286,7 +8344,7 @@ def bank_role_conflict(field, heading):
     return role in ACCOUNT_CARD_FIELDS and field != role
 
 
-def endpoint_role_conflict(field, heading):
+def endpoint_role_conflict(field, heading, *, physical=True):
     """A manual use cannot prove a different side or turn a name into an instrument."""
     if field not in ACCOUNT_CARD_FIELDS:
         return False
@@ -8301,9 +8359,9 @@ def endpoint_role_conflict(field, heading):
         return True
     if heading in _IDENTITY_TIERS:
         role = "self_" + _IDENTITY_TIERS[heading][0]
-    if (counter := counter_instrument_role(heading, variants=True)) in {"account", "card", "mixed"}:
+    if (counter := counter_instrument_role(heading, variants=True, physical=physical)) in {"account", "card", "mixed"}:
         role = "counter_" + counter
-    if counter in {"query", "history"}:
+    if counter in {"query", "history", "balance"}:
         return True
     if role and role.endswith("_name"):
         return True
@@ -8326,7 +8384,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             bank_endpoints = bank_endpoint_reading(profile)
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
-    candidates = _candidates(headers, profile, region_rows=region_rows)
+    physical = bank_endpoints == BANK_ENDPOINT_V5 and not tiered_proof
+    candidates = _candidates(headers, profile, region_rows=region_rows, physical=physical)
     paired, original_amounts = direction_alternative_columns(headers, profile, candidates) if direction_alternatives else ((), ())
     if paired:
         for field in ("income_amt", "expense_amt"):
@@ -8481,12 +8540,13 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 or profile in BANK_SPLIT_LEDGER_PROFILES and is_bank_split_ledger(header_names, candidates)):
             bank_endpoints = None
     current_endpoints = bank_endpoints in BANK_ENDPOINT_ROLES.values()
+    physical = bank_endpoints == BANK_ENDPOINT_V5
     counter_columns = False
     original_counter = candidates.get("counter_account", ())
     if profile in ENDPOINT_COLUMN_PROFILES:
-        _partition_endpoint_columns(candidates, headers, current=current_endpoints)
+        _partition_endpoint_columns(candidates, headers, current=current_endpoints, physical=physical)
     elif bank_endpoints and profile in BANK_ENDPOINT_PROFILES and (mode or _shape(candidates, profile)) != "A":
-        counter_columns = _ordinary_counter_columns(candidates, headers, current=current_endpoints)
+        counter_columns = _ordinary_counter_columns(candidates, headers, current=current_endpoints, physical=physical)
     if bank_endpoints and profile in BANK_ENDPOINT_PROFILES and candidates.get("counter_account"):
         # A repeated mapping must keep the whole-column validators, too.
         if any(item.get("ordinary_checks") for item in candidates["counter_account"]):
@@ -8546,7 +8606,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 and bank_role_conflict(field, contract_names[index])):
             raise TableImportError("原列的银行、账卡或金额职责与映射冲突")
         if current_endpoints and field in ACCOUNT_CARD_FIELDS and (
-                endpoint_role_conflict(field, contract_names[index])
+                endpoint_role_conflict(field, contract_names[index], physical=physical)
                 or any(other in ACCOUNT_CARD_FIELDS and other.partition("_")[0] != field.partition("_")[0]
                        and chosen == column for other, chosen in mapping.items())):
             # Keep the proposal and the independently read source positions
@@ -8574,7 +8634,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         if field == "counter_bank_name" or profile == COUNTER_BANK_NAME_TAB_PROFILE and field == "counter_bank":
             pinned_mapping[field] = column
             continue
-        if (profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS
+        keep_own = physical and _own_competition(candidates, field)
+        if (profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS and not keep_own
                 or counter_columns and field in {"counter_account", "counter_card"} and candidates.get(field)):
             if index not in {item["index"] for item in candidates.get(field, ())}:
                 raise TableImportError("端点提案与原列的账或卡职责不一致")
@@ -8627,7 +8688,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     raise TableImportError("所选币种原列与交易币种职责不符")
                 error = "region_mapping_conflict"
                 continue
-        keep_witnesses = (current_endpoints and field in ACCOUNT_CARD_FIELDS
+        keep_witnesses = keep_own or (current_endpoints and field in ACCOUNT_CARD_FIELDS
                           and (directed_ledger or any(item.get("ordinary_checks") for item in candidates.get(field, ()))))
         if field in {"self_account", "self_card"} and identity_shown and not keep_witnesses:
             shown = identity_shown.get(field)
@@ -8671,6 +8732,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         parts = _proof_money_parts if field == "balance" and _POSTING_UNITS.get() >= 9 else _header_parts
         base, factor, unit = parts(headers[index], profile)
         explicit = {"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED, "source_name": _text(headers[index]), "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}
+        if physical and field in {"self_account", "self_card"} and not any(
+                item["index"] == index and item.get("identity_rank", 1) == 1 for item in candidates.get(field, ())):
+            explicit["manual_instrument"] = True
         if profile in TIME_ROLE_PROFILES and field in {"trade_time", "time_part"}:
             explicit["time_role"] = _source_time_role(base)
             explicit["time_corroborates"] = profile in ZONED_PROFILES and base in _TIME_CORROBORATION_HEADERS
@@ -8706,11 +8770,18 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         else:
             candidates[field] = [explicit]
     if identity_remapped:
+        witnesses = {field: candidates[field] for field in ("self_account", "self_card")
+                     if physical and _own_competition(candidates, field)}
         _explicit_identity(candidates, identity_shown, identity_remapped)
+        candidates.update(witnesses)
     if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5):
         for item in candidates.get("self_account", ()):
             if item.get("own_mixed"):
                 item["compare_own_kind"] = True
+    if physical:
+        for field in ("self_account", "self_card"):
+            for item in candidates.get(field, ()):
+                item["physical_endpoint"] = True
     if bank_endpoints and profile in BANK_ENDPOINT_PROFILES:
         for item in candidates.get("counter_bank", ()):
             if bank_fields(contract_names[item["index"]]) == {"counter_bank"}:
@@ -9218,6 +9289,9 @@ def _row_field_evidence(headers, row, candidates, disposition, direction_excerpt
     for field, items in candidates.items():
         if disposition == "unresolved" and field in ACCOUNT_CARD_FIELDS:
             checks = next((item["account_checks"] for item in items if item.get("account_checks")), ())
+            if any(item.get("physical_endpoint") for item in items):
+                present = {item["index"] for item in items}
+                checks = sorted({index for item in items for index, _ in item.get("ordinary_checks", ())} - present)
             if checks:
                 items = [*items, *({"index": index, "identity_kind": "account_check"} for index in checks)]
         coded_evidence = field in {"direction", "amount", "balance", "summary", "currency"} and any(
@@ -9923,9 +9997,9 @@ def _declared_deposit_statement(rows, *, compact_clock=False):
     return True
 
 
-def reported_endpoint_columns(headers, *, profile=VOUCHER_REFERENCE_PROFILE, current=False):
-    candidates = _candidates(headers, profile)
-    _partition_endpoint_columns(candidates, headers, current=current)
+def reported_endpoint_columns(headers, *, profile=VOUCHER_REFERENCE_PROFILE, current=False, physical=False):
+    candidates = _candidates(headers, profile, physical=physical)
+    _partition_endpoint_columns(candidates, headers, current=current, physical=physical)
     if (_shape(candidates, profile) != "B"
             or not (candidates.get("self_account") or candidates.get("self_card"))
             or not (candidates.get("counter_account") or candidates.get("counter_card")
@@ -9966,7 +10040,7 @@ def _account_name_heading(name):
         word in name for word in ("账号", "帐号", "卡号"))
 
 
-def _counter_scope(candidates, headers, *, current=False):
+def _counter_scope(candidates, headers, *, current=False, physical=False):
     # Retain a position for every physical column, including a column the
     # mapper never nominated. Only exact source roles can supply a value.
     from . import feedback_import
@@ -9979,7 +10053,7 @@ def _counter_scope(candidates, headers, *, current=False):
     for index, header in enumerate(headers):
         title = _text(header)
         name = _norm(title)
-        role = counter_instrument_role(name, variants=current)
+        role = counter_instrument_role(name, variants=current, physical=physical)
         if current and index not in native and (_ORDINARY_ROLES.get(name) == "counter_account"
                                                 or _ORDINARY_ROLES.get(name.replace("帐", "账")) == "counter_account"):
             # Do not promote an alias that failed its whole-column check.
@@ -10007,29 +10081,31 @@ def _counter_scope(candidates, headers, *, current=False):
     return tuple(scope)
 
 
-def _ordinary_counter_columns(candidates, headers, *, current=False):
+def _ordinary_counter_columns(candidates, headers, *, current=False, physical=False):
     """Discover the same counterparty instruments in each ordinary region as in typed CSV.
 
     A confirmed layout has no structure reading, but a registered literal
     account alias is still a witness. Unknown labels never nominate a column.
     """
     scope = tuple("account" if _READING_FIELDS.get(_norm(_text(header))) == "counter_account" else kind
-                  for header, kind in zip(headers, _counter_scope(candidates, headers, current=current)))
+                  for header, kind in zip(headers, _counter_scope(candidates, headers, current=current, physical=physical)))
     declared = {index for index, kind in enumerate(scope) if kind in {"account", "card", "mixed"}}
     native = {item["index"] for field in ("counter_account", "counter_card") for item in candidates.get(field, ())}
-    if not declared or (len(declared) == 1 and declared == native and "check" not in scope):
+    if not declared or (len(declared) == 1 and declared == native and "check" not in scope
+                        and not (physical and "possible" in scope)):
         return False
     _partition_endpoint_columns(candidates, headers, counter_scope=scope)
     return True
 
 
-def _partition_endpoint_columns(candidates, headers, *, counter_scope=None, current=False):
+def _partition_endpoint_columns(candidates, headers, *, counter_scope=None, current=False, physical=False):
     # Preserve native item metadata when supplying the corrected physical
     # grouping to the existing financial interpreter and mapping consumer.
     for field in ("counter_account", "counter_card"):
         for item in candidates.get(field, ()):
             item["source_name"] = _text(headers[item["index"]])
-    scope = counter_scope if counter_scope is not None else _counter_scope(candidates, headers, current=current)
+    scope = counter_scope if counter_scope is not None else _counter_scope(
+        candidates, headers, current=current, physical=physical)
     old = {i["index"]: i for field in ("counter_account", "counter_card") for i in candidates.pop(field, ())}
     checks = tuple(index for index, kind in enumerate(scope) if kind == "check")
     for index, kind in enumerate(scope):
@@ -10073,8 +10149,8 @@ def _counter_scope_from(candidates):
                  for item in candidates.get(field, ()) if "physical_counter_scope" in item), ())
 
 
-def _reported_endpoint_scope(rows, *, current=False):
-    if not rows or (candidates := reported_endpoint_columns(rows[0], current=current)) is None:
+def _reported_endpoint_scope(rows, *, current=False, physical=False):
+    if not rows or (candidates := reported_endpoint_columns(rows[0], current=current, physical=physical)) is None:
         return False
     note_columns = [i for i, value in enumerate(rows[0]) if _text(value) == _ENDPOINT_NOTE_HEADER]
     if any(_text(_value(row, {"index": col})) for col in note_columns for row in rows[1:]):
@@ -10114,12 +10190,12 @@ class _MultipleEndpointRegions(TableImportError):
     """The single-header endpoint proof does not span multiple regions."""
 
 
-def _checked_endpoint_profile(rows, *, current=False):
+def _checked_endpoint_profile(rows, *, current=False, physical=False):
     header, _, _ = _locate_header(rows, VOUCHER_REFERENCE_PROFILE)
     if header is None:
         return None
     section = rows[header:]
-    if not _reported_endpoint_scope(section, current=current):
+    if not _reported_endpoint_scope(section, current=current, physical=physical):
         return None
     if header:
         # The bounded contract covers a physical table whose first record
@@ -10128,7 +10204,7 @@ def _checked_endpoint_profile(rows, *, current=False):
         raise TableImportError("端点说明与实际表头的适用范围尚未核准，不能按首行表头办理")
     if _locate_header(section[1:], VOUCHER_REFERENCE_PROFILE)[0] is not None:
         raise _MultipleEndpointRegions("同一来源有多个流水表区，不能跨区确认同一组端点列")
-    layout = reported_endpoint_columns(rows[0], current=current)
+    layout = reported_endpoint_columns(rows[0], current=current, physical=physical)
     # A single physical endpoint region can use the existing cell reader's
     # compact calendar spelling. The financial interpreter still checks
     # every original date, time role, declaration and competing clock.
@@ -10142,8 +10218,10 @@ def _checked_endpoint_profile(rows, *, current=False):
 
 
 def _endpoint_profile(rows, version):
+    current = version in BANK_ENDPOINT_ROLES
+    physical = version == 5
     try:
-        return _checked_endpoint_profile(rows, current=version in BANK_ENDPOINT_ROLES)
+        return _checked_endpoint_profile(rows, current=current, physical=physical)
     except _MultipleEndpointRegions:
         if version not in (2, *BANK_ENDPOINT_ROLES):
             raise
@@ -10154,6 +10232,8 @@ def _endpoint_profile(rows, version):
         for start, headers, candidates, _ in _financial_regions(
                 [{"rows": rows, "path": "table.csv"}], VOUCHER_REFERENCE_PROFILE, {},
                 include_unshaped=True, include_ambiguous=True):
+            if physical and not _shape(candidates, VOUCHER_REFERENCE_PROFILE):
+                candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE, physical=True, region_rows=(rows, start + 1))
             if (not _shape(candidates, VOUCHER_REFERENCE_PROFILE)
                     or any(_text(header) == _ENDPOINT_NOTE_HEADER for header in headers)):
                 raise
@@ -10161,20 +10241,21 @@ def _endpoint_profile(rows, version):
         if len(starts) < 2 or starts[0] != 0:
             raise
         for start, end in zip(starts, [*starts[1:], len(rows)]):
-            if not _reported_endpoint_scope(rows[start:end], current=version in BANK_ENDPOINT_ROLES):
+            if not _reported_endpoint_scope(rows[start:end], current=current, physical=physical):
                 continue
             headers = rows[start]
-            candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
+            candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE, physical=physical,
+                                     region_rows=(rows, start + 1) if physical else None)
             own = candidates.get("self_account", ())
-            joined = (version in (4, 5) and len(own) == 2 and sum(bool(item.get("own_mixed")) for item in own) == 1
+            joined = (version == 4 and len(own) == 2 and sum(bool(item.get("own_mixed")) for item in own) == 1
                       and any(_IDENTITY_TIERS.get(_norm(_text(headers[item["index"]]))) == ("account", 1)
                               for item in own if not item.get("own_mixed")))
-            if candidates.get("self_card") or len(own) != 1 and not joined:
+            regional = physical and (_ranked(candidates) or any(item.get("own_mixed") for item in own))
+            if not regional and (candidates.get("self_card") or len(own) != 1 and not joined):
                 raise
-            current = version in BANK_ENDPOINT_ROLES
-            if not _ordinary_counter_columns(candidates, headers, current=current) and (
-                    not joined or {"possible", "query", "history", "check"}.intersection(
-                        _counter_scope(candidates, headers, current=current))):
+            if not _ordinary_counter_columns(candidates, headers, current=current, physical=physical) and (
+                    not (joined or regional) or {"possible", "query", "history", "check"}.intersection(
+                        _counter_scope(candidates, headers, current=current, physical=physical))):
                 raise
         return None
 
@@ -10302,14 +10383,15 @@ def _bank39_endpoint_restrictions(rows, header, candidates):
     return holds, notes
 
 
-def _endpoint_scope_notes(rows, header_index, columns, candidates, *, current=False):
+def _endpoint_scope_notes(rows, header_index, columns, candidates, *, current=False, physical=False):
     """Bind dedicated notes to proven physical rows, or retain the area-wide uncertainty."""
     notes = {}
     if header_index is None or not columns:
         return notes
     header = rows[header_index]
     labels = {i + 1: _enum(value) for i, value in enumerate(header)
-              if counter_instrument_role(_norm(_text(value)), variants=current) in {"account", "card", "mixed"}}
+              if counter_instrument_role(_norm(_text(value)), variants=current, physical=physical)
+              in {"account", "card", "mixed"}}
     amount_fields = [item for key in ("amount", "income_amt", "expense_amt") for item in candidates.get(key, ())]
     first = header_index + 2
 
@@ -10345,6 +10427,12 @@ def _row_endpoints(row, candidates, endpoint_notes=(), *, counter_scope=None):
     for side, label in (("self", "本方"), ("counter", "对手")):
         if side == "self" and counter_scope is not None:
             continue  # The ordinary region keeps its own account / card reading.
+        if side == "self" and any(item.get("physical_endpoint") and item.get("own_mixed")
+                                  for item in candidates.get("self_account", ())):
+            # _identity_pair checks every joined cell against its own kind
+            # using the same formatted values as the ordinary member reader.
+            evidence.append("本方账卡合写格按本行形态与独立原列分别核对")
+            continue
         if side == "self" and _ranked(candidates):
             # Same-class own columns are read by tier, not as competing
             # endpoint columns (identity_complement, I1).
@@ -10497,7 +10585,8 @@ def _confirmed_mapping(headers, region, profile, *, bank_endpoints=False):
         raise TableImportError("正式映射的物理列为空、越界或重复")
     known = _candidates(headers, profile)
     if bank_endpoint_reading(profile, bank_endpoints) and region["mode"] == "B":
-        _ordinary_counter_columns(known, headers, current=bank_endpoints in BANK_ENDPOINT_ROLES)
+        _ordinary_counter_columns(known, headers, current=bank_endpoints in BANK_ENDPOINT_ROLES,
+                                  physical=bank_endpoints == 5)
     for field, column in positions.items():
         heading = headers[column - 1]
         normalized = _norm(heading)
@@ -11730,10 +11819,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if mapping is not None:
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
-            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1))
-            _partition_endpoint_columns(native, header, current=bank_endpoints in BANK_ENDPOINT_ROLES)
+            native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1), physical=bank_endpoints == 5)
+            _partition_endpoint_columns(native, header, current=bank_endpoints in BANK_ENDPOINT_ROLES,
+                                        physical=bank_endpoints == 5)
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
-                   and not (bank_endpoints in BANK_ENDPOINT_ROLES and endpoint_role_conflict(field, _norm(column)))
+                   and not (bank_endpoints == 5 and _own_competition(native, field))
+                   and not (bank_endpoints in BANK_ENDPOINT_ROLES and endpoint_role_conflict(
+                       field, _norm(column), physical=bank_endpoints == 5))
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
     if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
@@ -11952,7 +12044,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         endpoint_note_columns = (tuple(i for i, value in enumerate(headers) if _text(value) == _ENDPOINT_NOTE_HEADER)
                                  if profile in REPORTED_ENDPOINT_PROFILES else ())
         endpoint_notes = _endpoint_scope_notes(raw_rows, header_no, endpoint_note_columns, candidates,
-                                               current=bank_endpoints in BANK_ENDPOINT_ROLES.values())
+                                               current=bank_endpoints in BANK_ENDPOINT_ROLES.values(),
+                                               physical=bank_endpoints == BANK_ENDPOINT_V5)
         payer_header = headers
         initial_money_columns = {f: candidates.get(f, ()) for f in ("amount", "currency")}
         direction_error_cells = sheet.get("direction_error_cells", ())
@@ -12816,7 +12909,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 accounts, cards = _identity_columns(candidates, "self_account")
                 written = [text for item in cards if item.get("index") is not None
                            and (text := _text(_value(row, item))) and _literal_identity(text)]
-                account = next((text for item in accounts if item.get("index") is not None
+                account = next((text for item in accounts if not item.get("physical_endpoint")
+                                and item.get("index") is not None
                                 and (text := _text(_value(row, item))) and _literal_identity(text)), "")
                 identity_rows[(sheet["path"], index)] = (account or result.get("self_account") or "", tuple(written))
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
