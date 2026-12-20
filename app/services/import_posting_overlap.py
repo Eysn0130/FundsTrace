@@ -308,9 +308,13 @@ class _RegionCitations:
     CJK text, spaces or punctuation) by set lookups grouped by literal length.
     Notes also address physical rows by A1/RC coordinates, A1 ranges,
     "第N行", or "本行/本笔" together with a prior-query use.
+
+    _original_rows selects the posting reading explicitly. Direct callers
+    (in particular the summary mapping proof) retain their own prior gate.
     """
 
-    def __init__(self, rows, first, stop, identifier_columns):
+    def __init__(self, rows, first, stop, identifier_columns, *, legacy_citations=True):
+        self.legacy_citations = legacy_citations
         self.cells, self.cited, self.addressed = Counter(), set(), set()
         # Physical rows holding each identifier literal, per identifier column.
         self.positions = {}
@@ -322,22 +326,29 @@ class _RegionCitations:
                 text = _cell_text(value)
                 if not text:
                     continue
-                self.cells[text.strip()] += 1
+                literal = text.strip()
+                self.cells[literal] += 1
                 if column in identifier_columns:
-                    self.positions.setdefault((column, text.strip()), []).append(pos)
-                    if len(text.strip()) >= 4:
-                        tokens.add(text.strip())
+                    self.positions.setdefault((column, literal), []).append(pos)
+                    if len(literal) >= 4:
+                        tokens.add(literal)
                 if _NOTE.search(text):
-                    notes.append((pos, text))
+                    # Only padding made this identifier cell look like a note.
+                    # Exempt its own whole value at this position, never another
+                    # token inside it or the same token written in another cell.
+                    own = (literal if not legacy_citations and column in identifier_columns
+                           and not _NOTE.search(literal) else None)
+                    notes.append((pos, text, own))
         lengths = {}
         for token in tokens:
             lengths.setdefault(len(token), set()).add(token)
-        for pos, text in notes:
+        for pos, text, own in notes:
             # One set lookup per position and distinct identifier length.
             for size, group in lengths.items():
                 for i in range(len(text) - size + 1):
-                    if text[i:i + size] in group:
-                        self.cited.add(text[i:i + size])
+                    token = text[i:i + size]
+                    if token in group and token != own:
+                        self.cited.add(token)
             if not _CJK.search(text):
                 continue
             self.addressed.update(int(row) for _, row in _A1.findall(text))
@@ -367,17 +378,19 @@ class _RegionCitations:
             return "short_reference"
         if number in self.addressed:
             return "row_addressed"
-        own = Counter(_cell_text(value).strip() for value in values)
+        own = Counter(_cell_text(value).strip() for value in values) if self.legacy_citations else None
         repeated = False
         for kind, (column, token) in (("reference", reference),
                                       *(("voucher", item) for item in others if len(item[1]) >= 4)):
             if token in self.cited:
                 return kind + "_in_note"
-            elsewhere = self.cells[token] - own[token]
-            same_column = len(self.positions.get((column, token), ())) - 1
-            if elsewhere > same_column:
+            # Only whole values in this physical column can form a group.
+            # Former readings ignored other cells of the same row as well.
+            same_column = len(self.positions.get((column, token), ()))
+            ignored = own[token] - 1 if own is not None else 0
+            if self.cells[token] - ignored > same_column:
                 return kind + "_repeated_in_other_cells"
-            repeated = repeated or same_column > 0
+            repeated = repeated or same_column > 1
         return "column_repeat" if repeated else "exclusive"
 
 
@@ -413,7 +426,7 @@ def _registered_readings(session):
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
-                   readings=None, unreadable=None, joined=None, merged=None, require_complete=False):
+                   readings=None, unreadable=None, joined=None, merged=None, require_complete=False, legacy_citations=False):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
@@ -547,7 +560,8 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                             if first not in citations:
                                 stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                                citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
+                                citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns},
+                                                                    legacy_citations=legacy_citations)
                             vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
                             # (status, (region index, reference column, reference literal)) for group decisions.
                             citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
@@ -1555,14 +1569,29 @@ def _stored(field, value):
     return importer._tkey(value) if hasattr(value, "isoformat") else str(value)
 
 
-def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False):
+def citation_status(original):
+    """Citation evidence for either side read by _original_rows(exclusivity=True).
+
+    Only exclusive and column_repeat can proceed to the group correspondence
+    check. Stored number cells alone say nothing about notes in other rows.
+    """
+    if not original or original[2] is None:
+        return "original_unreadable"
+    if not original[3]:
+        return "no_unique_reference"
+    if len(original) < 10 or not original[8] or original[9] is None:
+        return "citation_unavailable"
+    return original[8]
+
+
+def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False, legacy_citations=False):
     """Decide whether this row independently supports one existing flow.
 
     The later carrier must prove the record from its own cells: one readable
-    original row, a uniquely named transaction reference cited nowhere else in
-    its region, every stored field equal to the single active observation and
-    every shared original column carrying the same literal as each registered
-    carrier row. Anything less keeps the row pending; it never creates money.
+    original row, a uniquely named transaction reference not cited by other
+    cells in either region, every stored field equal to the single active
+    observation and the same literals in all shared columns of every
+    registered row. Anything less keeps the row pending without adding money.
     Returns ``(flow_id, None)``, ``(flow_id, "column_repeat")`` when the row
     passes but its identifier repeats in its own column (released only with
     the whole group), or ``(None, reason)``.
@@ -1579,13 +1608,9 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
     """
     if len(group) != 1 or witnesses:
         return None, "same_key_competition"
-    if not original or original[2] is None:
-        return None, "original_unreadable"
-    if not original[3]:
-        return None, "no_unique_reference"
-    status = original[8] if len(original) > 8 else None
+    status = citation_status(original)
     if status not in ("exclusive", "column_repeat"):
-        return None, status or "reference_cited_elsewhere"
+        return None, status
     fids = {entry[0] for entry in competitors}
     if len(fids) != 1:
         return None, "several_existing_observations"
@@ -1610,6 +1635,10 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
         other = old.get(src, {}).get((member, number))
         if not other or other[2] is None:
             return None, "registered_original_unreadable"
+        if not legacy_citations:
+            prior_status = citation_status(other)
+            if prior_status not in ("exclusive", "column_repeat"):
+                return None, prior_status
         registered = _named_literals(other, by_numbers)
         if isinstance(registered, str) or not registered:
             return None, registered or "no_named_columns"
@@ -2293,13 +2322,16 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
     return found, content, peers
 
 
-def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False):
+def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
+              legacy_citations=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
     cells for the case (a preview compares registered rows by theirs).
     ``excluded``: registered sources this upload is about to replace (an
     upgrade re-read, app/services/upgrade_reread.py); their rows are not met.
+    ``legacy_citations``: reproduce the former one-sided citation reading
+    only for historical comparison, never selected by a competitor's age.
     """
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
@@ -2466,7 +2498,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
-                            joined=joined_here, merged=plan_merged_columns(plan), require_complete=commit and archived)
+                            joined=joined_here, merged=plan_merged_columns(plan), require_complete=commit and archived,
+                            legacy_citations=legacy_citations)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = set()
@@ -2491,7 +2524,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if saved[0]["source_state"] == "retained":
             old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
                                       readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
-                                      merged=source_merged_columns(case, src))
+                                      merged=source_merged_columns(case, src), legacy_citations=legacy_citations)
         # A missing member's receipt can identify a second number column,
         # never its value. Keep this veto local to the row's header region.
         for path, numbers in positions.items():
@@ -3643,10 +3676,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     continue
                 if _distinct(item,original,prior,other):
                     continue
+                # An equal row in a different export cannot stand in for
+                # its whole region when proving a numbered support. A true
+                # physical replay remains independent of this proof.
                 if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
                         or not archived and original and other and member == old_member and original[0] == other[0]
-                           and original[2] is not None and original[2] == other[2]):
+                           and original[2] is not None and original[2] == other[2]
+                           and (legacy_citations or not (original[3] or other[3]))):
                     continue
                 special_pair = special_here or previous[src][2] in _BY_ORIGINALS
                 if special_pair and (pos in replays or pos in reading and (
@@ -3798,7 +3835,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
         for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
             fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
-                                        by_numbers=by_numbers)
+                                        by_numbers=by_numbers, legacy_citations=legacy_citations)
             if fid is not None:
                 # Unique or repeated, an identifier is released only when its
                 # rows correspond one to one across both originals.
