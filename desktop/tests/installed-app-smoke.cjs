@@ -1669,7 +1669,15 @@ async function restorePresentationPreferences(snapshot) {
       .map(([key,value]) => [key, value / scale])), minimum, sidebarWidth };
     const savedNormal = await until(async () => {
       const current=readWindowState((await readPresentationPreferences(path.dirname(presentationPreferences.file))).saved.fund_window_state);
-      return current && current.maximized === false && ['x','y','width','height'].every(key =>
+      // Main saves a native resize asynchronously. On a small work area
+      // the whole gesture can be within the ordinary two-DIP tolerance.
+      // Wait for a changed dimension to reflect the new size before
+      // freezing the rectangle that maximize must then preserve exactly.
+      const moved = current && ['width','height'].some(key => {
+        const before = initial.electronWindow[key] / scale, after = rememberedPresentation.bounds[key];
+        return Math.abs(current.bounds[key] - after) < Math.abs(current.bounds[key] - before);
+      });
+      return moved && current.maximized === false && ['x','y','width','height'].every(key =>
         Math.abs(current.bounds[key] - rememberedPresentation.bounds[key]) <= 2) ? current : false;
     },5000);
     // Freeze what Main actually persisted while restored. Subsequent maximize
