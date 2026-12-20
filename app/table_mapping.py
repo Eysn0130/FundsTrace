@@ -125,6 +125,12 @@ def declaration_text(text):
     return _DECLARATION_BRACKETS.sub(lambda m: "(" + next(x for x in m.groups() if x) + ")", text)
 
 
+def measured_title(text):
+    """Keep a stated scale on its monetary subject. A bare 单位 is a separate column."""
+    text = re.sub(r"(金额|余额|结余|发生额|balance)\s*(?:的?(?:计量)?单位\s*)?:(?=\s*\S)", r"\1:", text)
+    return re.sub(r":\s*人民币\s*\(元\)$", ":人民币元", text)
+
+
 CURRENCY_TERM = (r"(?:币种|币别|货币(?:种类|种|别|/币别)?|币|currency|ccy)"
                   r"(?:代码|代号|码|名称|简称|符号?|类型|种类|单位|code|name|symbol)?"
                   r"(?:\((?:currency|ccy|币别|币种|代码)\))?")
@@ -151,7 +157,7 @@ def counter_instrument_role(header, *, variants=False, physical=False):
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
-        if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(declaration_text(attribute)):
+        if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(measured_title(declaration_text(attribute))):
             return "attribute"
         if physical >= 6 and re.fullmatch(
                 r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"

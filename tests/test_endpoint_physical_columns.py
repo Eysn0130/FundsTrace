@@ -299,6 +299,7 @@ def test_repeated_near_end_account_still_vetoes_a_manual_override(client, databa
     ("csv", "对方账户余额〔元〕", "300"), ("zip_csv", "对方账户余额：元", "300"),
     ("csv", "对方账户状态", "正常"), ("zip_csv", "对方账户币种(Currency)", "USD"),
     ("csv", "对方账户币种代码", "USD"), ("zip_csv", "对方账户当前余额", "200.01"),
+    ("csv", "对方账户余额 单位：元", "4444.25"), ("dir_csv", "对方账户余额：人民币（元）", "4444.25"),
 ])
 def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_case, carrier, heading, value):
     cid = make_case()
@@ -308,7 +309,9 @@ def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_
     _withdraw(client, cid, view, receipt)
 
 
-@pytest.mark.parametrize("heading", ["交易后账户余额", "账户余额：元", "账户余额〔元〕"])
+@pytest.mark.parametrize("heading", [
+    "交易后账户余额", "账户余额：元", "账户余额〔元〕", "账户余额：人民币（元）", "账户余额 单位：元",
+])
 def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, make_case, heading):
     cid = make_case()
     head = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", heading, "交易流水号", "凭证号"]

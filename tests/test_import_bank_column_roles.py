@@ -97,11 +97,13 @@ def test_legacy_cannot_move_an_opening_bank_to_an_account(client, make_case):
 
 
 @pytest.mark.parametrize("saved", [False, True])
-def test_layout_checks_the_second_sheet_before_saving_or_reusing_it(client, make_case, saved):
+@pytest.mark.parametrize("attribute", ["对手行名", "账户余额 单位：元", "账户余额：人民币（元）"])
+def test_layout_checks_the_second_sheet_before_saving_or_reusing_it(client, make_case, saved, attribute):
     book = Workbook()
     for day, sheet in enumerate((book.active, book.create_sheet("Second")), 1):
-        sheet.append(["交易时间", "本方账号", "往来编号", "收付标志", "交易金额", "对手行名", "补充"])
-        sheet.append([f"2026-01-0{day} 11:12:13", "SYN-A", f"SYN-B{day}", "出", "3.45", "弱行", "说明"])
+        sheet.append(["交易时间", "本方账号", "往来编号", "收付标志", "交易金额", attribute, "补充"])
+        sheet.append([f"2026-01-0{day} 11:12:13", "SYN-A", f"SYN-B{day}", "出", "3.45",
+                      "弱行" if attribute == "对手行名" else "4444.25", "说明"])
     buf = io.BytesIO()
     book.save(buf)
     book.close()

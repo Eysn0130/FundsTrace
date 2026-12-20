@@ -33,7 +33,7 @@ from . import import_progress, money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, CURRENCY_TERM as _CURRENCY_TERM, ORDINARY_ROLES, OWN_HOLDER_NAMES,
     QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS, counter_instrument_role, declaration_text as _declaration_text,
-    document_number_header, identity_field,
+    document_number_header, identity_field, measured_title,
     opening_institution_field, payer_bank_identifier, reported_counter_bank_name_header, reported_instrument_field,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
@@ -7567,19 +7567,20 @@ _BOOK_CURRENCY_LABEL = re.compile(
     rf"((?:{_POSTED_SUBJECT}|{_BOOK_SUBJECT})?{_CURRENCY_TERM})\s*(?:[:：=]|为|是|$)\s*(.*)$", re.I)
 
 
-_ACTUAL_POSTING = re.compile(rf"(^|[(:])({_OWN_SIDE})实际(?={_POSTED_SUBJECT})")
+_POSTING_MODIFIERS = re.compile(
+    rf"(^|[(:])\s*(?:(?:本笔|本次|实际|{'|'.join(_OWN_SIDES)})\s*)+(?=入账|记账)")
 
 
 def _posting_title(name):
-    """实际 qualifies the posted measure, never the transaction or the other party."""
+    """Only fold modifiers of a complete own posting, including a subject in brackets."""
     if _POSTING_UNITS.get() < 12:
         return name
-    return _ACTUAL_POSTING.sub(r"\1\2", _declaration_text(name))
+    return _POSTING_MODIFIERS.sub(r"\1", _declaration_text(name))
 
 
 def _money_title(text):
-    """Normalize delimiters around a scale, without changing its literal token."""
-    text = _posting_title(text)
+    """Ignore heading spacing as in _norm, but never fold a sign on a scale."""
+    text = measured_title(_posting_title(re.sub(r"\s+", "", text)))
     return re.sub(r"(金额|余额|结余|发生额|balance)\s*:\s*([^:()]+)$", r"\1(\2)", text)
 
 
@@ -7677,19 +7678,27 @@ def _posting_unit_caption(text):
     return None
 
 
+_CAPTION_CLAUSE = re.compile(r"[^;；,，、]+")
+
+
 def _caption_fields(row):
     """Keep every declaration in a shared cell at its original coordinate."""
     for column, text in enumerate(row):
         if _POSTING_UNITS.get() < 12:
             yield column, text
             continue
-        # Spaces can also be inside one title (入账金额 单位：分).
-        # Split only after a declaration with a value, not after its subject.
+        # Check the entire next clause at punctuation, including spaces
+        # within a title. At a space only a new label can end a value.
+        # Never split a list of denominations into a single usable code.
         start = 0
-        for sep in re.finditer(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+(?:[:：=]|为|是))", text):
+        for sep in re.finditer(r"[\s;；,，、]+(?=([^\s;；,，、]+))", text):
+            following = sep[1] if sep[0].isspace() else _CAPTION_CLAUSE.match(text, sep.end())[0]
+            if not (re.match(r"[^:：=]+(?:[:：=]|为|是)", following)
+                    or _book_currency_label(following) or _PREAMBLE_CURRENCY_LABEL.search(following)):
+                continue
             prefix = text[start:sep.start()]
-            if re.search(r"[:：=为是]\s*\S", prefix) or (
-                    (label := _book_currency_label(prefix)) and _label_value(label)):
+            label = _book_currency_label(prefix) or _PREAMBLE_CURRENCY_LABEL.search(prefix)
+            if re.search(r"[:：=为是]\s*\S", prefix) or (label and _label_value(label)):
                 yield column, prefix
                 start = sep.end()
         yield column, text[start:]
@@ -7891,6 +7900,9 @@ _OWN_BALANCE_ROLE = re.compile(
     rf"(?:本次|本笔|当前)?{_OWN_SIDE}(?:本?账户)?(?:交易|入账|记账|动账|过账|发生|账)?"
     rf"(?P<phase>前|后)?{_OWN_SIDE}(?:本?账户)?(?:账面)?(?:余额|结余)")
 
+_BALANCE_DENOMINATION = re.compile(
+    rf"(?:{'|'.join(sorted(_CURRENCY.keys() | _ISO_CURRENCIES))})(?=(?:当前|账面)?(?:余额|结余)$)", re.I)
+
 
 def _balance_role(name, *, version=None):
     """A pre-entry declaration must never qualify the post-entry column, or vice versa."""
@@ -7899,7 +7911,10 @@ def _balance_role(name, *, version=None):
     pattern = _ACCOUNT_BALANCE_ROLE if version >= 10 else _BOOK_BALANCE_ROLE
     if version >= 12:
         # The physical side and phase can be stated before or after 账户.
-        name = re.sub(r"(?<=[前后])的", "", name)
+        # The denomination is checked separately against the posting book.
+        # Do not discard the phase, side or kind of balance.
+        name = _BALANCE_DENOMINATION.sub("", name)
+        name = re.sub(r"(?<=[前后])的|(?<=账户)的|(?<=账号)的|(?<=当前)的", "", name)
         name = re.sub(r"(?:本行账户|账号)(?=(?:当前|账面)?(?:余额|结余)$)", "账户", name)
         # 当前 describes the balance even after an explicit posting phase.
         # Preserve 前/后 and all other qualifiers for the full role check.
@@ -8014,8 +8029,9 @@ def _balance_rivals(headers, candidates, profile, currencies):
             currency, factor = MINOR_UNITS[unit]
         elif factor is None and (code := _source_currency(unit)) in _ISO_CURRENCIES:
             currency, factor = code, Decimal(1)
+        named = _BALANCE_DENOMINATION.search(base) if _POSTING_UNITS.get() >= 12 else None
         items.append({"index": index, "source_name": heading, "factor": factor, "unit": unit,
-                      "unit_currency": currency})
+                      "unit_currency": currency, "book_currency": _source_currency(named[0]) if named else ""})
     # A hand-mapped available balance, for instance, remains displayable
     # and is not a competing post-book reading. Two mapped aliases, on
     # the other hand, may have disagreed before the direction pass.
@@ -8084,6 +8100,8 @@ def _rival_balances(row, rivals, currency):
         current, issues = _financial_candidates(row, scoped)
         item = current["balance"][0]
         stated = {_source_currency(_text(row[i])) if i < len(row) else "" for i in codes}
+        if item.get("book_currency"):
+            stated.add(item["book_currency"])
         if item.get("unit_currency"):
             stated.add(item["unit_currency"])
         if _written_cny(cell):
