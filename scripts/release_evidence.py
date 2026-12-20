@@ -380,6 +380,7 @@ def _startup_captures(app, tag, account):
     """Bind the v0.1.10 startup capture set to each installed account's report."""
     if _version(tag) < (0, 1, 10):
         return {}
+    current = upgrade_baseline.dual_library(tag[1:])
     _require(isinstance(app, dict) and isinstance(app.get("startup"), dict),
              f"Startup report is missing: {account}")
     startup = app["startup"]
@@ -396,6 +397,12 @@ def _startup_captures(app, tag, account):
                  and capture.get("path") == STARTUP_RENDERER_SCREENSHOTS[label]
                  and capture.get("rendererSurfaceOnly") is True,
                  f"Invalid startup renderer capture declaration: {account}")
+        if current:
+            # The PNG and its declaration can be swapped together. Bind both to
+            # the DPR 1 viewport selected for this label by the installed probe.
+            _require((capture.get("width"), capture.get("height")) == upgrade_baseline.STARTUP_CAPTURE_SIZES[label]
+                     and type(capture.get("deviceScaleFactor")) in (int, float) and capture["deviceScaleFactor"] == 1,
+                     f"Unexpected startup PNG dimensions or DPR: {account}/{label}")
         files[capture["path"]] = capture
     native = startup.get("nativeWindows")
     _require(isinstance(native, dict), f"Startup native capture declarations are missing: {account}")
@@ -404,7 +411,7 @@ def _startup_captures(app, tag, account):
         capture = report.get("screenshot") if isinstance(report, dict) else None
         _require(isinstance(capture, dict) and type(capture.get("captured")) is bool,
                  f"Invalid startup native capture declaration: {account}/{key}")
-        if upgrade_baseline.dual_library(tag[1:]):
+        if current:
             expected = ("passed", None) if capture["captured"] else ("unavailable", "nativeWindowCapture")
             _require((report.get("status"), report.get("failedCheck")) == expected
                      and report.get("processBound") is True and capture.get("reviewed") is False
@@ -418,8 +425,13 @@ def _startup_captures(app, tag, account):
 
 
 def account_screenshots(app, tag, account, *, private_update, icons=True):
-    """Map required files to their capture metadata, if the producer records it."""
+    """Map required files to their fixed viewport or measured capture metadata."""
     files = dict.fromkeys(APP_SCREENSHOTS)
+    if upgrade_baseline.dual_library(tag[1:]):
+        # installed-app-smoke and installed-graph-journey capture these two
+        # renderer surfaces under separate DPR 1 overrides, before clearing them.
+        files["native-installed-app.png"] = dict(width=960, height=500)
+        files["native-installed-app.graph.png"] = dict(width=1600, height=1000)
     files.update(_startup_captures(app, tag, account))
     if private_update:
         files.update(dict.fromkeys(UPDATE_SCREENSHOTS))

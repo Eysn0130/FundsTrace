@@ -354,12 +354,89 @@ def _near(value, expected, tolerance):
     return _number(value) and abs(value - expected) <= tolerance
 
 
+# installed-startup-journey.cjs uses these CSS viewports at each simulated DPR.
+# Only the three labelled DPR 1 rows also produce renderer screenshots.
+STARTUP_CAPTURE_SIZES = {"normal": (1440, 880), "minimum": (960, 580), "small": (683, 284)}
+STARTUP_VIEWPORTS = (*STARTUP_CAPTURE_SIZES.values(), (1302, 604), (960, 440))
+STARTUP_CHILDREN = {"mark", "caption", "cn-name", "wordmark", "subtitle", "wait", "wait-track", "wait-telemetry"}
+
+
+def _css_box(box):
+    # getBoundingClientRect returns fractional CSS pixels, unlike Win32 RECT.
+    require(isinstance(box, dict) and all(_number(box.get(k)) for k in ("x", "y", "width", "height"))
+            and box["width"] > 0 and box["height"] > 0, "Invalid startup CSS rectangle")
+    return box
+
+
+def _startup_layout(row, width, height, dpr):
+    """Replay assertLayout and return the children's unscaled positions within the group."""
+    viewport, overflow = row.get("viewport"), row.get("overflow")
+    require(row.get("phase") == "waiting" and row.get("motion") in ("full", "reduce")
+            and isinstance(viewport, dict) and viewport.get("width") == width and viewport.get("height") == height
+            and _near(viewport.get("dpr"), dpr, .001), "Invalid startup viewport")
+    require(isinstance(overflow, dict) and all(type(overflow.get(k)) is int and 0 < overflow[k] <= limit + 1
+            for k, limit in (("width", width), ("height", height))), "Invalid startup document overflow")
+    require_true(row.get("resources"), ("iconLoaded", "stylesheetLoaded", "rendererInitialized"), "startup resources")
+    surface = _css_box(row.get("surface"))
+    require(_near(surface["x"], 0, 1) and _near(surface["y"], 0, 1)
+            and _near(surface["width"], width, 1) and _near(surface["height"], height, 1),
+            "Incomplete startup surface coverage")
+
+    intrinsic, fonts, boxes = row.get("intrinsic"), row.get("fonts"), row.get("boxes")
+    require(isinstance(intrinsic, dict) and intrinsic.get("width") == 380
+            and type(intrinsic.get("height")) is int and 300 < intrinsic["height"] < 500
+            and isinstance(fonts, dict) and fonts.get("cn") == 44 and _near(fonts.get("en"), 17.5, .1)
+            and row.get("loadingSlot") == 54 and isinstance(boxes, dict) and boxes.keys() == STARTUP_CHILDREN,
+            "Invalid startup group measurements")
+    scale = min(1.12, (width - 48) / 380, (height - 48) / intrinsic["height"])
+    lift = max(0, height / 2 + (intrinsic["height"] - 66) * scale - (height - 24))
+    brand = _css_box(row.get("brand"))
+    center = brand["x"] + brand["width"] / 2
+    require(_near(row.get("scale"), scale, .00002) and _near(center, width / 2, .6)
+            and brand["x"] >= 23.3 and brand["y"] >= 23.3
+            and brand["x"] + brand["width"] <= width - 23.3 and brand["y"] + brand["height"] <= height - 23.3,
+            "Invalid startup group scale or margins")
+    relative = {}
+    for name, box in boxes.items():
+        _css_box(box)
+        x, y, w, h = box["x"], box["y"], box["width"], box["height"]
+        require(_near(x + w / 2, center, .8) and x >= -.5 and y >= -.5 and x + w <= width + .5
+                and y + h <= height + .5, f"Misaligned or clipped startup child: {name}")
+        relative[name] = ((x - brand["x"]) / scale, (y - brand["y"]) / scale, w / scale, h / scale)
+    mark, caption, wait = boxes["mark"], boxes["caption"], boxes["wait"]
+    require(_near(mark["y"] + mark["height"] / 2, height / 2 - lift, .8)
+            and _near(mark["width"], 132 * scale, .25) and _near(mark["height"], 132 * scale, .25)
+            and _near(wait["height"], 54 * scale, .4) and caption["y"] >= mark["y"] + mark["height"] - .5
+            and wait["y"] >= caption["y"] + caption["height"] - .5, "Invalid startup logo or loading slot")
+    return relative
+
+
+def _validate_startup_matrix(stage):
+    rows = stage.get("matrix")
+    expected = {(w, h, dpr) for w, h in STARTUP_VIEWPORTS for dpr in (1, 1.25, 1.5, 2)}
+    require(stage.get("simulatedCssViewportOnly") is True and stage.get("actualSystemDpiValidated") is False
+            and isinstance(rows, list) and len(rows) == len(expected), "Missing or incomplete startup matrix")
+    layouts = {}
+    for row in rows:
+        require(isinstance(row, dict) and type(row.get("width")) is int and type(row.get("height")) is int
+                and _number(row.get("deviceScaleFactor")), "Invalid startup matrix entry")
+        key = row["width"], row["height"], row["deviceScaleFactor"]
+        require(key in expected and key not in layouts, "Unexpected or duplicate startup viewport/DPR")
+        layouts[key] = _startup_layout(row, *key)
+    reference = layouts[(*STARTUP_CAPTURE_SIZES["normal"], 1)]
+    for layout in layouts.values():
+        for name, values in layout.items():
+            require(all(_near(value, original, 1) for value, original in zip(values, reference[name])),
+                    f"Relative startup geometry changed: {name}")
+
+
 def _validate_waiting(startup, observation, frames):
     # observeCompletion appends the CDP handoff stream to the last waiting snapshot.
     stage = startup.get("waiting")
     summary = stage.get("waiting") if isinstance(stage, dict) else None
     require(frames and isinstance(summary, dict) and _number(observation.get("installedAt")),
             "Missing installed startup waiting observation")
+    _validate_startup_matrix(stage)
     progress = 0
     for frame in frames:
         require(frame["phase"] == "waiting" and _near(frame["exitOpacity"], 1, .0001)
