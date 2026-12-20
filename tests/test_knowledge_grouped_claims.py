@@ -1241,3 +1241,103 @@ def test_short_answer_bound_to_named_file(tmp_path, name, ok, answer):
     proof = [_reply(d, d["chunks"][0]) for d in docs]
     shown, refs, held = evidence.verified_answer(tmp_path, docs, proof, question, claim)
     assert (not held, shown == claim) == (ok, ok)
+
+
+_UNIT_Q = "合同 A 的币种是什么？"
+_UNIT_HEADING = "## 来源：《明细.txt》\n美元。"
+_REFUND_Q = "合同 A 今日退款200元的性质？"
+_FIRST_FULL = _TWO_REFUNDS.replace("已退款100", "已全额退款100")
+
+
+@pytest.mark.parametrize("source,claim,ok", [
+    (_FIRST_FULL, "合同 A 今日已全额退款200元。", False),
+    (_FIRST_FULL, "合同 A 今日已退款200元。", True),
+    (_FIRST_FULL.replace("已退款200", "已全额退款200"), "合同 A 今日已全额退款200元。", True),
+], ids=["other-full", "refunded", "both-full"])
+def test_refund_extent_by_action(tmp_path, source, claim, ok):
+    doc = document(tmp_path, 1, "明细.txt", source.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 A 今日退款200元的情况？", claim,
+           answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("gap", ["", "\n"], ids=["inline", "newline"])
+@pytest.mark.parametrize("amount,ok", [(100, False), (200, True)])
+def test_refund_reference_by_action(tmp_path, gap, amount, ok):
+    doc = document(tmp_path, 1, "明细.txt", _TWO_REFUNDS.encode())
+    answer = f"合同 A 今日已退款{amount}元。{gap}该笔退款属于投资收益。"
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], _REFUND_Q, answer, answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("source,ok", [
+    (_DISPUTED_UNIT, False), (_DISPUTED_UNIT + _UNIT_CLAIM, True), ("合同 A、B 每份金额450美元。", True),
+], ids=["disputed", "explicit", "each"])
+@pytest.mark.parametrize("answer", ["美元。", _UNIT_HEADING], ids=["bare", "heading"])
+def test_currency_answer_body(tmp_path, source, ok, answer):
+    doc = document(tmp_path, 1, "明细.txt", source.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], _UNIT_Q, answer, answer_ok=ok, page_ok=True)
+    assert review.ungrounded_claim(answer, source, _UNIT_Q) != ok
+
+
+@pytest.mark.parametrize("name", ["其他.txt", "缺档.txt"])
+def test_currency_answer_source(tmp_path, name):
+    from test_knowledge_projection import _reply
+
+    docs = [document(tmp_path, 1, "明细.txt", _UNIT_CLAIM.encode()),
+            document(tmp_path, 2, "其他.txt", "合同 A 已签署。".encode())]
+    proof = [_reply(d, d["chunks"][0]) for d in docs]
+    answer = _UNIT_HEADING.replace("明细.txt", name)
+    shown, _, held = evidence.verified_answer(tmp_path, docs, proof, _UNIT_Q, answer)
+    assert held and shown != answer
+
+
+@pytest.mark.parametrize("source,question,answer,ok", [
+    (_TWO_REFUNDS, _REFUND_Q, "合同 A 今日已退款100元。该笔退款属于投资收益。", False),
+    (_TWO_REFUNDS, _REFUND_Q, "合同 A 今日已退款100元。\n该笔退款属于投资收益。", False),
+    (_TWO_REFUNDS, _REFUND_Q, "合同 A 今日已退款200元。\n该笔退款属于投资收益。", True),
+    (_DISPUTED_UNIT, _UNIT_Q, "美元。", False),
+    (_DISPUTED_UNIT, _UNIT_Q, _UNIT_HEADING, False),
+    (_DISPUTED_UNIT + _UNIT_CLAIM, _UNIT_Q, _UNIT_HEADING, True),
+    ("合同 A、B 每份金额450美元。", _UNIT_Q, _UNIT_HEADING, True),
+], ids=["inline", "newline", "matched", "bare", "heading", "explicit", "each"])
+def test_action_and_currency_home(desk, monkeypatch, source, question, answer, ok):
+    from test_knowledge_wiki_publication import rebind
+
+    client, _, _, view = desk
+    folder = paths.case_root("7") / HEAD
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    view["documents"][0] = document(folder, 1, "明细.txt", source.encode())
+    view["pages"][0].update(title="明细摘要", content="资料整理。")
+    _check_home(client, rebind(desk), monkeypatch, question, answer, ok)
+
+
+@pytest.mark.parametrize("amount,ok", [(100, True), (200, False)])
+def test_question_selects_refund_extent(tmp_path, amount, ok):
+    from test_knowledge_projection import _reply
+
+    doc = document(tmp_path, 1, "明细.txt", _FIRST_FULL.encode())
+    answer = "合同 A 今日已全额退款。"
+    shown, _, held = evidence.verified_answer(tmp_path, [doc], [_reply(doc, doc["chunks"][0])],
+                                              f"合同 A 今日退款{amount}元的情况？", answer)
+    assert (not held, shown == answer) == (ok, ok)
+
+
+@pytest.mark.parametrize("index,ok", [(0, False), (1, True)])
+def test_currency_answer_part(tmp_path, index, ok):
+    from test_knowledge_projection import _reply
+
+    doc = split_doc(tmp_path, "合同 A 已签署。", _UNIT_CLAIM)
+    answer = _UNIT_HEADING.replace("明细.txt", doc["parts"][index]["engine_name"])
+    proof = [_reply(doc, c) for c in doc["chunks"]]
+    shown, _, held = evidence.verified_answer(tmp_path, [doc], proof, _UNIT_Q, answer)
+    assert (not held, "美元" in shown) == (ok, ok)
+
+
+def test_refund_question_keeps_both_explicit_actions(tmp_path):
+    doc = document(tmp_path, 1, "明细.txt", _TWO_REFUNDS.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], _REFUND_Q, _TWO_REFUNDS, answer_ok=True, page_ok=True)
+
+
+def test_unresolved_refund_reference_cannot_switch_to_question(tmp_path):
+    doc = document(tmp_path, 1, "明细.txt", _TWO_REFUNDS.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], _REFUND_Q,
+           "合同 A 今日已退款100元。\n\n该笔退款属于投资收益。", answer_ok=False, page_ok=False)

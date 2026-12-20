@@ -1080,9 +1080,15 @@ def assertion_text(text, *, carrier=False):
     return text if carrier else "\n".join(_claim_rows(text.splitlines()))
 
 
+def currency_answer(text, question):
+    unit = text.strip(" \n。")
+    if re.search(_CURRENCY_FIELD, question) and re.fullmatch(_UNIT, unit, re.I):
+        return Fact(frozenset(), "", _currency(unit), None, False)
+
+
 def _answer_facts(text, question):
-    if re.search(_CURRENCY_FIELD, question) and re.fullmatch(_UNIT, text.strip(" \n。"), re.I):
-        return [Fact(frozenset(), "", _currency(text.strip(" \n。")), None, False)]
+    if unit := currency_answer(text, question):
+        return [unit]
     # A missing-value statement can contradict a claim but does not assert a
     # monetary value itself. A bare number answering an amount question has no unit.
     answer = text.strip(" \n。*")

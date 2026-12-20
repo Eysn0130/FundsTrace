@@ -194,6 +194,18 @@ class Action(NamedTuple):
         parties |= frozenset(party for f in facts for party in f.parties)
         return cls(verb[0], dates, parties, _amount_keys(facts))
 
+    def in_question(self, question):
+        verb = _ACTION.search(question)
+        if not verb or verb[0] != self.verb:
+            return self
+        asked = Action.read(question, verb)
+        return Action(self.verb, self.dates | asked.dates, self.parties | asked.parties,
+                      self.amounts | asked.amounts)
+
+    def matches(self, dates, parties, amounts):
+        return ((not self.dates or {period(d) for d in self.dates} == {period(d) for d in dates})
+                and self.parties.issubset(parties) and (not self.amounts or self.amounts == amounts))
+
 
 def _amount_keys(facts):
     return frozenset((fact.currency, fact.value) for fact in facts
@@ -456,14 +468,7 @@ def _classification_support(place, target, found, question):
     occurrences that have no category of their own before resolving ellipsis.
     """
     action, category = place
-    dates, parties, amounts = action.dates, action.parties, action.amounts
-    if verb := _ACTION.search(question):
-        if verb[0] == action.verb:
-            asked = Action.read(question, verb)
-            dates |= asked.dates
-            parties |= asked.parties
-            amounts |= asked.amounts
-    dates = {period(d) for d in dates}
+    action = action.in_question(question)
     kind = {"退款": "refund", "支付": "payment"}.get(action.verb)
     related, times, people, values = set(), set(), set(), set()
     for name, polarity, refs, detail in found:
@@ -478,11 +483,9 @@ def _classification_support(place, target, found, question):
             actors, observed = detail.parties, detail.amounts
         else:
             continue
-        when = {period(d) for d in when}
-        if ((dates and dates != when) or (parties and not parties.issubset(actors))
-                or (amounts and amounts != observed)):
+        if not action.matches(when, actors, observed):
             continue
-        times.update(when)
+        times.update(period(d) for d in when)
         people.update(actors)
         values.update(observed)
         if other == category:
@@ -492,36 +495,67 @@ def _classification_support(place, target, found, question):
     return related
 
 
+def _short_answer(text):
+    # Keep the registered label for source selection. Only the answer body
+    # can supply a classification or a currency in response to a question.
+    trim = _LABEL_TRIM + "\n。，,）)"
+    lines = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", FILE.sub(" ", text)).splitlines()
+    answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
+    if label := _ATTRIBUTION.search(answer):
+        answer = answer[:label.start()].strip(trim)
+    return answer
+
+
 def _short_category(text, question):
     # A standalone label asserts no transaction. In a direct question
     # about one action's nature, the answer supplies its classification.
     if "性质" in question:
         verbs = _ACTION.findall(question)
-        trim = _LABEL_TRIM + "\n。，,）)"
-        # File ownership is checked separately. A Markdown source heading
-        # must not become part of the short answer to the original question.
-        lines = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", FILE.sub(" ", text)).splitlines()
-        answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
-        if label := _ATTRIBUTION.search(answer):
-            answer = answer[:label.start()].strip(trim)
+        answer = _short_answer(text)
         if len(verbs) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2,24}", answer) and not _ACTION.search(answer):
             return verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
 
 
+def _refund_continuations(text):
+    # A line wrap before an explicit reference does not start a new
+    # answer. Never join physical source rows or cross a paragraph break.
+    lines = []
+    for line in text.splitlines():
+        ref = _SAME_ACTION.match(line)
+        if ref and ref[1] == "退款" and lines and lines[-1].strip():
+            lines[-1] = lines[-1].rstrip(" \t。") + "。" + line
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def unsupported_result(text, found, question=""):
     asked = subjects(question)
-    text = _short_category(text, question) or text
+    text = _short_category(text, question) or _refund_continuations(text)
     classification = ""
+    described_refund = False
     for (kind, positive, codes, place), phrase in results(text):
         target = codes or asked
         if codes and asked and not any(same_subject(codes, {s}) for s in asked):
             return phrase
         if kind == "classification":
-            # Report an unsupported payment first if both claims fail.
-            if _classification_support(place, target, found, question) != {positive}:
+            # A resolved reference carries its owner's code. A detached
+            # one cannot substitute the refund from the question.
+            detached = described_refund and not codes and place[0].verb == "退款"
+            if detached or _classification_support(place, target, found, question) != {positive}:
+                # Report an unsupported payment first if both claims fail.
                 classification = phrase
             continue
         related = set()
+        refund = None
+        if kind == "refund":
+            described_refund = described_refund or bool(codes)
+            dates = frozenset([place.when]) if place.when else frozenset()
+            refund = Action("退款", dates, place.parties, place.amounts)
+            # A reply may describe several completed refunds before
+            # classifying one of them. Only fill in an omitted amount.
+            if not place.amounts:
+                refund = refund.in_question(question)
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
@@ -532,6 +566,10 @@ def unsupported_result(text, found, question=""):
                     continue
                 if place.when and period(place.when) != period(location.when):
                     continue
+                if refund and not refund.matches({location.when}, location.parties, location.amounts):
+                    # A denial with no amount cannot prove a distinct refund.
+                    if location.amounts or polarity == positive:
+                        continue
                 if polarity != positive or place.failure != location.failure:
                     return phrase
                 if place.extent and location.extent and place.extent != location.extent:
@@ -557,6 +595,8 @@ def record_risk(text, records, question="", *, named=False):
         return "amount"
     if unsupported_result(text, records.outcomes, question):
         return "result"
+    if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
+        claims = [unit]
     if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
         return "amount"
     # A detached result cannot silently promote an application or contract
