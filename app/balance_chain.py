@@ -557,7 +557,8 @@ def trace_streams(case_id, ids, *, complete=False, declared=None):
     Only read a layout when a trace needs to check a new balance link. Reuse the chain's exclusions
     for non-book headings, pending rows, reversals and liability books, including at physical seams.
     """
-    from . import db, event_resolution
+    from . import db, event_resolution, ledger_navigation, time_precision
+    declarations = dict(declared or {})
     areas = defaultdict(set)
     for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,
                 json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') area
@@ -578,15 +579,23 @@ def trace_streams(case_id, ids, *, complete=False, declared=None):
                     positions[fid] = index if fid not in positions else None
             positions = {fid: pos for fid, pos in positions.items() if pos is not None}
             if len(positions) >= 2:
-                # Never use a rank inferred from this very balance chain to
-                # reject a competing reading of it. Only retained, independent
-                # declarations can exclude a link in the opposite direction.
-                if declared is None:
-                    declared = event_resolution._explicit_metadata(case_id, list(ids))
-                for fid, pos in positions.items():
-                    note = declared.get(str(fid))
-                    if note and note.get("posting_order"):
-                        stream[pos][0]["declared_order"] = (int(note["posting_order"]), set(note["order_scopes"]))
+                # The caller's slice omits intervening rows and the neighbours
+                # that can witness a reversal. Their independent declarations
+                # constrain the printout too, without adding them to positions.
+                missing = {row["flow_id"] for row, _ in stream
+                           if row and str(row["flow_id"]) not in declarations}
+                if missing:
+                    declarations.update(event_resolution._explicit_metadata(case_id, list(missing)))
+                numbered = []
+                for row, entry in stream:
+                    note = row and declarations.get(str(row["flow_id"]))
+                    if note and note.get("posting_order") and not note.get("order_basis"):
+                        row["declared_order"] = (int(note["posting_order"]), set(note["order_scopes"]))
+                        if entry.clock:
+                            numbered.append((row, entry.clock))
+                minutes = time_precision.whole_minutes(case_id, {r["flow_id"]: c[1] for r, c in numbered})
+                for row, (basis, stamp, day) in numbered:
+                    row["order_span"] = (basis, *ledger_navigation._written_span(stamp, day, row["flow_id"] in minutes))
                 yield key, stream, positions
 
 
@@ -823,12 +832,57 @@ def declared_before(earlier, later):
     return bool(left and right and left[0] < right[0] and not left[1].isdisjoint(right[1]))
 
 
+def _balance_link(a, b):
+    return a.balance is not None and b.balance is not None and b.balance - a.balance in b.movements
+
+
 def printed_link(stream, i, j):
-    """Check a balance link independently of clocks, respecting explicit order."""
+    """Check a proposed chronological link against its two declarations."""
     left, a = stream[i]
     right, b = stream[j]
-    return (a.balance is not None and b.balance is not None and b.balance - a.balance in b.movements
-            and not declared_before(right, left))
+    return _balance_link(a, b) and not declared_before(right, left)
+
+
+def _numbers_fit_clocks(postings):
+    """Can this scope's numbered rows occur in order within their written time spans?"""
+    # Check the entire shared scope in number order. Overlapping clocks can
+    # accommodate that order, but cannot hide a reversal across a coarse row.
+    previous = basis = latest = None
+    for number, span in sorted(postings, key=lambda item: item[0]):
+        if number == previous or span is None:
+            return False
+        domain, low, high = span
+        if latest is not None and (basis != domain or latest > high):
+            return False
+        previous, basis = number, domain
+        latest = max(latest, low) if latest is not None else low
+    return True
+
+
+def printed_sequence(stream, sequence, *, posted_only=False):
+    """Keep a closing alternative unless a consistent independent sequence excludes it."""
+    postings = defaultdict(list)
+    inverted = False
+    last = None
+    for i in sequence:
+        row, entry = stream[i]
+        if posted_only and (not row or len(entry.movements) != 1):
+            return False
+        # Do not discard a balance link on a local inversion. The same
+        # witnesses may contradict both the printout and the time reading.
+        if last is not None and not _balance_link(last, entry):
+            return False
+        last = entry
+        if row and (order := row.get("declared_order")):
+            number, scopes = order
+            for scope in scopes:
+                group = postings[scope]
+                if group and number < group[-1][0]:
+                    inverted = True
+                group.append((number, row.get("order_span")))
+    # A partial copy can repeat a valid comparison while omitting a
+    # contradiction in the full statement. Check every scope separately.
+    return not inverted or any(not _numbers_fit_clocks(group) for group in postings.values() if len(group) > 1)
 
 
 def competing_order(stream, ordered):
@@ -842,7 +896,7 @@ def competing_order(stream, ordered):
         for alternative in (sequence, sequence[::-1]):
             if len(alternative) == len(ordered) and all(a == b for a, b in zip(alternative, ordered)):
                 continue
-            if all(printed_link(stream, i, j) for i, j in zip(alternative, alternative[1:])):
+            if printed_sequence(stream, alternative):
                 return True
     return False
 

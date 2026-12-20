@@ -4334,7 +4334,7 @@ def ensure():
 
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.payer_name,f.payee_name,
-        f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
+        f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,f.resolution_policy,
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
         f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
         case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
