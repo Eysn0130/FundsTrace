@@ -4052,11 +4052,12 @@ def _remember_bank_name_policy(request, plan):
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
-        # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
+        # The current reader also checks short bank labels that are not
+        # opening-bank candidates. Record the check even if other fields
+        # already suffice to post transactions. An entirely source-only
+        # preview still cannot acquire new postings at commit.
+        request[key] = table_import.COUNTER_BANK_NAME_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):
