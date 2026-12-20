@@ -313,9 +313,13 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         proof = page_evidence(p)
         slug = p["slug"]
         # A numbered ASCII route alone need not be a record number.
-        slug_risk = (_language_risk(slug.upper(), original.upper())
-                     if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
-        if page_risk(p["title"], original, proof) or slug_risk:
+        unsafe = page_risk(p["title"], original, proof)
+        # Only an exact machine rendering of the verified title can rely
+        # on its spelling. An independent slug may contain a different claim.
+        if not unsafe and slug != folded_slug(p["title"]):
+            unsafe = (_language_risk(slug.upper(), original.upper())
+                      if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
+        if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
             neutral[p["slug"]] = key
