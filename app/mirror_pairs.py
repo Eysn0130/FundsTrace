@@ -2271,7 +2271,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     if unclosed:
         closed = {(payer["id"], payee["id"]) for payer, payee in
                   _closed_between(case_id, [pair for _, proposed, _ in unclosed for pair in proposed], dated,
-                                  account_claims=classes.ledger_claims[1])}
+                                  classes=classes)}
         for chosen, proposed, rest in unclosed:
             found.extend(chosen)
             if all((payer["id"], payee["id"]) in closed for payer, payee in proposed):
@@ -2304,7 +2304,7 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             weak_numbers.pop(flow_id, None)
         isolated = [(a, b) for a, b in isolated if a["id"] not in supported]
         # An isolated pair with both ledgers closed needs no shared number.
-        for payer, _ in _closed_between(case_id, isolated, dated, account_claims=classes.ledger_claims[1]):
+        for payer, _ in _closed_between(case_id, isolated, dated, classes=classes):
             weak_numbers.pop(payer["id"], None)
     gaps = _reciprocal_gaps(case_id, found, references, classes)
     if balance_conflicts is not None:
@@ -2818,62 +2818,9 @@ def _three_day(buckets, rules, boundary, spans=None):
 
 
 def _unresolved_movements(case_id):
-    """Index active, unposted rows which the effective ledger cannot show.
-
-    A direction or amount still under review can break a balance proof
-    just as a missing clock can. Use the raw account, currency and time
-    interval, including the stored account digest when no row was posted.
-    """
-    from . import balance_chain
-    spans = defaultdict(list)
-    with db.raw_rows("""select
-            json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
-            json_extract_string(r.details_json,'$.balance_chain_row') facts,
-            json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
-        from import_records r left join import_source_operations o
-          on o.case_id=r.case_id and o.source_id=r.source_id
-        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
-            [case_id]) as records:
-        for record in records:
-            data = json.loads(record["evidence"] or "{}")
-            raw = data.get("row") or {}
-            own, unit = balance_chain.account_key(raw.get("self_account")), raw.get("currency") or ""
-            if not own:
-                key, _ = balance_chain.pending_entry(record["facts"])
-                if not key:
-                    continue
-                own, unit = key
-            issues = data.get("issues", ())
-            if "invalid_currency" in issues:
-                unit = ""
-            utc = raw.get("trade_time_utc")
-            clock = utc or raw.get("trade_time")
-            if not raw and not record["time_evidence_limited"]:
-                # Invalid direction can withhold the posting entirely while
-                # leaving its original, already interpreted clock intact.
-                clocks = {(item.get("wall_clock"), item.get("utc"))
-                          for item in json.loads(record["time_evidence"] or "{}").get("values", ())
-                          if item["role"] in {"transaction", "unspecified"}}
-                if len(clocks) == 1:
-                    wall, utc = clocks.pop()
-                    # A source wall clock is verbatim, including YYYYMMDDHHMMSS.
-                    # An unreadable clock cannot bound a competing movement.
-                    from .table_import import _time
-                    parsed = _time(wall) if wall else None
-                    clock = utc or (parsed.isoformat() if parsed else None)
-            if not clock or "conflicting_time" in issues:
-                low, high = datetime.min, datetime.max
-            else:
-                low = datetime.fromisoformat(clock).replace(tzinfo=None)
-                if not utc and low.time() == time.min:
-                    high = datetime.combine(low.date(), time.max)
-                elif not low.second and not low.microsecond and not time_precision.writes_seconds(record, stamp=low):
-                    high = _clamped(low, _MINUTE)
-                else:
-                    high = low if low.microsecond else _clamped(low, _SECOND)
-            spans[own, unit, bool(utc)].append((low, high))
-    return _movement_counts(spans)
+    """One case-local index for both balance gaps and same-amount competition."""
+    from .mirror_unposted import Index
+    return Index(case_id)
 
 
 def _movement_counts(spans):
@@ -2899,7 +2846,7 @@ def _movement_counts(spans):
     return count
 
 
-def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
+def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False, classes=None):
     """The pairs whose two ledgers are both closed and gapless from the earlier record less TOLERANCE to
     the later one plus it (a date-only record: its whole day): each chains by its balances in the order of
     its records' own times, by balance_chain.closed_by_time in one read (P0-M; v21, ruling of 2026-12-11:
@@ -2908,10 +2855,12 @@ def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False):
     windows = list(_ledger_spans(pairs, dated))
     spans = [(row["self_account"], row["currency"], low, high) for row, (low, high) in windows]
     identified = [(payer["id"], payee["id"]) for payer, payee in pairs] if named else None
+    if classes is not None:
+        account_claims = classes.ledger_claims[1]
     closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
                                           same_side=same_side_representatives(case_id)) if spans else []
     if any(closed):
-        overlaps = _unresolved_movements(case_id)
+        overlaps = classes.unresolved if classes is not None else _unresolved_movements(case_id)
         for index, (row, (low, high)) in enumerate(windows):
             offset = row["trade_time"] - _clock(row)
             if closed[index] and overlaps(row["raw_self_account"], row["currency"], row["trade_time_utc"] is not None,
@@ -3473,7 +3422,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     # Each ledger must show it lacks no record between the two (P0-M): a
     # record whose counterpart is missing would otherwise fold with the only
     # other one of its key within three days.
-    pairs = _closed_between(case_id, pairs, dated, account_claims=classes.ledger_claims[1], named=True)
+    pairs = _closed_between(case_id, pairs, dated, classes=classes, named=True)
     if proof_order is not None:
         for payer, payee in pairs:
             _record_order(proof_order, payer, payee, dated)
@@ -3803,6 +3752,10 @@ class _Classes:
             self.members[kept].update((flow_id, kept))
         self.order = {}
         self.stable(set(self.kept) | set(self.kept.values()))
+
+    @cached_property
+    def unresolved(self):
+        return _unresolved_movements(self.case_id)
 
     @cached_property
     def ledger_claims(self):
@@ -4336,7 +4289,8 @@ def _closed_side_folds(case_id, groups, found, classes, apart, disputed):
     batch = _GroupBatch(case_id, candidates, classes, apart)
     pending = {group["key"]: _GroupPairs(case_id, group["sides"], batch=batch) for group in candidates
                if all(key in batch.rows for key in group["members"])}
-    snapshot = mirror_closed_side.snapshot(case_id, list(pending.values()), reversals=classes.reversals)
+    snapshot = mirror_closed_side.snapshot(case_id, list(pending.values()), reversals=classes.reversals,
+                                           pending=classes.unresolved)
     proofs, settled = [], set()
     for key, group in pending.items():
         outcome = mirror_closed_side.prove(case_id, group, established=established, snapshot=snapshot)
