@@ -204,7 +204,7 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, size_bytes, suffix, request_json, expires_at
+    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, size_bytes, suffix, request_json, expires_at, revoked_revision
                        from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
@@ -228,29 +228,44 @@ COMMITTED_REVISION = "_column_preview_revision_v1"
 _LIVE_STAGES = frozenset({"ready", "parsing", "importing", "done"})
 
 
-def _bound_revision(session):
-    """The revision whose questions stay readable for this session, or None."""
-    from .. import import_ready_evidence, imports
+def _stored_revision(session):
+    """Retention follows the saved revision, not file availability or expiry."""
+    from .. import import_ready_evidence
 
-    if session is None:
+    if session is None or session["stage"] not in _LIVE_STAGES:
         return None
     request = json.loads(session["request_json"] or "{}")
-    if session["stage"] != "done" and not imports.replacement_current(session, request):
+    return ((request.get(import_ready_evidence._KEY) or {}).get("revision")
+            if session["stage"] == "ready" else request.get(COMMITTED_REVISION))
+
+
+def _bound_revision(session, *, explain=False):
+    """A retained question may be displayed only on the same live source."""
+    from .. import imports
+
+    revision = _stored_revision(session)
+    if not revision:
         return None
-    if session["stage"] == "ready":
-        # As import_ready_evidence.require_revision: a retained, unexpired preview only.
-        if (session["source_state"] != "retained" or not session["expires_at"]
-                or session["expires_at"] <= imports._now()):
+    if session["stage"] == "done":
+        # A withdrawn or replaced import takes no late answers.
+        if not db.q_raw("""select 1 from import_source_operations where case_id=? and source_id=? and active""",
+                        [session["case_id"], session["import_id"]]):
             return None
-        return (request.get(import_ready_evidence._KEY) or {}).get("revision")
-    if session["stage"] not in _LIVE_STAGES:
-        return None
-    # An imported source withdrawn or replaced since takes no late answers.
-    if session["stage"] == "done" and not db.q_raw(
-            """select 1 from import_source_operations where case_id=? and source_id=? and active""",
-            [session["case_id"], session["import_id"]]):
-        return None
-    return request.get(COMMITTED_REVISION)
+    else:
+        try:
+            imports.require_replacement(session, json.loads(session["request_json"] or "{}"))
+        except ServiceError:
+            if explain:
+                raise
+            return None
+        if session["stage"] == "ready":
+            if session["source_state"] != "retained" or not session["expires_at"]:
+                return None
+            if session["expires_at"] <= imports._now():
+                if explain:
+                    raise ServiceError(409, "ready_evidence_expired", "预览已到期，请按原映射重新预览")
+                return None
+    return revision
 
 
 def _live(case_id, import_id, revision, source_sha256=None):
@@ -258,7 +273,7 @@ def _live(case_id, import_id, revision, source_sha256=None):
     from .. import imports
 
     session = _session_state(case_id, import_id)
-    if revision is None or _bound_revision(session) != revision:
+    if revision is None or _bound_revision(session) != revision or session["revoked_revision"] == revision:
         return False
     if source_sha256 is None:
         return True
@@ -269,7 +284,8 @@ def _live(case_id, import_id, revision, source_sha256=None):
     except ServiceError:
         return False
     # The read may have waited through a replacement or a withdrawal.
-    return _bound_revision(_session_state(case_id, import_id)) == revision
+    current = _session_state(case_id, import_id)
+    return _bound_revision(current) == revision and current["revoked_revision"] != revision
 
 
 def _layout(case_id, import_id, preview):
@@ -716,7 +732,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 # new proof from an expired preview.
                 session = _session_state(case_id, import_id)
                 if (session and session["stage"] != "ready" and session["source_state"] == "retained"
-                        and session["sha256"] == scope["source_sha256"] and _bound_revision(session) == revision):
+                        and session["sha256"] == scope["source_sha256"] and _bound_revision(session) == revision
+                        and session["revoked_revision"] != revision):
                     return decision
                 return "stale"
             except import_proofs.Unreadable:
@@ -1317,12 +1334,17 @@ def settle(app, timeout):
     return for_app(app).wait_idle(timeout)
 
 
-def _require(case_id, import_id, revision):
+def _require(case_id, import_id, revision, *, history=False):
     from .. import imports
 
-    imports._session(case_id, import_id)  # 404 for another case's or a missing import
-    if not _live(case_id, import_id, revision):
+    session = imports._session(case_id, import_id)
+    if not revision or _stored_revision(session) != revision or _bound_revision(session, explain=True) != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    if not history:
+        if session["revoked_revision"] == revision:
+            raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新预览")
+        imports._source(session)
+    return session
 
 
 def _retry(service, import_id, item):
@@ -1408,7 +1430,7 @@ def _terminal_positions(case_id, import_id, revision):
                                 suffix, created_at, expires_at, sha256, size_bytes
                          from import_sessions where case_id=? and import_id=? and stage in ('ready','done')""",
                        [int(case_id), import_id])
-    if not records or not revision or _bound_revision(records[0]) != revision:
+    if not records or not revision or _bound_revision(records[0], explain=True) != revision:
         return None
     session = records[0]
     prefix = revision[:12]
@@ -1464,7 +1486,7 @@ def _terminal_positions(case_id, import_id, revision):
                     cells = import_ready_evidence._cells(snapshot, session, entry, {header},
                                                         imports._table_profile(session), physical_presence=True)
                 width = max((cell["column"] for cell in cells.get(header, ()) if cell.get("present", True)), default=0)
-                if not width or not _live(case_id, import_id, revision):
+                if not width or _bound_revision(_session_state(case_id, import_id), explain=True) != revision:
                     raise ServiceError(409, "ready_evidence_unreadable", "无法核对原表区，请检查原件并重新预览")
                 doc.setdefault("physical_widths", {})[str(header)] = width
             if width is None:
@@ -1525,9 +1547,17 @@ def poll(app, case_id, import_id, revision):
     # cannot be paired with an older database view missing its suggestions.
     inputs = _poll_inputs(app, case_id, import_id, revision)
     with db.read_snapshot():
-        decisions, issue = _staged_for_display(case_id, import_id, revision)
+        session = _require(case_id, import_id, revision, history=True)
+        decisions, issue = _staged_for_display(case_id, import_id, revision, session)
+        read_only = session["revoked_revision"] == revision
+        if read_only:
+            # A restored original can locate historical answers but never
+            # restart a plan or qualify a pending choice for write-back.
+            inputs = False, {}, set(), False
         progress = (_progress(case_id, import_id, revision, *inputs, decisions)
                     if issue is None else {"source_issue": issue, "planned": True, "questions": [], "pending": 0})
+        if read_only:
+            progress.update(read_only=True, planned=True)
         return {"revision": revision, "decisions": decisions, **progress}
 
 
@@ -1559,15 +1589,14 @@ def _positions(layout):
     return count
 
 
-def _staged_for_display(case_id, import_id, revision):
+def _staged_for_display(case_id, import_id, revision, session=None):
     """Check the retained original for both locations and active suggestions."""
-    _require(case_id, import_id, revision)
+    session = session or _require(case_id, import_id, revision, history=True)
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
     from .. import import_column_decision, imports
 
-    session = imports._session(case_id, import_id)
     try:
         imports._source(session)
     except ServiceError as error:
@@ -1577,13 +1606,18 @@ def _staged_for_display(case_id, import_id, revision):
         # position, any confirmation or authority to replace the batch.
         return [{**json.loads(row["decision_json"]), "position": row["position"], "status": "superseded"}
                 for row in rows], error.code
-    if _bound_revision(_session_state(case_id, import_id)) != revision:
+    if _bound_revision(_session_state(case_id, import_id), explain=True) != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     request = json.loads(session["request_json"] or "{}")
     decisions = []
     for row in rows:
         original = json.loads(row["decision_json"])
-        current = import_column_decision.suggestion(session, revision, row["position"], original)
+        if session["revoked_revision"] == revision:
+            # A historical suggestion needs no new evidence request. Do not
+            # grant use of the old cells to the proof or question readers.
+            current = original if import_column_decision.investigated(session, revision, row["position"], original) else None
+        else:
+            current = import_column_decision.suggestion(session, revision, row["position"], original)
         if current is None and not import_column_decision.investigated(session, revision, row["position"], original):
             original["agreement"] = {"admitted": False, "reason": "investigation_unserved"}
         decisions.append({"position": row["position"], **(current or original),
@@ -1600,19 +1634,19 @@ def _prune(case_id):
         session = _session_state(case_id, import_id)
         # After the import a plan is kept only while its questions are unanswered (late answers).
         # Dropped here, at the case's next enqueue: memory only, bounded by the imports of this process.
-        if not _live(case_id, import_id, bound) or (session["stage"] != "ready" and not pending(case_id, import_id, bound)):
+        if _stored_revision(session) != bound or (session["stage"] != "ready" and not pending(case_id, import_id, bound)):
             with _plans_lock:
                 if _plans.get(import_id, (None, None))[1] == bound:
                     del _plans[import_id]
     with _plans_lock:
         left = [(import_id, bound) for import_id, (owner, bound, _keys) in _skipped.items() if owner == int(case_id)]
     for import_id, bound in left:
-        if not _live(case_id, import_id, bound):
+        if _stored_revision(_session_state(case_id, import_id)) != bound:
             with _plans_lock:
                 if _skipped.get(import_id, (None, None))[1] == bound:
                     del _skipped[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
-        if not _live(case_id, row["import_id"], row["preview_revision"]):
+        if _stored_revision(_session_state(case_id, row["import_id"])) != row["preview_revision"]:
             db.x("delete from import_column_decisions where import_id=? and preview_revision=?",
                  [row["import_id"], row["preview_revision"]])

@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { api } from '../lib/api';
 import { createImportWorkflow } from './import-workflow.mjs';
 
 const revision = 'a'.repeat(32);
@@ -490,7 +491,7 @@ test.each(['missing', 'empty', 'undecided'])('after the original deadline the %s
   } finally { flow.dispose(); vi.useRealTimers(); }
 });
 
-test.each(['network_error', 'source_changed', 'stop', 'revoke', 'edit'])(
+test.each(['network_error', 'broken_body', '503', 'source_changed', 'source_issue', 'stop', 'revoke', 'edit'])(
   'the queued rule commit while B is uploading survives only a transient progress failure: %s', async action => {
     vi.useFakeTimers();
     const b = Promise.withResolvers(), scope = new AbortController(), commits = [], reads = [];
@@ -501,6 +502,13 @@ test.each(['network_error', 'source_changed', 'stop', 'revoke', 'edit'])(
         columnDecisions: async id => {
           reads.push(id);
           if (reads.length === 1) return { revision, planned: false, pending: 0, questions: [], decisions: [] };
+          if (action === 'source_issue') return { revision, source_issue: 'source_changed', decisions: [] };
+          if (action === 'broken_body' || action === '503') {
+            vi.stubGlobal('fetch', async () => new Response(new ReadableStream({
+              pull(controller) { controller.error(new TypeError('synthetic interrupted body')); },
+            }), { status: action === '503' ? 503 : 200 }));
+            return api.columnDecisions('1', id, revision, scope.signal);
+          }
           throw Object.assign(new Error('synthetic read failure'), { code: action === 'source_changed' ? action : 'network_error' });
         },
         commit: async (id, body) => { commits.push([id, body.ready_revision]); return { case_id: '1', import_id: id }; },
@@ -518,10 +526,36 @@ test.each(['network_error', 'source_changed', 'stop', 'revoke', 'edit'])(
       b.resolve(preview('B'));
       await upload;
       await vi.advanceTimersByTimeAsync(1000);
-      expect(commits).toEqual(action === 'network_error' ? [['B', revision], ['A', revision]]
-        : ['source_changed', 'edit'].includes(action) ? [['B', revision]] : []);
+      expect(commits).toEqual(['network_error', 'broken_body', '503'].includes(action) ? [['B', revision], ['A', revision]]
+        : ['source_changed', 'source_issue', 'edit'].includes(action) ? [['B', revision]] : []);
       expect(repreview).not.toHaveBeenCalled();
       expect(askColumn).not.toHaveBeenCalled();
       if (action === 'network_error') expect(flow.snapshot().items[0].columnError).toContain('synthetic');
-    } finally { flow.dispose(); vi.useRealTimers(); }
+      if (action === 'broken_body') expect(flow.snapshot().items[0].columnError).toContain('字段进度读取中断');
+    } finally { vi.unstubAllGlobals(); flow.dispose(); vi.useRealTimers(); }
   });
+
+test('restored completed suggestions can only start a separate manual review', async () => {
+  const offered = suggestion('direction'), next = 'f'.repeat(32);
+  const previous = { ...preview('O'), stage: 'done', surface: 'v1', source_available: true,
+    result: { ok: 0, source_id: 'O', batch_id: '42', table_summary: { accepted: 0 } },
+    request: { ready_revision: revision } };
+  const previewLateColumns = vi.fn(async () => ({ import_id: 'N', committed: false, changed: [],
+    preview: preview('N', { automatic: false, ready_evidence: { revision: next } }) }));
+  const commit = vi.fn();
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume: previous,
+    client: { job: async () => previous, columnDecisions: async () => ({
+      revision, read_only: true, decisions: [offered], planned: true }), previewLateColumns, commit } });
+  try {
+    await flow.start();
+    await until(() => flow.snapshot().items[0].columnHistory);
+    expect(flow.snapshot().items[0].columnDecisions).toEqual([offered]);
+    await flow.confirmColumns('1', [offered.position]);
+    expect(previewLateColumns).not.toHaveBeenCalled();
+    await flow.reviewMapping('1');
+    expect(previewLateColumns).toHaveBeenCalledExactlyOnceWith('O',
+      { manual_review: true, ready_revision: revision, preview_only: true }, expect.any(AbortSignal));
+    expect(flow.snapshot().items[0]).toMatchObject({ importId: 'N', phase: 'ready', columnHistory: false });
+    expect(commit).not.toHaveBeenCalled();
+  } finally { flow.dispose(); }
+});

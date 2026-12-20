@@ -119,6 +119,17 @@ def read_lock():
             yield
 
 
+def after_db_scope(callback, *args):
+    """Persist an independent observation after the outer transaction (even on
+    rollback) or after releasing read admission. Never write from a reader."""
+    if in_read_snapshot():
+        _read_state.after.callback(callback, *args)
+    elif getattr(_transaction_state, "depth", 0):
+        _transaction_state.after.callback(callback, *args)
+    else:
+        callback(*args)
+
+
 @contextmanager
 def read_snapshot():
     """One request-owned committed reader, or the complete old locked path.
@@ -134,7 +145,7 @@ def read_snapshot():
         ready = _read_ready
     if ready is None or ready[0] is not _con or ready[1] != DB_PATH:
         raise RuntimeError("Database initialization has not completed")
-    with _read_admission:
+    with ExitStack() as after, _read_admission:
         if ready is not _read_ready or ready[0] is not _con or ready[1] != DB_PATH:
             raise RuntimeError("Database binding changed while entering a read snapshot")
         reader = _connect(ready[1])
@@ -149,6 +160,7 @@ def read_snapshot():
                 unsupported, reader = reader, None
                 unsupported.close()
             if reader is not None:
+                _read_state.after = after
                 _read_state.connection = reader
                 try:
                     yield True
@@ -451,12 +463,13 @@ def transaction():
     that failure before leaving the outer context.
     """
     _require_writable()
-    with _lock:
+    with _lock, ExitStack() as after:
         c = con()
         state = _transaction_state
         outermost = getattr(state, "depth", 0) == 0
         if outermost:
             c.execute("begin transaction")
+            state.after = after
             state.rollback_only = False
         state.depth = getattr(state, "depth", 0) + 1
         body_failed = False
@@ -703,6 +716,9 @@ create table if not exists import_sessions (
     updated_at timestamp default (current_timestamp at time zone 'UTC'),
     expires_at timestamp
 );
+
+-- A verified file conflict retires this grant, not the saved receipt.
+alter table import_sessions add column if not exists revoked_revision varchar;
 
 create table if not exists import_sources (
     source_id varchar primary key,

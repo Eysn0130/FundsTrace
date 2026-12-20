@@ -213,6 +213,16 @@ def remember_preview(import_id, result):
     db.x("update import_sessions set request_json=? where import_id=?", [encoded, import_id])
 
 
+def requires_revision(session, request):
+    """An absent caller revision does not make an expired manifest a legacy form.
+    After renewal, unversioned requests must not consume the new grant either."""
+    from . import imports
+
+    return bool(session.get("revoked_revision") or
+                (session["stage"] == "ready" and request.get(_KEY)
+                 and (not session["expires_at"] or session["expires_at"] <= imports._now())))
+
+
 def require_revision(session, revision, *, renew=False):
     from . import imports
 
@@ -224,6 +234,8 @@ def require_revision(session, revision, *, renew=False):
     manifest = request.get(_KEY)
     if not manifest or manifest["revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    if not renew and session.get("revoked_revision") == revision:
+        raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新预览")
     return manifest
 
 

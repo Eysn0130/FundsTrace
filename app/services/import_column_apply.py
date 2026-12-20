@@ -135,6 +135,8 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     manual = choices is None
     if manual and (not preview_only or not ready_revision):
         raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
+    if not manual and old["revoked_revision"] == revision:
+        raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新核对字段")
     batch = [] if manual else _late(old, revision, choices)
     if any(import_column_decision.previous_question(decision) for _, decision in batch):
         if ready_revision is None:

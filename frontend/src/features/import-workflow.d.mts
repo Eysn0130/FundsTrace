@@ -2,6 +2,7 @@ import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession } from
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
+export function sourceIssueMessage(code: string): string;
 export type ImportPhase = 'queued' | 'uploading' | 'previewing' | 'ready' | 'committing' | 'polling' | 'done' | 'failed' | 'unknown' | 'skipped';
 export interface ImportItem {
   id: string; filename: string; directory: boolean; phase: ImportPhase; importId: string | null;
@@ -24,6 +25,7 @@ export interface ImportItem {
   columnsPending?: number;
   checkedColumns?: string[];
   columnError?: string;
+  columnHistory?: boolean;
   autoHeld?: boolean;
   replacement?: { batchId: string; rowsChanged: boolean };
 }

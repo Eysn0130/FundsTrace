@@ -85,8 +85,12 @@ export const api = {
     request<ModelTrialResult>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/layout-review/reference-policy-trial`, { ...json(body), signal }),
   importColumnEvidence: (id: string, importId: string, body: ImportColumnEvidenceRequest, signal?: AbortSignal) =>
     request<ImportColumnEvidence>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/layout-review/column-evidence`, { ...json(body), signal }),
-  columnDecisions: (id: string, importId: string, revision: string, signal?: AbortSignal) =>
-    request<ColumnUseDecisions>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions?${new URLSearchParams({ revision })}`, { signal }),
+  columnDecisions: async (id: string, importId: string, revision: string, signal?: AbortSignal) => {
+    const value = await request<ColumnUseDecisions | null>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions?${new URLSearchParams({ revision })}`, { signal });
+    if (signal?.aborted) throw new DOMException('操作已中止。', 'AbortError');
+    if (!value) throw new ApiError('network_error', '字段进度读取中断，请稍后从导入记录查看。');
+    return value;
+  },
   askColumn: (id: string, importId: string, body: ColumnUseAskRequest, signal?: AbortSignal) =>
     request<ColumnUseAsked>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/column-decisions`, { ...json(body), signal }),
   previewLateColumns: (id: string, importId: string, body: ColumnApplyRequest | ColumnMappingReview, signal?: AbortSignal) =>

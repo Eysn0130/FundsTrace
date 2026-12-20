@@ -1248,6 +1248,12 @@
             "title": "Questions",
             "type": "array"
           },
+          "read_only": {
+            "default": false,
+            "description": "Historical locations and answers only. Repreview before any new confirmation.",
+            "title": "Read Only",
+            "type": "boolean"
+          },
           "revision": {
             "title": "Revision",
             "type": "string"
