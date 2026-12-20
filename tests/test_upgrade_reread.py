@@ -2378,7 +2378,7 @@ def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(cl
     decision_queue._queues.discard(queue)
 
 
-@pytest.mark.parametrize("control", ["restored", "unknown_program", "different_revision", "changed_file"])
+@pytest.mark.parametrize("control", ["restored", "unknown_program", "different_revision", "changed_file", "lost_before_screen"])
 def test_only_a_proven_generation_44_probe_refusal_can_recover(client, database, make_case, monkeypatch, control):
     # Reproduce the generation 44 status of the old *system* check.
     # The registration, inaccessible file, revocation and snapshot are real.
@@ -2407,8 +2407,17 @@ def test_only_a_proven_generation_44_probe_refusal_can_recover(client, database,
         analysis_snapshot.invalidate(cid)
     if control == "changed_file":
         path.write_bytes(original[:-1] + b"!")
-    outcome = start(monkeypatch)
+    if control == "lost_before_screen":
+        upgrade_reread._mark_due()
+        assert status(client, cid)["restoring"]
+        path.rename(path.with_suffix(".away"))
+        outcome = upgrade_reread.run_pending()
+    else:
+        outcome = start(monkeypatch)
     updated = status(client, cid)
+    assert not updated["restoring"]
+    if control == "lost_before_screen":
+        assert updated["needs_review"][0]["reason"] == "source_missing"
     if control == "restored":
         assert outcome == {"reread": 1, "skipped": 0}
         assert not updated["needs_review"] and updated["revert_available"]
@@ -2419,7 +2428,9 @@ def test_only_a_proven_generation_44_probe_refusal_can_recover(client, database,
         assert updated["needs_review"] and not updated["revert_available"]
         assert not updated["summary"].get("restored")
         if control == "changed_file":
+            assert updated["needs_review"][0]["reason"] == "source_changed"
             path.write_bytes(original)
+            assert status(client, cid)["needs_review"][0]["reason"] == "restore_failed"
         else:
             assert outcome == {"reread": 0, "skipped": 0}
     assert start(monkeypatch) == {"reread": 0, "skipped": 0}
@@ -2428,3 +2439,49 @@ def test_only_a_proven_generation_44_probe_refusal_can_recover(client, database,
         assert revert_current(client, cid).status_code == 200
         assert counted(client, cid) == (2, "130.00")
         assert start(monkeypatch) == {"reread": 0, "skipped": 0}
+
+
+@pytest.mark.parametrize("change", ["import", "during", "snapshot"])
+def test_restored_file_cannot_reauthorize_an_unusable_rollback_point(client, database, make_case, monkeypatch, change):
+    cid, sid, put_back = two_originals(client, database, make_case, "Synthetic later user decision")
+    upgrade(monkeypatch)
+    start(monkeypatch)
+    initial = status(client, cid)
+    put_back()
+    folder = Path(upgrade_reread._row(cid)["snapshot_dir"])
+    old = {"expected_revision": initial["revert_revision"]}
+    url = f"/api/v1/cases/{cid}/reread/revert"
+    current = counted(client, cid)
+    if change == "snapshot":
+        (folder / "flows.parquet").rename(folder / "held")
+        assert not status(client, cid)["revert_available"]
+        assert client.post(url, json=old).status_code == 409
+    elif change == "import":
+        load(client, cid, HEADER + "2026-03-03 10:00:00,000101,000606,7.00,支,CNY\n", "new.csv")
+        assert client.post(url, json=old).status_code == 409
+        current = counted(client, cid)
+        assert current == (4, "157.00")
+    else:
+        prepare = upgrade_reread._prepare
+        added = []
+
+        def mark(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            fid = database.q_raw("select min(id) id from flows where case_id=?", [cid])[0]["id"]
+            assert client.post("/api/track", json={"case_id": cid, "flow_ids": [fid]}).json()["added"] == 1
+            added.append(fid)
+            return result
+
+        monkeypatch.setattr(upgrade_reread, "_prepare", mark)
+    start(monkeypatch)
+    after = status(client, cid)
+    assert not after["restoring"] and not after["revert_available"]
+    assert not after["summary"].get("restored") and counted(client, cid) == current
+    assert after["needs_review"][0]["source_id"] == sid
+    assert client.post(url, json=old).status_code == 409
+    if change == "during":
+        assert len(added) == 1 and tracked(database, cid)
+    if change == "snapshot":
+        (folder / "held").rename(folder / "flows.parquet")
+        assert status(client, cid)["revert_available"]
+        assert client.post(url, json=old).status_code == 200

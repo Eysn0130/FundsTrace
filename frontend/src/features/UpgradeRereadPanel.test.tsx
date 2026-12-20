@@ -188,6 +188,19 @@ describe('a re-read that waits for the user', () => {
     expect(screen.getByRole('button', { name: '重新应用升级' })).toBeTruthy();
   });
 
+  it('shows why a restored original still needs checking without promising a revert', async () => {
+    const read = status({ restoring: true, revert_available: false, revert_revision: null,
+      revert_blocked: '升级前的快照不完整或无法核实，不能退回',
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成.csv', reason: 'source_changed' }] });
+    render(<UpgradeRereadPanel client={client({ reread: async () => read, reviewRereadSource: vi.fn() })}
+      caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect(await screen.findByText(/原件内容已变化，原批次已保留/)).toBeTruthy();
+    expect(screen.getByText(/快照不完整/)).toBeTruthy();
+    expect(screen.queryByText(/退回照常可用/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '退回上一修订' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新预览' })).toBeNull();
+  });
+
   it('lists an original it cannot read now without offering a preview of it', async () => {
     render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'none', summary: null, message: null,
       needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 移走.csv', reason: 'source_missing' }] }),

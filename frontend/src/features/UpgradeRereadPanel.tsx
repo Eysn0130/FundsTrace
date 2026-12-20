@@ -10,6 +10,8 @@ const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
   posting_order_repreview: '记账顺序的原件依据有变化，已保留原批次。请重新预览后确认',
   reread_held_at_write: '写入时出现预览时没有的待核行',
+  source_changed: '原件内容已变化，原批次已保留。请放回原件，再打开导入记录重新预览',
+  source_unreadable: '暂时无法读取原件，原批次已保留。请检查文件后再打开导入记录',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
 // An original back after it could not be read: read again at a start only after a re-read that
@@ -128,7 +130,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
       ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…`
       : queued ? '已排队：其他案件正在重读，完成后自动开始。' : '已排队按新版本重读本案保存的原文件…'}</p>}
     {status.message && !['running', 'pending', 'reverted'].includes(state) && <p>{status.message}</p>}
-    {status.restoring && <p role="status">正在按新版本补读恢复的原件；这仍是同一次升级，退回照常可用。</p>}
+    {status.restoring && <p role="status">正在按新版本补读恢复的原件。</p>}
     {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
       {`${entry.currency || '未知币种'}（按不同流水计）：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），内容变化 ${entry.changed} 笔`}</p>)}
     {state === 'current' && summary && summary.rows.length > 0 && <details>

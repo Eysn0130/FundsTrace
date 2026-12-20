@@ -468,8 +468,10 @@ def _due():
         for row in db.q_raw("""select case_id from case_rereads where generation=? and coalesce(declined_generation,0)<?
                 and state in ('current','none','pending','waiting') and (review_json like ? or review_json like ?) order by case_id""",
                             [REREAD_GENERATION, REREAD_GENERATION, f'%"{MISSING}"%', f'%"{_REFUSED_PROBE}"%']):
-            if row["case_id"] not in due and _restored(row["case_id"], _row(row["case_id"]) or {}):
-                due.append(row["case_id"])
+            cid = row["case_id"]
+            saved = _row(cid) or {}
+            if cid not in due and _restored(cid, saved):
+                due.append(cid)
         return sorted(due)
 
 
@@ -478,6 +480,40 @@ def _due():
 # the same P5 snapshot format. This list grants no P6 compatibility.
 _REFUSED_PROBE = "ready_evidence_unavailable"
 _AFFECTED_PROBES = frozenset({"7386b22a20fafe3018394095c8799c3d", "65190a3fcc16bcc562997fdb73449327"})
+
+
+def _snapshot_evidence(case_id, row):
+    """Check the entire registered rollback point before extending or restoring it."""
+    import duckdb
+    try:
+        directory = Path(row["snapshot_dir"])
+        if not _revision_folder(directory) or directory.parent.name != str(case_id):
+            return None
+        path = directory / "manifest.json"
+        if path.is_symlink():
+            return None
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if manifest["case_id"] != case_id or set(manifest["tables"]) != {*_case_tables(), "tracked_flows"}:
+            return None
+        for table, entry in manifest["tables"].items():
+            path = directory / (table + ".parquet")
+            if path.is_symlink() or not path.is_file() or _file_digest(path) != entry["sha256"]:
+                return None
+        name = row.get("mapping_file") or "mapping.parquet"
+        if not re.fullmatch(r"mapping(?:-[a-f0-9]{32})?[.]parquet", name):
+            return None
+        mapping = directory / name
+        if mapping.is_symlink() or not mapping.is_file():
+            return None
+        db.q_raw("select new_id, old_id from read_parquet(?) limit 0", [str(mapping)])
+        return manifest, _file_digest(mapping)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, duckdb.Error):
+        return None
+
+
+def _anchored(case_id, row):
+    return (analysis_snapshot.revision(case_id) == row.get("write_revision")
+            and _tracked_digest(case_id) == row.get("tracked_digest"))
 
 
 def _interrupted_probes(case_id, row, sources):
@@ -492,7 +528,7 @@ def _interrupted_probes(case_id, row, sources):
         return set()
     import duckdb
     from . import imports
-    if analysis_snapshot.revision(case_id) != row["write_revision"] or _tracked_digest(case_id) != row["tracked_digest"]:
+    if not _anchored(case_id, row):
         return set()
     directory = Path(row["snapshot_dir"])
     if not _revision_folder(directory) or directory.parent.name != str(case_id):
@@ -544,8 +580,16 @@ def _restored(case_id, row):
     sources = _eligible(case_id)
     listed = {item["source_id"] for item in (json.loads(row["review_json"]) if row.get("review_json") else [])
               if item.get("reason") == MISSING}
-    listed.update(_interrupted_probes(case_id, row, sources))
+    retries = _interrupted_probes(case_id, row, sources)
+    if row.get("state") == "current" and not _can_extend(case_id, row, retries):
+        return []
+    listed.update(retries)
     return [source for source in sources if source["import_id"] in listed]
+
+
+def _can_extend(case_id, row, retries):
+    from . import imports
+    return _anchored(case_id, row) and (bool(retries) or row.get("code_identity") == imports.code_identity())
 
 
 # The persisted facts of a flow, by meaning (review L6): the business facts that
@@ -1442,6 +1486,9 @@ def reread_case(case_id):
     with db._lock:
         row = _row(case_id) or {}
         restoring = (row.get("generation") or 0) >= REREAD_GENERATION
+        if restoring and (row["state"] not in ("current", "none", "pending", "waiting")
+                          or (row.get("declined_generation") or 0) >= REREAD_GENERATION):
+            return "waiting"
         if _busy(case_id):
             # A read back finds the case busy: it is due again at the next start (its originals are
             # still listed), and the panel does not wait for it meanwhile.
@@ -1469,7 +1516,15 @@ def reread_case(case_id):
         sources = [source for source in sources if (source["sha256"], source["size_bytes"]) not in unavailable]
         previous = row
         # Added to the revision of this generation (its snapshot stays the one revert point).
-        appending = restoring and previous.get("state") == "current" and bool(previous.get("snapshot_dir"))
+        appending = restoring and previous.get("state") == "current"
+        if appending:
+            # The baseline is the main re-read's committed revision, never
+            # the revision at which an unrelated later import happens to end.
+            point = _snapshot_evidence(case_id, row)
+            if not point or not _can_extend(case_id, row, retries):
+                with _settlement(case_id):
+                    _set(case_id, restore_due=False)
+                return "waiting"
         with db.transaction():
             if restoring:
                 _set(case_id, restore_due=True, progress_done=0, progress_total=len(sources))
@@ -1519,6 +1574,11 @@ def reread_case(case_id):
                     or analysis_snapshot.revision(case_id) != current_revision
                     or restoring and (now.get("state") != previous.get("state")
                                       or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
+                raise _Moved()
+            if appending and (any(now.get(k) != previous.get(k) for k in (
+                    "generation", "write_revision", "tracked_digest", "code_identity", "snapshot_dir",
+                    "mapping_file", "review_json")) or not _anchored(case_id, now)
+                    or _snapshot_evidence(case_id, now) != point):
                 raise _Moved()
             # The probe cannot renew a revoked ticket. The old batch is
             # still active here; the new copy is verified again by _run.
@@ -1843,6 +1903,13 @@ def _settle(case_id, missing, **fields):
 def _settle_pending():
     """A case left pending with nothing readable to read again any more is settled, so its
     panel never waits for a run that will not come."""
+    # The worker has drained this start's due list. A current case
+    # marked before the first screen may no longer qualify by now.
+    for row in db.q_raw("select case_id from case_rereads where restore_due"):
+        case_id = row["case_id"]
+        with _settlement(case_id):
+            if (_row(case_id) or {}).get("restore_due"):
+                _set(case_id, restore_due=False)
     for row in db.q_raw("select case_id from case_rereads where state='pending'"):
         case_id = row["case_id"]
         with db.transaction():
@@ -1947,17 +2014,25 @@ def _still_to_review(case_id, row):
         return []
     active = {item["source_id"] for item in db.q_raw("""select source_id from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])}
-    if any(i.get("reason") == _REFUSED_PROBE for i in items):
-        from . import imports
-        for item in items:
-            if item.get("reason") == _REFUSED_PROBE and item["source_id"] in active:
-                session = imports._registered_original(case_id, item["source_id"])
-                if imports._source_availability_issue(session) == MISSING:
-                    item["reason"] = MISSING
+    from . import imports
+    for item in items:
+        if item["source_id"] not in active:
+            continue
+        if item["reason"] in ("source_changed", "source_unreadable", _REFUSED_PROBE):
+            try:
+                imports._source(imports._registered_original(case_id, item["source_id"]))
+            except ServiceError as error:
+                item["reason"] = error.code
+            else:
+                if item["reason"] != _REFUSED_PROBE:
+                    item["reason"] = RESTORE_FAILED
     # An original unreadable then and readable again now says so (the panel says what happens next).
-    back = {source["import_id"] for source in _restored(case_id, row)} if any(
+    back = {source["import_id"] for source in _eligible(case_id)} if any(
         item.get("reason") == MISSING for item in items) else set()
-    return [{**item, "reason": RESTORED} if item["source_id"] in back else item
+    reason = RESTORED
+    if back and row.get("state") == "current" and _blocked(case_id, row):
+        reason = RESTORE_FAILED
+    return [{**item, "reason": reason} if item["source_id"] in back else item
             for item in items if item["source_id"] in active]
 
 
@@ -2006,16 +2081,17 @@ def _state_message(state):
     return _STATES.get(state)
 
 
-def _blocked(case_id, row):
+def _blocked(case_id, row, *, check_snapshot=True):
     """Why the previous revision cannot be restored as it was, or None."""
     from . import imports
     # A snapshot is restored only under the program that wrote it: a later
     # update may have migrated or re-derived what the snapshot holds.
     if row.get("code_identity") != imports.code_identity():
         return UPDATED_AGAIN
-    if (analysis_snapshot.revision(case_id) != row.get("write_revision")
-            or _tracked_digest(case_id) != row.get("tracked_digest")):
+    if not _anchored(case_id, row):
         return BLOCKED
+    if check_snapshot and _snapshot_evidence(case_id, row) is None:
+        return "升级前的快照不完整或无法核实，不能退回"
     return None
 
 
@@ -2050,15 +2126,13 @@ def revert(case_id, *, expected_revision):
         # both issue a fresh write revision, even with the same snapshot.
         if not expected_revision or expected_revision != row.get("write_revision"):
             raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
-        if reason := _blocked(case_id, row):
+        if reason := _blocked(case_id, row, check_snapshot=False):
             raise ServiceError(409, "reread_revert_blocked", reason)
         directory = Path(row["snapshot_dir"])
-        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-        if manifest["case_id"] != case_id:
-            raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
-        for table, entry in manifest["tables"].items():
-            if _file_digest(directory / f"{table}.parquet") != entry["sha256"]:
-                raise ServiceError(409, "reread_revert_unavailable", "上一修订的快照已损坏，不能退回")
+        point = _snapshot_evidence(case_id, row)
+        if point is None:
+            raise ServiceError(409, "reread_revert_unavailable", "无法核实升级前的快照，不能退回")
+        manifest, _ = point
         mapping = _quoted(directory / (row.get("mapping_file") or "mapping.parquet"))
         for table in manifest["tables"]:
             if table == "tracked_flows":
