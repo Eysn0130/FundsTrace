@@ -2384,6 +2384,10 @@ class GraphExportView(BaseModel):
         return self
 
 
+class GraphHtmlDisplay(BaseModel):
+    edge_labels: Optional[list[str]] = Field(default=None, alias="edgeLabels")
+
+
 class GraphHtmlIn(BaseModel):
     """前端画布快照：所见即所得导出（保留节点位置/边线型/折点/标注及拖动位置）"""
     case_name: str = "资金图谱"
@@ -2397,6 +2401,8 @@ class GraphHtmlIn(BaseModel):
     # The canvas's G6 models, or /api/graph rows as returned (see _html_snapshot_models).
     nodes: list = []
     edges: list = []
+    # Read the canvas field switches, without embedding its other display settings.
+    display: Optional[GraphHtmlDisplay] = Field(default=None, exclude=True)
     view: Optional[GraphExportView] = None
 
     @model_validator(mode="after")
@@ -2418,10 +2424,11 @@ def export_graph_html(body: GraphHtmlIn):
     # the note, the drawing, the labels and the amounts all read that list.
     # With the exported canvas named, the same-pair note covers the records
     # behind its relations, as for PNG and PDF.
-    nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
+    nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h, bound=body.case_id is not None)
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
                                  _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
                                  membership=body.membership_digest, edges=edges, nodes=nodes,
+                                 edge_labels=body.display.edge_labels if body.display else None,
                                  window=body.view.time_window if body.view else None)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
@@ -2595,27 +2602,68 @@ def _html_money(value, code="CNY"):
     return f"{prefix}{sign}{re.sub(r'(?<=[0-9])(?=(?:[0-9]{3})+$)', ',', whole)}.{fraction}"
 
 
-def _html_edge_label(facts):
-    """Default canvas label for a raw graph relation submitted to HTML export."""
+def _html_count(value):
+    text = str(value)
+    return re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if re.fullmatch(r"-?[0-9]+", text) else "—"
+
+
+def _html_edge_label(facts, fields=("money",), *, compact=False):
+    """edgeLabel (static/app.js), including the choice to show no money or count."""
     if facts.get("kind") == "source_ledger":
         return ""
     cnt, total, totals = facts.get("cnt"), facts.get("total"), facts.get("amount_totals")
     rows = [row if isinstance(row, dict) else {} for row in totals] if isinstance(totals, list) else []
-    if cnt is None and total is None and not any(row.get("amount") is not None for row in rows):
-        return ""
-    text = str(cnt)
-    count = "—" if cnt is None else (re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if not isinstance(cnt, bool)
-                                     and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
-    pending = bool(facts.get("source_observation_notice"))
+    currencies = facts.get("currencies") or []
     moved = facts.get("counted_elsewhere")
-    if type(cnt) is int and cnt == 0 and type(moved) is int and moved > 0:
-        return "已计入另一连线"  # every record counted on another edge; a mixed edge keeps its label
-    if rows:
-        amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
-    else:
-        currencies = facts.get("currencies")
-        amounts = "—" if total is None else _html_money(total, currencies[0] if isinstance(currencies, list) and currencies else "CNY")
-    return f"原额合计{amounts}\n{count}（同笔待核）" if pending else f"{amounts}\n{count}"
+    lines = []
+    printed_currency = False
+    if "money" in fields:
+        if type(cnt) is int and cnt == 0 and type(moved) is int and moved > 0:
+            lines.append("已计入另一连线")
+        elif cnt is not None or total is not None or any(row.get("amount") is not None for row in rows):
+            count = "—" if cnt is None else _html_count(cnt) + "笔"
+            if rows:
+                amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
+            else:
+                code = currencies[0] if isinstance(currencies, list) and currencies else "CNY"
+                amounts = "—" if total is None else _html_money(total, code)
+            if "currency" in fields:
+                amounts = re.sub(r"^¥", "CNY ", amounts, flags=re.M)
+            printed_currency = bool(rows or (total is not None and currencies))
+            if facts.get("source_observation_notice"):
+                amounts, count = "原额合计" + amounts, count + "（同笔待核）"
+            if compact:
+                lines.append(f"{count}·{amounts}")
+            else:
+                lines.extend((amounts, count))
+    if "currency" in fields and not printed_currency:
+        codes = [row.get("currency") or "未标注币种" for row in rows] or currencies
+        if codes:
+            lines.append(" / ".join(codes))
+    if "summary" in fields and facts.get("summaries"):
+        lines.extend(facts["summaries"])
+    if "time" in fields and (start := facts.get("tmin")):
+        end = facts.get("tmax") or ""
+        lines.append(start if start == end else f"{start} ~ {end}")
+    return "\n".join(lines)
+
+
+def _edge_label_matches(row, label, fields):
+    """Accept only exact renderings, including the former count-first layout."""
+    from itertools import combinations
+    if not isinstance(label, str):
+        return False
+    # Old scripts omit display.edgeLabels. Match complete field combinations,
+    # never just an amount prefix with unverified text or other currencies.
+    options = ("money", "currency", "summary", "time")
+    choices = (fields,) if fields is not None else (
+        selected for size in range(len(options) + 1) for selected in combinations(options, size))
+    for selected in choices:
+        if label == _html_edge_label(row, selected):
+            return True
+        if "money" in selected and "·" in label and label == _html_edge_label(row, selected, compact=True):
+            return True
+    return False
 
 
 def _html_node_label(row):
@@ -2629,7 +2677,7 @@ def _html_node_label(row):
     for line in row.get("terminal_subtotals") or []:
         totals = line.get("amount_totals") or []
         money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
-        label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+        label += f"\n{line.get('label', '')} {_html_count(line.get('cnt'))}笔·{money}"
     return label
 
 
@@ -2666,7 +2714,7 @@ def _html_counted_on_text(facts, nodes):
     return f"本连线有 {moved} 条记录计入另一连线{'、'.join(named)}，此处不重复计。"
 
 
-def _html_snapshot_models(nodes, edges, width, height):
+def _html_snapshot_models(nodes, edges, width, height, *, bound=False):
     """One G6 model list for the HTML export, whichever shape was posted.
 
     The canvas posts G6 models (``id``; facts under ``data``). A script may post
@@ -2727,9 +2775,10 @@ def _html_snapshot_models(nodes, edges, width, height):
             if merged or data is not None:
                 model["data"] = merged
         shown = model["data"] if isinstance(model.get("data"), dict) else {}
-        if model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
+        # Case-bound exports get their default labels from the live projection.
+        if not bound and model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
             model["label"] = label
-        if isinstance(model.get("data"), dict) and (text := _html_counted_on_text({**edge, **shown}, by_account)):
+        if not bound and isinstance(model.get("data"), dict) and (text := _html_counted_on_text({**edge, **shown}, by_account)):
             model["data"]["counted_on_text"] = text
         relations.append(model)
     return models, relations
@@ -2748,7 +2797,35 @@ def _snapshot_flow_ids(edges):
     return sorted(found)
 
 
-def _check_snapshot_edges(projection, edges):
+def _snapshot_projection(case_id, canvas_id, window, nodes, edges):
+    """Match the workbench's time projection, then its visible business scope."""
+    bounds = (dict(start=window.start, end=window.end, until=window.until,
+                   include_undated=window.include_undated) if window else {})
+    view = canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id, **bounds)
+    frame = _graph(case_id, canvas_id, view if window else None)
+    accounts = {row["account"] for row in frame["nodes"]}
+    pairs = {(row["source"], row["target"]) for row in frame["edges"]}
+    shown = [n.get("id") for n in nodes if isinstance(n, dict)]
+    relations = [(e.get("source"), e.get("target")) for e in edges if isinstance(e, dict)]
+    if (len(shown) != len(nodes) or len(relations) != len(edges)
+            or any(not isinstance(a, str) or a not in accounts for a in shown)
+            or any(not isinstance(a, str) or not isinstance(b, str) or (a, b) not in pairs for a, b in relations)):
+        raise HTTPException(409, "图谱含当前画布范围外的账户或关系，请刷新画布后再导出")
+    # Legacy requests can name a relation alone for its note. An isolated
+    # visible account still contributes its own unlinked cash and fee rows.
+    visible = set(shown) | {account for pair in relations for account in pair}
+    if visible == accounts and set(relations) == pairs:
+        return frame
+    try:
+        scoped = canvas_investigation.TimeInvestigationIn(
+            case_id=case_id, canvas_id=canvas_id, scope="visible", visible_accounts=sorted(visible),
+            visible_edges=[{"source": a, "target": b} for a, b in relations], **bounds)
+    except ValueError:
+        raise HTTPException(422, "图谱可见范围无效，请重新选择后导出") from None
+    return _graph(case_id, canvas_id, scoped)
+
+
+def _check_snapshot_edges(projection, edges, edge_labels=None):
     """Check amounts and their original members against the same live slice.
 
     A time filter can change a relation's members. A neighborhood or
@@ -2756,6 +2833,7 @@ def _check_snapshot_edges(projection, edges):
     or a source-only observation to another set of records.
     """
     current = {(row["source"], row["target"]): row for row in projection["edges"]}
+    accounts = {row["account"]: row for row in projection["nodes"]}
     for edge in edges:
         data = edge.get("data") if isinstance(edge, dict) else None
         source, target = (edge.get("source"), edge.get("target")) if isinstance(edge, dict) else (None, None)
@@ -2769,12 +2847,12 @@ def _check_snapshot_edges(projection, edges):
                 raise HTTPException(409, "图谱含当前关系以外的流水，请刷新画布后再导出")
             # A legacy request may name just the visible records for a note,
             # without making any assertion about count or amount.
-            if not edge.get("label") and data.keys() <= {"ids", "kind"}:
+            if edge.get("label") in (None, "") and data.keys() <= {"ids", "kind"}:
                 continue
         # Match the entire ordinary and source-ledger membership whenever
         # money is shown. A remaining valid ID does not prove an old total.
         if (("ids" in data and set(map(int, ids)) != members)
-                or any(data[k] != row.get(k) for k in _HTML_EDGE_FACTS if k in data and k != "ids")
+                or any(data[k] != row.get(k) for k in _HTML_EDGE_FACTS if k in data and k not in ("ids", "counted_elsewhere"))
                 or ("cnt" in data and type(data["cnt"]) is not int)):
             raise HTTPException(409, "图谱金额或成员已变化，请刷新后重新导出")
         if "ids" not in data:
@@ -2782,12 +2860,28 @@ def _check_snapshot_edges(projection, edges):
                 raise HTTPException(409, "无法按当前画布核实图谱金额，请刷新后重新导出")
             # Keep the rendered relation and its note on the same membership.
             data["ids"] = row["ids"]
+        # Only the live fold can say where a record was counted. A mixed
+        # edge keeps its own money label regardless of the old display hint.
+        for key in ("counted_elsewhere", "counted_on", "counted_on_text"):
+            data.pop(key, None)
+            if key in row:
+                data[key] = row[key]
+        if text := _html_counted_on_text(row, accounts):
+            data["counted_on_text"] = text
+        if edge.get("label") is None:
+            edge["label"] = _html_edge_label(row, ("money",) if edge_labels is None else edge_labels)
+        elif not _edge_label_matches(row, edge["label"], edge_labels):
+            raise HTTPException(409, "图谱连线标签已变化，请刷新画布后再导出")
 
 
 def _terminal_lines(node):
-    # Older G6 snapshots kept terminal subtotals in the label alone.
-    return [line for line in str(node.get("label") or "").splitlines()
-            if "笔·" in line and line.partition(" ")[0] in _TERMINAL_LABELS.values()]
+    # The remaining currencies follow the first money line without a count
+    # or category. Keep the entire suffix, including order and line breaks.
+    lines = str(node.get("label") or "").splitlines()
+    for index, line in enumerate(lines):
+        if "笔·" in line and line.partition(" ")[0] in _TERMINAL_LABELS.values():
+            return lines[index:]
+    return []
 
 
 def _check_snapshot_nodes(projection, nodes):
@@ -2796,16 +2890,13 @@ def _check_snapshot_nodes(projection, nodes):
         if not isinstance(node, dict):
             continue
         data = node["data"] if isinstance(node.get("data"), dict) else {}
-        subtotals = node.get("terminal_subtotals", data.get("terminal_subtotals"))
-        lines = _terminal_lines(node)
         keys = set(data).intersection(_HTML_NODE_FACTS) - {"is_main", "is_same_name"}
-        if not (subtotals or lines or keys):
-            continue
         account = node.get("id")
         row = current.get(account) if isinstance(account, str) else None
         if (not row or any(data[k] != row.get(k) for k in keys)
-                or subtotals is not None and subtotals != row.get("terminal_subtotals", [])
-                or lines and lines != _terminal_lines({"label": _html_node_label(row)})):
+                or any(item["terminal_subtotals"] != row.get("terminal_subtotals", [])
+                       for item in (node, data) if "terminal_subtotals" in item)
+                or _terminal_lines(node) != _terminal_lines({"label": _html_node_label(row)})):
             raise HTTPException(409, "图谱账户小计已变化，请刷新画布后再导出")
 
 
@@ -2839,7 +2930,7 @@ def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  edges=None, nodes=(), window=None):
+                  edges=None, nodes=(), window=None, edge_labels=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2855,13 +2946,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids if edges is None else None)
         if edges is not None and (edges or nodes):
-            # A canvas change does not advance the case revision. Read the
-            # same time slice as the drawing, including unlinked cash entries.
-            view = (canvas_investigation.TimeInvestigationIn(
-                case_id=case_id, canvas_id=canvas_id or 0, start=window.start, end=window.end,
-                until=window.until, include_undated=window.include_undated) if window else None)
-            projection = _graph(case_id, canvas_id or 0, view)
-            _check_snapshot_edges(projection, edges)
+            projection = _snapshot_projection(case_id, canvas_id or 0, window, nodes, edges)
+            _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)
         if edges is None and (expected is None or (membership is None and not flow_ids)):
             # The server cannot derive a bitmap's revision or selection from
