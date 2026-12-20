@@ -132,90 +132,136 @@ def _scan_windows(sample, low, high):
                             max(high, shift(end, mirror_pairs._BARE_AHEAD)))}
 
 
-def _include(bounds, sample, low, high):
-    key = sample["self_account"], sample["currency"], sample["amount"]
-    for start, end in _scan_windows(sample, low, high).values():
+def _include(bounds, key, windows):
+    for start, end in windows.values():
         first, last = bounds.get(key, (start, end))
         bounds[key] = min(first, start), max(last, end)
 
 
-def _movements(case_id, bounds, pending, *, peer=None):
-    """Prefetch the union on comparison clocks, including the whole first day."""
+def _movements(case_id, bounds, pending, *, peers=(), foreign_only=False):
+    """Index original postings, before discarding any by booked ledger or currency."""
     movements = {}
     if not bounds:
         return movements
-    keys = sorted(bounds)
-    rows = db.q_raw(f"""with keys as materialized (
-            select unnest(?::varchar[]) account, unnest(?::varchar[]) currency,
-                   cast(unnest(?::varchar[]) as decimal(18,2)) amount,
+    # Each amount needs only the union of its time ranges. An own card may
+    # be written alongside a completely different account on the same row.
+    ranges = {}
+    for (_, _, amount), (low, high) in bounds.items():
+        start, end = ranges.get(amount, (low, high))
+        ranges[amount] = min(start, low), max(end, high)
+    accounts = {key[0] for key in bounds}
+    rows = db.q_raw(f"""with ranges as (
+            select cast(unnest(?::varchar[]) as decimal(18,2)) amount,
                    unnest(?::timestamp[]) low, unnest(?::timestamp[]) high),
-        wanted as (select account from keys union select unnest(?::varchar[])),
-        {balance_chain._posted_claims_sql(case_id)},
-        targets as (
-            select k.*,m.raw spelling from keys k join possible m using(account))
-        select f.id, k.account ledger, k.currency unit, f.self_account, f.payer_account, f.payee_account,
-            f.raw_payer_account, f.raw_payee_account, c.cards,
+        wanted as (select unnest(?::varchar[]) account),
+        {balance_chain._posted_claims_sql(case_id)}
+        select f.id, f.self_account, f.raw_self_account, f.payer_account, f.payee_account,
+            f.raw_payer_account, f.raw_payee_account, c.own_numbers, c.peer_numbers,
             f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time, f.trade_time_utc,
             case when f.trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from {db.case_flows(case_id)} f join targets k on f.self_account=k.spelling
-          and (f.currency=k.currency or coalesce(f.currency,'') in ('CNY',''))
-          and f.amount=k.amount and (f.trade_time is null or coalesce(f.trade_time_utc,f.trade_time)
+        from {db.case_flows(case_id)} f join ranges k on f.amount=k.amount
+        left join origins c on c.id=f.id
+        where f.case_id=? and (f.trade_time is null or coalesce(f.trade_time_utc,f.trade_time)
               between cast(k.low as date) and k.high)
-        left join counter_cards c on c.id=f.id
-        where f.case_id=?
+          and (f.self_account in (select raw from possible) or f.raw_self_account in (select raw from possible)
+               or c.own_numbers is not null)
+          and (not ? or f.currency<>'CNY')
         union all by name (select raw possible_number,account possible_book from possible)""",
-            [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
-             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], [peer] if peer else [], case_id])
+        [[str(value) for value in ranges], [low for low, _ in ranges.values()], [high for _, high in ranges.values()],
+         sorted(accounts | set(peers)), case_id, foreign_only])
     possible = balance_chain._possible_books(rows)
     rows = [row for row in rows if row["id"] is not None]
-    mismatched = [row for row in rows if row["currency"] and row["currency"] != row["unit"]]
-    if mismatched:
-        defaulted = balance_chain._defaulted_postings(case_id, mismatched)
-        rows = [row for row in rows if not row["currency"] or row["currency"] == row["unit"] or row["id"] in defaulted]
+    defaulted = (balance_chain._defaulted_postings(case_id, rows)
+                 if not foreign_only and any(key[1] != "CNY" for key in bounds) else set())
     dated = _precision(case_id, rows)
+
+    def add(own, unit, amount, rival):
+        # Empty denotes an unresolved source currency. None indexes only
+        # stated non-CNY alternatives for a defaulted opposite posting.
+        if unit and unit != "CNY" and (foreign_only or (own, "CNY", amount) in bounds or amount is None):
+            movements.setdefault((own, None, amount), []).append(rival)
+        if not foreign_only and (not unit or amount is None or (own, unit, amount) in bounds):
+            movements.setdefault((own, unit, amount), []).append(rival)
+
     for row in rows:
         start, end = mirror_pairs._reach(row, dated) if row["trade_time"] is not None else (datetime.min, datetime.max)
-        key = row["ledger"], row["unit"], row["amount"]
+        unit = "" if row["id"] in defaulted else row["currency"] or ""
+        owners = balance_chain._direct_books(possible, (row["self_account"], row["raw_self_account"],
+                                                        *(row["own_numbers"] or ()))) & accounts
         for mover, peer, direction in (("payer", "payee", "out"), ("payee", "payer", "in")):
-            if row[mover + "_account"] == row["self_account"]:
-                account = row[peer + "_account"]
-                if row["raw_" + peer + "_account"] != account:
-                    account = None
-                alternatives = {account}
-                for original in (account, *(row["cards"] or ())):
-                    alternatives.update(possible.get(account_keys.competition_key(original), ()))
+            if row[mover + "_account"] != row["self_account"]:
+                continue
+            account, raw = row[peer + "_account"], row["raw_" + peer + "_account"]
+            originals = {account, raw, *(row["peer_numbers"] or ())}
+            alternatives = originals | balance_chain._direct_books(possible, originals)
+            if raw != account:
+                alternatives.add(None)
+            for own in owners:
+                # A name alone cannot spread the card to an unrelated ledger
+                # when this row actually names another account and peer.
+                name = row[peer + "_name"] if own == row["self_account"] else None
                 for candidate in alternatives:
-                    movements.setdefault(key, []).append(
-                        (row["id"], row["basis"], start, end, direction, candidate, row[peer + "_name"]))
-    for own in {key[0] for key in bounds}:
+                    add(own, unit, row["amount"], (row["id"], row["basis"], start, end, direction, candidate, name))
+    for own in accounts:
         for unit, amount, rival in pending.rivals_for(own):
-            if not unit or amount is None or (own, unit, amount) in bounds:
-                movements.setdefault((own, unit, amount), []).append(rival)
+            add(own, unit, amount, rival)
     return movements
 
 
-def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pending=None):
-    """Same movement, with the given peer or one that cannot be distinguished from it."""
-    direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
-    windows = _scan_windows(sample, low, high)
+def _rivals(movements, own, peer, direction, windows, units, value, names):
     peer_key = account_keys.competition_key(peer)
-    if snapshot is None:
-        bounds = {}
-        _include(bounds, sample, low, high)
-        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id), peer=peer)
-    else:
-        movements = snapshot.movements
-    found = set()
-    for unit in (sample["currency"], ""):
-        for amount in (sample["amount"], None):
+    for unit in units:
+        for amount in (value, None):
             for key, basis, start, end, side, account, name in movements.get((own, unit, amount), ()):
                 left, right = windows[basis]
                 if start > right or end < left or side in ("in", "out") and side != direction:
                     continue
                 if (not _written(account) or account_keys.competition_key(account) == peer_key
                         or name and name in names):
-                    found.add(key)
-    return found
+                    yield key
+
+
+def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pending=None, *, foreign=False):
+    """Same movement, with the given peer or one that cannot be distinguished from it."""
+    direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
+    windows = _scan_windows(sample, low, high)
+    if snapshot is None:
+        bounds = {}
+        _include(bounds, (own, sample["currency"], sample["amount"]), windows)
+        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id), peers=[peer])
+    else:
+        movements = snapshot.movements
+    units = (sample["currency"], "", None) if foreign else (sample["currency"], "")
+    return set(_rivals(movements, own, peer, direction, windows, units, sample["amount"], names))
+
+
+def currency_conflicts(case_id, rows, dated, pending, horizon):
+    """A booked default can never break a tie between two possible original currencies.
+
+    Query the opposite book from each *unverified* observation, not from
+    the currency of the proposed pair. Explicit CNY elsewhere on that
+    book does not resolve the ambiguity. Keep the ordinary CNY posting.
+    """
+    missing = balance_chain._defaulted_postings(case_id, rows)
+    if not missing:
+        return set()
+    bounds, checks, peers = {}, [], set()
+    for row in rows:
+        if row["id"] not in missing:
+            continue
+        paying = row["self_account"] == row["payer_account"]
+        other = row["payee_account" if paying else "payer_account"]
+        low, high = mirror_pairs._reach(row, dated)
+        low, high = mirror_pairs._clamped(low, -horizon), mirror_pairs._clamped(high, horizon)
+        if horizon == mirror_pairs.RULE_DAYS:
+            low, high = datetime.combine(low.date(), datetime.min.time()), datetime.combine(high.date(), datetime.max.time())
+        windows = _scan_windows(row, _wall(row, low), _wall(row, high))
+        _include(bounds, (other, row["currency"], row["amount"]), windows)
+        peers.add(row["self_account"])
+        checks.append((row, other, "in" if paying else "out", windows))
+    movements = _movements(case_id, bounds, pending, peers=peers, foreign_only=True)
+    return {row["id"] for row, other, direction, windows in checks
+            if any(_rivals(movements, other, row["self_account"], direction, windows, (None,), row["amount"], ()))}
 
 
 def _held(case_id, ids):
@@ -236,6 +282,7 @@ class Snapshot(NamedTuple):
     held: frozenset
     runs: dict
     movements: dict
+    defaulted: set
 
 
 def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
@@ -261,8 +308,11 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
             continue
         windows = closure_spans(group, scan)
         for side, rows in (("payer", group.payers), ("payee", group.payees)):
-            _include(bounds, rows[0], *windows[side][2:])
-    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds, pending))
+            sample = rows[0]
+            key = sample["self_account"], sample["currency"], sample["amount"]
+            _include(bounds, key, _scan_windows(sample, *windows[side][2:]))
+    defaulted = balance_chain._defaulted_postings(case_id, (r for g in groups for r in g.rows.values()))
+    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds, pending), defaulted)
 
 
 def _closures(case_id, groups, horizon, pending):
@@ -436,6 +486,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
     else:
         pending = mirror_pairs._unresolved_movements(case_id)
         closed, runs = _closures(case_id, [group], horizon, pending)
+    defaulted = snapshot.defaulted if snapshot is not None else balance_chain._defaulted_postings(case_id, rows.values())
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
@@ -445,7 +496,8 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         numbers[name + "_closed"] = 1
         closed_sides += 1
         wide = windows[name][2:]
-        rivals = _competitors(case_id, own, peer, sample, *wide, names, snapshot, pending) - {row["id"] for row in own_rows}
+        rivals = _competitors(case_id, own, peer, sample, *wide, names, snapshot, pending,
+                              foreign=any(r["id"] in defaulted for r in other_rows)) - {r["id"] for r in own_rows}
         numbers[name + "_rivals"] = len(rivals)
         if rivals:
             continue
@@ -453,7 +505,8 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         # last record (or before its first), including one whose peer is blank.
         other = other_rows[0]
         opposite = windows["payer" if name == "payee" else "payee"][2:]
-        beyond = _competitors(case_id, peer, own, other, *opposite, names, snapshot, pending) - {row["id"] for row in other_rows}
+        beyond = _competitors(case_id, peer, own, other, *opposite, names, snapshot, pending,
+                              foreign=any(r["id"] in defaulted for r in own_rows)) - {r["id"] for r in other_rows}
         numbers[name + "_opposite_outside_group"] = len(beyond)
         if beyond or len(other_rows) > len(own_rows):
             exceeded = exceeded or len(other_rows) > len(own_rows)
