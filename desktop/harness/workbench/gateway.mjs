@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { canvasBridge, preparePrompt } from './canvas-query.mjs';
 import { fileVersions } from './versions.mjs';
 import { inspectBrowserPoint } from './browser-point.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -53,6 +54,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   // not cancel the others), stops when its last binding is released, and a later open waits for that stop. If the
   // Host exits on its own, every binding on it is dropped and the next open starts a new one.
   const hosts = new Map();
+  let generation = 0;
+  const startCase = (caseId, caseKey, signal) => startHost({caseId, caseKey, identity:caseKey, signal,
+    onPhase:casePhase, canvasBridge:canvasBridge(backend.port, bootstrap, caseKey, signal)});
   // A Host started ahead of any window (prewarm): held by one reference until the first open of any case.
   let warm = null, warming = false, opened = false, letGo = false;
   // Once let go (an open took over, Main's deadline, quitting), a Host still being started ahead is let go as it arrives.
@@ -123,6 +127,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
   function retire(binding) {
     if (!binding.retired) {
       binding.retired = true;
+      binding.canvas?.abort();
       binding.abort.abort();
       for (const socket of binding.connections) socket.destroy();
     }
@@ -266,7 +271,10 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     });
     next.on('error',()=>{if (!res.headersSent) res.writeHead(502); res.end();});
     res.on('close',()=>next.destroy());
-    req.pipe(next);
+    if (binding?.host.canvas?.enabled && binding.canvas && req.method === 'POST' &&
+        target === binding.path+'api/session/prompt' && Number(req.headers['content-length']) <= 1024 * 1024) {
+      await preparePrompt(req, res, binding, next);
+    } else req.pipe(next);
   });
   server.on('upgrade',(req,client,head)=>{
     const view = authenticated(req), binding = bound(view,req.url);
@@ -311,6 +319,19 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       const view=owners.get(id);
       return [view?.binding, view?.tools].some(b => Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux'));
     },
+    bindCanvas(id, selection) {
+      const binding = owners.get(id)?.binding;
+      if (!binding || binding.retired || binding.path !== selection?.path) return;
+      binding.canvas?.abort();
+      binding.canvas = null;
+      const {caseId, canvasId, sessionId, revision} = selection;
+      if (caseId !== binding.caseId || typeof canvasId !== 'string' || !/^(0|[1-9]\d{0,17})$/.test(canvasId)
+          || typeof sessionId !== 'string' || !sessionId || sessionId.length > 256
+          || typeof revision !== 'string' || !/^[a-f0-9]{32}$/.test(revision)) return;
+      const lifetime = new AbortController();
+      binding.canvas = {canvasId, sessionId, revision, generation:++generation,
+        signal:lifetime.signal, abort:() => lifetime.abort()};
+    },
     async open(id,caseId) {
       const view=acquireView(id);
       const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null,entry:null,caseId};
@@ -334,7 +355,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         await startHost.purge?.(cases).catch(error=>console.warn('[agent-workbench] case clean-up skipped:', error?.message));
         if (view.opening!==binding) throw Error('Superseded');
         // The new reference is taken before the old one goes: reopening the same case keeps its Host.
-        binding.entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId,caseKey,identity:caseKey,signal,onPhase:casePhase}), abort.signal);
+        binding.entry=await acquireHost('case:'+caseKey, signal=>startCase(caseId,caseKey,signal), abort.signal);
         abort.signal.throwIfAborted();
         // The first open takes over from a Host started ahead (the same case shares it; another case lets it go).
         if (!opened) { opened = true; releaseWarm(); }
@@ -361,7 +382,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       try {
         const caseKey=await caseKeyOf(String(caseId), AbortSignal.timeout(30000));
         if (opened || letGo) return false;
-        const entry=await acquireHost('case:'+caseKey, signal=>startHost({caseId:String(caseId),caseKey,identity:caseKey,signal,onPhase:casePhase}));
+        const entry=await acquireHost('case:'+caseKey, signal=>startCase(String(caseId),caseKey,signal));
         warm = entry;
         if (opened || letGo) releaseWarm();
         await entry.opening;

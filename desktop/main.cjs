@@ -762,6 +762,10 @@ else {
             console.error('[agent-workbench] open failed:', error?.message); throw Error('隔离会话未能启动');
           });
         });
+        ipcMain.on('fundstrace:agent-canvas', (event, selection) => {
+          if (!quitting && updates.allowed(event, origin, owned)) agentGateway.bindCanvas(event.sender.id, selection);
+          event.returnValue = null;
+        });
         ipcMain.on('fundstrace:agent-revoke', event => {
           if (updates.allowed(event, origin, owned)) agentGateway.close(event.sender.id);
           event.returnValue = null;

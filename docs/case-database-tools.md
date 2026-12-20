@@ -5,9 +5,17 @@
 [工具注册](../app/services/case_database_review.py)为每次授权创建四个工具。模型不指定案件、库路径、修订或授权范围。
 
 - 复审由 [card_queue](../app/services/decisions/card_queue.py) 调用 `for_question(scope, active)`，随本题工具一起借给 MCP。仅为有分析修订的案件题注册。按本题 `member_ids`、`record_ids`、`anchor_id` 和 `record_id` 限定可回读的交易原格。其他竞争观察仍可查登记位置。
-- 画布的 Python 注册入口 `for_canvas(scope, active)` 返回本机 MCP 工具元组。宿主提供整数 `case_id`、`canvas_id`、`generation`、会话 `session_id`、`analysis_revision` 及本次绑定的存活检查。只可用于获准读全案的本机会话。画布限定发起窗口的授权，查询范围包含画布外的本案竞争。桌面宿主须在换案、换画布、重绑或退出时撤销原代次，即使回到原案也重新注册。工具注册本身无法证明桌面已接入。
+- 画布从[当前面板](prototypes/agent-workbench/live.js)和[画布绑定](prototypes/agent-workbench/dock.js)取得会话、所属画布和已显示的分析修订。只可用于获准读全案的本机模型。画布限定发起窗口的授权，查询范围包含画布外的本案竞争。仅收起再展开面板保留同一任务。换案、换画布、换会话、重绑、修订变化或退出撤销原授权，切回原案需重新提问。
 - 每次读取前和回送前核对绑定、授权、修订及适用的画布。两端共用[案件快照](../app/services/case_database.py)，各自持有下钻位置。位置只在发出它的注册内有效，最多保留最近 500 个，失效后重新汇总。
 - 查询值和必要原格只给授权本机模型。SQL 走 MCP 的限长文本参数，回执只存参数摘要与长度、结果摘要、计数和截断状态。画布本机 `logs/case-query.jsonl` 记时间、案件、语句摘要、涉及的表、行数和结果码。语句和原值不进回执或共享日志。四个工具的 `cited` 均为空，不能凭查询结果授予领域工具的已见记录、正式引文或写入权限。
+
+## 画布会话与上游升级
+
+- [网关](../desktop/harness/workbench/gateway.mjs)按窗口持有绑定。同一案件的多个窗口共用一个案件 Host。[Main 适配器](../desktop/harness/workbench/canvas-query.mjs)只对绑定路径的官方 `POST api/session/prompt` 关联会话号和提问请求号，原请求原样转发。仅识别有明确长度且不超过 1 MiB 的请求，超出、无有效绑定或注册失败时保留原会话功能，不借出查询权限。
+- [桌面专用入口](../desktop_backend.py)只接受 Main 的回环请求。[画布服务](../app/services/canvas_query.py)核案件创建时间、画布与分析修订，调用 `for_canvas(scope, active)` 取得本题四项定义。Main 持有注册号。Host 通过原父子管道接收定义和调用结果，不取得桌面认证头或数据库路径。每次提问分别注册，工具共享该题的查表和下钻状态。题目结束即撤销。遗留注册最长 30 分钟，一个桌面后端最多同时保留 128 项。
+- [案件 Host](../desktop/harness/workbench/host.mjs)用原 Web profile 装载[画布插件](../desktop/harness/workbench/canvas-plugin.mjs)。按 DSH 实际入队和取用的消息号关联请求，在 `ToolStep` 捕获之前用 `createScope`、`createMcpToolDefinition` 和 `tools.register` 逐个挂载 `mcp__fundstrace__case_db_*`，使用同一管道传递 MCP 工具清单和调用。只给当前 Agent，用前核对本机 9B 选择和 pi-ai 实际回环地址。排队提问各自持有授权。设置、浏览器和终端 Host 不挂载。普通会话历史按 DSH 原机制保存在本案，含查证调用的消息不得转给其他模型。
+- 可用的 DSH Skills 注册表在本题收到 `case-database` 规程。后台[复审规程](../app/services/decisions/procedures.py)仍由复审按题装入。知识库查证沿独立的[本机入口](../desktop/harness/knowledge/home-bridge.mjs)及其开关。四工具不授予 Wiki、通用库或复审会话访问权。
+- 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
 ## 查表和计数
 

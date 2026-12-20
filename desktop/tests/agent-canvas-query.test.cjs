@@ -1,0 +1,203 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {randomUUID} = require('node:crypto');
+const {EventEmitter, once} = require('node:events');
+const http = require('node:http');
+const names = ['schema', 'query', 'summary', 'drill'].map(s => 'case_db_' + s);
+const address = 'http://127.0.0.1:42001/v1';
+const local = {provider:'fundstrace-local', model:'qwen35-9b'};
+
+async function serve(t, handler) {
+  const server = http.createServer(async (req,res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    await handler(req, res, text && JSON.parse(text));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return server.address().port;
+}
+
+// Exercise the same Main and plugin callbacks without an installed runtime.
+// The real ToolStep, MCP definition, skill, relay and DuckDB run in test_canvas_query.py.
+async function setup(t) {
+  const {createGateway} = await import('../harness/workbench/gateway.mjs');
+  const {mountQueries} = await import('../harness/workbench/canvas-plugin.mjs');
+  const grants = new Map(), calls = [], registrations = [], forwarded = [];
+  let hold;
+  const port = await serve(t, async (req,res,body) => {
+    assert.equal(req.headers['x-fundstrace-desktop'], 'synthetic-main');
+    if (req.url === '/api/cases') return res.end(JSON.stringify([{id:1,created_at:'one'},{id:2,created_at:'two'}]));
+    assert.equal(req.url, '/__desktop/canvas-query');
+    if (req.headers['sec-fetch-site']) return res.writeHead(403).end();
+    assert.equal(req.headers['x-ft-canvas-owner'], 'desktop-main');
+    if (body.method === 'tools/list') {
+      const grant = randomUUID();
+      registrations.push(body);
+      grants.set(grant, body);
+      return res.end(JSON.stringify({grant, tools:names.map(name => ({name}))}));
+    }
+    if (body.method === 'revoke') {
+      grants.delete(body.grant);
+      return res.end('{}');
+    }
+    calls.push(grants.get(body.grant));
+    if (hold) { hold.started.resolve(); await hold.done.promise; }
+    res.end(JSON.stringify({content:[{type:'text',text:'synthetic result'}]}));
+  });
+  const hostPort = await serve(t, async (req,res,body) => {
+    assert.equal(req.headers['x-fundstrace-desktop'], undefined);
+    assert.equal(req.headers['x-ft-canvas-owner'], undefined);
+    forwarded.push(body);
+    res.end('accepted');
+  });
+  const hosts = [];
+  const startHost = async ({canvasBridge}) => {
+    const child = new EventEmitter(), channel = new EventEmitter(), ctx = new EventEmitter();
+    const tools = new Map(), writes = [];
+    ctx.effect = () => {};
+    for (const [from,to] of [[child,channel],[channel,child]]) {
+      from.connected = true;
+      from.send = value => {
+        assert.doesNotMatch(JSON.stringify(value), /synthetic-main|synthetic question|"grant"/);
+        if (from === child) writes.push(value);
+        to.emit('message', value);
+      };
+    }
+    mountQueries(ctx, channel, {
+      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{register(definition) {
+        const owned = tools.get(agent) || new Map();
+        tools.set(agent, owned);
+        owned.set(definition.rawName, definition);
+        return () => owned.delete(definition.rawName);
+      }}}}),
+      createMcpToolDefinition:(_ctx, def) => def,
+    });
+    const canvas = canvasBridge.attach(child);
+    const host = {ctx, tools, writes, canvas, port:hostPort, peer:'fixture', stop:async () => child.emit('exit')};
+    hosts.push(host);
+    return host;
+  };
+  const gateway = await createGateway({backendOrigin:'http://127.0.0.1:'+port, bootstrap:'synthetic-main', startHost});
+  t.after(() => gateway.dispose());
+  const open = async (id, sessionId, caseId='1') => {
+    const path = await gateway.open(id, caseId);
+    const bind = (selection={}) => gateway.bindCanvas(id, {path,caseId,sessionId,canvasId:'0',revision:'a'.repeat(32),...selection});
+    bind();
+    const post = async (url,body) => fetch(gateway.origin+url, {method:'POST',
+      headers:{...gateway.headersFor(id),'content-type':'application/json','x-ft-canvas-owner':'desktop-main'},
+      body:JSON.stringify(body)});
+    const prompt = async (changes={}) => {
+      const request = {sessionId, requestId:randomUUID(), mode:'queue', content:[{type:'text',text:'synthetic question'}],...changes};
+      const body = {type:'client-request',method:'session/prompt',payload:{args:{request}}};
+      const reply = await post(path+'api/session/prompt',body);
+      assert.equal(await reply.text(), 'accepted');
+      assert.deepEqual(forwarded.at(-1), body);
+      return {id:randomUUID(), source:{kind:'user',rpcId:request.requestId}};
+    };
+    return {bind,prompt,post,path};
+  };
+  return {gateway, hosts, calls, registrations, open, block(){
+    hold = {started:Promise.withResolvers(),done:Promise.withResolvers()};
+    return hold;
+  }};
+}
+
+function session(host,id) {
+  const {ctx,tools} = host;
+  const agent = {session:{id}, model:{current:()=>local}};
+  function claim(message, insert=true) {
+    if (insert) ctx.emit('agent/inbox/inserted', {agent,message});
+    ctx.emit('agent/inbox/claimed', {agent,message,turn:1});
+    return tools.get(agent)?.get('case_db_schema');
+  }
+  const route = (baseURL=address) => ctx.emit('llm-pi-ai/request-headers',
+    {...local,sessionId:id,baseURL},{},()=>({}));
+  const call = (def, as=agent, signal=new AbortController().signal) =>
+    def.call({}, {agent:as,toolStep:{agent:as},signal});
+  return {agent,claim,route,call};
+}
+
+test('a shared case follows the originating window through canvas and case ABA, without reusing old work', async t => {
+  const {open, hosts, calls, registrations, gateway, block} = await setup(t);
+  await gateway.prewarm('1');
+  const first = await open(1,'s1'), second = await open(2,'s2');
+  assert.equal(hosts.length,1);
+  const host = hosts[0];
+  host.canvas.enable(address);
+  const one = session(host,'s1'), two = session(host,'s2');
+  assert.equal((await first.post('/__desktop/canvas-query',{})).status,403);
+  assert.equal((await second.post(first.path+'api/session/prompt',{})).status,410);
+  const old = one.claim(await first.prompt());
+  assert.equal(host.tools.get(one.agent).size,4);
+  await assert.rejects(one.call(old),/失效/);
+  one.route();
+  const other = two.claim(await second.prompt());
+  two.route();
+  await assert.rejects(one.call(old,two.agent),/失效/);
+  assert.equal(calls.length,0);
+  const paused = block();
+  const late = assert.rejects(one.call(old),/失效/);
+  await paused.started.promise;
+  first.bind({canvasId:'9'});
+  first.bind();
+  paused.done.resolve();
+  await late;
+  await assert.rejects(one.call(old),/失效/);
+  assert.equal((await two.call(other)).content[0].text,'synthetic result');
+  const fresh = one.claim(await first.prompt());
+  one.route();
+  assert.notEqual(registrations[0].generation, registrations[2].generation);
+  await open(1,'s3','2');
+  const back = await open(1,'s1');
+  assert.notEqual(first.path,back.path);
+  await assert.rejects(one.call(fresh),/失效/);
+  assert.equal((await two.call(other)).content[0].text,'synthetic result');
+  assert.equal(host.writes.filter(m=>m.type==='ftdb.result').length,2);
+  first.bind();
+  const renewed = one.claim(await back.prompt());
+  one.route();
+  assert.equal((await one.call(renewed)).content[0].text,'synthetic result');
+  gateway.forget(1);
+  await assert.rejects(one.call(renewed),/失效/);
+  assert.deepEqual(calls.map(c=>[c.caseKey,c.sessionId]),[['1-one','s1'],['1-one','s2'],['1-one','s2'],['1-one','s1']]);
+});
+
+test('only a local current prompt can use its registration, including queued and cancelled questions', async t => {
+  const {open, hosts, calls, registrations} = await setup(t);
+  const win = await open(1,'s1'), host = hosts[0];
+  const {claim,route,call,agent} = session(host,'s1');
+  assert.equal(claim(await win.prompt()), undefined);
+  host.canvas.enable(address);
+  await win.prompt({sessionId:'s2'});
+  assert.equal(registrations.length,0);
+  const queued = await win.prompt();
+  host.ctx.emit('agent/inbox/inserted', {agent,message:queued});
+  win.bind({sessionId:'s2'}); win.bind();
+  await win.prompt({requestId:queued.source.rpcId});
+  assert.equal(claim(queued,false), undefined);
+  const old = claim(await win.prompt());
+  assert.throws(()=>route('http://127.0.0.1:42002/v1'),/失效/);
+  await assert.rejects(call(old),/失效/);
+  const remote = {...local,provider:'some-other-model'};
+  agent.model.current = () => remote;
+  assert.equal(claim(await win.prompt()), undefined);
+  agent.model.current = () => local;
+  const switched = claim(await win.prompt());
+  route();
+  for (const data of [remote,local]) host.ctx.emit('session/event',agent.session,{type:'model/selection',data});
+  await assert.rejects(call(switched),/失效/);
+  const current = claim(await win.prompt());
+  route();
+  const signal = AbortSignal.abort();
+  await assert.rejects(call(current,agent,signal),/失效/);
+  win.bind({revision:'b'.repeat(32)});
+  await assert.rejects(call(current),/失效/);
+  const guarded = host.ctx.listeners('llm/stream')[0];
+  const messages = [{content:[{type:'tool-call', name:'mcp__fundstrace__case_db_schema'}]}];
+  assert.throws(()=>guarded({...remote,messages},()=>assert.fail()), /失效/);
+  assert.equal(guarded({...remote,messages:[]},()=>true),true);
+  assert.equal(calls.length,0);
+});

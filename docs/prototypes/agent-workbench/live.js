@@ -69,6 +69,16 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const panel = window.frameElement;
   const caseId = panel.dataset.caseId;
   const connected = () => panel.isConnected && window.frameElement === panel;
+  const created = dock().caseOf(window).slice(caseId.length + 1);
+  const queryChanged = () => { if (connected()) dock().queryChanged?.(window); };
+  window.FundsLiveQuery = () => {
+    const id = active?.harnessId;
+    if (!id || !connected() || !embed || state?.current !== id || !state.state || removed.has(id)
+        || !state.sessions.some(s => s.id === id && !s.archived && s.workspaceId === workspaceId)
+        || (owners()[id] ?? '0') !== canvas) return null;
+    return {path:new URL(frame.src).pathname, id, created};
+  };
+  window.addEventListener('pagehide', () => { window.FundsLiveQuery = null; queryChanged(); }, {once:true});
   async function readRemoved() {
     for (const id of await dock().removedLiveSessions(window)) removed.add(id);
     removedKnown = true;
@@ -152,6 +162,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       ? [...sessions.values()].find(s => !s.archived && !removed.has(s.harnessId)) || createSession('新会话','新会话','new')
       : shown && [...sessions.values()].find(s => s.harnessId === shown);
     if (target && target !== active) activate?.(target);
+    queryChanged();
     invalidate();
   }
   // The first composer can mount after a case switch while a workbench
@@ -231,6 +242,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       });
     }).then(found => { embed = found; });
     if (!connected() || frame.contentDocument?.defaultView?.FundsHarnessEmbed !== embed) throw Error('Superseded');
+    frame.contentWindow.addEventListener('pagehide', () => { window.FundsLiveQuery = null; queryChanged(); }, {once:true});
     guardFocus();
     // A source link in a 知识库查证 answer opens the cited passage on the knowledge page, only while this panel is
     // still the frame of its case; the page checks the case again. A frame made inert by guardFocus gets no click.
@@ -347,6 +359,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     },
     select(session) {
       active = session;
+      queryChanged();
       queueMicrotask(() => { if (connected() && active === session) dock().annotationsChanged(window); });
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
@@ -433,6 +446,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         }
       }
       removed.add(id);
+      queryChanged();
     },
     async prepareArchiveList() { if (!removedKnown) await readRemoved(); },
     async rename(session, title) {
