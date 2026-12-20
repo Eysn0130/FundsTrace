@@ -1754,6 +1754,8 @@ def _table_journals(check, paths):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
+            elif source_profiles[source_id] in table_import.POSTING_ORDER_PROFILES:
+                detail_fields |= {event_resolution.LEDGER_FIELD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else
@@ -1939,6 +1941,9 @@ def _table_journals(check, paths):
                     _invalid("事件参考声明与来源处置不一致")
             if event_resolution.LEDGER_FIELD in details:
                 ledger_evidence = event_resolution.validate_ledger(details[event_resolution.LEDGER_FIELD])
+                if (source_profiles[source_id] not in event_resolution.PROFILES
+                        and (not ledger_evidence["posting_order"] or ledger_evidence["balance_kind"] != "unknown")):
+                    _invalid("普通表格只能登记明确的记账顺序号")
                 if role != "table" or disposition not in {"imported", "duplicate", "cancelled", "removed"}:
                     _invalid("账本声明与来源处置不一致")
                 if (ledger_evidence["posting_scope"] and

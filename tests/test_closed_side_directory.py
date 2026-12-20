@@ -210,3 +210,82 @@ def test_directory_declared_order_and_balances_need_the_same_fee_order(client, m
     cid = make_case()
     CARRIERS["directory_once"](client, cid, *entries)
     assert state(client, cid) == ((13, "1209.50", 1) if conflict else (11, "609.50", 0))
+
+
+@pytest.mark.parametrize("carrier", ["single_twice", "zip", "directory_once"])
+@pytest.mark.parametrize("mode", ["reversed", "ordered"])
+def test_ordinary_and_directory_orders_constrain_the_same_run(client, database, make_case, carrier, mode):
+    from test_mirror_pending_groups import export_import
+    from test_mirror_second_review import state
+
+    cid = make_case()
+    entries = []
+    for name, data in _books():
+        header, *rows = csv.reader(data.decode().splitlines())
+        numbers = "124356" if name.startswith("A") and mode == "reversed" else "123456"
+        entries.append(book(name, [r + [n] for r, n in zip(rows, numbers, strict=True)], head=header + ["记账顺序号"]))
+    CARRIERS[carrier](client, cid, *entries)
+    _reopen(database)
+    # Eight one-yuan bookends and four 300 yuan observations.
+    expected = (12, "1208.00", 1) if mode == "reversed" else (10, "608.00", 0)
+    assert state(client, cid) == expected
+    assert len(listing(client, cid)["items"]) == 12
+    if carrier != "directory_once":
+        assert not database.q_raw("select 1 from resolved_endpoints where case_id=?", [cid])
+        _, restored = export_import(client, cid)
+        assert state(client, restored) == expected
+
+
+@pytest.mark.parametrize("second,rank_inside", [(-5, True), (50, True), (20, False), (50, False)])
+def test_fee_order_checks_both_sides_of_the_clock_cut(client, database, make_case, second, rank_inside):
+    from test_mirror_second_review import state
+
+    cell = _cell(639, [(0, 3), (45, 48)], extra=GAP_BEFORE + [("A", "Z", "借", "1.50", second, False)])
+    entries = []
+    for name, data in _books(cell):
+        header, *rows = csv.reader(data.decode().splitlines())
+        numbers = list(range(1, len(rows) + 1))
+        if name.startswith("A") and rank_inside:
+            # Place the fee between the payments by number even though
+            # its clock is outside. The inner payment balances then fail.
+            i = 2 if second < 0 else 3
+            numbers[i], numbers[i + 1] = numbers[i + 1], numbers[i]
+        entries.append(book(name, [r + [n] for r, n in zip(rows, numbers, strict=True)], head=header + ["记账顺序号"]))
+    cid = make_case()
+    CARRIERS["directory_once"](client, cid, *entries)
+    _reopen(database)
+    assert state(client, cid) == ((13, "1209.50", 1) if rank_inside else (11, "609.50", 0))
+
+
+def test_order_reading_only_registers_the_physical_sequence():
+    from app import event_resolution, table_import
+
+    (_, content), _ = _books()
+    head, *rows = csv.reader(content.decode().splitlines())
+    header = head + ["记账顺序号"]
+    data = book("payment.csv", [r + [i] for i, r in enumerate(rows, 1)], head=header)[1]
+    with table_import.posting_order_reading(False):
+        old = table_import.parse(data, suffix=".csv")
+    fresh = table_import.parse(data, suffix=".csv")
+    assert fresh["rows"] == old["rows"]
+    for i, (previous, current) in enumerate(zip(old["records"], fresh["records"], strict=True), 1):
+        details = dict(current["details"])
+        note = event_resolution.validate_ledger(details.pop(event_resolution.LEDGER_FIELD))
+        assert (note["posting_order"], note["posting_scope"], note["balance_kind"]) == (str(i), "1", "unknown")
+        assert details == previous["details"]
+
+
+def test_ordinary_order_is_local_to_each_header_region(client, make_case):
+    from test_mirror_second_review import state
+
+    entries = []
+    for name, data in _books():
+        head, *rows = csv.reader(data.decode().splitlines())
+        header = head + ["记账顺序号"]
+        # Each table separately numbers its rows 1,2,3. The two payments
+        # have numbers 3,1 across the cut and cannot refute the clocks.
+        body = [r + [i % 3 + 1] for i, r in enumerate(rows)]
+        entries.append(book(name, [*body[:3], header, *body[3:]], head=header))
+    cid = make_case()
+    CARRIERS["zip"](client, cid, *entries)
+    assert state(client, cid) == (10, "608.00", 0)

@@ -2860,54 +2860,6 @@ def _movement_counts(spans, *, key=None):
     return count
 
 
-def _declared_window_allows(case_id, rows, reach, declared):
-    """A closing order and a declared order must have a common witness.
-
-    The window has already passed the balance check. Only overlapping
-    declarations can require rechecking which order actually chained.
-    """
-    from itertools import permutations
-    from . import balance_chain
-
-    ranked = [row for row in rows if str(row["id"]) in declared]
-    if all(reach(a)[1] < reach(b)[0] for a, b in zip(ranked, ranked[1:])):
-        return balance_chain.declared_order_allows(case_id, ranked, declared=declared)
-
-    # Never read the database tie-break as a posting order. Carry each
-    # feasible ending balance into the next disjoint block, not all paths.
-    balances, witness = {None}, []
-    start = 0
-    while start < len(rows):
-        end, high = start + 1, reach(rows[start])[1]
-        while end < len(rows) and reach(rows[end])[0] <= high:
-            high = max(high, reach(rows[end])[1])
-            end += 1
-        if end - start > balance_chain.TIE_ORDERS:
-            return False
-        reached, valid = set(), None
-        for order in permutations(rows[start:end]):
-            if not balance_chain.declared_order_allows(case_id, order, declared=declared):
-                continue
-            previous, earliest = balances, reach(order[0])[0]
-            for row in order:
-                low, high = reach(row)
-                earliest = max(earliest, low)
-                amount = -row["amount"] if row["self_account"] == row["payer_account"] else row["amount"]
-                if earliest > high or (None not in previous and row["balance"] - amount not in previous):
-                    break
-                previous = {row["balance"]}
-            else:
-                reached.update(previous)
-                valid = order
-        if valid is None:
-            return False
-        # Every valid ordering visits the same ranks in each source scope.
-        # One is enough to check the comparisons across block boundaries.
-        witness.extend(valid)
-        balances, start = reached, end
-    return balance_chain.declared_order_allows(case_id, witness, declared=declared)
-
-
 def _directory_windows(case_id, rows, *, account_claims=None, same_side=None):
     """Additional vetoes on a directory ledger, never a new account binding.
 
@@ -2915,7 +2867,7 @@ def _directory_windows(case_id, rows, *, account_claims=None, same_side=None):
     well so the movement index can find spellings and direct card claims
     on other statements, including columns not chosen as endpoints.
     """
-    from . import balance_chain, event_resolution
+    from . import balance_chain
 
     originals = defaultdict(set)
     for row in rows:
@@ -2926,11 +2878,6 @@ def _directory_windows(case_id, rows, *, account_claims=None, same_side=None):
     wanted = originals.keys() | {raw for numbers in originals.values() for raw in numbers}
     timelines, intervals, undated, _, reach = balance_chain._movement_index(
         case_id, wanted, account_claims=account_claims, same_side=same_side)
-    ids = [row["id"] for key, (_, ledger) in timelines.items() if key in originals for row in ledger]
-    notes = event_resolution._explicit_metadata(case_id, ids) if ids else {}
-    declared = {i: note for i, note in notes.items() if not note.get("undeclared")
-                and (note.get("posting_order") or note.get("conflict"))}
-
     # A movement found only via an alternative number has no matching
     # endpoint on the actual book. Never use it as a balance or count
     # the book's own rows and already checked counterparts a second time.
@@ -2954,7 +2901,7 @@ def _directory_windows(case_id, rows, *, account_claims=None, same_side=None):
                 extra[*key, row["trade_time_utc"] is not None].append((stamp, _clamped(stamp, high - low)))
     gaps = _movement_counts(extra, key=lambda account: account)
 
-    def allows(span, *, interior=False):
+    def allows(span):
         account, unit, start, end = span
         key = account, unit
         if key not in originals:
@@ -2970,12 +2917,7 @@ def _directory_windows(case_id, rows, *, account_claims=None, same_side=None):
         if gaps(account, unit, sample["trade_time_utc"] is not None,
                 _clamped(start, -offset), _clamped(end, -offset)):
             return False
-        if not interior:
-            # W5 also relies on the entire nearest tie at either end.
-            if not first or last == len(clocks):
-                return False
-            first, last = bisect_left(clocks, clocks[first - 1]), bisect_right(clocks, clocks[last])
-        return not declared or _declared_window_allows(case_id, ordered[first:last], reach, declared)
+        return True
 
     return allows
 

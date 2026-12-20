@@ -351,6 +351,7 @@ def proven(case_id, account, anchor, direction):
 
 
 def _proven(case_id, account, anchor, direction):
+    from . import balance_chain
     from .money import money_decimal
 
     def pending(rule, candidates=()):
@@ -471,7 +472,10 @@ def _proven(case_id, account, anchor, direction):
         if _direction_contradicted(ledger, anchor, window):
             return pending("direction_contradicted", window)
         own_rows = [row for row in [anchor, *window] if row.get("self_account") == account]
-        if principal_ledger.disputed_order(case_id, sorted(own_rows, key=transaction_time.clock)):
+        ids = [row["id"] for row in [*own_rows, *boundary, *reverse]]
+        orders = balance_chain.checked_orders(case_id, event_resolution._explicit_metadata(case_id, ids)) if ids else {}
+        if (principal_ledger.disputed_order(case_id, own_rows, orders=orders)
+                or _crossed_limits(orders, boundary, reverse, before, anchor, window)):
             return {**pending("order_unknown", window), "_disputed_order": True}
         amount = money_decimal(anchor["amount"])
         amounts = [money_decimal(row["amount"]) for row in window]
@@ -1094,6 +1098,56 @@ def _reverse_bound(case_id, ledger, anchor, before, at, anchor_dated):
                                day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
         dated = _dated(case_id, edge)
     return edge, dated
+
+
+def _crossed_limits(orders, boundary, reverse, before, anchor, window):
+    """A later debit can precede the next receipt by number (and vice versa).
+
+    The two selected postings need not themselves be inverted. Re-read
+    both cuts in each conflicting declaration, keeping the two sides of
+    a transfer symmetric. A rearrangement beyond the next same-kind
+    entry cannot introduce an additional equal match.
+    """
+    if not any(note.get("disputed_books") for note in orders.values()):
+        return False
+    total = principal_ledger.units(anchor["amount"])
+    amounts = [principal_ledger.units(row["amount"]) for row in window]
+    for edge, backwards, primary in ((boundary, before, True), (reverse, not before, False)):
+        if not edge:
+            continue
+        edge_id = int(edge[0]["id"])
+        for group in orders.get(str(edge_id), {}).get("disputed_books", ()):
+            # Read outwards from the anchor. In a partial statement the
+            # edge itself is still evidence against excluding a movement.
+            ordered = group[::-1] if backwards else group
+            limit = next(n for n, key, _, _ in ordered if key == edge_id)
+            at = transaction_time.clock(edge[0])
+            start = next((i + 1 for i, (_, key, _, _) in enumerate(ordered) if key == int(anchor["id"])), 0)
+            tail = amounts[-EXACT_SUM_LIMIT:] if primary and total not in amounts else []
+            # Never let the storage order of duplicate numbers settle
+            # whether the rival or the boundary posting comes first.
+            basis = "utc" if edge[0].get("trade_time_utc") is not None else "wall"
+            for number, tied in groupby(ordered[start:], key=lambda item: item[0]):
+                if (number < limit if backwards else number > limit):
+                    break
+                crossing = [value for _, key, moment, value in tied
+                            if key != edge_id and moment and moment[0] == basis
+                            and (moment[1] < at if backwards else moment[1] > at)]
+                if not crossing:
+                    continue
+                if None in crossing:
+                    return True
+                rivals = [principal_ledger.units(value.copy_abs()) for value in crossing if (value > 0) == backwards]
+                if total in rivals or (tail and rivals and len(crossing) > 1):
+                    return True
+                if len(rivals) != len(crossing):
+                    break
+                if tail:
+                    tail.extend(rivals)
+                    if any(sum(tail[-size:]) == total for size in range(2, min(len(tail), EXACT_SUM_LIMIT) + 1)):
+                        return True
+                    tail = tail[-EXACT_SUM_LIMIT:]
+    return False
 
 
 def _reverse_competitors(case_id, ledger, anchor, before, at, amount, anchor_dated, edge, edge_dated):

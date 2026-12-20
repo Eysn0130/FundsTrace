@@ -14,7 +14,7 @@ import re
 import unicodedata
 
 from . import db, transaction_time
-from .table_import import TRIAL_MEMBER_ARCHIVE_PROFILE
+from .table_import import POSTING_ORDER_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
 BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
@@ -48,7 +48,7 @@ def _text(value):
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
 
-def parse_fields(headers, cells, *, accepted, posting_scope=None):
+def parse_fields(headers, cells, *, accepted, posting_scope=None, order_only=False):
     """Read only exact source declarations, never infer from generic fields.
 
     Incomplete or duplicate reference headers confer no event authority. A
@@ -56,7 +56,7 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None):
     invalidate a formerly compatible event instead of silently disappearing.
     """
     result = {}
-    if all(headers.count(header) == 1 for header in HEADERS.values()):
+    if not order_only and all(headers.count(header) == 1 for header in HEADERS.values()):
         values = {key: cells[headers.index(header)] for key, header in HEADERS.items()}
         if all(_text(value) for value in values.values()):
             result[DETAIL_FIELD] = _json({"policy": POLICY, **values})
@@ -64,7 +64,8 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None):
         return result
     # The explicit declaration only; ledger_metadata adds what a closed balance
     # chain proves for ordinary running balances, without rewriting this field.
-    balance_kind = "post_book" if sum(header in POST_BALANCE_HEADERS for header in headers) == 1 else "unknown"
+    balance_kind = ("post_book" if not order_only and sum(header in POST_BALANCE_HEADERS for header in headers) == 1
+                    else "unknown")
     order = ""
     if (headers.count("记账顺序号") == 1 and type(posting_scope) is int
             and 0 < posting_scope <= 10 ** 38 - 1):
@@ -792,13 +793,13 @@ def _explicit_metadata(case_id, flow_ids):
         for offset in range(0, len(flow_ids), 4096):
             result.update(_explicit_metadata(case_id, flow_ids[offset:offset + 4096]))
         return result
-    profiles, values = sorted(PROFILES), defaultdict(list)
+    profiles, values = sorted(PROFILES | POSTING_ORDER_PROFILES), defaultdict(list)
     # Even an empty list of matched registrations can make the planner
     # hash the whole journal, including its JSON. Resolve the keys first,
     # then read just those record numbers within each source.
     marks = ",".join("?" for _ in flow_ids)
     query = f"""
-        select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,
+        select fs.case_id,fs.source_id,fs.source_row,fs.flow_id,s.parser_version,
                coalesce(o.entity_id,f.self_account) own_account,f.currency
         from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
@@ -826,6 +827,9 @@ def _explicit_metadata(case_id, flow_ids):
                   and record_no in (select unnest(?::bigint[]))""", [case_id, source, page[0], page[-1], page])
             for record in records:
                 row = links[record["record_no"]]
+                # Absence on an ordinary source carries no ledger declaration.
+                if not record["evidence"] and row["parser_version"] not in PROFILES:
+                    continue
                 evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
                 scope = None
                 if evidence:

@@ -192,7 +192,7 @@ def _competing_postings(stream, positions, checked):
     return False
 
 
-def _posting_reading(case_id, rows):
+def _posting_reading(case_id, rows, *, orders=None):
     """Resolve overlapping clocks before testing the proposed order against the printout."""
     from . import balance_chain, event_resolution
 
@@ -202,21 +202,22 @@ def _posting_reading(case_id, rows):
     spans = clock_spans(case_id, rows)
     # A proved chain can order an exact tie for the principal solver, but
     # its inferred ranks cannot refute a second closing print order.
-    if len({low for low, _ in spans.values()}) < len(rows):
-        metadata = event_resolution.ledger_metadata(case_id, ids)
-        declared = {key: note for key, note in metadata.items() if not note.get("order_basis")}
-    else:
-        declared = metadata = event_resolution._explicit_metadata(case_id, ids)
-    rows = order_by_spans(rows, declared, spans, tie_metadata=metadata)
-    if rows is None or not balance_chain.declared_order_allows(case_id, rows, declared=declared):
+    tied = len({low for low, _ in spans.values()}) < len(rows)
+    metadata = event_resolution.ledger_metadata(case_id, ids) if tied else None
+    if orders is None:
+        explicit = ({key: note for key, note in metadata.items() if not note.get("order_basis")}
+                    if tied else event_resolution._explicit_metadata(case_id, ids))
+        orders = balance_chain.checked_orders(case_id, explicit)
+    rows = order_by_spans(rows, orders, spans, tie_metadata=metadata or orders)
+    if rows is None or not balance_chain.in_declared_order(rows, orders):
         return None
-    if _competing_reading(case_id, rows, declared):
+    if _competing_reading(case_id, rows, orders):
         return None
     return rows
 
 
-def disputed_order(case_id, rows):
-    return _posting_reading(case_id, [{**row, "id": str(row["id"])} for row in rows]) is None
+def disputed_order(case_id, rows, *, orders=None):
+    return _posting_reading(case_id, [{**row, "id": str(row["id"])} for row in rows], orders=orders) is None
 
 
 def _competing_reading(case_id, rows, declared):

@@ -393,7 +393,7 @@ def _closures(case_id, groups, horizon, pending, account_rows):
         original = closes
 
         def closes(span, *, members=None, peer=None):
-            return original(span, members=members, peer=peer) and allows(span, interior=members is not None)
+            return original(span, members=members, peer=peer) and allows(span)
 
     # The opposite book is already checked independently for rivals.
     # A third book naming this side is independent evidence of a gap.

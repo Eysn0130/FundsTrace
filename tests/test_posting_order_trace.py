@@ -218,3 +218,66 @@ def test_balance_route_checks_intervening_witnesses(client, make_case, orders, s
         assert step["proof"]["lower"] == step["proof"]["upper"] == "20.00"
     else:
         assert step["status"] == "pending" and "proof" not in step
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+@pytest.mark.parametrize("order", ["123456", "126453", "1236745", "1234544"])
+def test_complete_sequence_can_change_the_payment_or_the_competition(client, database, make_case, direction, order):
+    from decimal import Decimal
+    from test_trace_unposted_competition import _step
+
+    # In the first book 2 pays either 3 or 6. In the second book even
+    # the order of 1,2,3 agrees, but 6 can join 3 before another credit.
+    book = [*_BOOK[:3], ("D", "B", "40.00", "40.00"), ("E", "B", "60.00", "100.00"),
+            ("B", "F", "100.00", "0.00")]
+    opening = Decimal(1)
+    if len(order) == 7:
+        opening = Decimal(101)
+        book = [("B", "Y", "1.00", "100.00"), ("A", "B", "100.00", "200.00"), ("B", "C", "100.00", "100.00"),
+                ("D", "B", "40.00", "140.00"), ("B", "E", "40.00", "100.00"), ("B", "F", "100.00", "0.00"),
+                ("G", "B", "100.00", "100.00")]
+    # Even when 4,6,7 share a number, 6,7,4 is an admissible reading.
+    reading_by_number = sorted(range(len(book)), key=("1236745" if order == "1234544" else order).__getitem__)
+    assert [order[i] for i in reading_by_number] == sorted(order)
+    for reading in (range(len(book)), reading_by_number):
+        balance = opening
+        for index in reading:
+            _, to, amount, after = book[index]
+            balance += Decimal(amount) if to == "B" else -Decimal(amount)
+            assert balance == Decimal(after)
+
+    cid = make_case()
+    _, credit, debit, *_ = _import(client, cid, book, order, rotate=0)
+    anchor, peer = (credit, debit) if direction == "target" else (debit, credit)
+    result = trace(client, cid, anchor, direction, x=1)
+    if order == "123456":
+        assert result["picked_ids"] == [peer]
+        proof = _step(client, cid, anchor)["proof"]
+        assert (proof["score"], proof["certain"]) == (100, "100.00")
+        return
+    assert not result["picked_ids"]
+    assert result["decision"] == {"status": "pending", "rule": "order_unknown"}
+    _reopen(database)
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    view = graph(client, cid)
+    assert view["tracked_ids"] == [int(anchor)]
+    assert view["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "order_unknown"}]
+    assert _step(client, cid, anchor) == {"direction": direction, "status": "pending", "rule": "order_unknown"}
+    if order == "126453":
+        assert not _review(client, cid, credit, limit=1)["review"]["principal"]["target"]["targets"]
+
+
+def test_independent_payment_keeps_its_bounds_after_a_disputed_cycle(client, make_case):
+    from test_trace_unposted_competition import _step
+
+    cid = make_case()
+    # The last three rows form an independent segment. Of the 27 paid,
+    # at most 5 can come from the balance before this receipt.
+    rows = [*_BOOK[:3], ("D", "B", "40.00", "40.00"), ("E", "B", "60.00", "100.00"),
+            ("B", "F", "100.00", "0.00"), ("B", "G", "1.00", "5.00"),
+            ("H", "B", "27.00", "32.00"), ("B", "J", "27.00", "5.00")]
+    ids = _import(client, cid, rows, "126453789", rotate=0)
+    assert trace(client, cid, ids[1])["decision"]["rule"] == "order_unknown"
+    assert trace(client, cid, ids[-2])["picked_ids"] == [ids[-1]]
+    proof = _step(client, cid, ids[-2])["proof"]
+    assert (proof["lower"], proof["upper"], proof["certain"]) == ("22.00", "27.00", "22.00")

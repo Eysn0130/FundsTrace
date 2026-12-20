@@ -810,17 +810,108 @@ def _time_reading(case_id, account, currency, start, end, *, after):
     return None, None
 
 
+def _order_conflicts(case_id, sources):
+    """Check every numbered posting, including those outside the requested time interval.
+
+    A clock window can exclude a movement only if its position relative to
+    the witnesses agrees with the sequence. Scan in both directions in
+    number order. The latest required start and earliest required end expose
+    both endpoints of every inversion, without tainting unrelated postings.
+    """
+    from . import db, event_resolution, ledger_navigation, time_precision
+
+    field = event_resolution.LEDGER_FIELD
+    records = db.q_raw(f"""with numbered as (
+            select case_id,source_id,member_path,record_no,
+                   json_extract_string(details_json,'$.{field}') evidence
+            from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+              and disposition in ('imported','duplicate') and details_json like '%"{field}"%')
+        select r.source_id,r.member_path,r.evidence,f.id,f.trade_time,f.trade_time_utc,
+               case when f.self_account=f.payee_account then f.amount
+                    when f.self_account=f.payer_account then -f.amount end movement,
+               coalesce(o.entity_id,f.self_account) own_account,f.currency
+        from numbered r join flow_sources fs
+          on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
+        where r.evidence is not null""", [case_id, sources])
+    groups = defaultdict(list)
+    stamps = {}
+    for row in records:
+        note = event_resolution.validate_ledger(row["evidence"])
+        if not note["posting_order"] or not row["own_account"]:
+            continue
+        key = (row["source_id"], row["member_path"], note["posting_scope"], row["own_account"], row["currency"])
+        stamp = row["trade_time_utc"] or row["trade_time"]
+        groups[key].append((int(note["posting_order"]), row["id"],
+                            clock(stamp, row["trade_time_utc"] is not None), row["movement"]))
+        stamps[row["id"]] = stamp
+    minutes = time_precision.whole_minutes(case_id, stamps)
+    affected = defaultdict(list)
+    for group in groups.values():
+        conflicts = set()
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda item: item[0])
+        previous = None
+        intervals = []
+        for number, key, moment, _ in group:
+            if previous and number == previous[0]:
+                conflicts.update((previous[1], key))
+            previous = (number, key)
+            if moment:
+                basis, stamp, day = moment
+                low, high = ledger_navigation._written_span(stamp, day, key in minutes)
+                intervals.append((key, basis, low, high))
+        # Clocks on different bases are incomparable. They do not by
+        # themselves prove that either declaration is wrong.
+        latest = {}
+        for key, basis, low, high in intervals:
+            if latest.get(basis, low) > high:
+                conflicts.add(key)
+            latest[basis] = max(low, latest.get(basis, low))
+        earliest = {}
+        for key, basis, low, high in reversed(intervals):
+            if earliest.get(basis, high) < low:
+                conflicts.add(key)
+            earliest[basis] = min(high, earliest.get(basis, high))
+        for key in conflicts:
+            affected[key].append(group)
+    return affected
+
+
+def checked_orders(case_id, declared):
+    """Attach only counterevidence here. Never authorize comparing different books."""
+    from . import db
+    sources = sorted({source for note in declared.values() if note.get("posting_order") and not note.get("order_basis")
+                      for source in note["source_ids"]})
+    if not sources:
+        return declared
+    state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    conflicts = _cached(case_id, state[0]["revision"] if state else None, ("orders", tuple(sources)),
+                        lambda: _order_conflicts(case_id, sources))
+    # These references are local to proof evaluation. Never add original
+    # rows to the public ledger metadata or to a stored decision.
+    return {key: {**note, "disputed_books": conflicts[int(key)]} if int(key) in conflicts else note
+            for key, note in declared.items()}
+
+
 def declared_order_allows(case_id, rows, *, declared=None):
-    """Do not compare ranks from different segments. Respect explicit source scopes."""
+    """Compare a proposed sequence only after checking the full original scopes."""
     from . import event_resolution
     if declared is None:
         declared = event_resolution._explicit_metadata(case_id, [row["id"] for row in rows])
+    return in_declared_order(rows, checked_orders(case_id, declared))
+
+
+def in_declared_order(rows, declared):
+    """Check one candidate order against the already checked scopes."""
     previous = {}
     for row in rows:
         note = declared.get(str(row["id"]))
         if not note or note.get("undeclared"):
             continue
-        if note.get("conflict"):
+        if note.get("conflict") or note.get("disputed_books"):
             return False
         if note["posting_order"]:
             number = int(note["posting_order"])
@@ -982,12 +1073,14 @@ def closed_rows_read(case_id, account, currency, start, end, *, after=False):
     physical = closed_rows(case_id, account, currency, start, end, after=after)
     if not physical:
         return _time_reading(case_id, account, currency, start, end, after=after)
-    # With strictly increasing clocks there cannot be a second time order.
-    if all(row.get("trade_time") is not None for row in physical) and all(
-            a["trade_time"] < b["trade_time"] for a, b in zip(physical, physical[1:])):
-        return physical, "posting"
-    timed = closed_rows_by_time(case_id, account, currency, start, end, after=after)
-    if timed and [row["id"] for row in timed] != [row["id"] for row in physical]:
+    # Strict clocks exclude a different time order, but cannot exclude
+    # an intervening numbered movement outside this physical slice.
+    if not (all(row.get("trade_time") is not None for row in physical) and all(
+            a["trade_time"] < b["trade_time"] for a, b in zip(physical, physical[1:]))):
+        timed = closed_rows_by_time(case_id, account, currency, start, end, after=after)
+        if timed and [row["id"] for row in timed] != [row["id"] for row in physical]:
+            return None, "readings_disagree"
+    if not declared_order_allows(case_id, physical):
         return None, "readings_disagree"
     return physical, "posting"
 
@@ -1135,10 +1228,14 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
 def _window_checks(case_id, by_ledger, *, account_claims=None, same_side=None, pending=None):
     """Index once for W5 and for the interior run of an otherwise open ledger."""
     from bisect import bisect_left, bisect_right
-    from . import mirror_pairs
+    from . import event_resolution, mirror_pairs
 
     timelines, intervals, undated, withheld, reach = _movement_index(
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
+    ids = [row["id"] for _, ledger in timelines.values() for row in ledger]
+    notes = event_resolution._explicit_metadata(case_id, ids) if ids else {}
+    declared = checked_orders(case_id, {i: note for i, note in notes.items() if not note.get("undeclared")
+                                        and (note.get("posting_order") or note.get("conflict"))})
     if pending is None:
         pending = mirror_pairs._unresolved_movements(case_id)
     if str(pending.case_id) != str(case_id):
@@ -1186,7 +1283,7 @@ def _window_checks(case_id, by_ledger, *, account_claims=None, same_side=None, p
             if any(pending(number, *window, peer=peer) for number in numbers if number):
                 return False
         return (not any(row["id"] in withheld for row in rows)
-                and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+                and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS, declared=declared)
                 and not _missing_movements(key, start, end, rows, intervals, reserved))
 
     return closes, reach
@@ -1547,7 +1644,7 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     return False
 
 
-def _chains_by_time(rows, reach, limit):
+def _chains_by_time(rows, reach, limit, *, declared=None):
     if any(row["balance"] is None for row in rows):
         return False
     paying = lambda row: row["self_account"] == row["payer_account"]  # noqa: E731
@@ -1572,9 +1669,12 @@ def _chains_by_time(rows, reach, limit):
     signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
     # The balances the chain may stand at after each group (None: before the first record).
     states = {None}
+    witness = []
     for group in groups:
         reached = set()
         for order in permutations(group):
+            if declared and not in_declared_order((row for row, _, _ in order), declared):
+                continue
             for state in states:
                 balance, earliest = state, order[0][1]
                 for row, low, high in order:
@@ -1586,7 +1686,12 @@ def _chains_by_time(rows, reach, limit):
                     balance = row["balance"]
                 else:
                     reached.add(balance)
+                    valid = order
         if not reached:
             return False
+        # Every feasible permutation contains the same ranks. One witness
+        # per block suffices to check comparisons across disjoint blocks.
+        if declared:
+            witness.extend(row for row, _, _ in valid)
         states = reached
-    return True
+    return not declared or in_declared_order(witness, declared)

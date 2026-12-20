@@ -443,6 +443,22 @@ STRUCTURE_PROFILES = frozenset({VOUCHER_REFERENCE_PROFILE, VOUCHER_REFERENCE_XLS
 ARCHIVE_STRUCTURE_PROFILES = frozenset({BANK_SOURCE_ARCHIVE_PROFILE, BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
                                         BANK_SOURCE_XLS_ARCHIVE_PROFILE})
 READING_PROFILES = STRUCTURE_PROFILES | ARCHIVE_STRUCTURE_PROFILES
+# Ordinary financial tables may declare an order without acquiring
+# the event, identity or explicit balance authority of an evidence profile.
+POSTING_ORDER_PROFILES = READING_PROFILES - EVENT_PROFILES
+_POSTING_ORDER_READING = contextvars.ContextVar("posting_order_reading", default=True)
+
+
+@contextlib.contextmanager
+def posting_order_reading(enabled):
+    """Old ordinary-table readings did not register this column."""
+    token = _POSTING_ORDER_READING.set(enabled)
+    try:
+        yield
+    finally:
+        _POSTING_ORDER_READING.reset(token)
+
+
 CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, UNIFORM37_WORKBOOK_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
                                      GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, *EVIDENCE_PROFILES))
 CURRENCY_CODE_ALIAS_PROFILES = CURRENCY_REGION_PROFILES | {ARCHIVE_MEMBER_PROFILE}
@@ -11744,14 +11760,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:
                         details[evidence_resolution.DETAIL_FIELD] = identity_evidence
-            if (profile in EVENT_PROFILES and header_no is not None and len(row) == len(headers)
+            read_order = (profile in POSTING_ORDER_PROFILES and _POSTING_ORDER_READING.get()
+                          and "记账顺序号" in header_names)
+            if ((profile in EVENT_PROFILES or read_order) and header_no is not None and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
                     and reason not in {"preamble", "blank_record", "repeated_header", "ambiguous_region_header"}):
                 from . import event_resolution
                 details.update(event_resolution.parse_fields(
                     header_names,
                     [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in _adopted_cells(row, candidates)],
-                    accepted=result is not None, posting_scope=document["header_rows"][-1]))
+                    accepted=result is not None, posting_scope=document["header_rows"][-1], order_only=read_order))
             if (profile in POSTING_PAIR_PROFILES and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
                     and reason not in {"preamble", "blank_record", "repeated_header", "ambiguous_region_header", DIRECTION_POSTING_REVIEW_REASON}):
