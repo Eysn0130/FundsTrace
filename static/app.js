@@ -288,7 +288,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     await settleFirstScreen(opening, namedLink && state.canvasId ? state.search.page || 1 : 1);
     checkOpening(true);
     delete state.firstScreen;
-    window.FundsCanvasEditor?.membership?.syncAvailability?.();
+    syncScreenAccess();
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
@@ -298,7 +298,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       // a late refresh or a table retry. Only a new binding can grant that.
       state.screenFailed = true;
       if (!opening.keepPage) withdrawFirstScreen(error);
-      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+      syncScreenAccess();
     }
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'failed' }));
     throw error;
@@ -307,6 +307,9 @@ window.addEventListener('DOMContentLoaded', async () => {
 
 function withdrawFirstScreen(error) {
   if (state.ctx && !state.ctx.closed) closeContext();
+  // A failed refresh can be retried, but an incomplete graph must never
+  // authorize an edit or be paired with a replacement table on its own.
+  state.screenRefreshRequired = true;
   window.FundsTableDrafts.withdrawOpening(error);
   if (!state.lastGraph) return;
   state.graphLoading = true;
@@ -323,17 +326,22 @@ function withdrawFirstScreen(error) {
   updateHeader();
 }
 
-async function reconcileReread(context) {
-  // Only first-seen terminal states need a fresh revision. Never publish
-  // the probe as a header independently of the graph, table and projections.
+async function reconcileReread(context, watching) {
+  // Status and cross-window messages are hints only. Compare the service's
+  // revision with this window's own binding before replacing its screen.
   let stats;
   try { stats = await api(`/api/stats?case_id=${context.caseId}`); }
   catch { /* Without proof the workbench must take a complete new read. */ }
-  if (!isCurrentCase(context, false) || state.screenFailed) return;
+  if (!isCurrentCase(context, false) || !watching() || (state.screenFailed && state.graphLoading)) return;
   const revision = stats?.analysis_revision;
   if (revision && revision === state.stats?.analysis_revision
       && (state.graphLoading || revision === state.lastGraph.analysis_revision)) return;
-  await refreshChangedScreen({ verifiedStats: revision ? stats : null });
+  window.FundsAppNavigation?.invalidateCaseData?.();
+  if (!state.firstScreen && window.FundsAppNavigation && window.FundsAppNavigation.page !== 'home') {
+    state.screenRefreshRequired = true;
+    return;
+  }
+  await refreshChangedScreen({ retry: true, verifiedStats: revision ? stats : null });
 }
 
 // P5 completion, or a page from a different snapshot. Use the same bounded
@@ -358,7 +366,7 @@ async function refreshChangedScreen({ retry = false, verifiedStats = null } = {}
   } finally {
     if (state.firstScreen === screen) {
       delete state.firstScreen;
-      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+      syncScreenAccess();
     }
   }
 }
@@ -411,7 +419,10 @@ async function settleFirstScreen(opening, page) {
       if (!isCurrentCase(context)) throw new Error('启动期间案件或画布已切换');
       if (read !== current) continue;
       if (result?.error && !result.error.screenChanged) throw result.error;
-      if (!result && !opening.dirty && window.FundsTableDrafts.openingCurrent()) return;
+      if (!result && !opening.dirty && window.FundsTableDrafts.openingCurrent()) {
+        delete state.screenRefreshRequired;
+        return;
+      }
       if (++retries > 2) throw new Error('首屏数据持续变化，请重新打开');
       opening.refresh();
     }
@@ -419,6 +430,12 @@ async function settleFirstScreen(opening, page) {
     current = null;
     clearTimeout(timer);
   }
+}
+
+function syncScreenAccess() {
+  window.FundsCanvasEditor?.membership?.syncAvailability?.();
+  window.FundsAppNavigation?.sync?.();
+  if (typeof batchView !== 'undefined' && batchView.bound) setBatchBusy();
 }
 
 async function refreshAll({ tableQuery = 'refresh' } = {}) {
@@ -434,11 +451,20 @@ async function refreshAll({ tableQuery = 'refresh' } = {}) {
     if (isCurrentCase(context) && !state.graphLoading) await loadBatches();
     return;
   }
-  await refreshStats();
-  if (!isCurrentCase(context)) return;
-  await loadGraph(true, context, { tableQuery: 'caller' });
-  if (!isCurrentCase(context)) return;
-  if (tableQuery !== 'caller') await doSearch(state.search.page || 1, { refresh: true });
+  // A known change while away from home retires all four views together.
+  // A newly observed revision in refreshStats takes the same path.
+  if (state.screenRefreshRequired) {
+    if (!await refreshChangedScreen({ retry: true })) throw new Error('画布刷新未完成');
+  } else if (!await refreshStats()) {
+    if (!isCurrentCase(context) || state.firstScreen !== opening) return;
+    await loadGraph(true, context, { tableQuery: 'caller' });
+    if (!isCurrentCase(context) || state.firstScreen !== opening) return;
+    // A commit may land between the two requests. Do not leave this
+    // graph editable if the next page fails instead of detecting the race.
+    if (state.lastGraph?.analysis_revision && state.lastGraph.analysis_revision !== state.stats?.analysis_revision) {
+      if (!await refreshChangedScreen()) throw new Error('画布刷新未完成');
+    } else if (tableQuery !== 'caller') await doSearch(state.search.page || 1, { refresh: true });
+  }
   if (!isCurrentCase(context)) return;
   await loadBatches();
 }
@@ -536,6 +562,11 @@ async function refreshStats() {
   if (verified) delete opening.verifiedStats;
   const stats = verified || await api(`/api/stats?case_id=${context.caseId}`);
   if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)) return;
+  if (!opening && stats.analysis_revision && state.lastGraph?.analysis_revision
+      && stats.analysis_revision !== state.lastGraph.analysis_revision) {
+    if (!await refreshChangedScreen({ retry: true, verifiedStats: stats })) throw new Error('画布刷新未完成');
+    return true;
+  }
   state.stats = stats;
   updateHeader();
 }
@@ -557,7 +588,8 @@ function updateHeader() {
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
     if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留，经济事件结论见资金统计。请在“案件与导入”的导入记录中核对原行与原值。`;
   }
-  const empty = (s.funds?.observation_count ?? s.flows ?? 0) === 0 && !(s.source_ledger?.count > 0);
+  // Missing statistics during recovery do not prove an empty case.
+  const empty = (s.funds?.observation_count ?? s.flows) === 0 && !(s.source_ledger?.count > 0);
   $('#emptyHint').style.display = empty ? 'flex' : 'none';
   $('#canvasWrap').classList.toggle('case-empty', empty);
   syncMinimapNavigation();
@@ -3624,7 +3656,7 @@ async function openBoundCanvas(context, prepare, restore = true) {
   } finally {
     if (state.firstScreen === opening) {
       delete state.firstScreen;
-      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+      syncScreenAccess();
     }
   }
 }
@@ -3648,27 +3680,14 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
   const activated = caseContext();
   if (openingCase && state.firstScreen && !state.firstScreen.refresh) state.firstScreen.context = activated;
   const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
-  // An embedded-page jump already has the snapshot. Keep its query owned
-  // through restoration without delaying the caller for a camera fit.
-  const opening = tableQuery === 'caller' ? null : (state.firstScreen = { context: activated, dirty: false });
-  try {
+  if (tableQuery === 'caller') {
     await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
     if (!isCurrentCase(activated)) return;
     window.FundsWorkspaceSession?.restore();
-  } finally {
-    if (opening && state.firstScreen === opening) {
-      try {
-        if (isCurrentCase(activated) && !state.graphLoading && !opening.dirty) {
-          await doSearch(state.search.page || 1, { refresh: true });
-        }
-      } finally {
-        if (state.firstScreen === opening) delete state.firstScreen;
-        if (isCurrentCase(activated)) {
-          if (opening.dirty) await refreshChangedScreen();
-          window.FundsCanvasEditor?.membership?.syncAvailability?.();
-        }
-      }
-    }
+  } else {
+    // An embedded jump has already read its snapshot. It still owns the
+    // same opening, query, projection and failure state as a menu switch.
+    await openBoundCanvas(activated, () => snapshot);
   }
   if (!isCurrentCase(activated)) return;
   state.canvasName = r.name;
@@ -4104,7 +4123,7 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
 }
 
 async function loadGraph(retry = true, context = caseContext()) {
-  if (state.screenFailed && !state.firstScreen) return;
+  if ((state.screenFailed || state.screenRefreshRequired) && !state.firstScreen) return;
   let read;
   do { read = await readGraphData(retry, context); }
   while (read && isCurrentCase(context) && read.sequence !== graphRequestSequence);
@@ -4205,18 +4224,24 @@ function refreshStaleTracing(graph, context) {
     : state.traceRefreshTried === key ? TRACE_REFRESH_BACKOFF[0] : 0;
   state.traceRefreshing = key;
   setTimeout(() => {
-    if (state.screenFailed || !isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
+    // The operation belongs to the case, including a timer spanning a
+    // canvas switch. Only a fresh read can publish to the current canvas.
+    if (state.screenFailed || !isCurrentCase(context, false) || (!state.graphLoading && !state.lastGraph.trace_stale)) {
+      if (state.traceRefreshing === key) state.traceRefreshing = null;
+      return;
+    }
     void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
       .then(answer => {
-        if (state.screenFailed || !isCurrentCase(context)) return;
+        if (state.screenFailed || !isCurrentCase(context, false)) return;
         if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0;
         traceWithdrawnNotice(answer, context);
       })
       .catch(() => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures += 1; })
       .finally(() => {
         if (state.traceRefreshing === key) state.traceRefreshing = null;
+        if (!isCurrentCase(context, false) || state.screenFailed) return;
         state.traceRefreshTried = key;
-        if (!state.screenFailed && !state.graphLoading && isCurrentCase(context)) void loadGraph(true, context);
+        void refreshChangedScreen();
       });
   }, pause);
 }
@@ -5807,7 +5832,7 @@ async function nodeWorkspaceRequest(path, options = {}) {
 }
 
 function accountReadOnly() {
-  return !!state.screenFailed || !!state.firstScreen;
+  return !!state.screenFailed || !!state.firstScreen || !!state.screenRefreshRequired;
 }
 
 function confirmNodeAction({ title, message, accept = '确定', cancel = '取消', danger = false, workspace = null }) {
@@ -8943,7 +8968,7 @@ const batchCurrent = context => context && isCurrentCase(context, false)
   && batchView.context?.caseId === context.caseId && batchView.context?.generation === context.generation;
 
 async function batchRequest(path, options) {
-  if (state.screenFailed && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
+  if ((state.screenFailed || state.firstScreen || state.graphLoading) && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
   const response = await fetch(path, options);
   if (!response.ok) {
     let message = await response.text();
@@ -8965,7 +8990,7 @@ function setBatchBusy() {
   const busy = batchView.phase === 'loading' || !!batchView.deleting;
   $('#tab-batches').setAttribute('aria-busy', String(busy));
   $('#batchRetry').disabled = busy; $('#btnBatchImport').disabled = !!batchView.deleting;
-  $('#batchList').querySelectorAll('.batch-more').forEach(button => { button.disabled = !!state.screenFailed || busy || batchView.phase !== 'ready'; });
+  $('#batchList').querySelectorAll('.batch-more').forEach(button => { button.disabled = !!state.screenFailed || !!state.firstScreen || !!state.graphLoading || busy || batchView.phase !== 'ready'; });
   batchView.scroll?.sync();
 }
 
@@ -9232,7 +9257,10 @@ function downloadBlob(blob, name) {
 }
 
 async function caseRequest(path, options = {}, binary = false) {
-  if (state.screenFailed && options.method && options.method !== 'GET') throw new Error('当前只读，编辑请重新打开');
+  if (options.method && options.method !== 'GET') {
+    if (state.screenFailed) throw new Error('当前只读，编辑请重新打开');
+    if (state.firstScreen || state.screenRefreshRequired) throw new Error('画布尚未载入，请稍后再操作');
+  }
   const response = await fetch(path, options);
   if (!response.ok) {
     let detail = '';

@@ -524,3 +524,119 @@ for (const mode of ['refresh', 'graph', 'failed']) {
   old.resolve(); await flush();
   assert.deepEqual(h.phases, [fail ? 'failed' : 'ready']);
 }
+
+// Both pages have already seen a terminal status. An apply can finish in
+// the same generation. No other window can supply our revision or members.
+{
+  let epoch = after, terminal = 'current', channel, polls = 0;
+  const h = workbench(key => epoch[key], true);
+  h.context.window.BroadcastChannel = class { constructor() { channel = this; } };
+  const fetchProjection = h.context.fetch;
+  h.context.fetch = async (path, options) => {
+    if (!path.endsWith('/reread')) return fetchProjection(path, options);
+    assert.equal(path, '/api/v1/cases/' + cid + '/reread');
+    polls++;
+    return { ok: true, json: async () => ({ case_id: String(cid), state: terminal, generation: 26 }) };
+  };
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start(); await flush();
+  h.input('fKw', 'draft');
+  check(h, after);
+  channel.onmessage({ data: { caseId: 'other' } });
+  await flush(); assert.equal(polls, 1);
+  for (const [status, expected] of [['reverted', reverted], ['current', after]]) {
+    terminal = status; epoch = expected;
+    channel.onmessage({ data: { caseId: String(cid) } });
+    await flush(); check(h, expected);
+    assert.equal(h.element('fKw').value, 'draft');
+  }
+  const reads = h.reads.filter(r => r.key === 'flows');
+  assert.equal(reads.length, 3);
+  assert.ok(reads.every(r => !r.url.searchParams.has('kw')));
+}
+
+// current+restoring remains in flight. Reconciliation needs the service
+// revision even if the generation and the notice key never change.
+for (const outcome of [after, before, reverted]) {
+  let epoch = after, restoring = true, wake;
+  const h = workbench(key => epoch[key]);
+  h.context.setTimeout = (run, delay) => { if (delay === 2000) wake = run; };
+  h.context.fetch = async () => ({ ok: true, json: async () => ({
+    case_id: String(cid), state: epoch === reverted ? 'reverted' : 'current', generation: 26, restoring,
+  }) });
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start(); check(h, after);
+  epoch = outcome; restoring = false; wake(); await flush();
+  check(h, outcome);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, outcome === after ? 1 : 2);
+}
+
+// Returning from the real navigation owner must not leave an old, editable
+// graph under new statistics, even when the graph succeeded and rows failed.
+for (const failed of ['graph', 'flows', 'after stats']) {
+  let epoch = after, offline = false;
+  const h = workbench((key, nth) => {
+    if (failed === 'after stats' && key === 'stats' && nth === 2) return after.stats;
+    if (offline && key === (failed === 'after stats' ? 'flows' : failed)) throw new Error('synthetic 503');
+    return epoch[key];
+  }, true);
+  const timer = h.context.setTimeout;
+  h.context.setTimeout = (run, delay) => delay === 1500 ? queueMicrotask(run) : timer(run, delay);
+  await h.start(); check(h, after);
+  h.input('fKw', 'retained draft');
+  h.nav.show('cases'); epoch = reverted; offline = true;
+  h.nav.show('home'); await flush();
+  assert.equal(h.state.graphLoading, true);
+  assert.deepEqual(h.rows(), []);
+  assert.equal(h.state.tracked.size, 0);
+  assert.equal(h.state.lastGraph.edges.length, 0);
+  assert.match(h.element('resultInfo').textContent, /重试/);
+  offline = false;
+  // A graph-only follow-up (for example, a late account operation) is
+  // not an authoritative retry of the withdrawn table and projection.
+  await h.load();
+  assert.equal(h.state.graphLoading, true);
+  assert.equal(h.state.tracked.size, 0);
+  await h.context.doSearch(1); check(h, reverted);
+  assert.equal(h.element('fKw').value, 'retained draft');
+  assert.ok(h.reads.filter(r => r.key === 'flows').every(r => !r.url.searchParams.has('kw')));
+}
+
+// The POST is case-scoped. A return to the same canvas ID has a new
+// generation and must issue its own reads, never adopt the response as facts.
+for (const outcome of ['ok', 'retry', 'other case']) {
+  const completion = deferred(), timers = [];
+  let epoch = after;
+  const h = workbench(key => {
+    if (key === 'track/refresh') return completion.promise;
+    if (key === 'graph') return { ...epoch.graph, trace_stale: epoch === after };
+    return epoch[key];
+  });
+  h.context.jsonOpts = body => ({ body });
+  h.context.setTimeout = (run, delay) => { if (delay < 120000) timers.push({ run, delay }); };
+  await h.start();
+  timers.shift().run(); await flush();
+  assert.equal(h.reads.filter(r => r.key === 'track/refresh').length, 1);
+  if (outcome === 'other case') h.context.selectCase(1);
+  else {
+    h.switchCanvas(7); h.switchCanvas(0); await h.load();
+    check(h, after);
+    assert.equal(timers.length, 0);
+  }
+  const graphReads = h.reads.filter(r => r.key === 'graph').length;
+  if (outcome === 'retry') completion.resolve(Promise.reject(new Error('synthetic network failure')));
+  else {
+    epoch = edited;
+    completion.resolve({ trace_stale: false, trace_withdrawn: { steps: 1 } });
+  }
+  await flush();
+  if (outcome === 'other case') {
+    assert.equal(h.state.caseId, 1);
+    assert.equal(h.reads.filter(r => r.key === 'graph').length, graphReads);
+    assert.equal(h.notices.length, 0);
+  } else {
+    check(h, epoch);
+    assert.deepEqual(timers.map(timer => timer.delay), outcome === 'retry' ? [10000] : []);
+  }
+  assert.equal(h.reads.filter(r => r.key === 'track/refresh').length, 1);
+}

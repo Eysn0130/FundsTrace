@@ -31,6 +31,9 @@ function fakeApi(): FundsApi {
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
 function embeddedHost() {
+  const host = window as Window & { FundsAppNavigation?: { panelAccess: () => { canvasGeneration: number; writable: boolean } } };
+  const access = { canvasGeneration: 1, writable: true };
+  host.FundsAppNavigation = { panelAccess: () => access };
   const messages = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
   const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window, data: { channel: WORKSPACE_CHANNEL, version: 1, ...data } })));
   const bind = (extra = {}) => send({ type: 'context', caseId: '1', name: '合成案件甲', generation: 1, retainedCaseIds: [], active: true, ...extra });
@@ -44,7 +47,7 @@ function embeddedHost() {
     fireEvent.change(screen.getByLabelText('选择流水文件'), { target: { files: [new File(['synthetic'], 'synthetic.csv', { type: 'text/csv' })] } });
     fireEvent.click(await screen.findByRole('button', { name: '确认导入' }));
   };
-  return { messages, send, bind, requests, answer, upload, close: () => messages.mockRestore() };
+  return { messages, send, bind, requests, answer, upload, access, close: () => { delete host.FundsAppNavigation; messages.mockRestore(); } };
 }
 
 describe('FundsTrace case workspace', () => {
@@ -415,9 +418,8 @@ describe('FundsTrace case workspace', () => {
   });
 
   it('uses parent-controlled case selection and retains the old case until a new-case context arrives', async () => {
-    const messages = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    const { messages, send, close } = embeddedHost();
     const api = fakeApi(); const flows = vi.spyOn(api, 'flows'); const create = vi.spyOn(api, 'createCase');
-    const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window, data: { channel: WORKSPACE_CHANNEL, version: 1, ...data } })));
     try {
       render(<App api={api} embedded />);
       await screen.findByRole('button', { name: '合成案件甲' });
@@ -442,7 +444,7 @@ describe('FundsTrace case workspace', () => {
       await screen.findByRole('button', { name: '核对流水 SYN-3' });
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.getByRole('button', { name: '合成案件甲' }).textContent).toContain('工作已保留');
-    } finally { messages.mockRestore(); }
+    } finally { close(); }
   });
 
   it('displays exact money and bigint identity in the verification dialog', async () => {
@@ -796,6 +798,21 @@ describe('embedded source withdrawal', () => {
       expect(alert.textContent).toContain(outcome === 'rejected withdrawal' ? '该原件的导入状态已变化' : '撤回回执与当前原件不一致');
       expect(file.isConnected).toBe(true);
       expect(h.requests()).toHaveLength(before);
+    } finally { h.close(); }
+  });
+
+  it.each(['read-only', 'new canvas'])('rechecks the host at withdrawal dispatch before the next context event (%s)', async reason => {
+    const h = embeddedHost(), api = fakeApi();
+    const withdraw = vi.fn(async () => receipt);
+    api.withdrawImportSource = withdraw;
+    try {
+      const { file, confirmation } = await openConfirmation(h, api);
+      if (reason === 'new canvas') h.access.canvasGeneration++;
+      else h.access.writable = false;
+      fireEvent.click(within(confirmation).getByRole('button', { name: '删除导入' }));
+      await waitFor(() => expect((within(confirmation).getByRole('button', { name: '删除导入' }) as HTMLButtonElement).disabled).toBe(true));
+      expect(withdraw).not.toHaveBeenCalled();
+      expect(file.isConnected).toBe(true);
     } finally { h.close(); }
   });
 

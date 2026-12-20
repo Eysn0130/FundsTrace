@@ -7,8 +7,9 @@ export class FundsSessionRevokedError extends Error {
 }
 
 /** Bind once; revocation prevents a captured old callback from starting work. */
-export function createHttpFundsSession({ context, scopeKey, generation, transport, actions = {} }: {
+export function createHttpFundsSession({ context, scopeKey, generation, transport, actions = {}, canWrite }: {
   context: FundsCaseContextV1; scopeKey: string; generation: number; transport: FundsApi; actions?: FundsHostActionsV1;
+  canWrite?: () => boolean;
 }): { session: FundsPanelSessionV1; revoke: () => void } {
   if (typeof context.caseId !== 'string' || !context.caseId || typeof context.name !== 'string' || typeof scopeKey !== 'string' || !scopeKey || !Number.isSafeInteger(generation) || generation < 0) throw new Error('案件会话绑定无效。');
   const binding: FundsScopeBindingV1 = Object.freeze({ caseId: context.caseId, scopeKey, generation });
@@ -35,31 +36,38 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
       signal?.removeEventListener('abort', abort);
     }
   };
+  // Recheck at dispatch. Even a callback captured while editable must
+  // stop on a failed opening, an inactive panel or a replacement binding.
+  const write = <T>(signal: AbortSignal | undefined, operation: (combined: AbortSignal) => Promise<T>) =>
+    run(signal, combined => {
+      if (canWrite && !canWrite()) throw new Error('当前案件不可编辑，请等待读取完成或重新打开。');
+      return operation(combined);
+    });
   const caseId = binding.caseId;
   const client: FundsPanelSessionV1['client'] = {
     binding,
     stats: signal => run(signal, combined => transport.stats(caseId, combined)),
     flows: (filters, signal) => run(signal, combined => transport.flows(caseId, filters, combined)),
     reportsPreviewProgress: true,
-    preview: (file, signal, previewId) => run(signal, combined => previewId ? transport.preview(caseId, file, combined, previewId)
+    preview: (file, signal, previewId) => write(signal, combined => previewId ? transport.preview(caseId, file, combined, previewId)
       : transport.preview(caseId, file, combined)),
-    repreview: (importId, body, signal, previewId) => run(signal, combined => previewId
+    repreview: (importId, body, signal, previewId) => write(signal, combined => previewId
       ? transport.repreview(caseId, importId, body, combined, previewId) : transport.repreview(caseId, importId, body, combined)),
-    commit: (importId, body, signal) => run(signal, combined => transport.commit(caseId, importId, body, combined)),
+    commit: (importId, body, signal) => write(signal, combined => transport.commit(caseId, importId, body, combined)),
     job: (importId, signal) => run(signal, combined => transport.job(caseId, importId, combined)),
     imports: (signal, importId) => run(signal, combined => transport.imports(caseId, combined, importId)),
     sources: (flowId, page = 1, signal) => run(signal, combined => transport.sources(caseId, flowId, page, combined)),
-    cleanup: (dryRun, signal) => run(signal, combined => transport.cleanup(caseId, dryRun, combined)),
+    cleanup: (dryRun, signal) => (dryRun ? run : write)(signal, combined => transport.cleanup(caseId, dryRun, combined)),
   };
   const previewDirectory = transport.previewDirectory;
-  if (previewDirectory) client.previewDirectory = (files, signal, previewId) => run(signal, combined => previewId
+  if (previewDirectory) client.previewDirectory = (files, signal, previewId) => write(signal, combined => previewId
     ? previewDirectory(caseId, files, combined, previewId) : previewDirectory(caseId, files, combined));
   const importModelTrial = transport.importModelTrial;
   if (importModelTrial) client.importModelTrial = (importId, body, signal) =>
-    run(signal, combined => importModelTrial(caseId, importId, body, combined));
+    write(signal, combined => importModelTrial(caseId, importId, body, combined));
   const importReferenceTrial = transport.importReferenceTrial;
   if (importReferenceTrial) client.importReferenceTrial = (importId, body, signal) =>
-    run(signal, combined => importReferenceTrial(caseId, importId, body, combined));
+    write(signal, combined => importReferenceTrial(caseId, importId, body, combined));
   const importColumnEvidence = transport.importColumnEvidence;
   if (importColumnEvidence) client.importColumnEvidence = (importId, body, signal) =>
     run(signal, combined => importColumnEvidence(caseId, importId, body, combined));
@@ -67,9 +75,9 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   if (columnDecisions) client.columnDecisions = (importId, revision, signal) =>
     run(signal, combined => columnDecisions(caseId, importId, revision, combined));
   if (askColumn) client.askColumn = (importId, body, signal) =>
-    run(signal, combined => askColumn(caseId, importId, body, combined));
+    write(signal, combined => askColumn(caseId, importId, body, combined));
   if (previewLateColumns) client.previewLateColumns = (importId, body, signal) =>
-    run(signal, combined => previewLateColumns(caseId, importId, body, combined));
+    write(signal, combined => previewLateColumns(caseId, importId, body, combined));
   const { intakeStatus, importIntake, importIntakePage, downloadIntakeMember } = transport;
   if (intakeStatus) client.intakeStatus = signal => run(signal, intakeStatus);
   if (importIntake) client.importIntake = (sourceId, signal) => run(signal, combined => importIntake(caseId, sourceId, combined));
@@ -78,13 +86,21 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   if (downloadIntakeMember) client.downloadIntakeMember = (sourceId, member, filename, signal) =>
     run(signal, combined => downloadIntakeMember(caseId, sourceId, member, filename, combined));
   const { reread, revertReread, applyReread, reviewRereadSource } = transport;
-  if (reviewRereadSource) client.reviewRereadSource = (sourceId, signal) => run(signal, combined => reviewRereadSource(caseId, sourceId, combined));
+  if (reviewRereadSource) client.reviewRereadSource = (sourceId, signal) => write(signal, combined => reviewRereadSource(caseId, sourceId, combined));
   if (reread) client.reread = signal => run(signal, combined => reread(caseId, combined));
-  if (revertReread) client.revertReread = signal => run(signal, combined => revertReread(caseId, combined));
-  if (applyReread) client.applyReread = (signal, options) => run(signal, combined => applyReread(caseId, combined, options));
+  if (revertReread) client.revertReread = signal => write(signal, combined => revertReread(caseId, combined));
+  if (applyReread) client.applyReread = (signal, options) => write(signal, combined => applyReread(caseId, combined, options));
   const { importSourceMetadata, withdrawImportSource } = transport;
   if (importSourceMetadata) client.importSourceMetadata = (sourceId, signal) => run(signal, combined => importSourceMetadata(caseId, sourceId, combined));
-  if (withdrawImportSource) client.withdrawImportSource = (sourceId, batchId, signal) => run(signal, combined => withdrawImportSource(caseId, sourceId, batchId, combined));
+  if (withdrawImportSource) client.withdrawImportSource = (sourceId, batchId, signal) => write(signal, combined => withdrawImportSource(caseId, sourceId, batchId, combined));
+  // Read-only receipts retain their read and job APIs. Optional actions
+  // also reflect live availability when the host sends a context update.
+  if (canWrite) {
+    for (const name of ['withdrawImportSource', 'revertReread', 'applyReread', 'reviewRereadSource'] as const) {
+      const method = client[name];
+      if (method) Object.defineProperty(client, name, { get: () => canWrite() ? method : undefined });
+    }
+  }
   const importRecords = transport.importRecords;
   if (importRecords) client.importRecords = (sourceId, page = 1, signal, memberPath, sourceRow, pdfPage) => run(signal, combined => {
     if (pdfPage !== undefined) return importRecords(caseId, sourceId, page, combined, memberPath, sourceRow, pdfPage);

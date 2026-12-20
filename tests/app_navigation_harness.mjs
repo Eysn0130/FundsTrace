@@ -572,6 +572,27 @@ async function importHost(surface = 'v1') {
     workflow: h.sandbox.window.FundsImportWorkflow, binding: h.sandbox.caseContext() };
 }
 
+test('panel access belongs to the loaded document and the current screen, including a read-only retry', async () => {
+  const h = await importHost(), child = h.frame.contentDocument = {};
+  const access = () => h.navigation.panelAccess(child, '1', 1);
+  assert.equal(access().writable, true);
+  assert.equal(h.navigation.panelAccess({}, '1', 1), null);
+  assert.equal(h.navigation.panelAccess(child, '2', 1), null);
+  assert.equal(h.navigation.panelAccess(child, '1', 2), null);
+  for (const phase of ['firstScreen', 'graphLoading', 'screenFailed']) {
+    h.state[phase] = true;
+    assert.equal(access().writable, false);
+    delete h.state[phase];
+  }
+  const original = access().canvasGeneration;
+  h.state.canvasGeneration++;
+  assert.notEqual(access().canvasGeneration, original);
+  h.navigation.show('home');
+  assert.equal(access().writable, false);
+  await h.emit('pagehide');
+  assert.equal(access(), null);
+});
+
 test('the case panel and both canvas import surfaces share the workbench write boundary', async () => {
   for (const surface of ['v1', 'legacy']) {
     const h = await importHost(surface);

@@ -9,6 +9,7 @@ import { ImportDialog } from '../features/ImportDialog';
 
 interface CanvasImportOptions {
   caseId: string; name: string; generation: number; signal: AbortSignal; resume?: ImportSession;
+  canWrite?(): boolean;
   acquire(importId: string, surface: 'v1' | 'legacy'): Promise<void>;
   release(importId: string, jobId?: string, rejected?: boolean): Promise<void>;
   changed(): Promise<void>; feedback(event: FundsFeedbackEvent): boolean; close(): void; openNewImport?(): void;
@@ -45,6 +46,10 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
     },
     commit: async (caseId, importId, body, signal) => {
       await options.acquire(importId, surface);
+      if (signal?.aborted || (options.canWrite && !options.canWrite())) {
+        await options.release(importId, undefined, true);
+        throw new DOMException('导入窗口已变化。', 'AbortError');
+      }
       try { return await source.commit(caseId, importId, body, signal); }
       catch (failure) {
         if (failure instanceof ApiError && failure.status !== undefined && failure.status >= 400 && failure.status < 500) {
@@ -70,7 +75,7 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
     },
   };
   const binding = createHttpFundsSession({ context: { caseId: options.caseId, name: options.name }, scopeKey: `canvas-import:${options.caseId}:${options.generation}`,
-    generation: options.generation, transport, actions: createBrowserFundsActions({ caseId: options.caseId, name: options.name }, api) });
+    generation: options.generation, transport, canWrite: options.canWrite, actions: createBrowserFundsActions({ caseId: options.caseId, name: options.name }, api) });
   const revoke = () => binding.revoke(); options.signal.addEventListener('abort', revoke, { once: true });
   const channel = createFeedbackChannel({ scope: { caseId: options.caseId, generation: options.generation }, signal: binding.session.signal, publish: options.feedback });
   const root = createRoot(element); let settle: (id: string) => void = () => {};

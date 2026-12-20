@@ -10,6 +10,33 @@ function transport(overrides: Partial<FundsApi> = {}): FundsApi {
 }
 
 describe('case-bound HTTP adapter', () => {
+  it('rechecks captured mutations while keeping receipt and job reads available', async () => {
+    const mutate = vi.fn(unused);
+    let writable = true;
+    const bound = createHttpFundsSession({
+      context: { caseId: '1', name: 'Synthetic' }, scopeKey: 'panel', generation: 1, canWrite: () => writable,
+      transport: transport({ revertReread: mutate, applyReread: mutate, withdrawImportSource: mutate,
+        preview: mutate, cleanup: mutate, imports: async case_id => ({ case_id, items: [] }), job: async () => { throw new Error('Job read'); } }),
+    });
+    const client = bound.session.client;
+    const { revertReread, applyReread, withdrawImportSource } = client;
+    writable = false;
+    expect(client.revertReread).toBeUndefined();
+    expect(client.applyReread).toBeUndefined();
+    expect(client.withdrawImportSource).toBeUndefined();
+    for (const result of [revertReread!(), applyReread!(), withdrawImportSource!('source', '1'),
+      client.preview(new File(['synthetic'], 'synthetic.csv')), client.cleanup(false)]) {
+      await expect(result).rejects.toThrow('不可编辑');
+    }
+    expect(mutate).not.toHaveBeenCalled();
+    expect(await client.imports()).toEqual({ case_id: '1', items: [] });
+    await expect(client.job('original')).rejects.toThrow('Job read');
+    writable = true;
+    expect(client.revertReread).toBe(revertReread);
+    bound.revoke();
+    await expect(applyReread!()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mutate).not.toHaveBeenCalled();
+  });
   it('keeps old hosts without optional report reads or report export usable', () => {
     const bound = createHttpFundsSession({ context: { caseId: '1', name: 'Synthetic' }, scopeKey: 'old-host', generation: 1, transport: transport() });
     expect(bound.session.client.importFundsReport).toBeUndefined();

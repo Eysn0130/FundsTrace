@@ -117,7 +117,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     {state === 'current' && (status.revert_available
       ? (confirming
         ? <div className="upgrade-reread-confirm"><p>退回后本案恢复到升级前的流水和认定，画布布局不变；之后可以重新应用升级。</p>
-          <button className="button secondary" disabled={busy} onClick={() => void act(client.revertReread)}>确认退回</button>
+          <button className="button secondary" disabled={busy || !client.revertReread} onClick={() => void act(client.revertReread)}>确认退回</button>
           <button className="text-button" disabled={busy} onClick={() => setConfirming(false)}>取消</button></div>
         : <button className="button secondary" disabled={busy || !client.revertReread} onClick={() => setConfirming(true)}>退回上一修订</button>)
       : status.revert_blocked && <p className="source-note">{status.revert_blocked}</p>)}

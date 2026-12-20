@@ -24,9 +24,12 @@
       const module = await modulePromise;
       if (token !== intent || !current(context) || controller.signal.aborted) return;
       const name = state.cases.find(item => String(item.id) === String(context.caseId))?.name || '当前案件';
-      owner.mount = module.mountImport(element, { caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
+      const canWrite = () => view === owner && isCurrentCase(context) && !state.screenFailed && !state.firstScreen && !state.graphLoading;
+      owner.mount = module.mountImport(element, {
+        canWrite,
+        caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
         acquire: async (id, surface) => {
-          if (!current(context) || state.screenFailed) throw new Error('当前案件不可编辑，请重新打开');
+          if (!canWrite()) throw new Error('当前案件不可编辑，请重新打开');
           return window.FundsImportWorkflow.acquireExternal(context, id, surface);
         },
         release: (id, jobId, rejected) => window.FundsImportWorkflow.releaseExternal(context, id, jobId, rejected),
@@ -75,31 +78,31 @@
   // is said once per revision; details and the revert are in the case's import records.
   const rereadKey = context => 'fundsTrace.rereadNotices.' + String(context.caseId);
   let watchedCase;
-  async function noticeReread(context) {
+  async function noticeReread(context, restart = false) {
     const path = '/api/v1/cases/' + encodeURIComponent(context.caseId) + '/reread';
     // The case binding owns the poll, independently of the import dialog.
-    if (!current(context) || (watchedCase && current(watchedCase))) return;
-    watchedCase = context;
+    if (!current(context) || (!restart && watchedCase && current(watchedCase))) return;
+    const owner = watchedCase = { ...context };
+    const watching = () => watchedCase === owner && current(context);
     let status, pending = false;
     try {
       // Marked pending before the first screen, then running: followed until it ends, however
       // long a large case takes, backing off to one read a minute (review L7). A case change ends it.
       for (let delay = 2000; ; delay = Math.min(delay * 2, 60000)) {
         const response = await fetch(path);
-        if (!response.ok || !current(context)) return;
+        if (!response.ok || !watching()) return;
         status = await response.json();
-        if (!current(context)) return;
-        if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
+        if (!watching() || status.case_id !== String(context.caseId)) return;
+        if (!status.restoring && !['pending', 'running'].includes(status.state)) break;
         pending = true;
         await new Promise(resolve => setTimeout(resolve, delay));
-        if (!current(context)) return;
+        if (!watching()) return;
       }
     } catch { return; }
-    if (status?.case_id !== String(context.caseId) || !['current', 'reverted'].includes(status.state)) return;
+    if (!pending && !restart && !['current', 'reverted'].includes(status.state)) return;
     // The completion time is a notice key, not an analysis revision. A
     // first answer can already be terminal while this window has old rows.
-    if (pending) void refreshChangedScreen();
-    else if (state.lastGraph) void reconcileReread(context);
+    void reconcileReread(context, watching);
     if (status.state !== 'current' || !status.summary) return;
     const mark = String(status.generation) + ':' + String(status.summary.completed_at_utc);
     let announced = false;
@@ -107,6 +110,15 @@
     if (announced || !status.message) return;
     toast(String(status.message).slice(0, 200) + ' 可在“案件与导入 → 导入记录”中查看明细或退回。');
     try { localStorage.setItem(rereadKey(context), mark); } catch { /* said again when storage is unavailable */ }
+  }
+  // A panel may finish an operation after the other workbenches have
+  // already stopped polling. The message carries no facts or authority.
+  if (typeof window.BroadcastChannel === 'function') {
+    const changes = new window.BroadcastChannel('fundstrace:reread:v1');
+    changes.onmessage = ({ data }) => {
+      const context = caseContext();
+      if (context.caseId != null && data?.caseId === String(context.caseId)) void noticeReread(context, true);
+    };
   }
   const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
   const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);
@@ -136,6 +148,7 @@
   }
   function open() {
     if (state.screenFailed) { toast('当前只读，编辑请重新打开', 'warn'); return; }
+    if (state.firstScreen || state.graphLoading) { toast('画布尚未载入，请稍后再导入', 'warn'); return; }
     if (view && current(view.context)) return;
     if (last && current(last.context) && !['success', 'error'].includes(last.status)) return restore(last.importId);
     const context = caseContext();

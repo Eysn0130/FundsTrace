@@ -101,8 +101,15 @@
     if (state.graphLoading || cancelAnnotationDrag || layoutJob || state.graphView.exportDepth || state.graphSelection?.status?.().dragging || window.FundsCanvasEditor?.history?.status?.().busy) return '画布正在处理，请稍后操作';
     return '';
   }
-  // Navigation and receipt checks remain available on a failed binding.
-  // Only a new import needs an editable workbench.
+  // The embedded document checks synchronously, including the interval
+  // between a binding change and delivery of its next context message.
+  // Browsing and settling an issued job never require this permission.
+  function panelAccess(child, caseId, generation) {
+    if (!workbenchOpen || !loaded || !feedbackInstances.workspace || window.closed || !child
+        || child !== frame.contentDocument || caseId !== String(state.caseId) || generation !== state.caseGeneration) return null;
+    return { canvasGeneration: state.canvasGeneration, writable: page === 'cases' && !busyOwner
+      && !state.screenFailed && !state.firstScreen && !state.graphLoading };
+  }
   function importBlocker(context = caseContext()) {
     if (!workbenchOpen || window.closed) return '工作台已关闭，请重新打开';
     if (state.screenFailed) return '当前只读，编辑请重新打开';
@@ -460,10 +467,13 @@
     } catch(error) {reply(false,error?.message || '操作失败，请重试',{...(typeof error?.code==='string'?{code:error.code}:{}),...(typeof error?.operationId==='string'?{operationId:error.operationId}:{})});}
     finally {release();}
   });
-  async function dataChanged() {
+  function invalidateCaseData() {
     resetTrialLedgerLookup(false);
     revision++; sync(); post({type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration});
     if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration},location.origin);
+  }
+  async function dataChanged() {
+    invalidateCaseData();
     if (page === 'home') await refreshAll();
   }
   function registerPage(name, {element, shown}) {
@@ -471,7 +481,7 @@
     element.hidden = page !== name; extraPages.set(name, {element, shown});
     return () => { if (page === name) show('home'); extraPages.delete(name); };
   }
-  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,registerPage,get page(){return page},
+  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,invalidateCaseData,panelAccess,registerPage,get page(){return page},
     async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker,
     receiveImportFeedback:(context,event)=>String(context.caseId)===String(state.caseId)&&context.generation===state.caseGeneration
       ? feedbackObserver?.receive(event,'canvas-import') ?? false : false,

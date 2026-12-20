@@ -765,6 +765,7 @@
     }
   }
   doSearch = function (...args) {
+    if (state.screenRefreshRequired && !state.firstScreen) return refreshChangedScreen({ retry: true });
     const task = search(...args), opening = state.firstScreen;
     return opening?.follow && isCurrentCase(opening.context) && !state.graphLoading ? opening.follow(task) : task;
   };
@@ -924,6 +925,7 @@
   function invalidate() {
     state.firstScreen?.cancel?.();
     delete state.screenFailed;
+    delete state.screenRefreshRequired;
     hideFlowValue(); activeRowId = null; resizingColumn = null;
     entityPickers.forEach(picker => picker.invalidate());
     for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);
@@ -1011,6 +1013,8 @@
       hideFlowValue();
       query = null; activeRowId = null; state.search.total = 0;
       renderFlows([]);
+      const empty = $('#flowTbody')?.querySelector('.flow-empty span');
+      if (empty) empty.textContent = error ? '流水暂时无法读取' : '正在重新读取流水…';
       if (!membershipChanged) anchors.clear();
       anchorStatus();
       $('#flowTableScroll').setAttribute('aria-busy', 'false');

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
-import type { Case } from '../../contracts/api-v1';
+import type { Case, RereadStatus } from '../../contracts/api-v1';
 import { api as defaultApi, ApiError, type FundsApi } from './lib/api';
 import { AccountWorkspace } from './accounts/AccountWorkspace';
 import type { AccountWorkspaceActions } from './accounts/types';
@@ -12,6 +12,26 @@ import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHos
 import type { FundsQueryDraft } from './panel/FundsPanel';
 import { createWorkspaceBridge, type PendingImport, type WorkspaceBridge, type WorkspaceContext } from './standalone/workspaceBridge';
 import { createFeedbackChannel, FeedbackViewport, type FundsFeedbackPort } from './feedback/Feedback';
+
+// Only called for a context accepted by the same-origin workspace bridge.
+// A synchronous check closes the gap before the next postMessage arrives.
+function panelAccess(context: Pick<WorkspaceContext, 'caseId' | 'generation'>) {
+  const parent = window.parent as Window & { FundsAppNavigation?: {
+    panelAccess(child: Document, caseId: string, generation: number): { canvasGeneration: number; writable: boolean } | null;
+  } };
+  return parent.FundsAppNavigation?.panelAccess?.(document, context.caseId, context.generation);
+}
+
+async function reportReread(caseId: string, request: Promise<RereadStatus>) {
+  const result = await request;
+  if (result.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
+  if (typeof window.BroadcastChannel === 'function') {
+    const channel = new window.BroadcastChannel('fundstrace:reread:v1');
+    channel.postMessage({ caseId });
+    channel.close();
+  }
+  return result;
+}
 
 export function App({ api = defaultApi, actionsForCase, embedded = new URLSearchParams(window.location.search).get('embedded') === '1' && window.parent !== window }: { api?: FundsApi; actionsForCase?: (context: FundsCaseContextV1) => FundsHostActionsV1; embedded?: boolean }) {
   const [surface, setSurface] = useState<'cases'|'accounts'>(new URLSearchParams(window.location.search).get('surface') === 'accounts' ? 'accounts' : 'cases');
@@ -47,7 +67,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [createBusy, setCreateBusy] = useState(false);
   const [createdCase, setCreatedCase] = useState<Case | null>(null);
   const [uncertainCreate, setUncertainCreate] = useState<{ name: string; checked: boolean; matches: Case[] } | null>(null);
-  const [hostContext, setHostContext] = useState<WorkspaceContext | null>(null);
+  const [hostContext, setHostContext] = useState<(WorkspaceContext & { canvasGeneration?: number }) | null>(null);
   const [operationBusy, setOperationBusy] = useState(false);
   const [openImportRequest, setOpenImportRequest] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const [importSettlement, setImportSettlement] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
@@ -76,7 +96,9 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     const connection = createWorkspaceBridge({
       onContext: context => {
         if (currentBinding.current?.session.generation !== context.generation || currentBinding.current?.session.context.caseId !== context.caseId) currentBinding.current?.revoke();
-        setHostContext(context); if (context.surface) setSurface(context.surface); setSelectedId(context.caseId); setGeneration(context.generation); setError('');
+        setHostContext({ ...context, canvasGeneration: panelAccess(context)?.canvasGeneration });
+        if (context.surface) setSurface(context.surface);
+        setSelectedId(context.caseId); setGeneration(context.generation); setError('');
       },
       onCasesChanged: () => setListReload(value => value + 1),
       onAccountsChanged: () => setAccountRevision(value => value + 1),
@@ -97,6 +119,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     bridge.current = connection;
     return () => { connection.dispose(); bridge.current = null; currentBinding.current?.revoke(); };
   }, [embedded]);
+  const canvasGeneration = hostContext?.canvasGeneration;
   useEffect(() => {
     if (!selected) { setConnection(null); return; }
     const context = { caseId: selected.id, name: selected.name };
@@ -113,8 +136,19 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       setLocalImports(items => items.filter(item => item.caseId !== context.caseId || item.importId !== importId));
       setImportError(current => current?.caseId === context.caseId && current.importId === importId ? null : current);
     };
-    const withdrawImportSource = api.withdrawImportSource;
-    const transport: FundsApi = embedded ? { ...api,
+    const canWrite = () => {
+      if (!embedded) return true;
+      const access = panelAccess({ caseId: context.caseId, generation });
+      return isOwnContext() && !!access?.writable && access.canvasGeneration === canvasGeneration;
+    };
+    const { withdrawImportSource, revertReread, applyReread } = api;
+    // Once dispatched, a revision change belongs to its original case. A
+    // closed dialog must not suppress the invalidation of other windows.
+    const revisions: FundsApi = { ...api,
+      revertReread: revertReread && (id => reportReread(id, revertReread(id))),
+      applyReread: applyReread && ((id, _signal, options) => reportReread(id, applyReread(id, undefined, options))),
+    };
+    const transport: FundsApi = embedded ? { ...revisions,
       withdrawImportSource: withdrawImportSource ? async (caseId, sourceId, batchId, signal) => {
         const result = await withdrawImportSource(caseId, sourceId, batchId, signal);
         if (signal?.aborted || result.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) return result;
@@ -129,7 +163,12 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         return result;
       } : undefined,
       commit: async (caseId, importId, body, signal) => {
-        await ownBridge().request('import-acquire', { importId }, signal);
+        const owner = ownBridge();
+        await owner.request('import-acquire', { importId }, signal);
+        if (signal?.aborted || !canWrite()) {
+          if (isOwnContext()) await owner.request('import-release', { importId, rejected: true });
+          throw new DOMException('导入窗口已变化。', 'AbortError');
+        }
         settledImports.current.delete(JSON.stringify([caseId, generation, importId]));
         setImportSettlement(current => current?.caseId === caseId && current.generation === generation && current.importId === importId ? undefined : current);
         importFeedback(importId, 'running', '正在提交导入，请等待原任务结果。');
@@ -167,8 +206,8 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         }
         return job;
       },
-    } : api;
-    const binding = createHttpFundsSession({ context, scopeKey: `standalone:${selected.id}:${++nextBinding.current}`, generation, transport,
+    } : revisions;
+    const binding = createHttpFundsSession({ context, canWrite, scopeKey: `standalone:${selected.id}:${++nextBinding.current}`, generation, transport,
       actions: actionsForCase ? actionsForCase(context) : embedded ? {
         ...createBrowserFundsActions(context, api),
         openGraph: signal => bridge.current?.request('open-graph', {}, signal),
@@ -190,7 +229,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         severity: 'success', title: line.slice(0, 150) })).catch(() => {});
     setConnection({ binding, feedback, transport: api, actionsFactory: actionsForCase });
     return () => { binding.revoke(); feedback.dispose(); };
-  }, [api, selected?.id, selected?.name, generation, actionsForCase, embedded, hostContext?.desktopSources]);
+  }, [api, selected?.id, selected?.name, generation, actionsForCase, embedded, hostContext?.desktopSources, canvasGeneration]);
   const binding = connection?.binding;
   const session = connection?.transport === api && connection.actionsFactory === actionsForCase && binding?.session.context.caseId === selectedId && binding.session.context.name === selected?.name && binding.session.generation === generation ? binding.session : null;
   useEffect(() => {
@@ -234,6 +273,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     event.preventDefault(); if (createBusy || uncertainCreate || !caseName.trim()) return;
     const signal = lifetime.current.signal;
     const startingContext = bridge.current?.context;
+    const access = startingContext && panelAccess(startingContext);
+    if (embedded && !createdCase && (!access?.writable || access.canvasGeneration !== canvasGeneration)) {
+      setCreateError('当前案件不可编辑，请等待读取完成或重新打开。');
+      return;
+    }
     let item = createdCase;
     let acknowledged = !!createdCase;
     setCreateBusy(true); setCreateError('');

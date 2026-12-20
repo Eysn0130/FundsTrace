@@ -120,8 +120,9 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   const nativeCopy = !!sourceId && !!actions?.sourceCopy && !isArchive && /\.(csv|tsv|txt|dat|xls|xlsx|xlsm|et|html?|docx|pdf)$/i.test(sourceName);
   const withdrawn = item.job?.withdrawn || metadata?.withdrawn;
   const originalKind = original.kind === 'folder' ? '文件夹' : isArchive ? '压缩包' : '文件';
-  const canWithdraw = !withdrawn && !!client.withdrawImportSource && !!metadata?.active_batch_id
+  const registered = !withdrawn && !!metadata?.active_batch_id
     && metadata.active_batch_id === result?.batch_id;
+  const canWithdraw = registered && !!client.withdrawImportSource;
   const canRemove = isOriginal && !item.queryingOnly && (['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn);
   const loadingMetadata = !!sourceId && !!client.importSourceMetadata && !metadata && !metadataProblem;
 
@@ -164,9 +165,9 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
       if (!signal?.aborted) setDeleting(false);
     }
   };
-  const deleteCommand: Command | undefined = canWithdraw ? {
+  const deleteCommand: Command | undefined = registered ? {
     label: isOriginal ? `删除${originalKind}…` : `删除所属${originalKind}…`,
-    icon: 'trash', disabled: writeBusy, danger: true, stay: true, run: () => setMode('withdraw'),
+    icon: 'trash', disabled: writeBusy || !canWithdraw, danger: true, stay: true, run: () => setMode('withdraw'),
   } : undefined;
   const current: Command[] = [
     ...(anchor.branch ? [{ label: anchor.branch.open ? '收起成员' : '展开成员', icon: 'folder', run: anchor.branch.toggle }] : []),

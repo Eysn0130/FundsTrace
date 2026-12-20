@@ -131,6 +131,6 @@
     // separately reject every pending account job so they cannot race it.
     accountBlocked: context => !!window.FundsAccountActions?.operations(context)?.length,
     accountPending: context => window.FundsAccountActions?.blocked(context),
-    hostPending: context => window.FundsAppNavigation?.importBlocker?.(context),
+    hostPending: context => !isCurrentCase(context) ? '画布已切换，请重新打开' : window.FundsAppNavigation?.importBlocker?.(context),
     changed: () => { window.FundsAppNavigation?.sync(); window.dispatchEvent(new CustomEvent('funds:import-state')); } });
 })();
