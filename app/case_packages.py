@@ -1763,6 +1763,7 @@ def _table_journals(check, paths):
                 detail_fields |= {event_resolution.LEDGER_FIELD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
+                        event_resolution.MAX_LEDGER_BYTES if field == event_resolution.LEDGER_FIELD else
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else
                         table_tiered_headers.MAX_BYTES if field in _TIERED_DETAILS else
                         8192 if source_profiles[source_id]==table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE and field in ("personnel_residence_source","reason") else
@@ -1947,7 +1948,7 @@ def _table_journals(check, paths):
             if event_resolution.LEDGER_FIELD in details:
                 ledger_evidence = event_resolution.validate_ledger(details[event_resolution.LEDGER_FIELD])
                 if (source_profiles[source_id] not in event_resolution.PROFILES
-                        and (not ledger_evidence["posting_order"] or ledger_evidence["balance_kind"] != "unknown")):
+                        and (not event_resolution.posting_numbers(ledger_evidence) or ledger_evidence["balance_kind"] != "unknown")):
                     _invalid("普通表格只能登记明确的记账顺序号")
                 if role != "table" or disposition not in {"imported", "duplicate", "cancelled", "removed"}:
                     _invalid("账本声明与来源处置不一致")

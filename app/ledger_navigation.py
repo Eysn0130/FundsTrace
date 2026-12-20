@@ -1117,6 +1117,8 @@ def _crossed_limits(orders, boundary, reverse, before, anchor, window):
             continue
         edge_id = int(edge[0]["id"])
         for group in orders.get(str(edge_id), {}).get("disputed_books", ()):
+            if group is None:  # An unfinished search cannot exclude rivals across the cut.
+                return True
             # Read outwards from the anchor. In a partial statement the
             # edge itself is still evidence against excluding a movement.
             ordered = group[::-1] if backwards else group

@@ -281,3 +281,92 @@ def test_independent_payment_keeps_its_bounds_after_a_disputed_cycle(client, mak
     assert trace(client, cid, ids[-2])["picked_ids"] == [ids[-1]]
     proof = _step(client, cid, ids[-2])["proof"]
     assert (proof["lower"], proof["upper"], proof["certain"]) == ("22.00", "27.00", "22.00")
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+@pytest.mark.parametrize("numbers", [(1, 2, "", "", 5, 3), ("", "", "", "", 5, 3)])
+def test_blank_postings_can_bridge_a_disputed_cut(client, database, make_case, direction, numbers):
+    from decimal import Decimal
+    from test_trace_unposted_competition import _step
+
+    # Neither the debit at 3 nor the next credit at 4 has a number.
+    # Both orders use all six original balances and end at zero. The
+    # second respects every written rank and spends the 100 at F, not C.
+    book = [*_BOOK[:3], ("D", "B", "40.00", "40.00"), ("E", "B", "60.00", "100.00"),
+            ("B", "F", "100.00", "0.00")]
+    alternative = [1, 2, 6, 4, 5, 3]
+    written = [numbers[i - 1] for i in alternative if numbers[i - 1]]
+    assert written == sorted(written)
+    for order in (range(1, 7), alternative):
+        balance = Decimal("1")
+        for i in order:
+            _, to, amount, after = book[i - 1]
+            balance += Decimal(amount) if to == "B" else -Decimal(amount)
+            assert balance == Decimal(after)
+    cid = make_case()
+    ids = _import(client, cid, book, numbers, rotate=0)
+    anchor = ids[1 if direction == "target" else 2]
+    result = trace(client, cid, anchor, direction, x=1)
+    assert not result["picked_ids"] and result["decision"]["rule"] == "order_unknown"
+    _reopen(database)
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+    assert _step(client, cid, anchor) == {"direction": direction, "rule": "order_unknown", "status": "pending"}
+    assert not _review(client, cid, ids[1], limit=1)["review"]["principal"]["target"]["targets"]
+
+
+@pytest.mark.parametrize("copy", [(1,), (1, 2), (101, 102), (2, 1)])
+def test_only_relative_comparisons_in_a_copy_can_revoke_a_payment(client, database, make_case, copy):
+    from test_trace_unposted_competition import _step
+
+    cid = make_case()
+    _, credit, debit, *_ = _import(client, cid, _BOOK, "12345", rotate=0)
+    assert trace(client, cid, credit)["picked_ids"] == [debit]
+    extract = []
+    for index, rank in enumerate(copy, 2):
+        row = book_row("B", *_BOOK[index - 1], index, rank, str(index))
+        row["交易时间"] += "+00:00"
+        extract.append(row)
+    _, receipt = accepted(client, cid, [("extract.csv", csv_rows(extract))], scope_bank=None)
+    assert (receipt["ok"], receipt["rows_dup"]) == (0, len(copy))
+    _reopen(database)
+    expected = [] if copy == (2, 1) else [debit]
+    assert set(graph(client, cid)["tracked_ids"]) == {int(credit), *map(int, expected)}
+    assert trace(client, cid, credit)["picked_ids"] == expected
+    step = _step(client, cid, credit)
+    if expected:
+        assert step["proof"]["certain"] == "100.00"
+    else:
+        assert step["rule"] == "order_unknown" and "proof" not in step
+    assert withdraw(client, cid, receipt) == 200
+    _reopen(database)
+    assert _step(client, cid, credit)["proof"]["certain"] == "100.00"
+
+
+@pytest.mark.parametrize("second", ["123456", "126453"])
+def test_second_physical_order_column_can_disprove_the_first(client, database, make_case, second):
+    import csv
+    import io
+    from test_trace_unposted_competition import _step
+
+    cid = make_case()
+    rows = [*_BOOK[:3], ("D", "B", "40.00", "40.00"), ("E", "B", "60.00", "100.00"),
+            ("B", "F", "100.00", "0.00")]
+    sheet = [book_row("B", *row, i, str(i), str(i)) for i, row in enumerate(rows, 1)]
+    data = io.StringIO(newline="")
+    writer = csv.writer(data)
+    writer.writerow([*sheet[0], "记账顺序号"])
+    for row, number in zip(sheet, second, strict=True):
+        writer.writerow([*row.values(), number])
+    accepted(client, cid, [("book.csv", data.getvalue().encode("utf-8-sig"))], scope_bank=None)
+    records = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    by_serial = {r["trade_no"]: r for r in records}
+    credit, debit = by_serial["SYN-B-2"], by_serial["SYN-B-3"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": credit["self_account"]}).raise_for_status()
+    result = trace(client, cid, credit["id"])
+    _reopen(database)
+    step = _step(client, cid, credit["id"])
+    if second == "123456":
+        assert result["picked_ids"] == [debit["id"]]
+        assert (step["proof"]["score"], step["proof"]["certain"]) == (100, "100.00")
+    else:
+        assert not result["picked_ids"] and step["rule"] == "order_unknown" and "proof" not in step
