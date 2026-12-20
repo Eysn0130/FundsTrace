@@ -96,6 +96,7 @@ def test_unresolved_digest_does_not_prove_a_different_account(reverse):
                 for (i, _), move in zip(stream, balance_chain.analyse(e for _, e in stream).movement) if move}
 
     assert movements(8) == {3: Decimal("-8.00")}
+    assert not movements(9)
     assert not movements(True)
 
 
@@ -106,7 +107,8 @@ def test_a_v8_preview_cannot_commit_changed_directions(client, make_case, monkey
     # The literal comparison of generation 32 lost the first posting and
     # reversed twenty others. It remains reproducible for old ready sessions.
     assert amount_sign_history.saved(8, table_amount_sign.VERSION) == 8
-    assert amount_sign_history.saved(9, table_amount_sign.VERSION) is True
+    assert amount_sign_history.saved(9, table_amount_sign.VERSION) == 9
+    assert amount_sign_history.saved(10, table_amount_sign.VERSION) is True
     assert _read(lines, 8) == [WAIT, *(_payment(row, inverse=i != 10) for i, row in enumerate(lines[1:], 1))]
     old = _preview_as(client, case, data, 8, monkeypatch)
     assert old["table_summary"]["currency_totals"] == {"CNY": "23.10"}

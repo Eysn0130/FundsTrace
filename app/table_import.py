@@ -461,10 +461,11 @@ FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
 BANK_ENDPOINT_KEY = "bank_endpoints"
-BANK_ENDPOINT_VERSION = 4
+BANK_ENDPOINT_VERSION = 5
 BANK_ENDPOINT_V3 = "bank-endpoints-v3"
 BANK_ENDPOINT_V4 = "bank-endpoints-v4"
-BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4}
+BANK_ENDPOINT_V5 = "bank-endpoints-v5"
+BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4, 5: BANK_ENDPOINT_V5}
 _TRIAL_ENDPOINTS = object()
 # A session records the version available when it was prepared. The source
 # records the reading actually used by its profile. In generation 30 even
@@ -8706,7 +8707,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             candidates[field] = [explicit]
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
-    if bank_endpoints == BANK_ENDPOINT_V4:
+    if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5):
         for item in candidates.get("self_account", ()):
             if item.get("own_mixed"):
                 item["compare_own_kind"] = True
@@ -10165,7 +10166,7 @@ def _endpoint_profile(rows, version):
             headers = rows[start]
             candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
             own = candidates.get("self_account", ())
-            joined = (version == 4 and len(own) == 2 and sum(bool(item.get("own_mixed")) for item in own) == 1
+            joined = (version in (4, 5) and len(own) == 2 and sum(bool(item.get("own_mixed")) for item in own) == 1
                       and any(_IDENTITY_TIERS.get(_norm(_text(headers[item["index"]]))) == ("account", 1)
                               for item in own if not item.get("own_mixed")))
             if candidates.get("self_card") or len(own) != 1 and not joined:

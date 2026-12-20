@@ -141,13 +141,15 @@ from .cases import ServiceError
 #      explicit overrides and endpoint CSVs with compact ledger timestamps.
 #  35  bank-endpoints-v4: distinguish a card in the joined own field from
 #      a competing account. Preserve both cells without inferring a binding.
-REREAD_GENERATION = 35
+#  36  amount-sign-reading-v10 and bank-endpoints-v5: verify each region's
+#      physical posting and balance units, endpoint roles and conflicting cells.
+REREAD_GENERATION = 36
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {35: "9d713ce56711f22117bf47a87e558300"}
+READINGS_PINNED = {36: "94a1b7f1bb85fd66f22e8c15206ac8bc"}
 
 
 def readings_digest():

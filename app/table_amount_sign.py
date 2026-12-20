@@ -59,22 +59,23 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 7: validate posting units and currency before inferring any directions.
 # 8: separate book and transaction units and respect uncertain card and clock order.
 # 9: check competing spellings, unplaced postings and competing closing balances.
-VERSION = 9
+# 10: resolve original, posted and closing amounts and their denominations by physical column.
+VERSION = 10
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v9"
+READING = "amount-sign-reading-v10"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
-                             "amount-sign-reading-v7", "amount-sign-reading-v8", READING))
+                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9", READING))
 
 
 def uses_posting_facts(reading):
     """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
-    return reading is True or reading in (6, 7, 8)
+    return reading is True or reading in (6, 7, 8, 9)
 
 
 def session_read(request):
@@ -149,7 +150,8 @@ UNMATCHED_NOTE = "冲正行，原交易未定"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD,
+                              "source_transaction_amount", "source_transaction_currency"))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -616,7 +618,7 @@ def posting_streams(rows, *, fact_for=None, reading=True):
             # Preserve a global break (unknown account or currency).
             yield (*key, gaps[key[:2]]) if key else None, item, entry
 
-    streams = balance_chain.streams(_physical_books(rows, fact_for) if reading is True else historical())
+    streams = balance_chain.streams(_physical_books(rows, fact_for) if reading is True or reading == 9 else historical())
     if fact_for is not None:
         for stream in streams.values():
             _break_overlaps(stream, fact_for)
@@ -702,7 +704,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None, *, reading):
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
         streams = (posting_streams(rows, fact_for=lambda fact: fact, reading=reading)
-                   if reading is True or reading == 8 else balance_chain.streams(rows))
+                   if reading is True or reading in (8, 9) else balance_chain.streams(rows))
         for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):

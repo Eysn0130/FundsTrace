@@ -6,6 +6,7 @@ v4/v5 compared wall times and transaction currencies, even on a foreign posting.
 v6 used the former, unscaled posting reader. Both v6 and v7 compared seconds
 as instants and grouped unassigned card rows separately. v8 kept literal
 account and card spellings and considered only the selected closing balance.
+v9 used physical books but its former original and posting column grammar.
 Correcting those here would invalidate a comparison against an old ready session.
 """
 from collections import Counter, defaultdict
@@ -13,7 +14,7 @@ from datetime import datetime
 from decimal import Decimal
 
 
-REPLAYABLE = (3, 4, 5, 6, 7, 8)
+REPLAYABLE = (3, 4, 5, 6, 7, 8, 9)
 
 
 def saved(version, current):
@@ -46,7 +47,7 @@ def inverted(version, members, breaks, *, unlocated):
     """Return exactly the former flag overrides by (member, physical row)."""
     if type(version) is not int or version not in REPLAYABLE:
         raise ValueError("Expected a historical amount-sign version")
-    if version in (6, 7, 8):
+    if version in (6, 7, 8, 9):
         from .table_amount_sign import flag_inverted_segments
         return {} if unlocated else flag_inverted_segments(members, breaks, version)
     if version == 3 or (version == 5 and unlocated):

@@ -834,7 +834,8 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8"}),
-                   "bank_endpoints": frozenset({"bank-endpoints-v1", "bank-endpoints-v2", "bank-endpoints-v3", "bank-endpoints-v4"}),
+                   "bank_endpoints": frozenset({"bank-endpoints-v1", "bank-endpoints-v2", "bank-endpoints-v3",
+                                                "bank-endpoints-v4", "bank-endpoints-v5"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -848,7 +849,7 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                                              "amount-sign-reading-v3", "amount-sign-reading-v4",
                                              "amount-sign-reading-v5", "amount-sign-reading-v6",
                                              "amount-sign-reading-v7", "amount-sign-reading-v8",
-                                             "amount-sign-reading-v9"}),
+                                             "amount-sign-reading-v9", "amount-sign-reading-v10"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read
