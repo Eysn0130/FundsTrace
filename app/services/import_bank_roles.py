@@ -20,8 +20,12 @@ def conflicts(mapping, columns, profile):
 def layout_conflicts(mapping, cells, profile):
     # Layout coordinates refer directly to the retained header, even when two
     # display labels collide. No display suffix has been added to these cells.
-    return any(table_import.bank_role_conflict(field, table_import._header_parts(cells[column - 1]["value"], profile)[0])
-               for field, column in mapping.items())
+    current = table_import.bank_endpoint_reading(profile, table_import.BANK_ENDPOINT_VERSION) == table_import.BANK_ENDPOINT_V3
+    for field, column in mapping.items():
+        heading = table_import._header_parts(cells[column - 1]["value"], profile)[0]
+        if table_import.bank_role_conflict(field, heading) or current and table_import.endpoint_role_conflict(field, heading):
+            return True
+    return False
 
 
 def has_reported_name(columns, profile):
