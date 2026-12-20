@@ -426,7 +426,8 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
           {complete && (item.job?.resumed_after_restart || item.resume?.resumed_after_restart) && <p className="source-note" role="status">{item.job?.resumed_notice ?? item.resume?.resumed_notice ?? RESUMED_LINE}。</p>}
           {item.error && <div className={unknown || complete || item.phase === 'skipped' ? 'warning-banner' : 'error-banner'} role="alert"><span>{item.error}</span>{unknown && <p>导入结果暂无法确认，请重新查询进度，确认前不会再次提交。</p>}{unknown && item.importId && <button className="button secondary" onClick={() => void flow?.query(item.id)}>重新查询进度</button>}{item.phase === 'failed' && item.importId && (item.preview || item.resume?.source_available) && item.job?.recoverable !== false && <button className="button secondary" onClick={() => void flow?.repreview(item.id)}>{item.preview ? '重新预览后重试' : '重试恢复预览'}</button>}</div>}
 
-          {!showResultDetails && inspectable && (preview || mappingRows.length > 0) && <section className="ft-mapping-section">
+          {!showResultDetails && inspectable && (preview || mappingRows.length > 0 || item.columnError || item.columnQuestions?.length || item.columnDecisions?.length
+            || documents.some(doc => Array.isArray(doc.pending_mapping) && doc.pending_mapping.length)) && <section className="ft-mapping-section">
             {item.replacement && item.phase === 'ready' && <p role="status">
               {item.replacement.rowsChanged && '可计入行数与原导入不同，请核对。'}确认导入后将替换原批次 {item.replacement.batchId}，目前仍保留原记录。
             </p>}

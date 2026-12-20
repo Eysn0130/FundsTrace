@@ -91,13 +91,15 @@ const mappingRoleNames: Record<string, string> = { source_slip_reference: '传�
 const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表头别名识别并校验', manual_override: '手动指定（已重预览）', source_transaction_id: '使用来源交易流水号', independent_voucher_reference: '凭证号为独立引用，不与交易流水号判冲突', independent_voucher_type: '保留来源凭证种类', source_slip_reference: '独立保留来源传票号', source_log_reference: '独立保留来源日志号', summary: '保留来源摘要原文', remark: '独立保留来源备注原文', explicit_time_format: '明确的日期时间格式',
   header_alias: '已识别', rule_verified: '已识别', model_verified: '已识别', model_agreed: '已识别',
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
+  matched_query_account_name: '查询账号与本方账号逐行一致',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };
 export const mappingExplanation = (item: Record<string, string>, shown: (path: string) => string = path => path) => [
   item.member_path && shown(item.member_path), `${mappingRoleNames[item.basis] || fieldNames[item.field] || item.field || '字段'} ← ${item.column || '未识别'}`,
+  /^[1-9]\d*$/.test(item.header_row) && /^[1-9]\d*$/.test(item.column_index) ? `表头第 ${item.header_row} 行第 ${item.column_index} 列` : '',
   item.time_format ? `时间格式：${item.time_format}` : '',
   item.unit && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `来源单位：${item.unit}` : '', item.unit_factor && ['amount', 'balance', 'income_amt', 'expense_amt'].includes(item.field) ? `金额单位换算系数：${item.unit_factor}` : '',
-  item.candidate_count ? `候选列：${item.candidate_count}` : '', mappingBasis[item.basis] || item.basis,
+  item.candidate_count ? `候选列：${item.candidate_count}` : '', Object.hasOwn(mappingBasis, item.basis) ? mappingBasis[item.basis] : '',
 ].filter(Boolean).join(' · ');
 const documentExplanation = (item: Record<string, unknown>, isAttachment: boolean, shown: (path: string) => string) => isAttachment ? `${shown(String(item.member_path))} · 附件原件已保留` : [
   item.member_path ? shown(String(item.member_path)) : '来源表格', item.sheet ? `工作表：${String(item.sheet)}` : '',

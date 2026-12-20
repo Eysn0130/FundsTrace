@@ -6825,7 +6825,10 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
-  const items = groups.map(group => {
+  const items = groups.map((group, index) => {
+    const dormant = group.facts?.dormant;
+    const activeVerdict = dormant ? null : group.verdict;
+    const noteId = 'ctx-mirror-dormant-' + index;
     const complete = !group.oversize && group.member_ids.every(id => visible.has(String(id)));
     const multi = group.oversize || group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
@@ -6833,16 +6836,16 @@ function mirrorGroupMarkup(selection, visible) {
     const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
     const together = !unpairable && multi && !group.verdict ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
-        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
+        data-group="${esc(group.group_key)}" aria-pressed="${String(activeVerdict === verdict)}"${dormant ? ` aria-describedby="${noteId}"` : ''}${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && group.verdict === 'same' && !multi && !group.facts?.dormant ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
-        group.facts?.dormant ? `<p class="sg-judgment">${esc(group.facts.dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
+        dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;

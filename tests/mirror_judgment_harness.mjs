@@ -535,7 +535,14 @@ test('a dormant same-pair answer reads as such in the column', () => {
       pairs: [{ kept: '1', folded: '2', gap_seconds: 20, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', '2026-01-02 10:00:20'],
       dormant: '这项认定暂不生效：示例原因' } };
   assert.doesNotMatch(markupHtml([dormant]), /已认定同一笔/);
-  assert.match(markupHtml([dormant]), /<p class="sg-judgment">这项认定暂不生效：示例原因<\/p>/);
+  for (const verdict of ['same', 'separate']) {
+    const html = markupHtml([{ ...dormant, verdict }]);
+    assert.equal(html.match(/aria-pressed="false"/g)?.length, 2);
+    const [note, id] = html.match(/<p class="sg-judgment" id="([^"]+)">原答：(.+?)。这项认定暂不生效：示例原因<\/p>/);
+    assert.ok(note.includes(verdict === 'same' ? '原答：同一笔' : '原答：两笔'));
+    assert.equal(html.split('aria-describedby="' + id + '"').length, 3);
+    assert.ok(markup([{ ...dormant, verdict }]).every(item => !item.disabled));
+  }
   assert.doesNotMatch(markupHtml([{ ...dormant, facts: { ...dormant.facts, dormant: undefined } }]), /暂不生效/);
 });
 

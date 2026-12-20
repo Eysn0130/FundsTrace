@@ -283,6 +283,8 @@ def test_commit_before_question_planning_preserves_only_the_frozen_preview(clien
         assert started.wait(5)
         assert view["column_questions"] == 3
         assert complete(client, case, view, ready=True)["stage"] == "done"
+        early = staged(client, case, view).raise_for_status().json()
+        assert not early["planned"] and not early["questions"] and not early["decisions"]
     finally:
         proceed.set()
     assert import_queue.settle(client.app, 20)
@@ -325,3 +327,105 @@ def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(c
     client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert import_queue._whole_column(case, view["import_id"], row["scope"], 5) is None
+
+
+def test_committed_unresolved_cells_survive_another_plan_without_reopening_the_queue(
+        client, database, make_case, models, monkeypatch):
+    from test_cross_source_support import cold_reopen
+    from test_decisions_import_queue import NO_DIRECTION
+
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    result = complete(client, case, view, ready=True)["result"]
+    assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 4
+    before = staged(client, case, view).raise_for_status().json()
+    assert {(q["field"], q["state"]) for q in before["questions"]} == {
+        ("C3", "undecided"), ("counter_account", "undecided"), ("counter_name", "undecided")}
+    preview(client, case, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    calls = len(models[0])
+    base = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    revision = view["ready_evidence"]["revision"]
+
+    def check():
+        response = client.get(base, params={"revision": revision}).raise_for_status().json()
+        assert response["questions"] == before["questions"]
+        assert response["planned"] and not response["pending"] and not response["decisions"]
+        assert len(models[0]) == calls
+        assert client.get(base, params={"revision": revision[:12] + "f" * 20}).status_code == 409
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+    check()
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    cold_reopen(database)
+    check()
+    assert client.post(base, json={"revision": revision, "member_path": "table.csv",
+                                   "header_row": 1, "field": "C3"}).status_code == 404
+    assert len(models[0]) == calls
+    client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
+                  params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+    assert client.get(base, params={"revision": revision}).status_code == 409
+
+
+def test_cold_history_keeps_the_direction_offer_and_unserved_question_separate(
+        client, database, make_case, models, monkeypatch):
+    from test_cross_source_support import cold_reopen
+
+    case = make_case()
+    models[1]["answer"] = by_field({DIRECTION: ("C3", .98)})
+    first = preview(client, case, OPEN_DIRECTION, "offered.csv")
+    assert import_queue.settle(client.app, 10)
+    assert complete(client, case, first, ready=True)["result"]["ok"] == 0
+    with monkeypatch.context() as stub:
+        stub.setattr(import_queue.import_columns, "answer", lambda *a, **kw: "investigation_unserved")
+        second = preview(client, case, OPEN_DIRECTION, "unserved.csv")
+        assert import_queue.settle(client.app, 10)
+        assert complete(client, case, second, ready=True)["result"]["ok"] == 0
+
+    def receipts():
+        return db.q_raw("select * from model_attempts where case_id=? order by position, binding_sha256", [case])
+
+    original, calls = receipts(), len(models[0])
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    cold_reopen(database)
+    for view in (first, second):
+        reply = staged(client, case, view).raise_for_status().json()
+        [question] = [cell for cell in reply["questions"] if cell.get("column") == 3]
+        assert reply["pending"] == 0 and reply["planned"]
+        assert reply["revision"] == view["ready_evidence"]["revision"]
+        if view is first:
+            [offer] = reply["decisions"]
+            assert (offer["field"], offer["status"], offer["admission"]) == ("direction", "suggested", "confirm_required")
+            assert question["state"] == "decided" and question["position"] == offer["position"]
+        else:
+            assert not reply["decisions"]
+            assert (question["state"], question["reason"], question["reason_class"]) == (
+                "undecided", "investigation_unserved", "unfinished")
+    assert import_queue.settle(client.app, 10)
+    assert receipts() == original and len(models[0]) == calls and not import_queue._plans
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+def test_history_never_attaches_an_ambiguous_short_location_to_a_different_revision(
+        client, make_case, models, monkeypatch):
+    from app.services import import_ready_evidence
+
+    case = make_case()
+    first = preview(client, case, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert complete(client, case, first, ready=True)["stage"] == "done"
+    assert staged(client, case, first).json()["questions"]
+    other = preview(client, case, OPEN_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    # Simulate legacy location codes sharing a prefix. No full revision has changed on the first source.
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [other["import_id"]])[0]["request_json"])
+    request[import_ready_evidence._KEY]["revision"] = first["ready_evidence"]["revision"][:12] + "0" * 20
+    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), other["import_id"]])
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    reply = staged(client, case, first).raise_for_status().json()
+    assert reply["planned"] and not reply["questions"] and not reply["pending"]

@@ -340,7 +340,10 @@ it('shows a later physical column without borrowing a label or edit control from
   expect(row('合成对端').contains(check)).toBe(true);
   expect(row(columns[1]).textContent).not.toContain('待确认');
   expect(screen.queryByRole('button', { name: /改选对手户名|改选本方户名/ })).toBeNull();
-  expect(screen.getByText('表头第 10 行')).toBeTruthy();
+  const noColumn = screen.getByText('表头第 10 行').closest('tr')!;
+  expect(noColumn.cells[1].textContent).toBe('—');
+  expect(noColumn.cells[2].textContent).toContain('本方户名');
+  expect(noColumn.querySelectorAll('.ft-column-pending')).toHaveLength(1);
   fireEvent.click(check);
   expect(screen.getByRole('button', { name: '确认所选（1）' })).toBeTruthy();
 });
@@ -438,4 +441,45 @@ it('opens the separate time selector for a suggested time-of-day column', async 
   fireEvent.click(await screen.findByRole('button', { name: '改选交易时刻' }));
   expect(document.activeElement).toBe(screen.getByLabelText('映射时间补充'));
   expect(client.commit).not.toHaveBeenCalled();
+});
+
+it.each(['表前', '文件名', '工作表名'])('locates unresolved ownership in %s without guessing a column', async source => {
+  const values = ['0000222233334444', '0000555566667777'];
+  const cells = values.map((value, i) => source === '表前' ? { value, row: i + 1, column: 2 - i } : { value, source });
+  const held = { field: 'self_account', cells };
+  const doc = { member_path: 'table.csv', header_row: 3, header_rows: [3], columns, pending_mapping: [held] };
+  const client = clientFor([{ planned: true, questions: [{ member_path: 'table.csv', header_row: 3, position,
+    field: 'self_account', state: 'undecided', reason: 'field_rule_only', reason_class: 'improvable' }] }]);
+  client.preview = vi.fn(async () => ({ ...preview, table_summary: { ...preview.table_summary!, mapping_evidence: [], documents: [doc] } }));
+  show(client);
+  await waitFor(() => expect(client.columnDecisions).toHaveBeenCalled());
+  const target = (await screen.findByText(/0000222233334444/)).closest('tr')!;
+  expect(target.cells[0].textContent).toContain(values[1]);
+  for (const label of source === '表前' ? ['第 1 行第 2 列', '第 2 行第 1 列'] : [source]) expect(target.cells[0].textContent).toContain(label);
+  expect(target.cells[1].textContent).toBe('—');
+  expect(target.cells[2].textContent).toContain('本方账号');
+  expect(document.querySelectorAll('.ft-column-pending')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: '改选本方账号' }).closest('tr')).toBe(target);
+  expect(within(target).queryByRole('checkbox')).toBeNull();
+  expect(client.commit).not.toHaveBeenCalled();
+});
+
+it('shows a withdrawn receipt with readable evidence and no internal basis codes', async () => {
+  const client = clientFor([]);
+  const summaryData = summary({ self_name: columns[0], amount: columns[2] });
+  const proof = summaryData.mapping_evidence;
+  proof[0].basis = 'matched_query_account_name';
+  proof[1].basis = 'old_unknown_basis';
+  const source = { ...preview, surface: 'v1', stage: 'done', source_available: true, request: { ready_revision: revision },
+    result: { ok: 2, source_id: preview.import_id, batch_id: '42', table_summary: summaryData } };
+  client.job = vi.fn(async () => ({ ...source, withdrawn: true })) as unknown as FundsCaseClientV1['job'];
+  client.importFundsReport = vi.fn();
+  render(<ImportDialog target={{ caseId: '1', name: '合成' }} client={client} scopeSignal={new AbortController().signal}
+    resume={source as unknown as import('../../../contracts/api-v1').ImportSession} onClose={vi.fn()} onImported={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看处理结果' }));
+  const history = await screen.findByRole('region', { name: '表格自动识别与全量校验汇总' });
+  expect(history.textContent).not.toMatch(/matched_query_account_name|old_unknown_basis/);
+  expect(history.textContent).toContain('本方户名 ← SYN-记账日');
+  expect(history.textContent).toContain('表头第 1 行第 1 列');
+  expect(client.columnDecisions).not.toHaveBeenCalled();
 });

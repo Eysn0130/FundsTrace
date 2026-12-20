@@ -130,7 +130,8 @@ export function createImportWorkflow(options) {
         const planned = new Set(questions.map(cell => cell.position));
         for (const row of decisions) if (row.status === 'suggested') planned.add(row.position);
         const unplanned = !response.planned && !expired && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
-        const waitingForPlan = !expired && item.preview?.column_review_positions && !response.planned;
+        const waitingForPlan = item.phase === 'done' && response.planned === false
+          || !expired && item.preview?.column_review_positions && !response.planned;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         const [row] = decisions;
@@ -202,6 +203,32 @@ export function createImportWorkflow(options) {
     })();
     return () => { stop(); lifetime.signal.removeEventListener('abort', stop); };
   }
+  async function readCommittedColumns(item, token) {
+    const job = item.job, receipt = job?.result;
+    if (!item.resume || item.preview || job?.withdrawn || job?.source_available === false ||
+        !receipt?.table_summary || !options.client.columnDecisions || item.resume.surface !== 'v1') return;
+    // Progress can be reopened before the commit exposes its frozen revision.
+    // Only bind a final history entry for this exact source and batch.
+    if (item.resume.stage !== 'done') {
+      try {
+        const history = await options.client.imports(lifetime.signal, item.importId);
+        if (!current(item, token) || item.job !== job) return;
+        const saved = history.items.find(row => row.import_id === item.importId);
+        if (history.case_id !== options.target.caseId || saved?.case_id !== history.case_id ||
+            saved.surface !== 'v1' || saved.stage !== 'done' || saved.source_available !== true ||
+            (revisionFor(item) && revisionFor(item) !== saved.request?.ready_revision) ||
+            receipt.source_id !== item.importId || saved.result?.source_id !== receipt.source_id ||
+            !receipt.batch_id || saved.result.batch_id !== receipt.batch_id) {
+          throw new Error('导入回执已变化，请重新打开导入记录。');
+        }
+        update(item, { resume: saved });
+      } catch (error) {
+        if (current(item, token)) update(item, { columnError: error.message || '请重新打开导入记录核对字段。' });
+        return;
+      }
+    }
+    void watchColumns(item);
+  }
   async function poll(item, token, queryingOnly, signal) {
     update(item, { phase: 'polling', error: '', loadingMembers: false, queryingOnly });
     try {
@@ -213,7 +240,12 @@ export function createImportWorkflow(options) {
         if (job.stage === 'done') {
           if (!job.result || job.result.ok == null) throw new Error('导入完成回执不完整，请重新查询原任务。');
           if (!item.notified) dataVersion++;
+          if (job.withdrawn || job.source_available === false) {
+            columnWatches.delete(item);
+            Object.assign(item, clearedColumns);
+          }
           update(item, { phase: 'done' }); task(item);
+          void readCommittedColumns(item, token);
           if (!item.notified) {
             item.notified = true;
             try { await options.onImported?.(); }
@@ -488,7 +520,7 @@ export function createImportWorkflow(options) {
         // Keep the original receipt; only the explicitly current member journal
         // is refreshed. A failed read cannot erase known durable completion.
         update(item, { loadingMembers: false, job: { ...item.job, member_results: job.member_results, withdrawn: job.withdrawn, source_available: job.source_available } });
-        if (!job.withdrawn && job.source_available !== false && source.result.table_summary) void watchColumns(item);
+        void readCommittedColumns(item, token);
       } catch {
         if (current(item, token)) update(item, { loadingMembers: false, error: '历史回执已保留，成员处置暂未读取，请稍后从导入记录重新打开。' });
       }

@@ -87,6 +87,9 @@ registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
 _plans: dict[str, tuple[int, str, dict]] = {}
 # Manual fields and columns past the question limit: (case, revision, {key: position}).
 _skipped: dict[str, tuple[int, str, dict]] = {}
+# A reopened commit can arrive before the background thread has published
+# even an empty plan. This marker grants no authority to submit questions.
+_planning: set[tuple[int, str, str]] = set()
 _plans_lock = threading.Lock()
 _scheduled: list[threading.Thread] = []
 _scheduled_lock = threading.Lock()
@@ -1136,17 +1139,29 @@ def schedule(app, case_id, import_id, preview):
         _log.error("import 2+1 layout failed: %s", type(error).__name__)
         return 0, False
 
+    key = (int(case_id), import_id, layout[2])
+
     def run():
         try:
             enqueue(app, case_id, import_id, preview, layout=layout)
         except Exception as error:
             _log.error("import 2+1 enqueue failed: %s", type(error).__name__)
+        finally:
+            with _plans_lock:
+                _planning.discard(key)
 
     thread = threading.Thread(target=run, daemon=True, name="import-decisions")
     with _scheduled_lock:
         _scheduled[:] = [item for item in _scheduled if item.is_alive()]
         _scheduled.append(thread)
-    thread.start()
+    with _plans_lock:
+        _planning.add(key)
+    try:
+        thread.start()
+    except RuntimeError:
+        with _plans_lock:
+            _planning.discard(key)
+        raise
     return _positions(layout), ready
 
 
@@ -1202,15 +1217,75 @@ def _poll_inputs(app, case_id, import_id, revision):
     with _plans_lock:
         owner, bound, items = _plans.get(import_id, (None, None, {}))
         left = _skipped.get(import_id, (None, None, {}))
+        planning = (int(case_id), import_id, revision) in _planning
     ready = (owner, bound) == (int(case_id), revision)
     planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
     queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
-    return ready, planned, queued
+    return ready, planned, queued, planning
 
 
-def _progress(case_id, import_id, revision, ready, planned, queued):
+def _committed_positions(case_id, import_id, revision):
+    """Recover only terminal locations, never a plan, question payload or retry.
+
+    The full revision and active source are checked before reading positions.
+    Historical position codes use a short revision prefix. Do not attribute
+    them if another session in this case shares that prefix.
+    """
+    from .. import import_ready_evidence, imports
+
+    records = db.q_raw("""select case_id, import_id, stage, request_json, result_json, source_state, suffix, created_at
+                         from import_sessions where case_id=? and import_id=? and stage='done'""",
+                       [int(case_id), import_id])
+    if not records or not revision or _bound_revision(records[0]) != revision:
+        return None
+    session = records[0]
+    if not imports._source_available(session):
+        return {}
+    prefix = revision[:12]
+    rows = db.q_raw("""select distinct position from model_attempts where case_id=? and domain=?
+                       and starts_with(position, ?) and recorded_at>=?""",
+                    [int(case_id), DOMAIN, prefix + ":", session["created_at"]])
+    if not rows or db.q_raw("""select 1 from import_sessions where case_id=? and import_id<>? and
+            (starts_with(json_extract_string(request_json, ?), ?)
+             or starts_with(json_extract_string(request_json, ?), ?)) limit 1""",
+            [int(case_id), import_id, "$." + COMMITTED_REVISION, prefix,
+             "$." + import_ready_evidence._KEY + ".revision", prefix]):
+        return {}
+    result = json.loads(session["result_json"] or "{}")
+    summary = result.get("table_summary") or {}
+    members = [entry["member_path"] for entry in summary.get("members", ())]
+    documents = {entry["member_path"]: entry for entry in summary.get("documents", ())}
+    locations = {}
+    for row in rows:
+        position = row["position"]
+        match = re.fullmatch(r"[a-f0-9]{12}:(\d+):([1-9]\d*):(c[1-9]\d*|[a-z_]+)", position)
+        if not match:
+            continue
+        index, header, code = int(match[1]), int(match[2]), match[3]
+        if index >= len(members):
+            continue
+        member = members[index]
+        doc = documents.get(member, {})
+        if header not in doc.get("header_rows", ()):
+            continue
+        if code[1:].isdigit():
+            labels = doc.get("region_columns", {}).get(str(header))
+            if int(code[1:]) > len(labels if isinstance(labels, list) else doc.get("columns", ())):
+                continue
+            code = code.upper()
+        elif code not in table_import.MODEL_COLUMN_FIELDS:
+            continue
+        locations[member, header, code] = position
+    return locations
+
+
+def _progress(case_id, import_id, revision, ready, planned, queued, planning):
+    if not ready and not planning:
+        completed = _committed_positions(case_id, import_id, revision)
+        if completed is not None:
+            ready, planned, queued = True, completed, set()
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
     staged = {row["position"] for row in db.q_raw(

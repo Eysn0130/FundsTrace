@@ -30,6 +30,25 @@ function queryNameCells(document: Document) {
   return cells;
 }
 
+// Structural conflicts can be outside the header, including the original file
+// or sheet name. None of these locations is a selectable header column.
+function accountLocations(document: Document) {
+  const pending = document.pending_mapping;
+  if (!Array.isArray(pending)) return [];
+  const locations = new Set<string>();
+  for (const entry of pending) {
+    if (entry?.field !== 'self_account' || !Array.isArray(entry.cells)) continue;
+    for (const cell of entry.cells) {
+      const { row, column, value, source } = cell ?? {};
+      if (typeof value !== 'string') continue;
+      if (source === '文件名' || source === '工作表名') locations.add(`${source} · ${value}`);
+      else if (Number.isInteger(row) && row > 0 && Number.isInteger(column) && column > 0)
+        locations.add(`原第 ${row} 行第 ${column} 列 · ${value}`);
+    }
+  }
+  return [...locations];
+}
+
 // A repeated heading can refer to another physical column, sheet or table region.
 // Suggestions and withdrawals always belong to a position, never a heading string.
 export function ImportColumnMappings({ item, documents, mappingRows, classified, disabled, canApply, canAsk, flow, onEdit }: {
@@ -80,7 +99,15 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     && !rows.some(row => matches(decision, row.document, row.index)));
   const suggestions = fields.flatMap(row => row.suggestions);
   const selected = checked.filter(id => suggestions.some(row => row.position === id));
-  const pending = (item.columnQuestions ?? []).filter(cell => cell.state !== 'decided' && regions.some(doc => inRegion(doc, cell)));
+  const pending = (item.columnQuestions ?? []).filter(cell => cell.state !== 'decided'
+    && regions.some(doc => inRegion(doc, cell)));
+  const accountIssues = documents.flatMap(document => {
+    const locations = accountLocations(document);
+    if (!locations.length || mappingRows.some(entry => entry.field === 'self_account'
+      && entry.member_path === document.member_path && entry.header_row === String(document.header_row))) return [];
+    const question = pending.find(cell => !cell.column && cell.field === 'self_account' && inRegion(document, cell));
+    return [{ document, locations, question }];
+  });
   const allowConfirm = !disabled && !item.dirty && (item.phase === 'ready' || complete && canApply && !item.job?.withdrawn);
   // A batch action must never choose between competing suggestions,
   // include an unnamed column, or silently discard another sheet's selection.
@@ -104,25 +131,26 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const competing = suggestions.filter(other => matches(other, row.scope, row.column));
     flow?.checkColumns(item.id, [...checked.filter(id => !competing.some(other => other.position === id)), ...(tick ? [row.position] : [])]);
   }
-  function questionStatus(cell: ColumnQuestionState) {
+  function questionStatus(cell: ColumnQuestionState, name = '') {
     const field = cell.column ? `第 ${cell.column} 列` : fieldNames[cell.field];
-    if (cell.state === 'deciding') return <span className="ft-column-thinking"><i aria-hidden="true" />判断中</span>;
+    if (cell.state === 'deciding') return <span className="ft-column-thinking"><i aria-hidden="true" />{name}<span>判断中</span></span>;
     const detail = cell.reason === 'direction_balance_conflict' ? '方向与账面余额增减相反'
       : cell.reason === 'new_column_suggested' ? '建议保留为新增列'
       : cell.reason === 'field_rule_only' ? '请确认原列' : cell.reason_class && reasonNames[cell.reason_class];
     return <span className="ft-status-cell ft-column-choice ft-column-pending">
-      待核{detail && ` · ${detail}`}
+      {name}待核{detail && ` · ${detail}`}
       {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${field}`} onClick={() => onEdit(cell.field)}>改选</button>}
       {editable && canAsk && cell.reason_class === 'unfinished' && cell.reason !== 'question_limit' &&
         <button type="button" className="ft-text-button" aria-label={`重新判断${field}`} onClick={() => void flow?.askColumn(item.id, cell.position)}>重新判断</button>}
     </span>;
   }
   function question(cell: ColumnQuestionState) {
+    const label = cell.column ? `第 ${cell.column} 列` : fieldNames[cell.field];
     return <tr key={cell.position}>
       <td>{multiple ? `表头第 ${cell.header_row} 行` : '—'}</td>
-      <td>{cell.column ? `第 ${cell.column} 列` : fieldNames[cell.field]}</td>
+      <td>—</td>
       <td data-tone={cell.state === 'undecided' ? 'warning' : 'muted'} data-reason={cell.reason ?? undefined}>
-        {questionStatus(cell)}
+        {questionStatus(cell, label)}
       </td>
     </tr>;
   }
@@ -211,8 +239,18 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         <td>—</td>
         <td data-tone="muted">建议用途为{fieldNames[field]}，列名待核，请按原件重新预览</td>
       </tr>)}
-      {pending.filter(cell => !cell.column || !rows.some(row =>
-        cell.column === row.index && inRegion(row.document, cell))).map(question)}
+      {accountIssues.map(({ document, locations, question }, index) =>
+        <tr key={`account-${index}`}>
+          <td>{multiple && <small>表头第 {String(document.header_row)} 行</small>}
+            {locations.map(location => <div key={location}>{location}</div>)}</td>
+          <td>—</td>
+          <td data-tone={question?.state === 'deciding' ? 'muted' : 'warning'}>
+            {question ? questionStatus(question, fieldNames.self_account) :
+              <span className="ft-status-cell ft-column-choice ft-column-pending">本方账号待核</span>}
+          </td>
+        </tr>)}
+      {pending.filter(cell => cell.column ? !rows.some(row => cell.column === row.index && inRegion(row.document, cell))
+        : !accountIssues.some(issue => issue.question === cell)).map(question)}
     </tbody></ImportTable>
     {!fields.length && <p>来源未提供可展示的表头。</p>}
   </>;

@@ -323,3 +323,53 @@ test('manual review reopens with a fresh revision but never submits the old or n
     expect(flow.snapshot().items[0]).toMatchObject({ phase: 'ready', importId: 'review', replacement: { batchId: '42' } });
   } finally { flow.dispose(); }
 });
+
+test.each(['parsing','importing','done'])('reopens %s through completion before the column plan is published', async stage => {
+  const result = { ok: 0, source_id: 'old', batch_id: '45', table_summary: { accepted: 0 } };
+  const done = { ...preview('old'), surface: 'v1', stage: 'done', source_available: true, result, request: { ready_revision: revision } };
+  const resume = stage === 'done' ? done : { ...done, stage, result: null, request: {} };
+  const offered = suggestion('direction'), reads = [], writes = [];
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume,
+    client: {
+      job: async () => done, imports: async () => ({ case_id: '1', items: [done] }),
+      columnDecisions: async (id, rev) => {
+        reads.push([id, rev]);
+        return { revision, pending: 0, planned: reads.length > 1, questions: [], decisions: reads.length > 1 ? [offered] : [] };
+      },
+      previewLateColumns: (...args) => writes.push(args), commit: (...args) => writes.push(args),
+    } });
+  try {
+    await flow.start();
+    await until(() => reads.length === 2);
+    expect(reads).toEqual([['old', revision], ['old', revision]]);
+    expect(flow.snapshot().items[0].columnDecisions).toEqual([offered]);
+    expect(writes).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test.each(['wrong case', 'different batch', 'different revision', 'withdrawn', 'revoked'])('rejects stale progress history on %s', async cause => {
+  const scope = new AbortController(), reads = [];
+  const resume = { ...preview('old'), surface: 'v1', stage: 'parsing',
+    request: cause === 'different revision' ? { ready_revision: 'b'.repeat(32) } : {} };
+  const result = { ok: 0, source_id: 'old', batch_id: '45', table_summary: { accepted: 0 } };
+  const done = { ...resume, stage: 'done', source_available: true, request: { ready_revision: revision }, result };
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: scope.signal, resume,
+    client: {
+      job: async () => ({ ...done, withdrawn: cause === 'withdrawn' }),
+      imports: async () => {
+        if (cause === 'revoked') scope.abort();
+        return { case_id: cause === 'wrong case' ? '2' : '1',
+          items: [cause === 'different batch' ? { ...done, result: { ...result, batch_id: '46' } } : done] };
+      },
+      columnDecisions: async () => { reads.push(1); return { revision, planned: true, decisions: [suggestion('direction')] }; },
+    } });
+  try {
+    await flow.start();
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(reads).toEqual([]);
+    expect(flow.snapshot().items[0]?.columnDecisions).toBeUndefined();
+    if (cause === 'wrong case' || cause === 'different batch' || cause === 'different revision') {
+      expect(flow.snapshot().items[0].columnError).toContain('回执已变化');
+    }
+  } finally { flow.dispose(); }
+});
