@@ -557,7 +557,7 @@ def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, m
 @pytest.mark.parametrize("second", [.68, .95])
 @pytest.mark.parametrize("forget", [True, False])
 def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
-        client, make_case, database, runtime, second, forget):
+        client, make_case, database, runtime, second, forget, monkeypatch):
     from test_cross_source_support import cold_reopen
     from test_decisions_import_queue import staged
     from test_folder_evidence import complete
@@ -599,6 +599,17 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     first, latest = (v["ready_evidence"]["revision"] for v in (original, current))
     assert first != latest
     assert client.post(url, json={**body, "ready_revision": first}).status_code == 409
+    if second == .95 and forget:
+        # The receipt has no live column selector when the new reading
+        # cannot reproduce a formerly accepted direction.
+        with monkeypatch.context() as changed:
+            changed.setattr(import_queue, "_direction_refusal", lambda *_args, **_kwargs: "column_role_conflict")
+            refused = client.post(url, json={**body, "ready_revision": latest})
+            assert refused.status_code == 422
+            error = refused.json()["error"]
+            assert error["code"] == "column_decision_invalid"
+            assert "原批次已保留" in error["message"] and "重新导入" in error["message"]
+            assert active_sources(case) == [source]
     response = client.post(url, json={**body, "ready_revision": latest}).raise_for_status().json()
     assert not response["committed"] and response["preview"]["mapping"]["direction"] == current["mapping"]["direction"]
     assert active_sources(case) == [source]

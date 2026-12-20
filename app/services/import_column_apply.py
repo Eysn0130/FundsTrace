@@ -164,9 +164,16 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         current = preview
         if earlier:
             # First the columns frozen in the import itself: the import's own reading.
-            current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
-                                                         entry["basis"] == import_column_decision.CONFIRMED)
-                                                        for entry in earlier], import_id, replay_frozen=True)
+            try:
+                current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
+                                                             entry["basis"] == import_column_decision.CONFIRMED)
+                                                            for entry in earlier], import_id, replay_frozen=True)
+            except ServiceError as error:
+                if error.status != 422 or error.code != "column_decision_invalid":
+                    raise
+                # No editable preview exists yet on the receipt page.
+                raise ServiceError(422, error.code, "旧映射未通过当前核对，原批次已保留。"
+                                   "如需更正，请先核对原件，再撤回该文件并重新导入。") from None
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
         changed = _rows_changed(old, current)
