@@ -450,28 +450,36 @@ try{
     assert.deepEqual(requests,[]);
     assert.deepEqual(observed.map(o=>[o.users,o.marked]),[[['plain'],false],[['plain'],false]]);
   });
-  for(const kind of ['expired first','expired last','both valid','unregistered'])await scenario('mixed '+kind,async()=>{
+  for(const kind of ['expired first','expired last','both valid','unregistered','expired before steer'])await scenario('mixed '+kind,async()=>{
     const ticket=second();
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
     await ask('hold');await pause.started.promise;
     const first=generation;
     await ask('ask B');await ask(null,{kind:'steer'});
-    if(kind==='expired first')bind('2','b'.repeat(32));
+    const interrupted=kind==='expired before steer';
+    if(interrupted)bind('2','b'.repeat(32));
     await ask('ask C',null,randomUUID(),{ticket:kind==='unregistered'?ticket+100:ticket,mode:'steer'});
-    assert.equal(agent.inbox.nextStep.length,2);
+    // With no content returned on hold, revocation aborts this turn.
+    // Native steer then queues C for the next turn. Also cover both
+    // messages already steered together before the first grant expires.
+    const texts=items=>items.map(message=>message.content[0].text);
+    assert.deepEqual(texts(agent.inbox.nextStep),interrupted?['ask B']:['ask B','ask C']);
+    assert.deepEqual(texts(agent.inbox.nextTurn),interrupted?['ask C']:[]);
+    if(kind==='expired first')bind('2','b'.repeat(32));
     if(kind==='expired last')second();
-    pause.resume.resolve();await drain();
+    pause.resume.resolve();await settled();
+    assert.deepEqual(queuedTexts(),[]);
     const active=observed.filter(o=>o.tools===4&&o.text!=='hold');
     const inputs=active.flatMap(o=>o.inputs);
     for(const text of ['ask B','ask C']){
-      const expired=kind===(text==='ask B'?'expired first':'expired last');
+      const expired=text==='ask B'?(interrupted||kind==='expired first'):kind==='expired last';
       const plain=kind==='unregistered'&&text==='ask C';
       assert.equal(inputs.filter(t=>t===text).length,Number(!expired&&!plain),text);
       if(expired)assert.ok(!observed.some(o=>o.users.includes(text)));
       else if(plain)assert.ok(observed.some(o=>o.inputs.includes(text)&&!o.tools&&!o.skill));
       else assert.ok(active.some(o=>o.text===text&&o.marked&&o.skill));
     }
-    assert.deepEqual(requests,kind==='both valid'?[first,ticket]:[kind==='expired first'?ticket:first]);
+    assert.deepEqual(requests,kind==='both valid'?[first,ticket]:[interrupted||kind==='expired first'?ticket:first]);
   });
   for(const next of ['ask new','format only'])await scenario('same window '+next,async()=>{
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};

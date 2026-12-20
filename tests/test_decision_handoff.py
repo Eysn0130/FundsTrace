@@ -100,7 +100,7 @@ def test_a_mismatched_transport_cannot_be_kept_or_count_as_an_agreement(field, v
     assert store == {}
 
 
-def test_first_scores_trigger_and_blind_answer_are_separate_from_original_evidence():
+def test_first_scores_trigger_and_blind_answer_are_separate_from_original_evidence(make_case):
     p = Recording()
     first = trial.first_answers(p, TEXT, QUESTION, OPTIONS, lambda: True)
     vote = gates.first_agreement(first, threshold=.75, abstain=("DEFER",))
@@ -110,7 +110,8 @@ def test_first_scores_trigger_and_blind_answer_are_separate_from_original_eviden
     from app.services.decisions.evidence import Tool
     schema = {"type": "object", "required": [], "properties": {}, "additionalProperties": False}
     result = investigate.agent(p, blind, TEXT, QUESTION, OPTIONS,
-                               {"look": Tool(80, None, "合成", schema)}, {"look": schema}, {}, lambda: True)
+                               {"look": Tool(80, None, "合成", schema)}, {"look": schema},
+                               {"case_id": int(make_case())}, lambda: True)
     assert result.reason == "investigation_unserved"
     original, inquiry = p.prompts
     assert TEXT in original and TEXT in inquiry and QUESTION in inquiry
