@@ -37,7 +37,7 @@ from ... import account_keys, balance_chain, table_amount_sign, table_structure_
 from .evidence import Finding, Tool, Unavailable, render
 
 
-VERSION = "evidence-import-v2"
+VERSION = "evidence-import-v3"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12

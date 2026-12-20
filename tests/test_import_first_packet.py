@@ -268,3 +268,49 @@ def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_block
     job = complete(client, cid, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == accepted
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").raise_for_status().content == raw
+
+
+def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_neighbours(client, make_case, runtime):
+    class Inspector(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
+            if not kwargs.get("tools"):
+                self.blind = prompt
+                return {"choice": "direction"}
+            self.bound = binding
+            self.tools = {tool.name: tool for tool in kwargs["tools"]}
+            return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})],
+                                prompt, offers, read, fresh, binding, **kwargs)
+
+    provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
+    runtime(provider)
+    case = make_case()
+    data = ("交易时间,交易金额,标记,账号,对方名称\n"
+            "2026-01-01 10:01:00,1.00,J,SYN-A,SYN-X\n\n"
+            "2026-01-01 10:02:00,2.00,D,SYN-A,SYN-Y\n"
+            "2026-01-01 10:03:00,3.00,J,SYN-A,SYN-Z\n"
+            "2026-01-01 10:04:00,4.00, 000X ,SYN-A,SYN-T\n")
+    view = preview(client, case, data.encode())
+    assert import_queue.settle(client.app, 15)
+    tool = provider.tools["column_cell"]
+    assert "000X" not in provider.blind and "000X" not in repr(provider.turns[0])
+    assert "SYN-" not in repr(provider.turns)
+    [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
+    assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
+    [receipt] = provider.official_review_receipt["tool_calls"]
+    assert receipt["mcp_method"] == "tools/call"
+    assert "000X" not in repr(receipt)
+    assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [6, 3]]
+    for col, row in ((4, 6), (5, 6), (2, 6), (3, 1), (3, 7), (3, True), (3, "6")):
+        with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
+            tool.run({"column": col, "row": row})
+    with pytest.raises(investigate.ReviewToolFailure):
+        tool.run({"column": 3, "row": 3})
+    provider.bound["columns"].append(5)
+    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+        tool.run({"column": 3, "row": 6})
+    provider.bound["columns"].pop()
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                json={"mode": view["mode"], "mapping": {**view["mapping"], "direction": "标记"}}).raise_for_status()
+    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+        tool.run({"column": 3, "row": 6})

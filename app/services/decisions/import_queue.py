@@ -443,24 +443,38 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           version=import_columns.COLUMN_VERSION, region_fields=region_fields)
 
 
-def _sample_tool(target, omitted, sample_rows, active):
-    """Read only the missing reference lines of this question, at the same physical rows."""
+def _column_tool(target, allowed, active, *, samples=None):
+    """Return omitted first-packet samples or one selected ledger cell of an open column."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
-    schema = evidence_import.schema("column_profile", omitted)
+    schema = evidence_import.schema("column_profile", allowed)
     expected = {**target, "columns": list(target["columns"])}
-    sample_rows = tuple(sample_rows)
+    header, last = expected["header_row"], expected["region_last_row"]
+    if samples is None:
+        schema["properties"]["row"] = {"type": "integer", "minimum": header + 1, "maximum": last}
+        schema["required"].append("row")
+        description = f"按物理行号（{header + 1} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
+    else:
+        samples = tuple(samples)
+        description = "按列号补查首包因篇幅省略的参照列原表头和同一组样格。"
 
     def read(binding, arguments):
-        column = evidence_import.check("column_profile", arguments, omitted)["column"]
-        # The gateway adds its per-turn set of already seen records. This tool
-        # can only return the original sample rows; a handle grants it nothing.
+        if not investigate._fits(arguments, schema):
+            raise evidence_import.ArgumentError("仅限本题给出的行列范围。")
+        column = arguments["column"]
+        # A handle never grants access to another region or column.
         grant = {name: value for name, value in binding.items() if name != "seen"}
         if grant != expected or column not in expected["columns"] or not active():
             raise evidence.Unavailable("stale")
         case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
-        member, header = expected["member_path"], expected["header_row"]
+        member = expected["member_path"]
+        sample_rows = samples
+        if sample_rows is None:
+            row = arguments["row"]
+            if row not in evidence_import._read(expected).rows:
+                raise evidence_import.ArgumentError("该位置不是本表区的流水行。")
+            sample_rows = (row,)
         current = _current(case, source, revision)
         if not current:
             raise evidence.Unavailable("stale")
@@ -486,8 +500,7 @@ def _sample_tool(target, omitted, sample_rows, active):
         places = tuple((member, row, column) for row in (header, *rows))
         return evidence.Finding(text, {"sample_rows": len(rows)}, places, False)
 
-    return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read,
-                         "按列号补查首包因篇幅省略的参照列原表头和同一组样格。", schema)
+    return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
@@ -591,8 +604,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             # Cross-table identity declarations are not part of a column-use question.
             tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
+            if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
+                tools["column_cell"] = _column_tool(target, asked.review_columns, active)
+                schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _sample_tool(target, omitted, scope["sample_rows"], active)
+                tools["column_samples"] = _column_tool(target, omitted, active, samples=scope["sample_rows"])
                 schemas["column_samples"] = tools["column_samples"].target_schema
             result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
                                        tools, schemas, target, active)
