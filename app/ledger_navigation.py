@@ -656,6 +656,29 @@ def competing_accounts(case_id):
     return links
 
 
+def posted_cards(case_id, ids=None):
+    """Direct card cells belong to one observation, not every entry of its other account."""
+    limit = "where flow_id in (select unnest(?::bigint[]))" if ids is not None else ""
+    rows = db.q_raw(f"""select flow_id,number from (
+            select flow_id,own_card number from flow_source_cards where case_id=?
+            union all select flow_id,counter_card from flow_counter_cards where case_id=?
+        ) {limit}""", [case_id, case_id, *([list(ids)] if ids is not None else [])])
+    cards = defaultdict(set)
+    for row in rows:
+        if row["number"]:
+            cards[int(row["flow_id"])].add(account_keys.competition_key(row["number"]))
+    return cards
+
+
+def card_competitors(case_id, account):
+    """Return candidate movement IDs without declaring a card-to-ledger mapping."""
+    cards = posted_cards(case_id)
+    if not cards or not account:
+        return []
+    keys = set(map(account_keys.competition_key, ledger_numbers(case_id, [account])[account]))
+    return [key for key, values in cards.items() if keys.intersection(values)]
+
+
 def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
     clock = transaction_time.sql_clock("f")
     # Records with no own column are another clock when the account keeps its own ledger (v21, T4).
@@ -669,10 +692,12 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
     # checks. An own or shown row can be a fold witness even when neither
     # endpoint names this account. Keep it regardless of time and currency.
     accounts = [account, *competing_accounts(case_id)[account]]
-    return db.q_raw(f"""with rivals as (select unnest(?::varchar[]) account), related as materialized (
+    return db.q_raw(f"""with rivals as (select unnest(?::varchar[]) account),
+        card_rows as (select unnest(?::bigint[]) id), related as materialized (
             select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
             from effective_flows where case_id=? and (self_account=? or payer_account in (select account from rivals)
-                or payee_account in (select account from rivals) or id in (select unnest(?::bigint[])))),
+                or payee_account in (select account from rivals) or id in (select id from card_rows)
+                or id in (select unnest(?::bigint[])))),
         own as (select id from related where self_account=? or coalesce(self_account,'')=''
             or id in (select unnest(?::bigint[]))),
         joined as (
@@ -683,13 +708,14 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
         select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from related f
         where (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
-        and (f.payer_account in (select account from rivals) or f.payee_account in (select account from rivals))
+        and (f.payer_account in (select account from rivals) or f.payee_account in (select account from rivals)
+             or f.id in (select id from card_rows))
         and f.payer_account is distinct from f.payee_account
         and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
         -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
         and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
              and (? is null or cast({clock} as date)<=cast(? as date))))""",
-        [accounts, case_id, account, shown, account, shown, case_id, case_id, account,
+        [accounts, card_competitors(case_id, account), case_id, account, shown, account, shown, case_id, case_id, account,
          anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
 
 
@@ -1210,8 +1236,8 @@ class _StepLedger:
         self.own.sort(key=lambda item: (item[0], item[1]["id"]))
         # An opposing row in a confirmed event or fold needs the complete SQL
         # membership check, including own records outside this account's endpoints.
-        if competing_accounts(case_id).get(account):
-            # The fast own-ledger probe did not select these other spellings.
+        if competing_accounts(case_id).get(account) or card_competitors(case_id, account):
+            # The fast endpoint probe can omit other spellings or separately reported cards.
             return
         ids = [row["id"] for row in others]
         if not ids or not db.q_raw("""select 1 from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))

@@ -1257,7 +1257,7 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
 
 
 def _include_step_proof(case_id, anchor, steps, rows, roles):
-    """A remote posting or a short window can leave the verified step outside the neighborhood.
+    """A remote posting can leave a verified mirror step outside the neighborhood.
 
     Include the exact witnesses before issuing the card. The original click still
     owns it. This does not confer a principal source or broaden a proposed step.
@@ -1273,6 +1273,15 @@ def _include_step_proof(case_id, anchor, steps, rows, roles):
         witness = int(posting["id"])
         needed = (ids | {witness}) - rows.keys()
         if needed:
+            # Only a mirrored step needs a second ledger's witnesses.
+            # Keep an ordinary user's requested window intact even if
+            # the full trace has a destination beyond the last row.
+            if witness == int(anchor["id"]) and not db.q_raw(
+                    """select 1 from fact_fold_members f join mirror_pairs m
+                       on m.case_id=f.case_id and m.kept_id=f.kept_id
+                       where f.case_id=? and f.flow_id=? and m.rule<>'pending' limit 1""",
+                    [case_id, witness]):
+                continue
             extra = db.q("""select * from effective_flows where case_id=?
                             and id in (select unnest(?::bigint[]))""", [case_id, sorted(needed)])
             if {row["id"] for row in extra} != needed:

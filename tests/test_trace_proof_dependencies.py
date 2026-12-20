@@ -207,8 +207,9 @@ def test_spelling_in_a_posted_rival_is_not_a_new_identity_proof(client, make_cas
 
 
 @pytest.mark.parametrize("column", ["本方卡号", "对方卡号"])
+@pytest.mark.parametrize("status,reason", [("02", "unknown_status"), ("1", "transaction_valid")])
 def test_pending_card_can_recall_a_book_even_if_both_account_numbers_differ(
-        client, make_case, database, column):
+        client, make_case, database, column, status, reason):
     from test_cross_source_support import register
     from test_mirror_second_review import HEAD, book
 
@@ -222,11 +223,11 @@ def test_pending_card_can_recall_a_book_even_if_both_account_numbers_differ(
     ids = rows_by(client, cid)
     credit, debit = ids[B, A, "50.00"], ids[A, D, "50.00"]
     assert trace(client, cid, credit)["picked_ids"] == [debit]
-    gap = _gap("09:25:11", "借", owner=E, peer=C, status="02")
+    gap = _gap("09:25:11", "借", owner=E, peer=C, status=status)
     posted = _gap("14:00:00", "借", owner=E, peer=C, amount="7.00")
     source = register(client, cid, book("card-gap.csv", [[*gap, card[:5] + " " + card[5:]], [*posted, ""]],
                                        head=[*HEAD, "交易日期时间", "交易是否成功", column]))
-    assert source["rows"][2]["reason_code"] == "unknown_status"
+    assert source["rows"][2]["reason_code"] == reason
     _reopen(database)
     assert graph(client, cid)["tracked_ids"] == [int(credit)]
     assert trace(client, cid, credit)["picked_ids"] == []

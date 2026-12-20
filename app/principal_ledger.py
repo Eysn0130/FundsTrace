@@ -44,10 +44,15 @@ def _metadata(case_id, ids):
     return event_resolution.ledger_metadata(case_id, ids)
 
 
+def unresolved_currency_bases():
+    """The same missing currency evidence applies to posted and pending source rows."""
+    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS, UNBOUND_CURRENCY_BASIS
+    return ("来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS, UNBOUND_CURRENCY_BASIS)
+
+
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amount=None):
     """Read currency gaps from active source links, including historical tables."""
     from . import ledger_navigation
-    from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
@@ -58,10 +63,12 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
     # A counterparty's statement may be the only one that describes a
     # competing transfer. Use all direct numbers for exclusion only. No
     # such row becomes an observation of this book or contributes a balance.
-    accounts = {account}
+    accounts = {account} if account else set()
+    card_ids = []
     if has_window:
         accounts.update(ledger_navigation.competing_accounts(case_id)[account])
         accounts.update(ledger_navigation.ledger_numbers(case_id, [account]).get(account, ()))
+        card_ids = ledger_navigation.card_competitors(case_id, account)
     skew = ledger_navigation._SKEW
     low = ledger_navigation._shift(start, -skew) if has_window else None
     high = ledger_navigation._shift(end, skew) if has_window else None
@@ -80,16 +87,18 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
             (f.self_account in (select a from names) or s.entity_id in (select a from names)
              or f.payer_account in (select a from names) or f.payee_account in (select a from names)
              or f.id in (select flow_id from resolved_endpoints where case_id=? and entity_id in (select a from names))
-             or f.id in (select flow_id from flow_source_cards where case_id=? and own_card in (select a from names))) and
+             or f.id in (select unnest(?::bigint[]))) and
             ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
              or (? and f.trade_time between date_trunc('day',?::timestamp) and ?)
              or coalesce(f.trade_time_utc,f.trade_time) is null)))
           and op.active is distinct from false and r.disposition in ('imported','duplicate')
-          and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?)""",
-        [sorted(accounts), account, account, case_id, list(ids), has_window, amount, amount, case_id, case_id,
+          and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[]))""",
+        [sorted(accounts), account, account, case_id, list(ids), has_window, amount, amount, case_id, card_ids,
          zoned, scan_start, high, has_window and not zoned, low, low,
-         "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS])
+         list(unresolved_currency_bases())])
     if not has_window or not gaps:
+        for gap in gaps:
+            gap.pop("own_book")
         return gaps
     # A stored CNY fallback can also compete with a non-CNY ledger. Read
     # precision from its own original, before filtering to the requested book.

@@ -169,6 +169,7 @@ def journal_movements(case_id, *, batch_id=None):
             json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
             json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
             json_extract_string(r.details_json,'$.validation_issues') validation_issues,
+            json_extract_string(r.details_json,'$.currency_basis') currency_basis,
             a.account_value own,a.account_column own_column,a.card_value own_card,a.joined_value own_joined,
             a.others_json own_others,b.account_value peer,b.card_value peer_card,b.joined_value peer_joined,
             b.others_json peer_others
@@ -199,6 +200,8 @@ def _numbers(record, side):
 
 
 def _movement(record):
+    from . import principal_ledger
+
     data = json.loads(record["evidence"] or "{}")
     raw = data.get("row") or {}
     issues = {record["reason_code"], *data.get("issues", ())}
@@ -216,6 +219,7 @@ def _movement(record):
     # A defaulted currency is display information. Only a source currency
     # can exclude an otherwise competing row by posting book.
     if key and ((data and not data.get("source_currency"))
+                or record["currency_basis"] in principal_ledger.unresolved_currency_bases()
                 or issues.intersection({"invalid_currency", "currency_unit_conflict", "conflicting_currency"})):
         key = key[0], ""
     direction = data.get("direction")

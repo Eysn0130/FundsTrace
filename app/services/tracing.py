@@ -36,7 +36,8 @@ BATCH_STEP_LIMIT = 10
 # v16: recheck the original posting, mirror changes and both orientations of a printed book.
 # v17: unposted rivals, all feasible orders, and the actual traced ledger of a mirrored entry.
 # v18: every automatic route checks ambiguous posting order and the original rival accounts.
-TRACE_POLICY = "trace-window-v18"
+# v19: recheck original currency gaps, separate card columns and two-entry order disputes.
+TRACE_POLICY = "trace-window-v19"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -892,13 +893,18 @@ NARROW = True
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
-    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+    rows = db.q(f"""select id,self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     links = ledger_navigation.competing_accounts(case_id)
+    cards = ledger_navigation.posted_cards(case_id, (row["id"] for row in rows)) if rows else {}
+    claims = account_keys.competition_aliases(case_id) if cards else {}
     changed = []
     for row in rows:
         accounts = {row["payer_account"], row["payee_account"]} - {None, ""}
         possible = {other for account in accounts for other in links.get(account, ())}
+        for number in cards.get(int(row["id"]), ()):
+            possible.add(number)
+            possible.update(claims.get(number, ()))
         changed.append({"accounts": accounts | possible, "clock": transaction_time.clock(row),
                         "own": row["self_account"], "zoned": row["trade_time_utc"] is not None})
     return changed
