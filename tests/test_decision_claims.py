@@ -220,8 +220,8 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
     calibrate(monkeypatch, runtime, "trace", "TRACE-DEST", "synthetic_path", card_queue.question_version(TEST_POLICY))
     held = HELD
     original = card_queue._answer
-    monkeypatch.setattr(card_queue, "_answer", lambda *args: original(
-        *args[:9], lambda code: held if claims.checked(args[9](code)).supported else "refuted", *args[10:]))
+    monkeypatch.setattr(card_queue, "_answer", lambda *args, **kwargs: original(
+        *args[:9], lambda code: held if claims.checked(args[9](code)).supported else "refuted", *args[10:], **kwargs))
     _test_card(client, cid, anchor, target)
     row = _settled(client, cid, "trace")
     assert row["outcome"] == "adopted" and len(runtime.published) == 1

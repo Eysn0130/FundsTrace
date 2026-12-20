@@ -474,6 +474,7 @@ def test_real_harness_is_ended_at_the_deadline(subset):
     # and the host must already have released its process in either order.
     assert (done.answer, done.receipt, done.reason) == (None, None, "review_timeout")
     assert done.deadline_reached is True and done.host._running is None
+    assert (done.host.facts or {}).get("stopped") != "workspace_cleanup"
     assert WAIT - 1 < done.seconds < WAIT + 10
     # The Harness was running and waiting for the model when its time ended.
     assert len(done.seen) == 1
