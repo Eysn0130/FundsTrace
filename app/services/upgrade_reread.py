@@ -127,13 +127,15 @@ from .cases import ServiceError
 #      across a gap, a held row, an ambiguous instant or another book.
 #  28  amount-sign-reading-v6: read the amount, currency and instrument actually
 #      posted; preserve signed headers, independent witnesses and uncertain times.
-REREAD_GENERATION = 28
+#  29  amount-sign-reading-v7: honor the posting's own scale and currency.
+#      An unreadable posting cannot be replaced by the transaction amount.
+REREAD_GENERATION = 29
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {28: "cbdca40e7347c69930d29fc7a046f303"}
+READINGS_PINNED = {29: "0435c0a6efaefb61723ef93e37e20835"}
 
 
 def readings_digest():
