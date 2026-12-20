@@ -1,5 +1,6 @@
-"""Manual pages use WeKnora's native APIs. Never edit the engine's generated pages in place."""
+"""Native manual notes and edition-local revisions of published generated pages."""
 from collections import defaultdict
+from datetime import datetime, timezone
 import re
 import secrets
 from urllib.parse import quote
@@ -27,18 +28,67 @@ def fields(data, draft=False):
         name.strip() for name in aliases if name.strip() and name.strip() != title.strip()))}
 
 
+def wiki_page(visible, data):
+    page = next((p for p in visible if p["id"] == data.get("id")), None)
+    if (not page or not page.get("editable") or type(data.get("version")) is not int
+            or data["version"] != page["version"]):
+        raise ValueError("此页面不可编辑或版本已更新。请重新打开页面。")
+    return page
+
+
+def _wiki_edit(root, before, view, page, data, resolve, targets):
+    key, target = page["id"], data.get("restore")
+    raw = next(p for p in view["pages"] if p["id"] == key)
+    base = review.page_base(raw, view)
+    if target is None:
+        if data.get("title") != page["title"] or data.get("aliases") != []:
+            raise ValueError("只可修订提炼页正文。")
+        text = data.get("content")
+        if not isinstance(text, str) or not text.strip() or "\0" in text or len(text) > 24000:
+            raise ValueError("请填写正文，最多 24000 字。")
+        content = rewrite(text, resolve)
+        if len(content) > 32000:
+            raise ValueError("双链展开后正文过长。")
+    else:
+        if type(target) is not int or not 0 < target < page["version"]:
+            raise ValueError("找不到可恢复的页面版本。")
+        for old, historical, stored in _history(root, before, key):
+            if old["version"] == target and old.get("editable") and historical == base:
+                if old.get("revision_held"):
+                    raise ValueError("此版修订未通过原件核对，不能恢复。")
+                # Restore the exact stored text and target identities, never a client
+                # copy or a new title lookup. None selects the original native view.
+                content = stored.get("content")
+                targets = stored.get("targets", {})
+                break
+        else:
+            raise ValueError("历史版本不属于当前原稿和来源。")
+    # Identical wording can still have a different author when restoring history.
+    current = page["content"] if target is None else view.get("page_edits", {}).get(key, {}).get("content")
+    if content == current:
+        raise ValueError("页面正文没有变化。")
+    edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
+                updated_at=datetime.now(timezone.utc).isoformat())
+    result = {**view, "page_edits": {**view.get("page_edits", {}), key: edit}}
+    review.project(result, root / before["head"], workspace=True)
+    return dict(wiki=True, id=key, version=page["version"], edit=edit, restore=target)
+
+
 def prepare(root, before, data):
     """Resolve short human links once. Stable slugs keep backlinks intact on rename."""
     view = library.snapshot(root, before["head"])
-    visible = review.project(view, root / before["head"])["pages"] if before["head"] else []
+    visible = review.project(view, root / before["head"], workspace=True)["pages"] if before["head"] else []
     by_id = {p["id"]: p for p in view["pages"]}
     key = data.get("id")
     note = by_id.get(key) if isinstance(key, str) else None
-    if key is not None and (not note or key not in view.get("note_ids", [])
-                            or note["version"] != data.get("version")):
-        raise ValueError("请刷新笔记版本。只有本库创建的人工笔记可以编辑。")
+    wiki = wiki_page(visible, data) if data.get("wiki") is True else None
+    if not wiki and key is not None and (not note or key not in view.get("note_ids", [])
+                                        or note["version"] != data.get("version")):
+        raise ValueError("请刷新笔记版本。")
     target = data.get("restore")
-    if target is not None:
+    if wiki:
+        values = None
+    elif target is not None:
         if not note or type(target) is not int or not 0 < target < note["version"]:
             raise ValueError("找不到可恢复的笔记版本。")
         # The reader may mask an unverified target. Restore only the original published
@@ -69,12 +119,14 @@ def prepare(root, before, data):
             labels.extend(p.get("aliases") or [])
         for name in labels:
             names[name.casefold()].add(p["id"])
-    if any(names[n.casefold()] - {key} for n in [values["title"], *values["aliases"]]):
+    if values and any(names[n.casefold()] - {key} for n in [values["title"], *values["aliases"]]):
         raise ValueError("标题或别名与已有条目重名。请换一个更具体的名称。")
 
     canonical = defaultdict(set)
     for p in by_id.values():
         canonical[review.folded_slug(p["slug"])].add(p["id"])
+
+    targets = {}
 
     def resolve(match):
         name, _, label = match[1].replace("\\|", "|").partition("|")
@@ -86,12 +138,17 @@ def prepare(root, before, data):
                 raise ValueError("双链目标不存在或有同名条目。输入 [[ 后从建议中选择。")
             dest = next(iter(matches))
         if dest == key:
-            raise ValueError("请移除笔记对自身的引用。")
+            raise ValueError("请移除页面对自身的引用。")
         page = by_id[dest]
+        if wiki and (slugs.get(page["slug"]) != dest or "|" in label):
+            raise ValueError("请检查双链目标和显示文字。")
         if len(canonical[review.folded_slug(page["slug"])]) != 1:
             raise ValueError("当前库中存在仅大小写不同的页面地址。这条双链没有唯一目标。")
+        targets[page["slug"]] = dest
         return "[[" + page["slug"] + "|" + (label.strip() or name) + "]]"
 
+    if wiki:
+        return _wiki_edit(root, before, view, wiki, data, resolve, targets)
     if target is None:
         values["content"] = rewrite(values["content"], resolve)
     if len(values["content"]) > 32000:
@@ -112,9 +169,25 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
         raise RuntimeError("Version changed before save")
     old = before["head"]
     view = library.snapshot(root, old)
-    slug = request["slug"]
     progress("writing")
     head, folder = library.stage(root, old, operation)
+    if request.get("wiki"):
+        current = review.project(view, root / old, workspace=True)
+        page = wiki_page(current["pages"], request)
+        edit = request["edit"]
+        if edit["version"] != page["version"] + 1:
+            raise ValueError("Stale review")
+        change = dict(kind="wiki_restore" if request["restore"] else "wiki_edit", id=page["id"],
+                      title=page["title"], version=edit["version"], restored=request["restore"])
+        result = {**view, "page_edits": {**view.get("page_edits", {}), page["id"]: edit}, "change": change}
+        result["desk_edges"] = len(review.project(result, folder, workspace=True)["graph"]["edges"])
+        write(folder / "view.json", result)
+        progress("candidate")
+        if library.verify_snapshot(root, head, engine=engine) != result:
+            raise ValueError("Changed Wiki revision")
+        progress("cold_verified")
+        return head, change
+    slug = request["slug"]
     with library.serve(root, head, engine=engine, create=not old) as store:
         if not old:
             cfg = read(root / "private.json")
@@ -165,23 +238,46 @@ def save(root, before, request, progress, *, engine, model, embedding, operation
             if p["id"] != key and not same(p, pages[p["slug"]]):
                 raise ValueError("An unrelated page would change")
         library.check_citations(result)
-        review.project(result, folder)
+        visible = review.project(result, folder, workspace=True)
+        result["desk_edges"] = len(visible["graph"]["edges"])
         write(folder / "view.json", result)
     library.verify_candidate(root, head, result, engine=engine)
     progress("cold_verified")
     return head, result["change"]
 
 
-def versions(root, version, page_id):
-    """Show prior *published* values only, with the safety projection of their original edition."""
-    result = []
+def _history(root, version, page_id):
+    previous = None
     for head in reversed(version["lineage"]):
         view = library.snapshot(root, head)
         row = next((p for p in view["pages"] if p["id"] == page_id), None)
-        if not row or result and result[-1]["version"] == row["version"]:
+        if not row or row.get("status") != "published":
             continue
-        visible = review.project(view, root / head)
+        edit = view.get("page_edits", {}).get(page_id, {})
+        number = edit.get("version", row["version"])
+        if previous == number:
+            continue
+        previous = number
+        visible = review.project(view, root / head, workspace=True)
         page = next(p for p in visible["pages"] if p["id"] == page_id)
-        result.append({k: page.get(k) for k in ("version", "title", "content", "updated_at",
-                                                "pending", "manual", "aliases")})
+        yield page, review.page_base(row, view), edit
+
+
+def versions(root, version, page_id):
+    """Show prior published values only, with the safety projection of their original edition."""
+    result = []
+    for page, base, _ in _history(root, version, page_id):
+        if not result:
+            current = base
+            held = page.get("revision_held")
+        entry = {k: page.get(k) for k in ("version", "title", "content", "updated_at", "pending", "manual", "edited")}
+        if page.get("manual"):
+            entry["aliases"] = page.get("aliases")
+        elif page.get("revision_held"):
+            entry["pending"] = True
+            entry["content"] = "此版修订未通过原件核对，已隐藏。\n\n" + entry["content"]
+        elif page.get("editable"):
+            entry["restorable"] = bool(result and current == base and (held or any(
+                entry[k] != result[0][k] for k in ("content", "edited"))))
+        result.append(entry)
     return result

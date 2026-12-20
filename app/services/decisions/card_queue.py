@@ -119,6 +119,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     # first threshold, read once the check names the unit, decides an adoption; never a lower one.
     gate = gates.first_agreement(first, threshold=_THRESHOLD, abstain=(_ABSTAIN,))
     decision = queue.Decision(gate, first, {"options": len(options)}, digest)
+    tools, schemas = decision.wiki.register(tools, schemas)
     if gate.passed:
         # Strong agreement never starts another model, including when the
         # independent original check contradicts the shared answer.

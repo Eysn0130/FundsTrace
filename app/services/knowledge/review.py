@@ -1,9 +1,12 @@
 """Keep generated hypotheses apart from source evidence. No write to upstream Wiki pages."""
+from functools import cache
 import hashlib
 import json
 import re
 
-from .evidence import CODE, amounts_in_yuan, asserts_paid, statements
+from .amount_binding import claims
+from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
+                       statements, unsupported_result)
 from .materials import reread
 from .wiki_links import rewrite
 
@@ -12,10 +15,52 @@ TERMS = ("法律效力", "法律责任", "必须", "须前往", "犯罪", "违�
          "唯一标识", "一律", "均需", "均须", "不得", "强制")
 
 
+class StoredRevision(dict):
+    """A revision loaded from an edition. New edits and restores are always fresh dicts."""
+
+
 # A hand-off or signature at a room does not establish where an item is
 # kept. Compare affirmative storage predicates and any explicit location.
 _CUSTODY = re.compile(r"(存放|保管|寄存|封存)(?:(?:在|于|地点[为是:：])\s*(.+))?")
 _QUALIFIED = re.compile(r"未|没有|并非|不(?:再|能|会|得|确定|$)|无法|是否|计划|拟|将要|尚无|待核")
+_SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|引自|依据|根据|原文|引文|据)(?:为|是|见)?[\s：:*《（(]*$")
+_SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
+_SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
+_SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
+
+
+def table_link_columns(text):
+    """Map Wiki link offsets in GFM tables to column headings, including tables without outer pipes.
+
+    Only rewrite() decides which links are live. Its offsets stay relative to
+    the intact Markdown, including code examples and original line endings.
+    """
+    columns = {}
+    if "[[" not in text:
+        return columns
+    previous = headings = None
+    for line in re.finditer(r"[^\r\n]*(?:\r\n?|\n|$)", text):
+        row = line[0].lstrip(" \t>").strip()
+        if not row:
+            previous = headings = None
+            continue
+        if previous and ("|" in row or ":" in row) and "-" in row and re.fullmatch(r"[\t |:-]+", row):
+            # A heading may itself contain an alias separator.
+            for link in re.finditer(r"\[\[", previous[0]):
+                columns[previous.start() + link.start()] = ""
+            header = re.sub(r"\[\[([^\[\]]+)\]\]", lambda m: m[1].split("|")[-1], previous[0])
+            headings = re.split(r"(?<!\\)\|", header.lstrip(" \t>").removeprefix("|"))
+        elif headings and re.match(r"(?:#{1,6}|[-+*]|\d+[.)])\s", row):
+            headings = None
+        elif headings and "[[" in row:
+            index = -1 if row.startswith("|") else 0
+            for token in re.finditer(r"\\[\\|]|\[\[[^\[\]]+\]\]|\|", line[0]):
+                if token[0] == "|":
+                    index += 1
+                elif token[0].startswith("[["):
+                    columns[line.start() + token.start()] = headings[index] if index < len(headings) else ""
+        previous = line
+    return columns
 
 
 def custody_claims(text):
@@ -30,51 +75,20 @@ def custody_claims(text):
     return claims
 
 
-_RESULT = re.compile(
-    r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已)?通过|(?:已)?通过审批|批准通过)"
-    r"|(?P<refund>已(?:经|成功|完成)?退款|退款(?:已)?(?:完成|成功))"
-    r"|(?P<payment>已(?:经|成功|完成)?支付|支付(?:已)?(?:完成|成功))"
-    r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    r"|(?P<arrival>已(?:经|成功)?到账|到账(?:已)?(?:完成|成功))")
-_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划")
-_DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+def risk(text, evidence, question=""):
+    text, question = FILE.sub(" ", text), FILE.sub(" ", question)
+    if reason := record_risk(text, Records.read([evidence]), question):
+        return reason
+    return _language_risk(text, evidence)
 
 
-def results(text):
-    for clause in statements(text):
-        for match in _RESULT.finditer(clause):
-            before = clause[max(0,match.start()-30):match.start()]
-            after = clause[match.end():match.end()+12]
-            if _UNCERTAIN.search(before) or re.match(r"(?:的说法|与否)?(?:尚未确认|仍待核实|待核|未证实|不详|存疑)",after):
-                continue
-            yield match.lastgroup, not bool(_DENIED.search(before)), match[0], set(CODE.findall(clause))
-
-
-def unsupported_result(text, evidence):
-    stated=list(results(text))
-    if not stated:
-        return ""
-    found=list(results(evidence))
-    for kind,positive,phrase,codes in stated:
-        # A positive for another identifier cannot establish this one. If multiple
-        # alternatives conflict without an identifier, retain the excerpt for review.
-        related=[polarity for name,polarity,_,refs in found if kind==name and (not codes or not refs or codes & refs)]
-        if not related or set(related)!={positive}:
-            return phrase
-    return ""
-
-
-def risk(text, evidence):
-    if unsupported_result(text,evidence):
-        return "result"
+def _language_risk(text, evidence):
     if any(term in text and term not in evidence for term in TERMS):
         return "qualification"
     if _CUSTODY.search(text) and custody_claims(text) - custody_claims(evidence):
         return "custody"
     if asserts_paid(text) and not asserts_paid(evidence):
         return "payment"
-    if amounts_in_yuan(text) - amounts_in_yuan(evidence):
-        return "amount"
     if set(CODE.findall(text)) - set(CODE.findall(evidence)):
         return "identifier"
     return None
@@ -82,7 +96,7 @@ def risk(text, evidence):
 
 def risk_text(reason, text, evidence):
     if reason == "result":
-        return unsupported_result(text,evidence)
+        return unsupported_result(text, Records.read([evidence]).outcomes)
     if reason == "qualification":
         return next((term for term in TERMS if term in text and term not in evidence), "")
     if reason == "identifier":
@@ -95,8 +109,8 @@ def risk_text(reason, text, evidence):
     return ""
 
 
-def ungrounded_claim(text, evidence):
-    return risk(text, evidence) is not None
+def ungrounded_claim(text, evidence, question=""):
+    return risk(text, evidence, question) is not None
 
 
 def decision_key(page, sources):
@@ -112,7 +126,7 @@ def folded_slug(slug):
     return re.sub("[A-Z]", lambda m: m[0].lower(), slug)
 
 
-def link_view(view):
+def link_view(view, *, allow_helper=True):
     """Resolve only unique, engine-parsed case variants inside this snapshot.
 
     The official graph can already contain a same-source edge between the
@@ -137,7 +151,7 @@ def link_view(view):
             key, separator, label = match[1].replace("\\|","|").partition("|")
             target = corrected.get(folded_slug(key.strip()))
             return "[[" + target + separator + label + "]]" if target else match[0]
-        page["content"] = rewrite(page["content"], canonical)
+        page["content"] = rewrite(page["content"], canonical, allow_helper=allow_helper)
         page["out_links"] = list(dict.fromkeys(corrected.get(k,k) for k in page["out_links"]))
         for target in corrected.values():
             incoming = rows[target].get("in_links") or []
@@ -150,9 +164,60 @@ def link_view(view):
             "resolved_links":resolved}
 
 
-def project(view, folder):
+def page_base(page, view):
+    """Bind user text to a specific native page, its source sections and originals."""
+    refs = {r.partition("|")[0] for r in page.get("source_refs") or []}
+    sources = [(doc["id"], doc["sha256"], part["id"], part.get("engine_sha256"), part.get("positions"))
+               for doc in view["documents"]
+               for part in doc.get("parts") or [doc] if part["id"] in refs]
+    return decision_key(page, [page["slug"], page["title"], page["page_type"], sources])
+
+
+def _edited_links(pages, graph, outgoing):
+    """Replace only body links. A native summary association survives removal of a link."""
+    by_slug = {p["slug"]: p for p in pages}
+    edges = {(e["source"], e["target"]) for e in graph["edges"]}
+    nodes = {n["slug"]: n for n in graph["nodes"]}
+    removed, added = set(), []
+    for source, targets in outgoing.items():
+        page = by_slug[source]
+        for slug in set(page.get("out_links") or []) - set(targets):
+            dest = by_slug.get(slug)
+            if not dest:
+                continue
+            dest["in_links"] = [k for k in dest.get("in_links") or [] if k != source]
+            if page["page_type"] != "summary" or not set(page["source_refs"]).intersection(dest.get("source_refs") or []):
+                removed.add((source, slug))
+        page["out_links"] = targets
+        for slug in targets:
+            dest = by_slug[slug]
+            dest["in_links"] = list(dict.fromkeys([*(dest.get("in_links") or []), source]))
+            for key in (source, slug):
+                nodes.setdefault(key, {"slug": key, "title": by_slug[key]["title"]})
+            if (source, slug) not in edges:
+                added.append({"source": source, "target": slug})
+    kept = [e for e in graph["edges"] if (e["source"], e["target"]) not in removed]
+    return {**graph, "nodes": list(nodes.values()), "edges": kept + added}
+
+
+def project(view, folder, *, allow_helper=True, workspace=False):
     """Return a reader/export projection, never overwrite the raw semantic fingerprint."""
-    view = link_view(view)
+    # Agent and background lookup use the default, native-only projection. Never hand
+    # out the private overlay map, even to the desk (it may contain obsolete links).
+    view = dict(view)
+    edits = view.pop("page_edits", {})
+    if workspace:
+        view["pages"] = [p for p in view["pages"] if p.get("status") == "published"]
+        raw = {p["id"]: p for p in view["pages"]}
+        visible_slugs = {p["slug"]: p["id"] for p in view["pages"]}
+        if (len(raw) != len(view["pages"]) or len(visible_slugs) != len(raw)
+                or not isinstance(edits, dict) or edits.keys() - raw.keys()):
+            raise ValueError("无法确认修订所属的页面。")
+        graph = view["graph"]
+        view["graph"] = {**graph, "nodes": [n for n in graph["nodes"] if n["slug"] in visible_slugs],
+                         "edges": [e for e in graph["edges"] if e["source"] in visible_slugs and e["target"] in visible_slugs]}
+    check_citations(view)
+    view = link_view(view, allow_helper=allow_helper)
     docs, visible, decisions = {}, [], {}
     for d in view["documents"]:
         # Regenerate exact offsets from the hash-verified carrier also for old snapshots.
@@ -163,6 +228,7 @@ def project(view, folder):
             docs[part["id"]] = (d, spans[number-1], number)
 
     by_id = {d["id"]:d for d in visible}
+    names = SourceNames(visible)
 
     def anchors(p):
         result = {}
@@ -187,26 +253,98 @@ def project(view, folder):
         return result
 
     def body(items):
-        return "\n".join(b["text"] for name, blocks in items for b in blocks)
+        # A "本次登记" reference may not bridge physical blocks or originals.
+        return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
+
+    @cache
+    def records(key):
+        doc, spans, _ = docs[key]
+        blocks = by_id[doc["id"]]["locations"]
+        return Records.read(blocks[i]["text"][start:end] for i, start, end in spans)
+
+    def page_evidence(p):
+        # Preserve the original engine part ids before replacing them with
+        # document-level navigation anchors. Other parts can only veto a claim.
+        return evidence_for(frozenset(r.partition("|")[0] for r in p.get("source_refs") or []),
+                            frozenset(p.get("chunk_refs") or []))
+
+    @cache
+    def evidence_for(cited_parts, chunks):
+        evidence, complete = {}, []
+        for doc_id in {docs[key][0]["id"] for key in cited_parts}:
+            doc = by_id[doc_id]
+            for part in doc.get("parts") or [doc]:
+                key = part["id"]
+                physical = records(key)
+                complete.append(physical)
+                if key not in cited_parts:
+                    continue
+                if chunks:
+                    used = [c["content"] for c in doc["chunks"]
+                            if c["id"] in chunks and c.get("knowledge_id", doc_id) == key]
+                    if not used:
+                        continue
+                    physical = physical.common(Records.read(used))
+                evidence[key] = physical
+        return evidence, Records.combine(complete)
+
+    def page_risk(text, original, proof):
+        selected, complete = proof
+        plain = names.pattern.sub(" ", text)
+        return (citation_risk(text, selected, names) or record_risk(plain, complete)
+                or _language_risk(plain, original))
 
     # An assertion in a generated title or slug can reappear in the graph,
     # other pages' link labels, the index and Markdown aliases.
     labels = {}
     neutral = {}
+    summary_labels = {}
+    summary_names = set()
     notes = set(view.get("note_ids", []))
     for p in view["pages"]:
         if p.get("id") in notes:
             if p["page_type"] != "synthesis" or p.get("source_refs") or p.get("chunk_refs"):
                 raise ValueError("Notes cannot masquerade as evidence")
             continue
-        original = body(cited(p))
+        sources = cited(p)
+        original = body(sources)
         # WeKnora normalizes machine slugs to lower case. The visible title
         # still has to match source case for case-sensitive identifiers.
-        if ungrounded_claim(p["title"], original) or ungrounded_claim(p["slug"].upper(), original.upper()):
+        proof = page_evidence(p)
+        slug = p["slug"]
+        # Graph and link search also index aliases. Filter only the reader's
+        # copy, preserving the original edition and manual note aliases.
+        if p.get("aliases"):
+            p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof)]
+        # A numbered ASCII route alone need not be a record number.
+        unsafe = page_risk(p["title"], original, proof)
+        # Only an exact machine rendering of the verified title can rely
+        # on its spelling. An independent slug may contain a different claim.
+        if not unsafe and slug != folded_slug(p["title"]):
+            unsafe = (_language_risk(slug.upper(), original.upper())
+                      if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
+        if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
             neutral[p["slug"]] = key
             labels[p["slug"]] = labels[p["title"]] = (key, title)
+        if p["page_type"] == "summary":
+            # Compute the same caption for every target before processing any
+            # edits. The first document reference need not own the chosen chunk.
+            p.pop("part", None)
+            part_name = None
+            selected, _ = proof
+            if len(selected) == 1:
+                doc, _, number = docs[next(iter(selected))]
+                if len(doc.get("parts", [])) > 1:
+                    p["part"] = number
+                    part_name = doc["parts"][number-1]["engine_name"]
+            if workspace and edits and len(sources) == 1 and slug not in neutral and not p.get("masked"):
+                original_name = sources[0][0]
+                name = original_name.replace("[", "［").replace("]", "］")
+                summary_names.add(name)
+                caption = name + " · 摘要" + (f" {p['part']}" if p.get("part") else "")
+                summary_labels[slug] = caption, part_name or original_name
 
     def link(match):
         key = match[1].split("|")[0]
@@ -233,14 +371,74 @@ def project(view, folder):
                 result[field] = [neutral.get(x, x) for x in row[field]]
         return result
 
-    pages = []
+    pages, outgoing = [], {}
     safe = [replace_keys(p) for p in view["pages"]]
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
+
+    def apply_revision(page, edit, proof, origin, *, excerpt_only):
+        if not isinstance(edit, dict):
+            raise ValueError("无法读取页面修订。")
+        if (edit["base"] != page_base(raw[page["id"]], view)
+                or type(edit["version"]) is not int or edit["version"] <= page["version"]):
+            raise ValueError("提炼原稿或来源已变化。")
+        if excerpt_only and not isinstance(edit, StoredRevision):
+            raise ValueError("无法在待核页或摘录上应用修订。")
+        page.update(version=edit["version"], updated_at=edit["updated_at"])
+        if edit["content"] is None:
+            return
+        targets = {}
+        columns = table_link_columns(edit["content"])
+        mislabeled = False
+
+        def label(match):
+            nonlocal mislabeled
+            key, _, alias = match[1].partition("|")
+            # Check the stored destination before masking a newly unsafe title.
+            if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
+                raise ValueError("修订中的双链目标无效。")
+            targets[key] = visible_slugs[key]
+            # Only a verified menu caption is navigation. Explicit attributions
+            # and all custom text still have to pass this page's own evidence.
+            summary = summary_labels.get(key)
+            if summary and alias == summary[0]:
+                if (_SOURCE_COLUMN.search(columns.get(match.start(), ""))
+                        or _SOURCE_PREFIX.search(match.string, 0, match.start())
+                        or _SOURCE_SUFFIX.match(match.string, match.end())):
+                    # A numbered summary names its own verified part, never
+                    # every section that happens to share the filename.
+                    return f"《{summary[1]}》"
+                return "相关页"
+            if (caption := _SUMMARY_LABEL.fullmatch(alias)) and caption[1] in summary_names:
+                mislabeled = True
+            return alias
+
+        text = rewrite(edit["content"], label, allow_helper=allow_helper)
+        if targets != edit["targets"]:
+            raise ValueError("修订中的双链目标已改变。")
+        if excerpt_only or mislabeled or page_risk(text, origin, proof):
+            if not isinstance(edit, StoredRevision):
+                raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
+            # A stricter reader can withhold the stored overlay without losing
+            # its version or exposing its text, aliases or links to other pages.
+            page["revision_held"] = True
+            return
+        content = edit["content"]
+        if targets.keys() & neutral.keys():
+            content = rewrite(content, manual_link, allow_helper=allow_helper)
+        outgoing[page["slug"]] = [neutral.get(key, key) for key in targets]
+        page.update(content=content, summary="", edited=True)
+
     for p in safe:
+        if workspace:
+            p.pop("editable", None)
+            p.pop("edited", None)
+            p.pop("revision_held", None)
         sources = cited(p)
+        if workspace and p["id"] in edits and (not sources or p["page_type"] in ("index", "overview")):
+            raise ValueError("无法在笔记或导航页上应用修订。")
         if p.get("id") in notes:
-            pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link)})
+            pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link, allow_helper=allow_helper)})
             continue
         if not sources or p["page_type"] in ("index", "overview"):
             # WeKnora's index can repeat summaries from other pages. Navigation
@@ -253,18 +451,15 @@ def project(view, folder):
         excerpt = "\n\n".join(f"## {name}　{block['where']}\n\n{block['text']}"
                               for name, blocks in sources for block in blocks)
         origin = body(sources)
-        plain = rewrite(p["content"], lambda m: m[1].split("|")[-1])
+        plain = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
+        proof = page_evidence(p)
         spans = anchors(p)
         where = {key:sorted({i for i, _, _ in entries}) for key,entries in spans.items()}
         slices = {key:entries for key, entries in spans.items() if any(
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
-        if p["page_type"] == "summary" and len(sources) == 1:
-            doc, _, number = docs[safe_by_id[p.get("id")]["source_refs"][0].partition("|")[0]]
-            if len(doc.get("parts", [])) > 1:
-                p["part"] = number
         ocr = any(by_id[key].get("scans") for key in where)
-        reason = ("scan" if ocr else "title" if p.get("masked") else risk(plain, origin))
+        reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]
@@ -274,10 +469,17 @@ def project(view, folder):
             if p.get("id"):
                 decisions[p["id"]] = token
             resolved = bool(p.get("id") and view.get("resolutions", {}).get(p["id"]) == token)
-            pages.append({**p, "content": excerpt, "draft": p["content"], "summary": "", "risk": reason, "riskText":risk_text(reason,plain,origin),
-                          "pending": not resolved, "excerpt": True, "reviewed": resolved})
+            p.update(content=excerpt, draft=p["content"], summary="", risk=reason,
+                     riskText=risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
         else:
-            pages.append({**p, "content": rewrite(p["content"], link)})
+            p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
+            if p.get("summary") and page_risk(p["summary"], origin, proof):
+                p["summary"] = ""
+            if workspace:
+                p["editable"] = True
+        if workspace and p["id"] in edits:
+            apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
+        pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
         nodes = [replace_keys(n) for n in graph["nodes"]]
@@ -286,6 +488,9 @@ def project(view, folder):
     for page in pages:
         if page.get("navigation"):
             page["source_refs"] = list(anchors(page))
+    if workspace and edits:
+        graph = _edited_links(pages, graph, outgoing)
+        view["desk_edges"] = len(graph["edges"])
     return {**view, "pages": pages, "graph": graph, "documents": visible, "source_projection": True, "_decision_keys": decisions}
 
 
@@ -304,7 +509,8 @@ def model_evidence(messages, pages):
             sources.append(raw)
         else:
             index = [{"title": p["title"], "slug": p["slug"]} for p in pages
-                     if not p.get("masked") and not p.get("manual") and (p["slug"] in raw or p["title"] in raw)] if name in (
+                     if p.get("status") == "published" and not p.get("masked") and not p.get("manual")
+                     and (p["slug"] in raw or p["title"] in raw)] if name in (
                          "mcp__fundstrace__wiki_read_page", "mcp__fundstrace__wiki_search") else []
             m["content"] = json.dumps({"note": "仅作导航。回答事实前必须查阅原文。", "pages": index[:5]},
                                       ensure_ascii=False)

@@ -7,6 +7,7 @@ import base64
 import datetime
 from decimal import Decimal, InvalidOperation
 import re
+from types import MappingProxyType
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -107,6 +108,8 @@ def sections(name, data, *, cell_rows=None, scans=None):
     def scan(index, image):
         from .local_ocr import recognize
         if index not in scans:
+            if isinstance(scans, MappingProxyType):
+                raise ValueError("Missing stored OCR text")
             scans[index] = recognize(image())
         return scans[index]
 
@@ -274,7 +277,8 @@ def carriers(name, data, *, scans=None, with_cells=False, spans=None):
 
 def reread(folder, item, *, with_cells=False, spans=None):
     data = read_original(folder, item)
-    scans = dict(item.get("scans", {}))
+    # Reading a published version must never run OCR again or create fresh evidence.
+    scans = MappingProxyType(item.get("scans", {}))
     if item.get("parts"):
         parts, blocks = carriers(item["name"], data, with_cells=with_cells, scans=scans, spans=spans)
         actual = [(name, sha256(buf).hexdigest(), anchors) for name, buf, anchors in parts]
@@ -315,6 +319,8 @@ def read_original(folder, doc):
     if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha):
         raise SourceUnavailable("Source ID invalid")
     source = folder / "originals" / sha
+    if source.parent.is_symlink() or source.is_symlink():
+        raise SourceUnavailable("Source outside the edition")
     try:
         data = source.read_bytes()
     except OSError:

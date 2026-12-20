@@ -27,6 +27,7 @@ from ... import db
 from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
+from .knowledge_review import ReviewLibrary
 
 
 _log = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class Decision:
     counts: Mapping[str, int]
     material_sha256: str
     payload: Any = None
+    wiki: ReviewLibrary = field(default_factory=ReviewLibrary, repr=False, compare=False, kw_only=True)
     # On cards, keep the blind option separate from the investigated conclusion.
     # Import suggestions use review for the option shown for confirmation.
     review: str | None = None
@@ -536,9 +538,11 @@ class DecisionQueue:
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
         try:
-            with db.case_headroom("decision_adopt", item.case_id), db.transaction():
+            with decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id), db.transaction():
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
+                if not decision.wiki.valid_for(item.case_id):
+                    raise _Refused("stale")
                 if item.evidence() != item.snapshot:
                     raise _Refused("evidence_changed")
                 refused = item.authorize(decision) if item.authorize is not None else None

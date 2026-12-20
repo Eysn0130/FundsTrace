@@ -16,7 +16,7 @@ import time
 from .. import model_runtime, official_review_runtime
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
-from .evidence import verified_answer, matched_chunks, source_positions
+from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
 from .review import ungrounded_claim, project
 
 PROFILE = "fundstrace-knowledge"
@@ -90,7 +90,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
             profile_text((source / "cordis.patch.yml").read_text("utf8"), provider.model), encoding="utf8")
         view = read(store.root / "view.json")
         visible = project(view, store.root)
-        pos = provider.start_question(visible["pages"])
+        pos = provider.start_question([p for p in visible["pages"] if p.get("status") == "published"])
         env = dict(clean_env(work), DSH_HOME=str(home), DSH_TELEMETRY_DISABLED="1",
                    FUNDS_TRACE_REVIEW_GATE=str(provider.port), FUNDS_TRACE_REVIEW_KEY=provider.dsh_key,
                    FUNDS_TRACE_REVIEW_MS="360000", KB_MCP_URL=f"http://{LOOP}:{store.p}{bound['mcp']}",
@@ -128,13 +128,19 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         return "本机检索模型这次没有响应，检索只用了关键词，可能漏掉用词不同的资料。请稍后重试。", stats
     # A search result may echo the query even when no document names
     # that identifier. Check the registered source blocks separately.
-    documents = visible["documents"]
+    # The reader adds worksheet cells for display. Rechecking an original compares
+    # its frozen (where, text) rows, so keep the source snapshot for verification.
+    documents = view["documents"]
     stats["tool_markup"] = bool(re.search(r"<(?:tool_call|function|parameter)\b|mcp__fundstrace__|<\|im_start\|>", answer))
     stats["model_uncertainty_phrase"] = bool(re.search("不能|无法|不足以|不确定|未能|尚不|未有", answer))
     answer, refs, guard = verified_answer(store.root, documents, provider.tool_evidence, question, answer,
                                           diagnostics=stats)
-    matched = matched_chunks(documents, provider.tool_evidence)
-    if not guard and ungrounded_claim(answer, "\n".join(c["content"] for d, c in matched)):
+    matched = matched_chunks(visible["documents"], provider.tool_evidence)
+    # Only after the original and its selected part have passed the source
+    # check may a registered filename be omitted from the language check.
+    labels = SourceNames(documents).pattern
+    if not guard and ungrounded_claim(labels.sub(" ", answer), "\n".join(c["content"] for d, c in matched),
+                                      labels.sub(" ", question)):
         answer = "现有原文没有提供足以核实这一判断的依据。请查看下列来源。"
         guard = True
         stats["guard_reason"] = "unsupported_qualification"

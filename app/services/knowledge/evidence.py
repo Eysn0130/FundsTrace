@@ -1,16 +1,32 @@
 """Verify actual model-facing WeKnora tool replies against this edition, never filenames or query echoes."""
-from decimal import Decimal
 from html import unescape
-import unicodedata
 import json
 import re
+from typing import NamedTuple
 
-from .materials import read_original
+from . import amount_binding
+from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
+                             same_subject, subjects, visible_text)
+from .materials import read_original, reread
 
-CODE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z]{2,}(?:-[A-Za-z0-9]+)*-\d{2,}(?![A-Za-z0-9_-])")
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
                   r"\s*[:=：]\s*)?[\x60]?" + UUID + r"[\x60]?\s*[)）]?")
+_EXT = r"\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g)"
+_QUOTED = r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}' + _EXT + r')[》」』”"\x60〉]'
+_BARE = r"[\w.-]{1,180}" + _EXT + r"(?: · \d{2} of \d{2}\.md)?"
+
+
+def _file_pattern(names=()):
+    # Registered labels can have spaces (including the engine's part suffix).
+    # Also capture unknown filenames in full, never a registered suffix of one.
+    choices = [re.escape(name) for name in sorted(names, key=len, reverse=True)]
+    bare = "|".join([*choices, _BARE])
+    end = r"(?:(?![\w-]|\.[\w.]| · \d{2} of \d{2}\.md)|(?=中|内|的|记载|显示|载明|合同|订单|编号))"
+    return re.compile(_QUOTED + r"|(?<![\w.-])(?:" + bare + ")" + end, re.I)
+
+
+FILE = _file_pattern()
 CHUNK = re.compile(r"<chunk\s+([^>]{1,2048})>(.*?)</chunk>", re.S)
 ATTR = re.compile(r'\b([a-z_]+)="([^"]+)"')
 
@@ -23,9 +39,40 @@ def raw_text(serialized):
     return content if isinstance(content, str) else ""
 
 
+def chunk_owners(documents):
+    """A chunk belongs to exactly one engine input, which belongs to exactly one original."""
+    owners, parts = {}, set()
+    for doc in documents:
+        listed = [p["id"] for p in doc.get("parts", [doc])]
+        if (not listed or listed[0] != doc["id"] or not all(isinstance(p, str) and p for p in listed)
+                or len(set(listed)) != len(listed) or parts.intersection(listed)):
+            raise ValueError("Ambiguous engine input")
+        parts.update(listed)
+        for chunk in doc["chunks"]:
+            key = chunk["id"]
+            # Editions before partitioning have no parts and may omit knowledge_id.
+            part = chunk.get("knowledge_id", doc["id"] if "parts" not in doc else None)
+            if not isinstance(key, str) or not key or key in owners or part not in listed:
+                raise ValueError("Ambiguous source chunk")
+            owners[key] = (doc, chunk, part)
+    return owners
+
+
+def check_citations(view):
+    chunks = chunk_owners(view["documents"])
+    parts = {part["id"] for d in view["documents"] for part in d.get("parts") or [d]}
+    for page in view["pages"]:
+        docids = {x.partition("|")[0] for x in page.get("source_refs") or []}
+        if docids - parts:
+            raise ValueError("Unknown source")
+        for cid in page.get("chunk_refs") or []:
+            if cid not in chunks or chunks[cid][2] not in docids:
+                raise ValueError("Unknown evidence chunk")
+
+
 def matched_chunks(documents, evidence):
     """The two pinned read tools return chunk attributes + content, not just a document title."""
-    known = {c["id"]: (d, c) for d in documents for c in d["chunks"]}
+    known = chunk_owners(documents)
     seen = {}
     for item in evidence:
         text = raw_text(item)
@@ -34,9 +81,8 @@ def matched_chunks(documents, evidence):
             pair = known.get(ids.get("chunk_id"))
             if not pair:
                 continue
-            doc, chunk = pair
-            did = chunk.get("knowledge_id", doc["id"])
-            if ids.get("knowledge_id", did) != did:
+            doc, chunk, did = pair
+            if ids.get("knowledge_id", did if len(doc.get("parts", [])) <= 1 else None) != did:
                 continue
             if ids.get("chunk_index") != str(chunk["chunk_index"]):
                 continue
@@ -48,37 +94,692 @@ def matched_chunks(documents, evidence):
 
 
 def amounts_in_yuan(text):
-    """Recognize explicit yuan amounts in this short-text trial. Never infer a missing amount."""
-    values = set()
-    plain = unicodedata.normalize("NFKC", text.replace("**", ""))
-    for item in re.finditer(r"(?<![0-9.\-])([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\d|[.,]\d)", plain):
-        before, after = plain[max(0, item.start()-16):item.start()], plain[item.end():item.end()+12]
-        money = re.search(r"(人民币|¥|CNY|RMB|金额)[\s:为是约合计共]*$", before, flags=re.I)
-        suffix = re.match(r"\s*(万?元|人民币|CNY|RMB)", after, flags=re.I)
-        if money or suffix:
-            scale = Decimal(10000 if re.match(r"\s*万", after) else 1)
-            values.add(Decimal(item[1].replace(",", "")) * scale)
-    return values
+    return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY" and fact.value is not None}
+
+
+_ATTRIBUTION = re.compile(r"(?:(?:资料|文件|数据|信息|原文)?来源|出处|出自|原文(?:见)?|[参详]?见|参考(?:文件|资料)?|依据)"
+                          r"(?:为|是)?$")
+_LABEL_TRIM = " \t（(【】[]-*：:"
+
+
+def _statement(text, question=""):
+    return (any(s.number for s in subjects(text)) or bool(amount_binding.claims(text, ""))
+            or next(results(text), None) is not None or bool(_short_category(text, question)))
+
+
+def _named_statements(text, pattern, question=""):
+    """Scope each filename separately, even if a sentence closes two citations."""
+    text = visible_text(text)
+    if "|" in text:
+        # A source in a table applies to all fields in that row, wherever
+        # the source column appears. Keep the header for each local check.
+        remaining = []
+        for block in amount_binding.blocks(text):
+            if isinstance(block, amount_binding.TableRow):
+                body = pattern.sub(" ", block.markdown)
+                for value in block.source_fields():
+                    if not pattern.search(value):
+                        yield value, body
+                for hit in pattern.finditer(block.markdown):
+                    yield hit[1] or hit[0], body
+                remaining.append(body + "\n")
+            else:
+                remaining.append(block)
+        text = "\n".join(remaining)
+    # Punctuation inside a registered title is not a sentence boundary.
+    plain = pattern.sub(lambda hit: " " * len(hit[0]), text)
+    start = 0
+    active, body, previous = None, [], ""
+    for boundary in re.finditer(r"[。；;！？!?\r\n]+|$", plain):
+        row = text[start:boundary.start()]
+        start = boundary.end()
+        offset = 0
+        hits = list(pattern.finditer(row))
+        for i, hit in enumerate(hits):
+            name = hit[1] or hit[0]
+            prefix = row[offset:hit.start()]
+            offset = hit.end()
+            tail = row[offset:hits[i+1].start() if i+1 < len(hits) else len(row)]
+            label = prefix.strip(_LABEL_TRIM)
+            heading = prefix.lstrip().startswith("#")
+            # A suffix can close a claim on this line or on the previous
+            # line. A leading title remains in force up to the next title.
+            inline = (not heading and _statement(prefix, question) and
+                      (_ATTRIBUTION.search(label) or prefix.rstrip().endswith(("（", "(")) or not _statement(tail)))
+            if active:
+                yield active, "".join(body) + prefix
+                active, body, prefix = None, [], "" if not inline else prefix
+            if inline:
+                yield name, prefix
+            elif (not heading and previous and _statement(previous, question)
+                  and (_ATTRIBUTION.fullmatch(label) or (not label and not _statement(tail)))):
+                yield name, previous
+            else:
+                active, body = name, [prefix + " "]
+            previous = ""
+        rest = row[offset:] + boundary[0]
+        if active:
+            body.append(rest)
+        elif previous and (_CONTINUATION.match(rest) or rest.lstrip().startswith(("-", "*", "+", "|"))):
+            previous += rest
+        else:
+            previous = rest
+    if active:
+        yield active, "".join(body)
+
+
+_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
+_ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
+_SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")
+_CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
+_NATURE = rf"(?:的?性质\s*(?:[:：]\s*{_CLASSIFY}?|{_CLASSIFY}))"
+_CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_NATURE}|{_CLASSIFY})(?:一笔)?"
+                         r"(?![\u4e00-\u9fff]{1,23}元(?:$|\s))([\u4e00-\u9fff]{2,24})(?![\u4e00-\u9fff\d])")
+_CONTINUED_PREDICATE = re.compile(
+    rf"\s*(?:但|却|而)?(?:该笔|这笔|该|其)?(?:交易|款项)?(?:最终|实际)?"
+    rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_NATURE}|{_CLASSIFY})")
+
+
+class Action(NamedTuple):
+    verb: str
+    dates: frozenset
+    parties: frozenset
+    amounts: frozenset = frozenset()
+
+    @classmethod
+    def read(cls, clause, verb):
+        dates, parties = amount_binding.action_scope(clause[:verb.end()])
+        facts = amount_binding.action_facts(clause.rstrip("？?"))
+        dates |= frozenset(f.when for f in facts if f.when)
+        parties |= frozenset(party for f in facts for party in f.parties)
+        return cls(verb[0], dates, parties, _amount_keys(facts))
+
+    def in_question(self, question):
+        verb = _ACTION.search(question)
+        if not verb or verb[0] != self.verb:
+            return self
+        asked = Action.read(question, verb)
+        return Action(self.verb, self.dates | asked.dates, self.parties | asked.parties,
+                      self.amounts | asked.amounts)
+
+    def matches(self, dates, parties, amounts):
+        return ((not self.dates or {period(d) for d in self.dates} == {period(d) for d in dates})
+                and self.parties.issubset(parties) and (not self.amounts or self.amounts == amounts))
+
+
+def _amount_keys(facts):
+    return frozenset((fact.currency, fact.value) for fact in facts
+                     if fact.value is not None and fact.currency and not fact.comparison and not fact.uncertain)
+
+
+def _predicates(row, action):
+    """Keep the referent separate from the predicate asserted about it."""
+    row = re.sub(rf"[（(]\s*(其?{_NATURE}[^()（）]+)[）)]", r"，\1", row)
+    for part in amount_binding.payment_clauses(row):
+        for clause in re.split(rf"(?<=\S)(?<!性质)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
+            if not clause.strip():
+                continue
+            if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
+                clause = action.verb + clause[continuation.start("predicate"):]
+            elif action and (ref := _SAME_ACTION.match(clause)) and ref[1] == action.verb and not subjects(clause):
+                # An explicit reference repeats the verb, not necessarily
+                # the date and parties identifying that very occurrence.
+                clause = clause[ref.start(1):]
+            else:
+                verbs = list(_ACTION.finditer(clause))
+                action = None
+                if len(verbs) == 1:
+                    verb, = verbs
+                    action = Action.read(clause, verb)
+            yield clause, action
+
+
+def _scoped_statements(text):
+    """A continuation can refer only to the immediately preceding record in the same block."""
+    # A reservation on a whole quote covers the predicates and any nested
+    # signature. It also ends the scope for subsequent references.
+    for line in amount_binding.assertion_lines(visible_text(FILE.sub(" ", text))):
+        previous = frozenset()
+        action = None
+        for row, term in amount_binding.sentences(line):
+            owners = previous if _CONTINUATION.match(row) else frozenset()
+            if len(owners) != 1 or not (re.match(rf"\s*其{_NATURE}", row) or _SAME_ACTION.match(row)):
+                action = None
+            previous = term.owners if term and not term.uncertain else frozenset()
+            if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
+                action = None
+                continue
+            if action:
+                previous |= owners
+            # Keep a trailing qualification with the assertion it modifies.
+            row = re.sub(rf"[，,]\s*(?={RESERVATION})", "", row.rstrip("。!！"))
+            for part, action in _predicates(row, action):
+                clause, notes = amount_binding.record_statuses(part)
+                # Strip the individual notes before looking for an outer
+                # denial or reservation. B's 未签署 does not qualify A.
+                if notes:
+                    # An independent payment has its own status. Its failure
+                    # or reservation says nothing about the signature.
+                    scope = clause
+                    if verb := _FINANCIAL.search(clause):
+                        scope = re.sub(r"未能(?:确认)?\s*$", "", clause[:verb.start()])
+                    if not (_UNCERTAIN.search(scope) or re.search(RESERVATION, scope)
+                            or re.search(r"否认|并非|不属实", scope)):
+                        for note, refs in notes:
+                            yield note, refs, None
+                explicit = subjects(clause)
+                # A matched reference was resolved by _predicates. If the
+                # reference remains, the preceding action did not match.
+                if not explicit and _SAME_ACTION.match(clause):
+                    previous = owners = frozenset()
+                    action = None
+                else:
+                    previous |= explicit
+                    owners = explicit or owners
+                yield clause, owners, action
+
+
+def attributed_statements(text):
+    for clause, owners, _ in _scoped_statements(text):
+        yield clause, owners
 
 
 def statements(text):
-    """Preserve sentence boundaries until after distinguishing questions from assertions."""
-    for row in re.findall(r"[^。！？!?\r\n]+[。！？!?]?", text.replace("**", "")):
-        if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
-            continue
-        yield from re.split(r"[，,；;]|但是|然而|实际上", row.rstrip("。!！"))
+    for clause, _ in attributed_statements(text):
+        yield clause
+
+
+def _arrivals(text):
+    for (kind, positive, owners, _), _phrase in results(text):
+        if kind == "arrival" and positive:
+            yield owners
 
 
 def asserts_paid(text):
-    for clause in statements(text):
-        for hit in re.finditer(r"已(?:经|成功)?到账|实际到账(?:金额)?(?:为|是)[ ¥￥]*[0-9]", clause):
-            if not re.search(r"无法|不能|尚未|不代表|未能|是否|未确认|不等于|不确定|不表示|能否|未收到|不足以|不证明|待核",
-                             clause[max(0, hit.start()-18):hit.start()]):
-                return True
-    return False
+    return any(True for _ in _arrivals(text))
 
 
-def cross_document_heading(answer, pairs):
+_RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|收到(?:了)?(?:该笔|这笔|此笔)?(?:{EXTENT})?"
+            r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
+_STATUS = r"(?:已经?|(?<=未)|(?<=未曾)|(?<=未能)|(?<=没有)|(?<=不曾)|(?<=并非))"
+_TERMINAL = rf"(?:已经?)?(?:完成|成功|{FAILURE})"
+_FUNDS = rf"(?:了)?(?:[该这此]笔|上述)?(?:{EXTENT})?(?:退还的)?(?:预付款|退款|货款|款项)"
+_PAPER = r"(?!申请|通知|回单|凭证|材料|单据|证明|信息)"
+_RESULT = re.compile(
+    r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
+    rf"|(?P<refund>退款{_TERMINAL}|{_STATUS}(?:成功|完成|{EXTENT})?退款(?![到入]账))"
+    rf"|(?P<performance>(?:{_STATUS}|实际)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还)"
+    rf"|[把将]{_FUNDS}(?:退还?|返还)|退清|转账|汇入|存入)"
+    rf"|(?:退还|返还|支付)了|(?:收取|收到){_FUNDS}{_PAPER})"
+    rf"|(?P<classification>{_CLASSIFIED.pattern})"
+    rf"|(?P<payment>(?:支付|付款|打款){_TERMINAL}"
+    rf"|{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
+    r"|实付(?=\s*(?:金额|[（(:：]|\d)))"
+    r"|(?P<settled>已经?结清|结清了)"
+    r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
+    rf"|(?P<arrival>(?:{_STATUS}|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
+    rf"|{_RECEIPT}(?:了|{_TERMINAL})|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
+    r"|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
+    r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
+    r"|(?P<custody>(?:保管|存放|寄存|封存)(?:在|于|地点[为是:：])[^，,。；;]+)"
+    r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
+_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
+_DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+_FINANCIAL = re.compile(r"退款|预付款|退还|返还|收款|收取|收妥|收讫|收到|支付|付款|转账|[到入]账|还款")
+_ASSERTIVE = re.compile(rf"已经?(?!更正)|没有|未曾|未能|{FAILURE}|完成|成功|投资收益|收讫|收妥")
+
+
+class PaymentDetail(NamedTuple):
+    extent: str
+    when: str
+    parties: frozenset
+    failure: str
+    amounts: frozenset
+
+    @classmethod
+    def read(cls, facts, before, phrase, failure):
+        modifier = re.search(rf"(?:{EXTENT}|{WHEN})$", before)
+        text = (modifier[0] if modifier else "") + phrase
+        extent = re.search(EXTENT, text)
+        when = re.search(WHEN, text)
+        extent = extent[0] if extent else ""
+        if extent in ("全部", "足额", "悉数", "全数"):
+            extent = "全额"
+        parties = frozenset(party for fact in facts for party in fact.parties)
+        times = {fact.when for fact in facts if fact.when}
+        attached = next(iter(times)) if len(times) == 1 else ""
+        # 未能 modifies the result verb here, not the certainty of a report.
+        failure = re.sub(r"^(?:未能|没有)(?=成功|完成)", "未", failure)
+        return cls(extent, when[0] if when else attached, parties, failure, _amount_keys(facts))
+
+
+def results(text):
+    for clause, codes, occurrence in _scoped_statements(text):
+        facts = None
+        matches = list(_RESULT.finditer(clause))
+        # A recognized outcome never certifies an unparsed second assertion.
+        # Preserve uncertain statements, but do not use them as proof.
+        remainder = _RESULT.sub(" ", clause)
+        if ((_FINANCIAL.search(clause) and _ASSERTIVE.search(remainder) or re.search(_NATURE, remainder))
+                and not (_UNCERTAIN.search(clause) or re.search(RESERVATION, clause))):
+            yield ("unresolved", True, codes, clause.strip()), clause.strip()
+        for index, match in enumerate(matches):
+            before = clause[max(0, match.start()-30):match.start()]
+            after = clause[match.end():match.end()+12]
+            # “未能到账” denies the action. “未能确认已到账” is uncertain.
+            context = before.removesuffix("未能") if match.lastgroup in ("arrival", "payment", "refund") else before
+            if (_UNCERTAIN.search(context) or re.match(RESERVATION, after.lstrip(" （("))
+                    or (match[0].startswith("确认") and before.endswith(("未", "待")))):
+                continue
+            if "若" in before or after.startswith(("后", "之后", "方可", "才")):
+                yield ("condition", True, codes, clause.strip()), match[0]
+                continue
+            place = ""
+            if match.lastgroup in ("arrival", "payment", "refund"):
+                # A qualification after the scalar belongs to this action.
+                # Stop before the next predicate, even inside the same clause.
+                end = matches[index + 1].start() if index + 1 < len(matches) else len(clause)
+                if amount_binding.qualified_outcome(clause[match.end():end]):
+                    continue
+                if facts is None:
+                    facts = amount_binding.action_facts(clause)
+                # A separately quantified unpaid balance does not deny that
+                # another instalment was paid. Its amount has its own role.
+                if (match.lastgroup == "payment" and before.endswith("未")
+                        and any(f.role == "未付" and f.value is not None for f in facts)):
+                    continue
+                # A pending payment need not have failed. Keep the stated
+                # outcome separate from both non-payment and success.
+                failure = re.search(FAILURE, match[0])
+                place = PaymentDetail.read(facts, before, match[0], failure[0] if failure else "")
+            elif match.lastgroup == "custody":
+                if not codes:
+                    continue
+                place = match[0]
+            elif match.lastgroup == "performance":
+                # A statement about carrying out a return needs its own
+                # evidence. It cannot serve as a bank receipt or vice versa.
+                place = clause.strip()
+            elif match.lastgroup == "signing":
+                place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
+            positive = not _DENIED.search(before) and match[0] != "审批未通过"
+            if match.lastgroup == "classification":
+                action, relation, category = _CLASSIFIED.fullmatch(match[0]).groups()
+                positive = positive and not re.search("不|非", relation)
+                if not occurrence or occurrence.verb != action:
+                    occurrence = Action(action, *amount_binding.action_scope(clause[:match.start() + len(action)]))
+                place = occurrence, category
+            elif isinstance(place, PaymentDetail):
+                positive = positive and not place.failure
+            yield (match.lastgroup, positive, codes, place), match[0]
+
+
+def _separate_refunds(outcomes):
+    """Keep distinct, individually quantified refund actions together only on their source line."""
+    by_scope = {}
+    for kind, positive, owners, detail in outcomes:
+        if (kind == "refund" and positive and len(owners) == 1 and detail.when
+                and len(detail.amounts) == 1):
+            (unit, value), = detail.amounts
+            scope = amount_binding.RefundScope(owners, period(detail.when), detail.parties, unit)
+            by_scope.setdefault(scope, set()).add(value)
+    for scope, values in by_scope.items():
+        if len(values) > 1:
+            yield scope, frozenset(values)
+
+
+class Records(NamedTuple):
+    """Comparable observations. Never carry an owner between blocks or documents."""
+    identifiers: set
+    outcomes: set
+    amounts: set
+    refund_sets: set
+
+    @classmethod
+    def read(cls, blocks):
+        records = cls(set(), set(), set(), set())
+        for text in blocks:
+            text, observations = amount_binding.assertions(text, carrier=True)
+            records.identifiers.update(s for s in subjects(text) if s.number)
+            for line in text.splitlines():
+                outcomes = {outcome for outcome, _ in results(line)}
+                records.outcomes.update(outcomes)
+                records.refund_sets.update(_separate_refunds(outcomes))
+            records.amounts.update(observations)
+        return records
+
+    @classmethod
+    def combine(cls, records):
+        combined = cls(set(), set(), set(), set())
+        for record in records:
+            combined.identifiers.update(record.identifiers)
+            combined.outcomes.update(record.outcomes)
+            combined.amounts.update(record.amounts)
+            combined.refund_sets.update(record.refund_sets)
+        return combined
+
+    def common(self, other):
+        return Records(self.identifiers & other.identifiers, self.outcomes & other.outcomes,
+                       self.amounts & other.amounts, self.refund_sets & other.refund_sets)
+
+
+def _classification_support(place, target, found, question):
+    """A category must belong to the same occurrence. Count also the
+    occurrences that have no category of their own before resolving ellipsis.
+    """
+    action, category = place
+    action = action.in_question(question)
+    kind = {"退款": "refund", "支付": "payment"}.get(action.verb)
+    related, times, people, values = set(), set(), set(), set()
+    for name, polarity, refs, detail in found:
+        if (target and not same_subject(target, refs)) or (not target and refs):
+            continue
+        if name == "classification" and detail[0].verb == action.verb:
+            occurrence, other = detail
+            when, actors, observed = occurrence.dates, occurrence.parties, occurrence.amounts
+        elif name == kind:
+            other = None
+            when = {detail.when} if detail.when else set()
+            actors, observed = detail.parties, detail.amounts
+        else:
+            continue
+        if not action.matches(when, actors, observed):
+            continue
+        times.update(period(d) for d in when)
+        people.update(actors)
+        values.update(observed)
+        if other == category:
+            related.add(polarity)
+    if len(times) > 1 or len(values) > 1 or len({side for side, _ in people}) != len(people):
+        return set()
+    return related
+
+
+def _short_answer(text):
+    # Keep the registered label for source selection. Only the answer body
+    # can supply a classification or a currency in response to a question.
+    trim = _LABEL_TRIM + "\n。，,）)"
+    lines = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", FILE.sub(" ", text)).splitlines()
+    answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
+    if label := _ATTRIBUTION.search(answer):
+        answer = answer[:label.start()].strip(trim)
+    return answer
+
+
+def _short_category(text, question):
+    # A standalone label asserts no transaction. In a direct question
+    # about one action's nature, the answer supplies its classification.
+    if "性质" in question:
+        verbs = _ACTION.findall(question)
+        answer = _short_answer(text)
+        if len(verbs) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2,24}", answer) and not _ACTION.search(answer):
+            return verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
+
+
+def _refund_continuations(text):
+    # A line wrap before an explicit reference does not start a new
+    # answer. Never join physical source rows or cross a paragraph break.
+    lines = []
+    for line in text.splitlines():
+        ref = _SAME_ACTION.match(line)
+        if ref and ref[1] == "退款" and lines and lines[-1].strip():
+            lines[-1] = lines[-1].rstrip(" \t。") + "。" + line
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def unsupported_result(text, found, question=""):
+    asked = subjects(question)
+    text = _short_category(text, question) or _refund_continuations(text)
+    classification = ""
+    described_refund = False
+    for (kind, positive, codes, place), phrase in results(text):
+        target = codes or asked
+        if codes and asked and not any(same_subject(codes, {s}) for s in asked):
+            return phrase
+        if kind == "classification":
+            # A resolved reference carries its owner's code. A detached
+            # one cannot substitute the refund from the question.
+            detached = described_refund and not codes and place[0].verb == "退款"
+            if detached or _classification_support(place, target, found, question) != {positive}:
+                # Report an unsupported payment first if both claims fail.
+                classification = phrase
+            continue
+        related = set()
+        refund = None
+        if kind == "refund":
+            described_refund = described_refund or bool(codes)
+            dates = frozenset([place.when]) if place.when else frozenset()
+            refund = Action("退款", dates, place.parties, place.amounts)
+            # A reply may describe several completed refunds before
+            # classifying one of them. Only fill in an omitted amount.
+            if not place.amounts:
+                refund = refund.in_question(question)
+        for name, polarity, refs, location in found:
+            if kind != name or (target and not same_subject(target, refs)):
+                continue
+            if not target and refs and kind in ("arrival", "missing", "performance"):
+                continue
+            if isinstance(place, PaymentDetail):
+                if place.parties and not place.parties.issubset(location.parties):
+                    continue
+                if place.when and period(place.when) != period(location.when):
+                    continue
+                if refund and not refund.matches({location.when}, location.parties, location.amounts):
+                    # A denial with no amount cannot prove a distinct refund.
+                    if location.amounts or polarity == positive:
+                        continue
+                if polarity != positive or place.failure != location.failure:
+                    return phrase
+                if place.extent and location.extent and place.extent != location.extent:
+                    return phrase
+                if (not place.extent or location.extent) and (not place.when or location.when):
+                    related.add(polarity)
+                continue
+            # A signature alone supplies no place. Competing places on
+            # the same record cannot establish a single location.
+            if place and location and place != location and polarity:
+                return phrase
+            if not place or place == location:
+                related.add(polarity)
+        if related != {positive}:
+            return phrase
+    return classification
+
+
+def record_risk(text, records, question="", *, named=False):
+    try:
+        text, claims = amount_binding.assertions(text, question)
+    except ValueError:
+        return "amount"
+    if unsupported_result(text, records.outcomes, question):
+        return "result"
+    if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
+        claims = [unit]
+    if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
+        return "amount"
+    # A detached result cannot silently promote an application or contract
+    # price to a larger transfer. An explicit result amount is checked above.
+    transfers = {"payment": "支付", "arrival": "到账", "refund": "退款"}
+    for (kind, positive, owners, _), _phrase in results(text) if claims else ():
+        if not positive or kind not in transfers:
+            continue
+        role = transfers[kind]
+        target = owners or subjects(question)
+        if any(f.role == role and f.value is not None and f.owners == owners for f in claims):
+            continue
+        receipts = [f for f in records.amounts if f.role == role and f.value is not None
+                    and same_subject(target, f.owners) and f.revision != "更正前"]
+        for claim in claims:
+            if claim.value is not None and claim.role in ("", "申请", "应付", "应收", "总额") and same_subject(target, claim.owners) and any(
+                    r.uncertain or (r.currency, r.value) != (claim.currency, claim.value) for r in receipts):
+                return "amount"
+    # In a multi-file answer the entire question must be grounded, but each
+    # named original need only establish the claims assigned to it.
+    wanted = {s for s in subjects(text) if s.number}
+    asked = {s for s in subjects(question) if s.number}
+    if len(asked) == 1:
+        # A bare code can name a contract on either side of the exchange.
+        # Do not confuse a separate supplement code with another contract.
+        target, = asked
+        contracts = {s for s in records.identifiers if s.kind == "合同"}
+        if any(target.matches(ref) for ref in contracts) and any(
+                not target.matches(s) and any(s.matches(ref) for ref in contracts) for s in wanted):
+            return "identifier"
+    for owner in wanted:
+        # An answer may supply a different field (e.g. a supplement code
+        # for an application), but cannot silently replace the asked record.
+        if owner.kind and any(s.kind == owner.kind for s in asked) and not any(owner.matches(s) for s in asked):
+            return "identifier"
+    if not named:
+        wanted |= asked
+    for owner in wanted:
+        matches = [s for s in records.identifiers if owner.matches(s)]
+        if not matches or (not owner.kind and len({s.kind for s in matches if s.kind}) > 1):
+            return "identifier"
+    return None
+
+
+class SourceNames:
+    """Resolve names against the entire edition. A document id is also its first part id."""
+
+    def __init__(self, documents):
+        labels = {}
+        self.originals = {}
+        self._split = {}
+        self._whole = {}
+        for doc in documents:
+            parts = doc.get("parts") or [doc]
+            keys = frozenset(p["id"] for p in parts)
+            # In the Wiki projection locations have just been regenerated
+            # from immutable bytes. An engine part can end *inside* a line.
+            positions = [i for p in parts for i in p.get("positions", ())]
+            if len(set(positions)) < len(positions):
+                self._split[doc["id"]] = doc.get("locations", ())
+            labels.setdefault(doc["name"].casefold(), set()).add(keys)
+            for part in parts:
+                key = part["id"]
+                self.originals[key] = doc["id"], doc["name"]
+                if name := part.get("engine_name"):
+                    labels.setdefault(name.casefold(), set()).add(frozenset({key}))
+        self.pattern = _file_pattern(labels)
+        self.scopes = {name: next(iter(options)) for name, options in labels.items() if len(options) == 1}
+
+    def split_originals(self, sources):
+        """Rebuild cut lines once per Wiki snapshot, only for documents in scope."""
+        result = {}
+        for key in sources:
+            doc, _ = self.originals[key]
+            if doc in self._split:
+                if doc not in self._whole:
+                    self._whole[doc] = Records.read(block["text"] for block in self._split[doc])
+                result[key] = self._whole[doc]
+        return result
+
+    def select(self, text, allowed):
+        """Each explicit label must overlap the prior question and retrieval scope."""
+        selected = set()
+        for match in self.pattern.finditer(text):
+            scope = self.scopes.get((match[1] or match[0]).casefold(), frozenset())
+            if not (available := scope.intersection(allowed)):
+                return None
+            selected.update(available)
+        return selected or allowed
+
+    def bind_question(self, question, sources):
+        """When several sections are requested, keep each named identifier in its own section."""
+        if len(sources) < 2 or not self.pattern.search(question):
+            return sources
+        requested = {}
+        for name, body in _named_statements(question, self.pattern):
+            for owner in subjects(body):
+                if owner.number:
+                    requested.setdefault(owner, set()).update(self.scopes.get(name.casefold(), ()))
+        result = {}
+        for key, records in sources.items():
+            excluded = [s for s, keys in requested.items() if key not in keys]
+            if not excluded:
+                result[key] = records
+                continue
+
+            def allowed(owners):
+                return not any(s.matches(ref) for s in excluded for ref in owners)
+
+            result[key] = Records({s for s in records.identifiers if allowed([s])},
+                                  {r for r in records.outcomes if allowed(r[2])},
+                                  {f for f in records.amounts if allowed(f.owners)},
+                                  {(scope, values) for scope, values in records.refund_sets if allowed(scope.owners)})
+        return result
+
+    def display(self, text, allowed):
+        """Only after verification, use original filenames and document-level navigation."""
+        cited = set()
+
+        def replace(match):
+            scope = self.scopes.get((match[1] or match[0]).casefold())
+            if not scope:
+                return match[0]
+            ident, name = self.originals[next(iter(scope))]
+            if ident not in allowed:
+                return match[0]
+            cited.add(ident)
+            return match[0][0] + name + match[0][-1] if match[1] else name
+
+        return self.pattern.sub(replace, text), cited
+
+
+def citation_risk(text, sources, names, question="", *, originals=None):
+    """Check each attribution before accepting the combined set of facts."""
+    selected = names.select(text, sources.keys())
+    if selected is None:
+        return "identifier"
+    plain = names.pattern.sub(" ", text)
+    if originals is None:
+        originals = names.split_originals(sources)
+    if originals:
+        # A complete physical row may veto the reading of a cut unit or
+        # qualification. It cannot add any facts to the cited part/chunk.
+        complete = Records.combine((sources | originals).values())
+        if reason := record_risk(plain, complete, question):
+            return reason
+        sources = {k: local.common(originals[k]) if k in originals else local
+                   for k, local in sources.items()}
+    for name, body in _named_statements(text, names.pattern, question):
+        keys = names.scopes.get(name.casefold(), frozenset()).intersection(selected)
+        if not keys:
+            return "identifier"
+        if reason := record_risk(body, Records.combine(sources[key] for key in keys), question, named=True):
+            return reason
+    return record_risk(plain, Records.combine(sources[key] for key in selected), question)
+
+
+def _verified_records(folder, pairs, names, requested, question, answer):
+    # Prove each fact in a returned chunk AND in the corresponding physical
+    # section. Other sections may contradict it but cannot provide the proof.
+    chunks = {}
+    for doc, chunk in pairs:
+        chunks.setdefault(chunk.get("knowledge_id", doc["id"]), []).append(chunk["content"])
+    retrieved = {key: Records.read(texts) for key, texts in chunks.items()}
+    physical, common = {}, {}
+    for doc in {d["id"]: d for d, _ in pairs}.values():
+        spans = []
+        blocks = reread(folder, doc, spans=spans)
+        whole = Records.read(block["text"] for block in blocks)
+        for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
+            physical[part["id"]] = whole
+            if part["id"] in requested:
+                records = whole if len(spans) == 1 else Records.read(
+                    blocks[i]["text"][start:end] for i, start, end in locations)
+                common[part["id"]] = records.common(retrieved[part["id"]])
+    common = names.bind_question(question, common)
+    question = names.pattern.sub(" ", question)
+    plain = names.pattern.sub(" ", answer)
+    return (citation_risk(answer, common, names, question, originals=physical)
+            or record_risk(plain, Records.combine(retrieved.values()), question))
+
+
+def cross_document_heading(answer, pairs, names):
     """Check explicit file-number attributions. Do not treat co-retrieval as proof of ownership."""
     for title, tail in re.findall(r"《([^》\r\n]+)》([^\r\n。；，]{0,84})", answer):
         label = re.match(r"\s*(?:[（(]([^()（）\r\n]*)[）)]|(?:的)?\s*((?:文件|材料|登记|受理|原订单)?(?:编号|文号|号)[^。；，\n]*))", tail)
@@ -87,45 +788,12 @@ def cross_document_heading(answer, pairs):
         codes = CODE.findall(label[1] or label[2] or "")
         if not codes:
             continue
-        named = [(d, c) for d, c in pairs if title in (d["name"], d.get("engine_name"))]
+        scope = names.scopes.get(title.casefold(), ())
+        named = [(d, c) for d, c in pairs if c.get("knowledge_id", d["id"]) in scope]
         if len({d["id"] for d, _ in named}) != 1 or any(
                 not any(token in CODE.findall(c["content"]) for d, c in named) for token in codes):
             return True
     return False
-
-
-def document_mentions(documents, answer, allowed, *, unverified=None):
-    """Replace complete engine labels once; ambiguous aliases are never unique citations."""
-    owners = {}
-    for doc in documents:
-        labels = {doc["name"], doc.get("engine_name")}
-        labels.update(p.get("engine_name") for p in doc.get("parts", []))
-        for name in labels:
-            if name:
-                owners.setdefault(name.casefold(), {})[doc["id"]] = doc["name"]
-    cited = set()
-    if not owners:
-        return answer, cited
-
-    def display(match):
-        quoted = match[1] is not None
-        label = match[1] if quoted else match[0]
-        labels = owners.get(label.casefold(), {})
-        if len(labels) == 1:
-            ident, name = next(iter(labels.items()))
-            if ident in allowed:
-                cited.add(ident)
-                return match[0][0] + name + match[0][-1] if quoted else name
-        if quoted and unverified is not None:
-            unverified.append(True)
-        return match[0]
-
-    # Match a delimited file as a whole, including an unregistered name. A filename
-    # suffix inside another name never turns a retrieval into a formal citation.
-    quoted = r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g))[》」』”"\x60〉]'
-    bare = "|".join(re.escape(name) for name in sorted(owners, key=len, reverse=True))
-    pattern = quoted + r"|(?<![\w.-])(?:" + bare + r")(?![\w-]|\.[\w.])"
-    return re.sub(pattern, display, answer, flags=re.I), cited
 
 
 def identifier_spellings(documents, wanted):
@@ -145,6 +813,11 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
             diagnostics["guard_reason"] = reason
         return message, refs, True
     pairs = matched_chunks(documents, proof)
+    names = SourceNames(documents)
+    retrieved_parts = {c.get("knowledge_id", d["id"]) for d, c in pairs}
+    original_question = question
+    requested = names.select(question, retrieved_parts)
+    question = names.pattern.sub(" ", question)
     for key in {doc["id"]: doc for doc, _ in pairs}.values():
         read_original(folder, key)
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
@@ -160,10 +833,10 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     if re.search(r"<(?:tool_call|function|parameter)\b|mcp__fundstrace__|<\|im_start\|>", answer):
         return hold("tool_markup", "这次没有形成可核对的答复。请直接查阅已检索到的原文，或切换本机模型后重试。", refs)
     answer = TECH.sub("", answer).strip()
-    unknown = []
-    answer, _ = document_mentions(documents, answer, set(refs), unverified=unknown)
-    if unknown:
+    if names.select(answer, retrieved_parts) is None:
         return hold("unknown_filename", "答复中的文件名与本次查阅到的原件不能唯一对应，请直接核对下方原文。", refs)
+    if requested is None or names.select(answer, requested) is None:
+        return hold("file_number_mismatch", "所问文件与答复出处无法对应，请核对原件。", refs)
     asked = {v.casefold() for v in CODE.findall(question)}
     if asked:
         variants = identifier_spellings(documents, asked)
@@ -174,21 +847,23 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         if not set(spellings.values()).issubset(retrieved):
             return hold("identifier_spelling_mismatch", "原件编号与检索结果不一致，请核对原文。", refs)
         answer = CODE.sub(lambda match: spellings.get(match[0].casefold(), match[0]), answer)
-    unsupported = {v for v in CODE.findall(answer) if v.casefold() not in available}
-    values = {v for _, c in pairs for v in amounts_in_yuan(c["content"])}
-    if asserts_paid(answer) and not any(asserts_paid(c["content"]) for _, c in pairs):
-        return hold("payment_not_proven", "检索到的材料无法证明实际到账，请核对收款方银行回单。", refs)
-    if len(asked) == 1 and amounts_in_yuan(answer):
-        relevant = {d["id"] for d,c in pairs if asked & {v.casefold() for v in CODE.findall(c["content"])}}
-        local_values = {v for d,c in pairs if d["id"] in relevant for v in amounts_in_yuan(c["content"])}
-        if not amounts_in_yuan(answer).issubset(local_values):
-            return hold("amount_from_other_source", "金额与所问编号未能在同一份原文中核实，请核对来源。", refs)
-    reason = ("unverified_identifier" if unsupported else "no_text" if not answer else
-              "file_number_mismatch" if cross_document_heading(answer, pairs) else
-              "unsupported_yuan" if not amounts_in_yuan(answer).issubset(values) else None)
+    plain = names.pattern.sub(" ", answer)
+    unsupported = {v for v in CODE.findall(plain) if v.casefold() not in available}
+    if arrivals := list(_arrivals(plain)):
+        asked = subjects(question)
+        found = [owners for _, c in pairs for owners in _arrivals(c["content"])]
+        if not found or any(target and not any(same_subject(target, ref) for ref in found)
+                            for target in (owners or asked for owners in arrivals)):
+            return hold("payment_not_proven", "检索到的材料无法证明实际到账，请核对收款方银行回单。", refs)
+    issue = _verified_records(folder, pairs, names, requested, original_question, answer)
+    if issue == "amount":
+        return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
+    reason = ("unverified_identifier" if unsupported or issue == "identifier" else "no_text" if not answer else
+              "file_number_mismatch" if cross_document_heading(answer, pairs, names) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
-    return answer, refs, False
+    display, _ = names.display(answer, set(refs))
+    return display, refs, False
 
 
 def source_positions(pairs, question):
@@ -197,15 +872,20 @@ def source_positions(pairs, question):
     A position is only a navigation aid, never evidence of a payment or an identity.
     Return code-point offsets, not fragments of the user's question.
     """
-    wanted = {value.casefold() for value in CODE.findall(question)}
-    if len(wanted) != 1:
+    names = SourceNames({d["id"]: d for d, _ in pairs}.values())
+    requested = names.select(question, {c.get("knowledge_id", d["id"]) for d, c in pairs})
+    wanted = subjects(names.pattern.sub(" ", question))
+    if not requested or len(wanted) != 1:
         return {}
+    target = next(iter(wanted))
     found = {}
     for doc, chunk in pairs:
-        if doc["id"] in found or not wanted.intersection(code.casefold() for code in CODE.findall(chunk["content"])):
+        if chunk.get("knowledge_id", doc["id"]) not in requested:
             continue
-        positions = [(i, m.start(), m.end()) for i, row in enumerate(doc.get("locations", []))
-                     for m in CODE.finditer(row["text"]) if m[0].casefold() in wanted]
+        if doc["id"] in found or not any(target.matches(s) for s in amount_binding.subjects(chunk["content"])):
+            continue
+        positions = [(i, start, end) for i, row in enumerate(doc.get("locations", []))
+                     for start, end, s in amount_binding.mentions(row["text"]) if target.matches(s)]
         if len(positions) != 1:
             continue
         part = next((p for p in doc.get("parts", []) if p["id"] == chunk.get("knowledge_id")), None)
@@ -219,7 +899,7 @@ def reference_links(documents, answer):
     """A name in prose cannot identify one of multiple same-named attachments."""
     seen, citations = [], []
     names = [d["name"].casefold() for d in documents]
-    _, mentions = document_mentions(documents,answer["text"],set(answer["ids"]))
+    _, mentions = SourceNames(documents).display(answer["text"], set(answer["ids"]))
     for ordinal, doc in enumerate(documents):
         if doc["id"] not in answer["ids"]:
             continue

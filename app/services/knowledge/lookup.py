@@ -12,12 +12,15 @@ A case with no knowledge base yet has nothing to find (an empty list, None). A k
 but cannot be read (a damaged or unexpected database, a broken pointer) raises Unavailable, so a review
 records the lookup as not done rather than as finding nothing.
 """
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from weakref import WeakValueDictionary
 import sqlite3
 import unicodedata
 from urllib.parse import unquote
 
-from . import library, paths
+from . import evidence, library, paths, review
 
 LIMIT = 20
 # The engine release the query below is ported from; tests fail once scripts/knowledge/upstream.json moves.
@@ -35,13 +38,13 @@ _HAN = ((0x2E80, 0x2E99), (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5), (0x3005, 0x3005), 
         (0x30000, 0x3134A), (0x31350, 0x323AF))
 # The engine's keywordsRetrieve, with the results kept to this edition's documents by the caller.
 _QUERY = """
-    SELECT e.chunk_id, e.knowledge_id, e.content, (bm25(lite_embeddings_fts) * -1000000.0) AS score
+    SELECT e.chunk_id, e.knowledge_id, (bm25(lite_embeddings_fts) * -1000000.0) AS score
     FROM lite_embeddings_fts
     JOIN lite_embeddings e ON e.id = lite_embeddings_fts.rowid
     WHERE lite_embeddings_fts MATCH ?
     AND (e.is_enabled IS NULL OR e.is_enabled = 1)
     AND e.knowledge_base_id = ?
-    ORDER BY score DESC LIMIT ?
+    ORDER BY score DESC
 """
 
 
@@ -91,80 +94,151 @@ def fts_query(query):
     return "content : (" + " OR ".join(terms) + ")" if terms else ""
 
 
-def _published(case):
+# The workspace lock has one owner. Do not open a second database or retain the service
+# after shutdown. A path (or a case number supplied by a tool) is never a grant.
+owners = WeakValueDictionary()
+
+
+@dataclass(frozen=True)
+class Binding:
+    root: Path
+    created_at: str
+    session: str = field(repr=False)
+    page_binding: str = field(repr=False)
+    head: str | None
+    sequence: int
+    publication_lock: AbstractContextManager = field(repr=False)
+
+
+def _current(root):
+    owner = owners.get(paths.knowledge_root())
+    if owner is None:
+        raise Unavailable("No active case library")
+    with owner.lock:
+        session = owner.active["session"]
+        page = owner.active.get("page_binding")
+        if not session or not page or owner.root != root or owner.active["scope"] != "case" or not owner.valid():
+            raise Unavailable("Case binding changed")
+        version = library.state(root)
+        return Binding(root, owner.active["case"]["created_at"], session, page,
+                       version["head"], version["sequence"], owner.lock)
+
+
+def bind(case):
+    """Pin one review to the live case, session and edition, including undo/restore cycles."""
     root = paths.case_root(case)
-    if not (root / "current.json").is_file():
-        return None, None
     try:
-        head = library.state(root)["head"]
-        if head is None:
-            return None, None
-        view = library.snapshot(root, head)
-        # Every field the lookups use, read once here so a malformed view is Unavailable, not a miss.
-        if not all(isinstance(doc["id"], str) and isinstance(doc["name"], str)
-                   and all({"id", "chunk_index", "content"} <= chunk.keys() for chunk in doc["chunks"])
-                   for doc in view["documents"]) or not all(isinstance(page, dict) for page in view["pages"]):
-            raise ValueError("Unexpected view")
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        paths.check_workspace(root)
+        if not root.exists():
+            return None
+        return _current(root)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise Unavailable("Knowledge base could not be read") from error
-    return root / head, view
 
 
-def search(case, query, limit=LIMIT):
-    """Keyword search of the case's published knowledge base: a list of {document, name, chunk, index, text,
-    score}, best first. Empty when the case has no knowledge base or the query has no searchable terms.
-    A hit can come from the document's title, its heading path or a question the engine generated for the
-    chunk, so the returned text does not always contain the query's words."""
+@contextmanager
+def _published(case, binding):
+    current = bind(case)
+    if binding is not None and binding != current:
+        raise Unavailable("Stale knowledge binding")
+    try:
+        if current is None or current.head is None:
+            yield None, None
+        else:
+            folder = current.root / current.head
+            view = library.snapshot(current.root, current.head)
+            if (not all(isinstance(doc["name"], str) and all(
+                    isinstance(c["content"], str) and type(c["chunk_index"]) is int for c in doc["chunks"])
+                        for doc in view["documents"]) or not all(isinstance(p, dict) for p in view["pages"])):
+                raise ValueError("Unexpected view")
+            yield folder, view
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, sqlite3.Error) as error:
+        raise Unavailable("Knowledge base could not be read") from error
+    if current != bind(case):
+        raise Unavailable("Knowledge binding changed during lookup")
+
+
+def search(case, query, limit=LIMIT, *, binding=None, for_review=False):
+    """Return one hit per chunk, with both original document and engine section (knowledge_id)."""
     if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid search")
-    folder, view = _published(case)
-    expression = fts_query(query)
-    if folder is None or not expression:
-        return []
-    chunks = {c["id"]: (doc, c) for doc in view["documents"] for c in doc["chunks"]}
-    try:
+    with _published(case, binding) as (folder, view):
+        expression = fts_query(query)
+        if folder is None or not expression:
+            return []
+        chunks = evidence.chunk_owners(view["documents"])
+        if (folder / "binding.json").is_symlink():
+            raise ValueError("Invalid edition binding")
         kb = library.read(folder / "binding.json")["kb"]
-        database = Path(folder / "data/weknora.db").resolve(strict=True)
-        # Nothing may be left in the edition. With no engine on it there is no WAL (publishing checkpoints
-        # it), and "immutable" reads the file without creating -wal/-shm or taking locks. While the engine
-        # serves the edition its WAL files exist, and a read-only connection joins them for a consistent read.
+        database = folder / "data/weknora.db"
+        if not isinstance(kb, str) or not kb or database.resolve(strict=True) != database:
+            raise ValueError("Invalid knowledge base")
+        # An immutable connection leaves no WAL. A live engine's WAL needs a read-only reader.
         live = database.with_name(database.name + "-wal").exists()
         db = sqlite3.connect(database.as_uri() + ("?mode=ro" if live else "?immutable=1"), uri=True)
+        found = {}
         try:
-            rows = db.execute(_QUERY, (expression, kb, limit * 4)).fetchall()
+            # Apply the limit after filtering stale rows and generated questions for the same chunk.
+            for chunk_id, part_id, score in db.execute(_QUERY, (expression, kb)):
+                if chunk_id not in chunks or chunk_id in found:
+                    continue
+                doc, chunk, part = chunks[chunk_id]
+                if part != part_id:
+                    continue
+                found[chunk_id] = {"document": doc["id"], "knowledge_id": part, "name": doc["name"],
+                                   "chunk": chunk_id, "index": chunk["chunk_index"],
+                                   "text": chunk["content"], "score": score}
+                if len(found) == limit:
+                    break
         finally:
             db.close()
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
-        raise Unavailable("Knowledge base could not be read") from error
-    found = {}
-    for chunk_id, document_id, _indexed, score in rows:
-        doc, chunk = chunks.get(chunk_id, (None, None))
-        # Only chunks this edition lists for that document. The engine indexes a chunk as its document's title,
-        # heading path and text (and may add generated questions under the same chunk), so the hit is reported
-        # once, best score first, with the chunk's own text as the edition records it.
-        if doc is None or doc["id"] != document_id or chunk_id in found:
-            continue
-        found[chunk_id] = {"document": doc["id"], "name": doc["name"], "chunk": chunk_id,
-                           "index": chunk["chunk_index"], "text": chunk["content"], "score": score}
-        if len(found) == limit:
-            break
-    return list(found.values())
+        if for_review and found:
+            # The native reader rechecks the carriers and titles in this
+            # snapshot. Keep the part references before projection folds
+            # them to document IDs. No body, desk revision or helper is needed.
+            published = [p for p in view["pages"] if p["status"] == "published"]
+            pages = [{**p, "content": ""} for p in published]
+            safe = review.project({**view, "pages": pages}, folder, allow_helper=False)["pages"]
+            titles = {p["id"]: p["title"] for p in safe}
+            if len(titles) != len(published):
+                raise ValueError("Ambiguous Wiki page")
+            for hit in found.values():
+                hit["pages"] = [titles[p["id"]] for p in published
+                                if any(ref.partition("|")[0] == hit["knowledge_id"]
+                                       for ref in p.get("source_refs") or [])][:4]
+        return list(found.values())
 
 
-def wiki_page(case, ref):
-    """The published wiki page named by its slug, its title or a link to it ([[title]], [[slug|label]], a
-    percent-encoded slug): {slug, title, content, out_links, in_links}, or None."""
+def wiki_page(case, ref, *, binding=None):
+    """Return only the published reader projection. Drafts are never source evidence."""
     if not isinstance(ref, str) or not ref.strip():
         raise ValueError("Invalid page")
-    folder, view = _published(case)
-    if folder is None:
-        return None
-    name = unquote(ref.strip())
-    if name.startswith("[[") and name.endswith("]]"):
-        name = name[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
-    pages = view["pages"]
-    page = (next((p for p in pages if p.get("slug") == name), None)
-            or next((p for p in pages if p.get("title") == name), None))
-    if page is None:
-        return None
-    return {key: page.get(key) for key in ("slug", "title", "content", "out_links", "in_links")}
+    with _published(case, binding) as (folder, view):
+        if folder is None:
+            return None
+        name = unquote(ref.strip())
+        if name.startswith("[[") and name.endswith("]]"):
+            name = name[2:-2].split("|", 1)[0].split("#", 1)[0].strip()
+        published = [p for p in view["pages"] if p["status"] == "published"]
+        visible = {p["slug"] for p in published}
+        if len(visible) != len(published):
+            raise ValueError("Ambiguous Wiki page")
+        # Resolve only a unique engine slug, never a case variant of a title.
+        if name not in visible and not any(p["title"] == name for p in published):
+            folded = review.folded_slug(name)
+            aliases = [slug for slug in visible if review.folded_slug(slug) == folded]
+            if len(aliases) == 1:
+                name = aliases[0]
+        # Let the reader repair unique outbound aliases and their backlinks
+        # before discarding dangling links. Never parse other bodies or drafts.
+        pages = [{**p, "content": p["content"] if name in (p["slug"], p["title"]) else ""}
+                 for p in published]
+        pages = review.project({**view, "pages": pages}, folder, allow_helper=False)["pages"]
+        matches = [p for p in pages if p["slug"] == name] or [p for p in pages if p["title"] == name]
+        if len(matches) != 1:
+            return None
+        page = matches[0]
+        visible = {p["slug"] for p in pages}
+        return {**{key: page[key] for key in ("slug", "title", "content")},
+                **{key: [slug for slug in page.get(key) or [] if slug in visible]
+                   for key in ("out_links", "in_links")}}
