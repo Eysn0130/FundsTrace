@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react'
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {flushSync} from 'react-dom'
 import {LockSimple} from '@phosphor-icons/react'
@@ -28,7 +28,9 @@ host.addEventListener('keydown',e=>{
 let selectedScope='case'
 let visible=false, binding=null, generation=null, requestId=0, pageBinding=null, citation=null
 const epoch=window.FTKB.window
-const valid=b=>visible && binding===b && isCurrentCase(b.context,false)
+const valid=b=>visible && binding===b && isCurrentCase(b.context,true)
+// A peer can only ask us to recheck. No window token, case or grant leaves this page.
+const peers=window.BroadcastChannel?new BroadcastChannel('funds-knowledge-binding'):null
 
 async function post(path,payload){
   const form=payload instanceof FormData
@@ -36,20 +38,22 @@ async function post(path,payload){
   try{
     r=await fetch('/api/knowledge/'+path,{
       method:'POST',credentials:'same-origin',headers:form?{}:{'Content-Type':'application/json'},
+      signal:path==='status'?AbortSignal.timeout(8000):undefined,
       body:form?payload:JSON.stringify(payload)
     })
   }catch{
     throw Error('本机知识库服务未连接，请重新打开循迹并查看当前版本。')
+  }
+  if(path==='bind'&&!payload.background)peers?.postMessage('recheck')
+  if(r.status===409&&r.headers.get('x-ftkb-binding')==='expired'&&binding){
+    const page=form?payload.get('page_binding'):payload.page_binding
+    if(page&&page===binding.pageBinding)expire(binding)
   }
   if(r.status===413)throw Error('上传内容过大，请分批添加文档。')
   if(!r.headers.get('content-type')?.includes('application/json'))
     throw Error('本机知识库服务未能完成请求，请稍后重新打开。')
   let data
   try{data=await r.json()}catch{throw Error('本机服务返回不完整，请重新打开知识库检查版本。')}
-  if(r.status===409&&r.headers.get('x-ftkb-binding')==='expired'&&binding&&valid(binding)){
-    const page=form?payload.get('page_binding'):payload.page_binding
-    if(page&&page===binding.pageBinding)expire()
-  }
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未完成，请检查上传内容。')
   return data
 }
@@ -78,7 +82,9 @@ class Boundary extends React.Component {
 
 function Library({b,initial}){
   const [data,setData]=useState(initial),[task,setTask]=useState({})
+  const [ready,setReady]=useState(false)
   const seq=useRef(initial.seq), pending=useRef(false), poll=useRef(0), clock=useRef(null)
+  const lastStatus=useRef(0)
   const api=useCallback(async (path,value={})=>{
     const version=data.seq
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
@@ -91,6 +97,10 @@ function Library({b,initial}){
     }else value={...value,...base}
     const result=await post(path,value)
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
+    if(path==='status'){
+      if(typeof result?.busy!=='boolean')throw Error('无法核对当前会话。')
+      lastStatus.current=performance.now()
+    }
     return result
   },[b,data.seq])
   function say(title,severity='success',more={}){
@@ -106,12 +116,69 @@ function Library({b,initial}){
   b.notice=say
   b.seq=data.seq
   b.draftContext=data.draft_context
-  b.saved=()=>{if(waitingDraft(b))interrupted=null}
+  b.saved=()=>{if(valid(b)&&waitingDraft(b))interrupted=null}
   function publish(manifest,change){
     warnIfUnlogged(manifest)
     seq.current=manifest.seq
     setData({...manifest,source:change?.source,selected:change?.id})
   }
+  // A status probe must never replace the task poll, cancel a submitted write,
+  // or use a reply from before a new focus / takeover to uncover the desk.
+  useLayoutEffect(()=>{
+    let turn=0,timer,focused
+    const conceal=()=>{
+      turn++
+      if(!container.hidden)focused=shadow.activeElement
+      container.hidden=container.inert=true
+    }
+    async function check(uncover=false){
+      const ticket=turn
+      try{
+        const status=await api('status')
+        if(ticket!==turn||!valid(b)||data.seq!==seq.current)return false
+        if(status.manifest){
+          // A local publication is consumed by inspect/run, including its receipt.
+          if(pending.current)conceal()
+          else expire(b)
+          return false
+        }
+        if(uncover&&!document.hidden){
+          container.hidden=container.inert=false
+          if(focused?.isConnected&&!shadow.activeElement)focused.focus({preventScroll:true})
+          focused=null
+        }
+        return !container.hidden
+      }catch{
+        if(ticket===turn&&data.seq===seq.current)expire(b,'无法核对知识库会话，请重新打开。')
+        return false
+      }
+    }
+    const resume=()=>{conceal();void check(true)}
+    async function idle(){
+      // An in-flight submission may not have started its task poll yet.
+      if(!pending.current||performance.now()-lastStatus.current>=1000)await check()
+      if(valid(b)&&data.seq===seq.current)timer=setTimeout(idle,1000)
+    }
+    b.check=()=>!container.hidden&&check()
+    if(document.hidden)conceal()
+    else if(container.hidden)resume()
+    timer=setTimeout(idle,1000)
+    peers?.addEventListener('message',resume)
+    window.addEventListener('focus',resume)
+    window.addEventListener('pageshow',resume)
+    window.addEventListener('pagehide',conceal)
+    document.addEventListener('visibilitychange',resume)
+    return ()=>{
+      turn++
+      delete b.check
+      clearTimeout(timer)
+      peers?.removeEventListener('message',resume)
+      window.removeEventListener('focus',resume)
+      window.removeEventListener('pageshow',resume)
+      window.removeEventListener('pagehide',conceal)
+      document.removeEventListener('visibilitychange',resume)
+    }
+  },[api])
   async function inspect(op,report=true){
     try{
       const current=await api('status')
@@ -129,6 +196,7 @@ function Library({b,initial}){
       }
       pending.current=!!current.busy
       setTask(current)
+      setReady(true)
       if(current.busy)clock.current=setTimeout(()=>inspect(op),current.action==='note'?520:1650)
       else if(current.event==='failed'&&report){
         const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对对象已改变。',source:'原件或定位信息已改变。',
@@ -138,11 +206,7 @@ function Library({b,initial}){
         say((reasons[current.reason]||'处理未完成。')+'已保留上一版本。','error')
       }
     }catch(e){
-      if(valid(b) && op===poll.current){
-        pending.current=false
-        setTask({event:'lost'})
-        say('未能读取任务状态，请重新打开知识库。','error')
-      }
+      if(op===poll.current&&data.seq===seq.current)expire(b,'未能读取任务状态，请重新打开知识库。')
     }
   }
   useEffect(()=>{
@@ -186,6 +250,7 @@ function Library({b,initial}){
       if(valid(b)&&typeof current.embedding==='boolean')setData(value=>({...value,embedding:current.embedding}))
     }catch(e){}
   }
+  if(!ready)return null
   return <Workspace key={data.seq} data={data} api={api} b={b} run={run} task={task}
      name={initial.case_name} say={say} recheck={recheck}/>
 }
@@ -197,13 +262,14 @@ function waitingDraft(b){
   return b?.draftContext && interrupted?.context===b.draftContext ? interrupted:null
 }
 async function settle(b,detaching=false){
-  const pending=b?.capture?.()||waitingDraft(b)
+  const held=waitingDraft(b)
+  const pending=b?.capture?.()||held
   if(!pending)return true
   const payload={case:String(b.context.caseId||''),draft:pending.draft,seq:pending.seq,session:b.session,request:b.request,
     scope:b.scope,page_binding:b.pageBinding,stamp:++b.stamp}
   try{
     await post('draft',payload)
-    if(waitingDraft(b))interrupted=null
+    if(held&&held===interrupted)interrupted=null
     return true
   }catch{
     if(detaching)interrupted={context:b.draftContext,seq:pending.seq,draft:pending.draft}
@@ -221,7 +287,8 @@ handlers.saveDraft=async()=>{
   if(current!==binding||!await settle(current)||current!==binding)return false
   return interrupted?'held':true
 }
-function expire(){
+function expire(b,title='当前案件或会话已经改变。'){
+  if(binding!==b)return
   // A takeover in another window can revoke the desk without a local navigation event.
   // Keep unsaved text in memory only. A manual reopen must obtain a fresh binding.
   const pending=binding.capture?.()
@@ -229,23 +296,25 @@ function expire(){
   binding=null
   pageBinding=null
   generation=null
-  flushSync(()=>root.render(<div className="fallback"><Empty icon={LockSimple} title="当前案件或会话已经改变。">
+  flushSync(()=>root.render(<div className="fallback"><Empty icon={LockSimple} title={title}>
     <button className="outline" type="button" onClick={bind}>重新打开</button>
   </Empty></div>))
+  container.hidden=container.inert=false
 }
 function unbind(){
   if(binding?.capture||waitingDraft(binding))settled=settle(binding,true)
   binding=null
   flushSync(()=>root.render(null))
+  container.hidden=container.inert=false
 }
 function bind(){
   unbind()
   const context=caseContext()
   if(generation!==context.generation)selectedScope='case'
   const b=binding={context, request:++requestId,stamp:0,cite:citation,session:null,seq:null,
-    scope:citation?.scope||selectedScope,notice:null,pageBinding:null,draftContext:null,
-    switchLibrary(){
-      if(!valid(b))return
+    scope:citation?.scope||selectedScope,notice:null,pageBinding:null,draftContext:null,check:null,
+    async switchLibrary(){
+      if(!await b.check?.()||!valid(b))return
       if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')
       selectedScope=b.scope==='general'?'case':'general'
       bind()
@@ -296,7 +365,7 @@ handlers.shown=active=>{
   else unbind()
 }
 window.addEventListener('funds:feedback-binding',()=>{
-  if(visible&&binding&&!isCurrentCase(binding.context,false))bind()
+  if(visible&&binding&&!isCurrentCase(binding.context,true))bind()
   else if(!visible)syncCase()
 })
 function syncCase(){

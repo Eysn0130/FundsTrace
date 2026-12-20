@@ -136,6 +136,8 @@ const manifest={allowed:true,scope:'case',seq:1,case_name:'合成资料',draft_c
 const reply=(data,status=200)=>Response.json(data,{status})
 const pending=Promise.withResolvers()
 let expired=false
+const revoked=()=>Response.json({detail:'会话已失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+let status=()=>reply({busy:false})
 Object.assign(w,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
   FundsFeedback:{notify:item=>notices.push(item)},caseContext:()=>({caseId:'7',generation:1}),isCurrentCase:()=>true,
   TextDecoder,TextEncoder,ResizeObserver:class {observe(){} disconnect(){}},
@@ -143,16 +145,17 @@ Object.assign(w,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'kn
     const op=path.split('/').at(-1),body=JSON.parse(init.body)
     requests.push({op,...body})
     if(op==='bind')return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request})
-    if(op==='status')return reply({busy:false})
+    if(op==='status')return status(body)
     if(op==='usage')return reply({versions:1})
     if(op==='reading')return reply(manifest.reading)
-    if(expired)return Response.json({detail:'会话已失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+    if(expired)return revoked()
     if(op==='rollback'&&body.session==='s1')return pending.promise
     if(op==='rollback')return reply({...manifest,seq:2,history:[],redo:true,restorable:1})
     if(op==='restore')return reply({...manifest,seq:3})
     throw Error('Unexpected request '+op)
   }})
 w.HTMLElement.prototype.hidePopover=()=>{}
+w.HTMLElement.prototype.scrollIntoView=()=>{}
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 w.HTMLDialogElement.prototype.close=function(){this.open=false}
 w.eval(readFileSync(new URL('../../static/knowledge/marked.umd.js',import.meta.url),'utf8'))
@@ -208,8 +211,105 @@ const panel=w.document.createElement('div')
 const unmount=handlers.settings.mount(panel)
 await until(()=>requests.find(x=>x.op==='reading'&&x.page_binding==='p3'))
 unmount()
+checks.push('revoked_desk_removed_and_reopened')
+
+// Same edition and same case number do not revive a revoked window. Exercise the
+// built UI with no peer notification, as when another client takes the binding.
+manifest.view.pages=[{id:'p',slug:'page',title:'合成登记',content:'登记金额 8600.00 元',editable:true,page_type:'concept'}]
+manifest.view.graph.nodes=[{slug:'page'}]
+const root=host.shadowRoot,container=root.querySelector('#root')
+const live=()=>root.querySelector('button[aria-label="编辑提炼页"]')
+const removed=async()=>{
+  await until(()=>root.textContent.includes('当前案件或会话已经改变。'))
+  assert.equal(root.querySelector('.workspace,dialog,input,[role=option]'),null)
+  assert.ok(!root.textContent.includes('合成登记'))
+}
+const reopen=async()=>{
+  status=()=>reply({busy:false})
+  await press('重新打开')
+  await until(live)
+}
+const firstStatus=Promise.withResolvers()
+const context={caseId:'7',generation:1,canvasId:3,canvasGeneration:1}
+w.caseContext=()=>({...context})
+w.isCurrentCase=(c,canvas)=>c.caseId===context.caseId&&c.generation===context.generation&&
+  (!canvas||c.canvasId===context.canvasId&&c.canvasGeneration===context.canvasGeneration)
+status=()=>firstStatus.promise
+handlers.shown(true)
+await until(()=>requests.some(r=>r.op==='status'&&r.page_binding==='p4'))
+assert.equal(root.querySelector('.workspace'),null)
+status=()=>reply({busy:false})
+firstStatus.resolve(status())
+await until(live)
+await press('搜索整个知识库')
+const input=await until(()=>root.querySelector('dialog input'))
+const slow=Promise.withResolvers()
+status=()=>slow.promise
+Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,'8600.00')
+input.dispatchEvent(new w.Event('input',{bubbles:true}))
+await new Promise(resolve=>setImmediate(resolve))
+assert.equal(root.querySelector('dialog [role=option]'),null)
+assert.equal(input.value,'8600.00')
+status=()=>reply({busy:false})
+slow.resolve(status())
+await until(()=>root.querySelector('[role=option]')?.textContent.includes('8600.00'))
+checks.push('open_palette_waits_for_authority_before_showing_matches')
+const beforeFocus=Promise.withResolvers(),afterFocus=Promise.withResolvers()
+status=()=>beforeFocus.promise
+w.dispatchEvent(new w.Event('focus'))
+assert.ok(container.hidden&&container.inert)
+status=()=>afterFocus.promise
+w.document.dispatchEvent(new w.Event('visibilitychange'))
+beforeFocus.resolve(reply({busy:false}))
+await new Promise(resolve=>setImmediate(resolve))
+assert.ok(container.hidden&&container.inert)
+afterFocus.resolve(revoked())
+await removed()
+assert.equal(requests.filter(r=>r.op==='bind').length,4)
+checks.push('takeover_during_search_disallows_late_foreground_reply')
+for(const action of ['搜索整个知识库','编辑提炼页','整库历史v1','导出知识库…']){
+  await reopen()
+  const delayed=Promise.withResolvers(),start=requests.length
+  status=()=>delayed.promise
+  await press(action)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(requests.slice(start).map(r=>r.op),['status'])
+  assert.equal(root.querySelector('dialog,.writing'),null)
+  delayed.resolve(revoked())
+  await removed()
+}
+checks.push('revoked_local_entries_check_before_open')
+await reopen()
+status=revoked
+await removed()
+checks.push('idle_takeover_without_focus')
+await reopen()
+const late=Promise.withResolvers()
+status=()=>late.promise
+w.dispatchEvent(new w.Event('pageshow'))
+status=()=>reply({busy:false})
+for(const next of [{canvasGeneration:2},{caseId:'8',generation:2},{caseId:'7',generation:3}]){
+  Object.assign(context,next)
+  w.dispatchEvent(new w.Event('funds:feedback-binding'))
+  assert.equal(root.querySelector('.workspace'),null)
+  await until(live)
+}
+late.resolve(revoked())
+await new Promise(resolve=>setImmediate(resolve))
+assert.ok(live()&&!container.hidden)
+assert.deepEqual(requests.filter(r=>r.op==='bind').slice(-3).map(r=>r.case),['7','8','7'])
+checks.push('old_expiry_after_canvas_and_case_roundtrip_is_ignored')
+status=()=>reply({busy:false,manifest:{...manifest,seq:2,draft_context:'different'}})
+w.dispatchEvent(new w.Event('focus'))
+await removed()
+checks.push('unrelated_revision_cannot_keep_old_view')
+await reopen()
+status=()=>reply({detail:'未连接'},503)
+w.dispatchEvent(new w.Event('focus'))
+await until(()=>root.textContent.includes('无法核对知识库会话'))
+assert.equal(root.querySelector('.workspace'),null)
+checks.push('unverifiable_foreground_fails_closed')
 handlers.shown(false)
 w.close()
-checks.push('revoked_desk_removed_and_reopened')
 console.log('Library interaction checks',checks.length,'passed')
 window.close()

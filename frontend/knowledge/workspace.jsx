@@ -100,6 +100,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   const [sourceQuery,setSourceQuery]=useState(data.sourceTerm||'')
   const [sourceBlock,setSourceBlock]=useState(data.sourceBlock??null)
   const [query,setQuery]=useState(''), [sort,setSort]=useState('rank'), [raw,setRaw]=useState(false)
+  const [checking,setChecking]=useState(null)
   const [source,setSource]=useState(originDocument||null),[showOutline,setOutline]=useState(0)
   const libraryName=data.scope==='general'?'通用知识库':'本案知识库'
   const [screen,setScreen]=useState(null),[graph,setGraph]=useState(false),[depth,setDepth]=useState(0)
@@ -131,8 +132,30 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   }
   /** @type {React.CSSProperties & {'--reading-size': string}} */
   const theme={'--reading-size':appearance.font+'px'}
-  function modal(type,info){setScreen({type,...info})}
-  const close=()=>setScreen(null)
+  // These screens (including full-text search) can open entirely from the
+  // local manifest. Check the same page before disclosing it, even between polls.
+  const opening=useRef(0)
+  async function modal(type,info){
+    const request=++opening.current
+    if(!await b.check?.()||request!==opening.current)return
+    if(type==='edit'){
+      const owner=book.byId.get(info.value.id)
+      if(owner)select(owner)
+      setGraph(false);setMulti([])
+    }
+    setScreen({type,...info})
+  }
+  const close=()=>{opening.current++;setScreen(null)}
+  async function checkSearch({target}){
+    if(!(target instanceof HTMLInputElement&&target.matches('[type=search],[role=combobox]')))return
+    // Keep the input mounted for typing and IME. Only the latest check can
+    // disclose matches, including when the palette was open before takeover.
+    const request=b.check?.()
+    if(!request||target!==searchRef.current&&!['command','search'].includes(versionMode))return
+    setChecking({request,list:target===searchRef.current})
+    await request
+    setChecking(current=>current?.request===request?null:current)
+  }
   const fail=e=>say(e.message||'操作失败，原版本保留。','error')
   const apiCall=(path,data)=>run(path,data).catch(fail)
   function organize(action, options={}){
@@ -258,10 +281,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     if(draft&&value!==draft){modal('resume',{value});return}
     if(!value.id&&value!==draft&&Array.from(value.content).length>24000)
       return say('这段原文超过单篇笔记的容量。请选取较短的文字，再记入笔记。','warning')
-    const owner=book.byId.get(value.id)
-    if(owner)select(owner)
-    setGraph(false);setMulti([])
-    const seeded=!owner&&value!==draft&&!!(value.title||value.content)
+    const seeded=!book.byId.has(value.id)&&value!==draft&&!!(value.title||value.content)
     modal('edit',{value,seeded,source:seeded?comparison:null})
   }
   function writeNote(text='',check=null){
@@ -285,8 +305,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   function attachQuote(block){
     edit(quotedNote(book,source,block),source)
   }
-  function findHere(){
+  async function findHere(){
     if(empty)return modal('search')
+    if(!await b.check?.())return
     if(graph||file){
       const box=self.current?.querySelector(graph?'.map-search input':'.paper .original input[type="search"]')
       if(box){box.focus();box.select();return}
@@ -353,7 +374,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   ]
   useEffect(()=>{
     function keys(e){
-      if(composing(e)||e.defaultPrevented||document.querySelector('dialog:modal')
+      if(self.current?.parentElement?.hidden||composing(e)||e.defaultPrevented||document.querySelector('dialog:modal')
         ||self.current?.getRootNode().querySelector('.library-menu:popover-open'))return
       if(e.key==='Escape'&&graph&&self.current?.querySelector('.map-search input')?.value)return
       const mod=e.ctrlKey||e.metaKey
@@ -398,6 +419,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   }
   return <div className={'workspace theme-host'+(appearance.wide?' wide':'')+(graph?' mapping':'')} ref={self}
     style={theme}
+    aria-busy={!!checking} onInput={checkSearch}
     onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;setDragging(!screen)}}}
     onDragOver={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();e.dataTransfer.dropEffect=screen?'none':'copy'}}}
     onDragLeave={()=>{if(--dragDepth.current<=0){dragDepth.current=0;setDragging(false)}}}
@@ -415,7 +437,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     </div>}
     {showList&&<div className="pane" style={{width:listW}}>
       <ListPane {...controller} sort={sort} setSort={setSort} selected={editing&&!screen.value.id?null:page} source={source} change={afterEdit(navigate)}
-        setQuery={setQuery} original={afterEdit(doc=>openFile(doc,true,query.trim()))} filtered={filtered} compact={appearance.compact} searchRef={searchRef}
+        setQuery={setQuery} original={afterEdit(doc=>openFile(doc,true,query.trim()))} filtered={checking?.list?[]:filtered} compact={appearance.compact} searchRef={searchRef}
         saveQuery={saveSearch} byFile={afterEdit(byFile)} add={add} create={editing?null:()=>edit(draft||noteSeed())}
         multi={multi} setMulti={setMulti} batch={editing?null:batch} toggleCompact={()=>changeReading({compact:!appearance.compact}).catch(fail)}/>
       <Splitter label="列表宽度" min={196} max={listMax} value={listW}
@@ -486,7 +508,8 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     {busy&&!(editing&&task.action==='note')&&<Progress task={task} stop={stop}/>}
     {!busy&&data.embedding===false&&<ModelPending recheck={recheck}/>}
     {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone" aria-hidden/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
-    {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'} commands={commands} book={book} desk={desk} close={close}
+    {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'}
+      commands={checking?[]:commands} book={checking?{pages:[],documents:[]}:book} desk={desk} close={close}
       choose={(p,term)=>{select(p);if(term&&(p.label+' '+p.summary).toLocaleLowerCase().includes(term.toLocaleLowerCase()))setFind({page:p,term})}}
       original={(doc,term)=>{setQuery('');openFile(doc,true,term)}}/>}
     {versionMode==='timeline'&&<Timeline data={data} run={run} close={close} busy={busy} draft={draft} api={api}/>}
