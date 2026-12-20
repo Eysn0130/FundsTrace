@@ -3,7 +3,9 @@ import hashlib
 import json
 import re
 
-from .evidence import CODE, asserts_paid, attributed_statements, check_citations, statements, unsupported_amount
+from .amount_binding import facts, same_subject, subjects
+from .evidence import (CODE, QUOTED_FILE, asserts_paid, attributed_statements, check_citations,
+                       misattributed_amount, statements, unsupported_amount)
 from .materials import reread
 from .wiki_links import rewrite
 
@@ -58,9 +60,9 @@ def unsupported_result(text, evidence, question=""):
     for kind,positive,phrase,codes in stated:
         # A positive for another identifier cannot establish this one. If multiple
         # alternatives conflict without an identifier, retain the excerpt for review.
-        codes = {v.casefold() for v in codes or CODE.findall(question)}
+        target = codes or subjects(QUOTED_FILE.sub(" ", question))
         related = [polarity for name, polarity, _, refs in found
-                   if kind == name and (not codes or codes == {v.casefold() for v in refs})]
+                   if kind == name and (not target or same_subject(target, refs))]
         if not related or set(related)!={positive}:
             return phrase
     return ""
@@ -190,7 +192,12 @@ def project(view, folder, *, allow_helper=True):
         return result
 
     def body(items):
-        return "\n".join(b["text"] for name, blocks in items for b in blocks)
+        # A "本次登记" reference may not bridge physical blocks or originals.
+        return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
+
+    def named_facts(items):
+        for name, blocks in items:
+            yield name, {fact for block in blocks for fact in facts(block["text"])}
 
     # An assertion in a generated title or slug can reappear in the graph,
     # other pages' link labels, the index and Markdown aliases.
@@ -202,10 +209,12 @@ def project(view, folder, *, allow_helper=True):
             if p["page_type"] != "synthesis" or p.get("source_refs") or p.get("chunk_refs"):
                 raise ValueError("Notes cannot masquerade as evidence")
             continue
-        original = body(cited(p))
+        sources = cited(p)
+        original = body(sources)
         # WeKnora normalizes machine slugs to lower case. The visible title
         # still has to match source case for case-sensitive identifiers.
-        if ungrounded_claim(p["title"], original) or ungrounded_claim(p["slug"].upper(), original.upper()):
+        if (ungrounded_claim(p["title"], original) or ungrounded_claim(p["slug"].upper(), original.upper())
+                or misattributed_amount(p["title"], named_facts(sources))):
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
             neutral[p["slug"]] = key
@@ -268,6 +277,8 @@ def project(view, folder, *, allow_helper=True):
                 p["part"] = number
         ocr = any(by_id[key].get("scans") for key in where)
         reason = ("scan" if ocr else "title" if p.get("masked") else risk(plain, origin))
+        if not reason and misattributed_amount(plain, named_facts(sources)):
+            reason = "amount"
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]

@@ -1,16 +1,16 @@
 """Verify actual model-facing WeKnora tool replies against this edition, never filenames or query echoes."""
-from decimal import Decimal
 from html import unescape
-import unicodedata
 import json
 import re
 
+from . import amount_binding
+from .amount_binding import CODE
 from .materials import read_original, reread
 
-CODE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z]{2,}(?:-[A-Za-z0-9]+)*-\d{2,}(?![A-Za-z0-9_-])")
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
                   r"\s*[:=：]\s*)?[\x60]?" + UUID + r"[\x60]?\s*[)）]?")
+QUOTED_FILE = re.compile(r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g))[》」』”"\x60〉]', re.I)
 CHUNK = re.compile(r"<chunk\s+([^>]{1,2048})>(.*?)</chunk>", re.S)
 ATTR = re.compile(r'\b([a-z_]+)="([^"]+)"')
 
@@ -77,116 +77,77 @@ def matched_chunks(documents, evidence):
     return list(seen.values())
 
 
-_UNITS = {"人民币": "CNY", "元": "CNY", "¥": "CNY", "RMB": "CNY", "美元": "USD", "美金": "USD",
-          "港币": "HKD", "港元": "HKD", "欧元": "EUR", "€": "EUR", "英镑": "GBP", "日元": "JPY"}
-_CURRENCY = r"人民币|美元|美金|港币|港元|欧元|英镑|日元|[A-Z]{3}|[¥$€£]"
-_PREFIX = re.compile(r"(" + _CURRENCY + r"|金额|余额)[\s:为是约合计共]*$", re.I)
-_SUFFIX = re.compile(r"\s*([万亿]?)\s*(" + _CURRENCY + r"|元)", re.I)
-_NUMBER = re.compile(r"(?<![\d.+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d|[.,]\d)")
-_RELATION = re.compile(r"申请退款|退款申请|申请|登记(?!编号)|到账|入账|支付|付款|已付|实付|退款|退回|余额|手续费|本金|利息|保证金|定金")
-_ROLES = {"申请退款": "申请", "退款申请": "申请", "登记": "申请", "入账": "到账",
-          "付款": "支付", "已付": "支付", "实付": "支付", "退回": "退款"}
-
-
-def _role(text):
-    names = _RELATION.findall(text)
-    return _ROLES.get(names[-1], names[-1]) if names else ""
-
-
-def _money_facts(text):
-    """One subject and predicate per local assertion. Do not join free-standing lines or amounts."""
-    registration = frozenset()
-    for row in re.findall(r"[^。；;！？!?\r\n]+[?？]?", text.replace("**", "")):
-        # A registration can explicitly refer back to the preceding record header, which
-        # may also name the original order. That order is not the registration number.
-        codes = registration if re.match(r"\s*本次[^，,]{0,12}登记", row) else frozenset()
-        header = re.match(r"\s*登记编号[：:\s]*(" + CODE.pattern + ")", row)
-        registration = frozenset([header[1]]) if header else frozenset()
-        role = ""
-        for clause in re.split(r"，|,(?!\d{3}(?!\d))|但是|然而|实际上", row):
-            subjects = frozenset(CODE.findall(clause))
-            if subjects:
-                codes, role = subjects, ""
-            plain = unicodedata.normalize("NFKC", CODE.sub(" ", clause)).upper()
-            start = 0
-            for number in _NUMBER.finditer(plain):
-                before = plain[max(start, number.start()-48):number.start()]
-                after = plain[number.end():number.end()+32]
-                left, right = _PREFIX.search(before), _SUFFIX.match(after)
-                if not left and not right:
-                    continue
-                units = [x for x in (left and left[1], right and right[2]) if x and x not in ("金额", "余额")]
-                currencies = {_UNITS.get(x, x) for x in units}
-                currency = next(iter(currencies)) if len(currencies) == 1 else None
-                scale = {"万": 4, "亿": 8}.get(right and right[1], 0)
-                value = Decimal(number[0].replace(",", "") + "e" + str(scale))
-                tail = after[right.end():] if right else after
-                predicate = re.match(r"\s*(?:款项)?(?:已|尚未|未|已经|实际)?(?:到账|入账|退款|支付)", tail)
-                role = _role(predicate[0] if predicate else before) or role
-                uncertain = (row.endswith(("?", "？")) or
-                             re.search(r"未|不能|是否|无法|并非|不是|待核|不确定|不代表|拟|计划|约", before)
-                             or re.match(r"[\s(]*(?:待核|未|尚未|存疑|不确定)", tail))
-                yield codes, role, currency, value, bool(uncertain)
-                start = number.end()
-            if not start:
-                role = _role(plain) or role
-
-
 def amounts_in_yuan(text):
-    return {value for _, _, currency, value, _ in _money_facts(text) if currency == "CNY"}
+    return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY"}
 
 
 def unsupported_amount(text, source, question=""):
     """A matching number elsewhere cannot supply the owner, currency or relationship."""
-    claims = list(_money_facts(text))
-    return bool(claims) and not _supported(claims, set(_money_facts(source)), question)
+    question = QUOTED_FILE.sub(" ", question)
+    claims = amount_binding.claims(QUOTED_FILE.sub(" ", text), question)
+    return bool(claims) and not amount_binding.supported(claims, set(amount_binding.facts(source)), question)
 
 
-def _supported(claims, facts, question):
-    asked = {v.casefold() for v in CODE.findall(question)}
-    for codes, role, currency, value, uncertain in claims:
-        subjects = {v.casefold() for v in codes} or asked
-        if (not currency or uncertain or len(subjects) > 1 or asked and not subjects <= asked):
-            return False
-        relation = role or _role(question)
-        candidates = [fact for fact in facts if fact[1] == relation
-                      and (not subjects or subjects == {x.casefold() for x in fact[0]})]
-        if len(candidates) != 1:
-            return False
-        owners, _, unit, amount, tentative = candidates.pop()
-        if len(owners) > 1 or tentative or (unit, amount) != (currency, value):
-            return False
-    return True
+def misattributed_amount(text, sources, question=""):
+    """A named assertion must also hold in its own original, not just the union."""
+    if not QUOTED_FILE.search(text):
+        return False
+    sources = list(sources)
+    for row in re.split(r"[。；;！？!?\r\n]", text):
+        parts = QUOTED_FILE.split(row)
+        if len(parts) == 1:
+            continue
+        # One file may precede or follow the assertion. With several files in
+        # one sentence, each leading citation starts its own scope.
+        if len(parts) == 3:
+            parts[2] = parts[0] + " " + parts[2]
+        elif amount_binding.claims(parts[0], question):
+            return True
+        for name, body in zip(parts[1::2], parts[2::2]):
+            claims = amount_binding.claims(body, question)
+            if not claims:
+                continue
+            matched = [facts for title, facts in sources if title.casefold() == name.casefold()]
+            if len(matched) != 1 or not amount_binding.supported(claims, matched[0], question):
+                return True
+    return False
 
 
-def _verified_amounts(folder, pairs, cited, question, claims):
+def _verified_amounts(folder, pairs, cited, question, claims, answer):
     # A model-facing chunk can omit a competing value, or even lose a physical row
     # boundary. Require the fact in the reply AND in the same original section.
-    retrieved, physical, common = {}, set(), set()
+    retrieved, physical, common = {}, set(), []
     for doc, chunk in pairs:
         part = chunk.get("knowledge_id", doc["id"])
-        retrieved.setdefault(part, set()).update(_money_facts(chunk["content"]))
+        retrieved.setdefault(part, set()).update(amount_binding.facts(chunk["content"]))
     for doc in {d["id"]: d for d, _ in pairs}.values():
         spans = []
         blocks = reread(folder, doc, spans=spans)
+        local = set()
         for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
-            facts = {fact for i, start, end in locations for fact in _money_facts(blocks[i]["text"][start:end])}
+            facts = {fact for i, start, end in locations
+                     for fact in amount_binding.facts(blocks[i]["text"][start:end])}
             physical.update(facts)
-            if not cited or doc["id"] in cited:
-                common.update(facts.intersection(retrieved.get(part["id"], ())))
-    return all(_supported(claims, facts, question)
-               for facts in (common, physical, set().union(*retrieved.values())))
+            local.update(facts.intersection(retrieved.get(part["id"], ())))
+        if not cited or doc["id"] in cited:
+            common.append((doc["name"], local))
+    if misattributed_amount(answer, common, question):
+        return False
+    matched = set().union(*(facts for _, facts in common))
+    return all(amount_binding.supported(claims, facts, question)
+               for facts in (matched, physical, set().union(*retrieved.values())))
 
 
 def attributed_statements(text):
     """A subject can continue after a comma, but never across a record or a new subject."""
+    text = QUOTED_FILE.sub(" ", text)
     for row in re.findall(r"[^。；;！？!?\r\n]+[。！？!?]?", text.replace("**", "")):
         if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
             continue
-        codes = set()
+        owners = frozenset()
         for clause in re.split(r"[，,]|但是|然而|实际上", row.rstrip("。!！")):
-            codes = set(CODE.findall(clause)) or codes
-            yield clause, codes
+            owners = amount_binding.subjects(clause) or owners
+            yield clause, owners
 
 
 def statements(text):
@@ -195,11 +156,11 @@ def statements(text):
 
 
 def _arrivals(text):
-    for clause, codes in attributed_statements(text):
+    for clause, owners in attributed_statements(text):
         for hit in re.finditer(r"已(?:经|成功)?到账|实际到账(?:金额)?(?:为|是)[ ¥￥]*[0-9]", clause):
             if not re.search(r"无法|不能|尚未|不代表|未能|是否|未确认|不等于|不确定|不表示|能否|未收到|不足以|不证明|待核",
                              clause[max(0, hit.start()-18):hit.start()]):
-                yield {c.casefold() for c in codes}
+                yield owners
 
 
 def asserts_paid(text):
@@ -250,9 +211,8 @@ def document_mentions(documents, answer, allowed, *, unverified=None):
 
     # Match a delimited file as a whole, including an unregistered name. A filename
     # suffix inside another name never turns a retrieval into a formal citation.
-    quoted = r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g))[》」』”"\x60〉]'
     bare = "|".join(re.escape(name) for name in sorted(owners, key=len, reverse=True))
-    pattern = quoted + r"|(?<![\w.-])(?:" + bare + r")(?![\w-]|\.[\w.])"
+    pattern = QUOTED_FILE.pattern + r"|(?<![\w.-])(?:" + bare + r")(?![\w-]|\.[\w.])"
     return re.sub(pattern, display, answer, flags=re.I), cited
 
 
@@ -273,6 +233,8 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
             diagnostics["guard_reason"] = reason
         return message, refs, True
     pairs = matched_chunks(documents, proof)
+    original_question = question
+    question = QUOTED_FILE.sub(" ", question)
     for key in {doc["id"]: doc for doc, _ in pairs}.values():
         read_original(folder, key)
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
@@ -304,12 +266,17 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         answer = CODE.sub(lambda match: spellings.get(match[0].casefold(), match[0]), answer)
     unsupported = {v for v in CODE.findall(answer) if v.casefold() not in available}
     if arrivals := list(_arrivals(answer)):
-        found = [codes for _, c in pairs for codes in _arrivals(c["content"])]
-        if not found or any((codes or asked) and (codes or asked) not in found for codes in arrivals):
+        asked = amount_binding.subjects(question)
+        found = [owners for _, c in pairs for owners in _arrivals(c["content"])]
+        if not found or any(target and not any(amount_binding.same_subject(target, ref) for ref in found)
+                            for target in (owners or asked for owners in arrivals)):
             return hold("payment_not_proven", "检索到的材料无法证明实际到账，请核对收款方银行回单。", refs)
-    claims = list(_money_facts(answer))
-    if claims and not _verified_amounts(folder, pairs, cited, question, claims):
-        return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
+    claims = amount_binding.claims(QUOTED_FILE.sub(" ", answer), question)
+    if claims:
+        _, requested = document_mentions(documents, original_question, set(refs), unverified=unknown)
+        if (unknown or (requested and not cited.issubset(requested))
+                or not _verified_amounts(folder, pairs, cited or requested, question, claims, answer)):
+            return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
     reason = ("unverified_identifier" if unsupported else "no_text" if not answer else
               "file_number_mismatch" if cross_document_heading(answer, pairs) else None)
     if reason:
@@ -323,15 +290,16 @@ def source_positions(pairs, question):
     A position is only a navigation aid, never evidence of a payment or an identity.
     Return code-point offsets, not fragments of the user's question.
     """
-    wanted = {value.casefold() for value in CODE.findall(question)}
+    wanted = amount_binding.subjects(QUOTED_FILE.sub(" ", question))
     if len(wanted) != 1:
         return {}
+    target = next(iter(wanted))
     found = {}
     for doc, chunk in pairs:
-        if doc["id"] in found or not wanted.intersection(code.casefold() for code in CODE.findall(chunk["content"])):
+        if doc["id"] in found or not any(target.matches(s) for s in amount_binding.subjects(chunk["content"])):
             continue
-        positions = [(i, m.start(), m.end()) for i, row in enumerate(doc.get("locations", []))
-                     for m in CODE.finditer(row["text"]) if m[0].casefold() in wanted]
+        positions = [(i, start, end) for i, row in enumerate(doc.get("locations", []))
+                     for start, end, s in amount_binding.mentions(row["text"]) if target.matches(s)]
         if len(positions) != 1:
             continue
         part = next((p for p in doc.get("parts", []) if p["id"] == chunk.get("knowledge_id")), None)
