@@ -1,5 +1,33 @@
-import type { FundsApi } from '../lib/api';
+import type { WithdrawnImport } from '../../../contracts/api-v1';
+import { ApiError, type FundsApi } from '../lib/api';
 import type { FundsCaseContextV1, FundsHostActionsV1, FundsPanelSessionV1, FundsScopeBindingV1 } from '../panel/host';
+
+export const changeChannel = 'fundstrace:reread:v1';
+
+export function notifyChange(caseId: string, kind: 'data' | 'reread') {
+  if (typeof window.BroadcastChannel !== 'function') return;
+  const channel = new window.BroadcastChannel(changeChannel);
+  channel.postMessage({ caseId, kind });
+  channel.close();
+}
+
+// A lost DELETE response is not a receipt. Check the exact historical batch
+// and the current registration between two reads of the same case revision.
+// Use imports, not job: the latter can also settle a pending import lease.
+async function withdrawnAtCurrentRevision(api: FundsApi, caseId: string, sourceId: string, batchId: string) {
+  if (!api.importSourceMetadata) return false;
+  const signal = AbortSignal.timeout(120_000);
+  const before = await api.stats(caseId, signal);
+  if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision ?? '')) return false;
+  const history = await api.imports(caseId, signal, sourceId);
+  const item = history.items[0];
+  if (history.case_id !== caseId || history.items.length !== 1 || item.case_id !== caseId || item.import_id !== sourceId
+    || item.stage !== 'done' || item.result?.source_id !== sourceId || item.result.batch_id !== batchId) return false;
+  const source = await api.importSourceMetadata(caseId, sourceId, signal);
+  if (source.case_id !== caseId || source.source_id !== sourceId || source.withdrawn !== true || source.active_batch_id !== null) return false;
+  const after = await api.stats(caseId, signal);
+  return after.case_id === caseId && after.analysis_revision === before.analysis_revision;
+}
 
 export class FundsSessionRevokedError extends Error {
   readonly code = 'session_revoked';
@@ -7,9 +35,11 @@ export class FundsSessionRevokedError extends Error {
 }
 
 /** Bind once; revocation prevents a captured old callback from starting work. */
-export function createHttpFundsSession({ context, scopeKey, generation, transport, actions = {}, canWrite }: {
+export function createHttpFundsSession({ context, scopeKey, generation, transport, actions = {}, canWrite, withdrawalRevision, onWithdrawn }: {
   context: FundsCaseContextV1; scopeKey: string; generation: number; transport: FundsApi; actions?: FundsHostActionsV1;
   canWrite?: () => boolean;
+  withdrawalRevision?: () => number | undefined;
+  onWithdrawn?: (result: WithdrawnImport, signal: AbortSignal) => Promise<void>;
 }): { session: FundsPanelSessionV1; revoke: () => void } {
   if (typeof context.caseId !== 'string' || !context.caseId || typeof context.name !== 'string' || typeof scopeKey !== 'string' || !scopeKey || !Number.isSafeInteger(generation) || generation < 0) throw new Error('案件会话绑定无效。');
   const binding: FundsScopeBindingV1 = Object.freeze({ caseId: context.caseId, scopeKey, generation });
@@ -92,12 +122,60 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     write(signal, combined => revertReread(caseId, revision, combined));
   if (applyReread) client.applyReread = (signal, options) => write(signal, combined => applyReread(caseId, combined, options));
   const { importSourceMetadata, withdrawImportSource } = transport;
-  if (importSourceMetadata) client.importSourceMetadata = (sourceId, signal) => run(signal, combined => importSourceMetadata(caseId, sourceId, combined));
-  if (withdrawImportSource) client.withdrawImportSource = (sourceId, batchId, signal) => write(signal, combined => withdrawImportSource(caseId, sourceId, batchId, combined));
+  // A menu authorizes only its own registration, until it closes or the
+  // screen changes. A later read must not reactivate an earlier confirmation.
+  let offer: { sourceId: string; batchId: string; revision?: number; signal?: AbortSignal } | undefined;
+  if (importSourceMetadata) client.importSourceMetadata = (sourceId, signal) => run(signal, async combined => {
+    const menu = offer = { sourceId, batchId: '', revision: withdrawalRevision?.(), signal };
+    const source = await importSourceMetadata(caseId, sourceId, combined);
+    if (!combined.aborted && source.case_id === caseId && source.source_id === sourceId && source.active_batch_id && source.withdrawn === false) {
+      menu.batchId = source.active_batch_id;
+    }
+    return source;
+  });
+  if (withdrawImportSource) {
+    // A canvas dialog shares its host document. An invalidation can retire
+    // its menu even while metadata is still in flight.
+    if (!withdrawalRevision) window.addEventListener('funds:case-data-changed', event => {
+      const change = (event as CustomEvent).detail;
+      if (change?.caseId === caseId && change.generation === generation) offer = undefined;
+    }, { signal: lifetime.signal });
+    const available = () => !importSourceMetadata || (offer?.batchId && !offer.signal?.aborted && offer.revision === withdrawalRevision?.());
+    const authorize = (original: typeof offer): NonNullable<typeof client.withdrawImportSource> =>
+      (sourceId, batchId, signal) => write(signal, async combined => {
+        if (!available() || original !== offer || (original && (original.sourceId !== sourceId || original.batchId !== batchId))) {
+          throw new Error('该原件的导入状态已变化，请重新核对文件信息。');
+        }
+        offer = undefined;
+        let result: WithdrawnImport | undefined;
+        try {
+          // Only the UI is revocable after dispatch. The original case owns
+          // the response even when its dialog or session has already gone.
+          result = await withdrawImportSource(caseId, sourceId, batchId);
+          if (result?.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) {
+            throw new Error('撤回回执与当前原件不一致，请重新核对文件信息。');
+          }
+        } catch (error) {
+          if (error instanceof ApiError && error.status !== undefined && [400, 403, 404, 409, 422].includes(error.status)) throw error;
+          notifyChange(caseId, 'data');
+          if (!await withdrawnAtCurrentRevision(transport, caseId, sourceId, batchId).catch(() => false)) {
+            if (result) throw error;
+            throw new Error('撤回结果尚未确认，请重新打开原件信息核对。', { cause: error });
+          }
+          return { case_id: caseId, source_id: sourceId, batch_id: batchId };
+        }
+        if (combined.aborted) notifyChange(caseId, 'data');
+        else await onWithdrawn?.(result, combined);
+        return result;
+      });
+    Object.defineProperty(client, 'withdrawImportSource', {
+      enumerable: true, get: () => (!canWrite || canWrite()) && available() ? authorize(offer) : undefined,
+    });
+  }
   // Read-only receipts retain their read and job APIs. Optional actions
   // also reflect live availability when the host sends a context update.
   if (canWrite) {
-    for (const name of ['withdrawImportSource', 'revertReread', 'applyReread', 'reviewRereadSource'] as const) {
+    for (const name of ['revertReread', 'applyReread', 'reviewRereadSource'] as const) {
       const method = client[name];
       if (method) Object.defineProperty(client, name, { get: () => canWrite() ? method : undefined });
     }

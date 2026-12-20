@@ -615,6 +615,41 @@ test('the case panel and both canvas import surfaces share the workbench write b
   }
 });
 
+test('a history withdrawal with no import lease requires a complete screen read before the next edit', async () => {
+  const h = await importHost(), child = h.frame.contentDocument = {};
+  const access = () => h.navigation.panelAccess(child, '1', 1);
+  await h.receive(modalMessage(h, h.instanceId, true));
+  assert.deepEqual(h.reads, []);
+  const previous = access().revision, gate = deferred(), changes = [];
+  h.sandbox.window.addEventListener('funds:case-data-changed', event => changes.push(plain(event.detail)));
+  h.freshRead(() => gate.promise);
+  const first = h.requestImport('data-changed');
+  await flush();
+  assert.equal(h.calls.refresh, 1);
+  assert.equal(access().revision, previous + 1);
+  assert.deepEqual(changes, [{ type: 'data-changed', caseId: '1', generation: 1 }]);
+  assert.equal(access().writable, false);
+  gate.resolve();
+  assert.equal((await first).ok, true);
+  assert.equal(access().writable, true);
+
+  h.freshRead(async () => { throw new Error('synthetic read failed'); });
+  assert.equal((await h.requestImport('data-changed')).ok, false);
+  assert.equal(access().revision, previous + 2);
+  assert.equal(access().writable, false);
+  assert.equal((await h.requestImport()).ok, false);
+  assert.deepEqual(h.reads, []);
+
+  await h.receive(modalMessage(h, h.instanceId, false));
+  h.freshRead(async () => { h.state.graphFacts = 'after retry'; });
+  await h.receive(modalMessage(h, h.instanceId, true));
+  await flush();
+  assert.equal(h.calls.refresh, 3);
+  assert.equal(access().writable, true);
+  assert.equal(h.state.graphFacts, 'after retry');
+  assert.deepEqual(h.reads, []);
+});
+
 test('a submitted file settles in the panel before the next file can acquire a write', async () => {
   const h = await importHost(), gate = deferred();
   await h.receive(modalMessage(h, h.instanceId, true));

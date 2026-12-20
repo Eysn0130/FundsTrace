@@ -788,7 +788,7 @@ describe('embedded source withdrawal', () => {
       await h.answer('data-changed', refreshed, refreshed ? undefined : '合成宿主刷新失败');
       await waitFor(() => expect(file.isConnected).toBe(false));
       expect(withdraw).toHaveBeenCalledOnce();
-      expect(withdraw).toHaveBeenCalledWith('1', receipt.source_id, receipt.batch_id, expect.any(AbortSignal));
+      expect(withdraw).toHaveBeenCalledWith('1', receipt.source_id, receipt.batch_id);
       expect(h.requests()).toHaveLength(before + 1);
       const notices = h.messages.mock.calls.map(([message]) => message).filter(message =>
         message.type === 'feedback' && message.event?.id === `withdraw-refresh:${receipt.source_id}`);
@@ -829,20 +829,48 @@ describe('embedded source withdrawal', () => {
     } finally { h.close(); }
   });
 
-  it('drops a late withdrawal reply after a same-case rebind', async () => {
+  it.each(['rebind', 'switch', 'return'])('settles a dispatched withdrawal only for the original case after %s', async change => {
     const h = embeddedHost(), api = fakeApi(), pending = deferred<typeof receipt>();
-    const withdraw = vi.fn((_caseId: string, _sourceId: string, _batchId: string, _signal?: AbortSignal) => pending.promise);
-    api.withdrawImportSource = withdraw;
+    const post = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+    const withdraw = api.withdrawImportSource = vi.fn((_caseId: string, _sourceId: string, _batchId: string, signal?: AbortSignal) =>
+      new Promise<typeof receipt>((resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')));
+        void pending.promise.then(resolve);
+      }));
     try {
       const { confirmation } = await openConfirmation(h, api);
       const before = h.requests().length;
       fireEvent.click(within(confirmation).getByRole('button', { name: '删除导入' }));
       await waitFor(() => expect(withdraw).toHaveBeenCalledOnce());
-      h.bind({ generation: 2 });
-      expect(withdraw.mock.calls[0][3]?.aborted).toBe(true);
+      if (change === 'rebind') h.bind({ generation: 2 });
+      else h.bind({ caseId: '2', name: cases[1].name, generation: 2 });
+      if (change === 'return') h.bind({ generation: 3 });
+      expect(withdraw.mock.calls[0][3]).toBeUndefined();
+      expect(confirmation.isConnected).toBe(false);
       await act(async () => pending.resolve(receipt));
+      expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'data' });
       expect(h.requests()).toHaveLength(before);
+      expect(withdraw).toHaveBeenCalledOnce();
       expect(screen.queryByRole('dialog', { name: '删除文件的导入？' })).toBeNull();
+      await screen.findByRole('button', { name: change === 'switch' ? '核对流水 SYN-2' : '核对流水 SYN-1' });
+    } finally { h.close(); vi.unstubAllGlobals(); }
+  });
+
+  it('retires the open deletion confirmation even after the same screen becomes writable again', async () => {
+    const h = embeddedHost(), api = fakeApi();
+    const withdraw = api.withdrawImportSource = vi.fn(async () => receipt);
+    try {
+      const { confirmation } = await openConfirmation(h, api);
+      const remove = within(confirmation).getByRole<HTMLButtonElement>('button', { name: '删除导入' });
+      h.access.revision++;
+      h.access.writable = false;
+      h.send({ type: 'data-changed', caseId: '1', generation: 1 });
+      h.access.writable = true;
+      h.bind();
+      expect(remove.disabled).toBe(true);
+      fireEvent.click(remove);
+      expect(withdraw).not.toHaveBeenCalled();
     } finally { h.close(); }
   });
 });
