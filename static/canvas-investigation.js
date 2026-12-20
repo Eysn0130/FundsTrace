@@ -151,20 +151,20 @@
     } finally { controllers.delete(controller); }
   }
   function checkProjection(result, context, source, visible = false) {
-    // A window contains only selected observations. A graph/view receipt also
-    // carries the complete canvas membership, independent of visible edges.
+    // Both projections attest to the full canvas, even for an empty window.
+    // Only graph/view also returns the complete list of tracked observations.
     const members = new Set(source.tracked_ids.map(String));
     const included = value => members.has(String(value));
     const tracked = result.tracked_ids;
     const count = result.summary?.tracked_effective_count;
-    const missingMembership = visible && source.membership_digest && (!result.membership_digest || !tracked);
+    const incomplete = source.membership_digest && (visible ? !tracked : result.case_id == null || result.canvas_id == null);
     const changedMembers = tracked && (tracked.length !== members.size || !tracked.every(included)
       || new Set(tracked.map(String)).size !== members.size);
     if (result.case_id != null && String(result.case_id) !== String(context.caseId)
         || result.canvas_id != null && String(result.canvas_id) !== String(context.canvasId || 0)
         || source.analysis_revision != null && result.analysis_revision !== source.analysis_revision
-        || result.membership_digest != null && result.membership_digest !== source.membership_digest
-        || missingMembership || changedMembers
+        || result.membership_digest !== source.membership_digest
+        || incomplete || changedMembers
         || count != null && source.funds?.observation_count != null && count !== source.funds.observation_count
         || result.edges.some(edge => edge.ids?.some(value => !included(value)))) {
       throw Object.assign(new Error('画布数据已变化，请重新读取'), { screenChanged: true });

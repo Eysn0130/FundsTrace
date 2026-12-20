@@ -525,7 +525,8 @@ function readFlowFilters() {
 
 function flowQueryParameters(page, { accountKey, counterKey, tracked, ...values }) {
   const p = { case_id: state.caseId, ...values, page, size: state.search.size, granularity: 'events' };
-  if (tracked) { p.tracked = 1; p.canvas_id = state.canvasId || 0; }
+  if (tracked) p.tracked = 1;
+  p.canvas_id = state.canvasId || 0;
   if (accountKey) { p.account_exact = 1; p.account = accountKey; }
   else { p.entity = p.account; delete p.account; }
   if (counterKey) { p.counter_exact = 1; p.counter = counterKey; }

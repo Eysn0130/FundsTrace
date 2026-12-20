@@ -4,11 +4,71 @@ from pathlib import Path
 import subprocess
 
 from app.services import upgrade_reread
+from test_canvas_management import create_canvas
+from test_export_integrity import imported
 from test_upgrade_reread import counted, old_case, upgrade
 
 
+def named_swap(client, make_case):
+    """The same 100 remains visible. Two different 20s outside the window trade places."""
+    cid = make_case("SYN hidden membership")
+    imported(client, cid, ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"], [
+        [f"2026-03-01 {hour}:00:00", name, "SYN-A", name, value, "CNY"]
+        for hour, name, value in [(10, "SYN-B", "100.00"), (11, "SYN-C", "20.00"), (12, "SYN-D", "20.00")]])
+    end = "2026-03-01T10:30:00"
+    canvas = create_canvas(client, cid, "Existing", {
+        "nodes": [], "edges": [], "presentation": {"timeWindow": {"end": end, "includeUndated": True}}})
+    binding = dict(case_id=cid, canvas_id=canvas)
+    default = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()
+    rows = default["rows"]
+    b, c, d = [next(row["id"] for row in rows if row["trade_no"] == f"SYN-{name}") for name in "BCD"]
+
+    def read(expected, desired):
+        client.put("/api/track/state", json=dict(binding, expected_ids=expected, desired_ids=desired)).raise_for_status()
+        graph = client.get("/api/graph", params=binding).raise_for_status().json()
+        assert sorted(graph["tracked_ids"]) == sorted(desired)
+        flows = client.get("/api/flows", params=binding).raise_for_status().json()
+        time = client.post("/api/canvas/investigation/time", json=dict(binding, end=end)).raise_for_status().json()
+        assert [row["id"] for row in time["flows"]] == [str(b)]
+        assert flows["membership_digest"] == time["membership_digest"] == graph["membership_digest"]
+        assert flows["analysis_revision"] == time["analysis_revision"] == graph["analysis_revision"]
+        return dict(graph=graph, flows=flows, time=time)
+
+    old = read([], [b, c])
+    fresh = read([b, c], [b, d])
+    assert old["graph"]["analysis_revision"] == fresh["graph"]["analysis_revision"]
+    assert old["graph"]["membership_digest"] != fresh["graph"]["membership_digest"]
+    assert old["graph"]["funds"] == fresh["graph"]["funds"]
+    assert old["flows"]["rows"] == fresh["flows"]["rows"]
+    assert old["time"]["edges"] == fresh["time"]["edges"]
+    # A prefix, an empty filter and the other canvas all keep their own scope.
+    assert client.get("/api/flows", params={"case_id": cid}).json() == default
+    for query, count in [({"tracked": 1, "size": 1}, 1), ({"kw": "not-present"}, 0)]:
+        page = client.get("/api/flows", params={**binding, **query}).raise_for_status().json()
+        assert len(page["rows"]) == count
+        assert page["membership_digest"] == fresh["graph"]["membership_digest"]
+    detail = client.post("/api/flows/by-ids", json=dict(binding, flow_ids=[str(d)])).raise_for_status().json()
+    assert "membership_digest" not in detail and [row["id"] for row in detail["rows"]] == [str(d)]
+    # The table sends a newly added observation ID as text; the legacy
+    # mutation compares the whole current set before accepting that command.
+    stale = dict(binding, expected_ids=[b, c], desired_ids=[b])
+    assert client.put("/api/track/state", json=stale).status_code == 409
+    for desired in ([b, str(c), d], [b]):
+        command = dict(binding, expected_ids=[b, d], desired_ids=desired)
+        client.put("/api/track/state", json=command).raise_for_status()
+        current = client.get("/api/graph", params=binding).raise_for_status().json()
+        assert sorted(current["tracked_ids"]) == sorted(map(int, desired))
+        restore = dict(binding, expected_ids=current["tracked_ids"], desired_ids=[b, d])
+        client.put("/api/track/state", json=restore).raise_for_status()
+    assert client.get("/api/flows", params=binding).json()["membership_digest"] == fresh["graph"]["membership_digest"]
+    return dict(cid=cid, canvas=canvas, old=old, fresh=fresh,
+                stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
+                canvases=client.get(f"/api/canvases?case_id={cid}").raise_for_status().json(),
+                saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
+
+
 def test_opening_joins_current_graph_table_and_projections(
-        client, former_amount_sign_reading, old_case, monkeypatch):
+        client, former_amount_sign_reading, old_case, monkeypatch, make_case):
     cid = old_case
 
     def read():
@@ -44,7 +104,8 @@ def test_opening_joins_current_graph_table_and_projections(
     here = Path(__file__).parent
     harness = (here / "workspace_session_harness.mjs").read_text(encoding="utf-8")
     driver = (here / "first_screen_refresh_harness.mjs").read_text(encoding="utf-8")
-    data = dict(cid=cid, cases=client.get("/api/cases").json(), before=before, after=after,
+    swap = named_swap(client, make_case)
+    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, before=before, after=after,
                 reverted=reverted, edited=edited)
     program = harness[:harness.index("const data = (ids")] + "const wire = " + json.dumps(data) + ";\n" + driver
     result = subprocess.run(["node", "--input-type=module"], cwd=here, input=program, capture_output=True,

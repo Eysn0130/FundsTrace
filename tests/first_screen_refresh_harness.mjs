@@ -29,8 +29,9 @@ function workbench(answer, projection = false) {
     c.renderGraph = (...args) => {
       render(...args);
       const view = c.window.FundsInvestigation;
-      h.state.presentation.timeWindow = { end: '2026-03-01T15:00:00', includeUndated: true };
+      if (projection !== 'saved') h.state.presentation.timeWindow = { end: '2026-03-01T15:00:00', includeUndated: true };
       const full = view.displayGraph(h.state.lastGraph);
+      if (projection === 'saved') { displayed = view.scopeGraph(full, full); return; }
       const subset = { nodes: full.nodes.filter(n => ['000101','000202'].includes(n.account)),
         edges: full.edges.filter(e => e.source === '000202' && e.target === '000101') };
       displayed = view.scopeGraph(subset.edges.length === full.edges.length ? full : subset, full);
@@ -71,6 +72,84 @@ function rejected(h) {
   assert.equal(h.state.tracked.size, 0);
   assert.equal(h.state.lastGraph.edges.length, 0);
   assert.ok(!h.context.window.fundsWorkbenchReady);
+}
+
+function savedWorkbench(answer) {
+  const { cid, canvas, saved, stats, canvases } = wire.swap;
+  const h = workbench((key, count) => {
+    if (key === 'stats') return stats;
+    if (key === 'canvases') return canvases;
+    if (key === 'canvases/' + canvas) return saved;
+    return answer(key, count);
+  }, 'saved');
+  h.context.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
+  return h;
+}
+
+// Membership changes alone, even when the time window and the rows in
+// the table do not. Only one response crosses the commit on the first read.
+for (const cut of ['flows', 'time', 'none']) {
+  const { canvas, old, fresh } = wire.swap;
+  const h = savedWorkbench((key, count) => (cut === 'none' || count > 1 || key === cut ? fresh : old)[key]);
+  await h.start();
+  check(h, fresh);
+  const queries = h.reads.filter(r => r.key === 'flows');
+  assert.equal(queries.length, cut === 'none' ? 1 : 2);
+  assert.ok(queries.every(r => r.url.searchParams.get('canvas_id') === String(canvas)
+    && !r.url.searchParams.has('tracked')));
+  assert.equal(h.state.canvasId, canvas);
+  assert.equal(h.visible().funds.totals[0].upper, '100.00');
+  assert.equal(h.reads.some(r => r.key === 'view'), false);
+}
+
+// A scroll during a pending saved window must not append page two from a
+// replacement membership. Both orders cover a delayed transport.
+for (const first of ['time', 'page', 'stable']) {
+  const { old, fresh } = wire.swap;
+  const time = deferred(), page = deferred();
+  const h = savedWorkbench(async (key, count) => {
+    if (key === 'time' && count === 1) await time.promise;
+    const answer = (count === 1 || first === 'stable' ? old : fresh)[key];
+    if (key !== 'flows') return answer;
+    const number = Number(h.reads.at(-1).url.searchParams.get('page'));
+    if (number === 2) await page.promise;
+    return { ...answer, page: number, size: 1, rows: [answer.rows[number - 1]] };
+  });
+  h.state.search.size = 1;
+  const opening = h.start();
+  await flush();
+  const scroll = h.element('flowTableScroll');
+  scroll.scrollHeight = scroll.clientHeight;
+  scroll.dispatchEvent({type: 'wheel', deltaX: 0, deltaY: 100});
+  await flush();
+  if (first === 'time') {
+    time.resolve(); await flush();
+    assert.deepEqual(h.phases, []);
+  }
+  page.resolve();
+  if (first !== 'page') time.resolve();
+  await opening;
+  time.resolve(); await flush();
+  const current = first === 'stable' ? old : fresh;
+  check(h, { ...current, flows: { rows: current.flows.rows.slice(0, first === 'stable' ? 2 : 1) } });
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, first === 'stable' ? 1 : 2);
+  assert.equal(h.paints.some(rows => rows.length === 2), first === 'stable');
+}
+
+// A response cannot drop its proof or borrow the same membership from
+// another canvas. Continuing to receive such replies must fail closed.
+for (const key of ['time', 'flows']) for (const missing of [true, false]) {
+  const h = workbench(name => {
+    const result = plain(after[name]);
+    if (name === key) {
+      if (missing) delete result.membership_digest;
+      else result.canvas_id = wire.swap.canvas;
+    }
+    return result;
+  }, true);
+  await assert.rejects(h.start(), /持续变化/);
+  rejected(h);
+  assert.equal(h.reads.filter(r => r.key === key).length, 3);
 }
 
 for (const [old, fresh] of [[before, after], [after, reverted]]) {

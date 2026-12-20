@@ -642,9 +642,9 @@
     // Legacy unversioned queries do not carry canvas membership. Current
     // receipts must agree even for a successful, empty result.
     const revision = result.analysis_revision;
-    if (graph?.membership_digest && !revision) return false;
+    if (graph?.membership_digest && (!revision || result.case_id == null || result.canvas_id == null)) return false;
     if (stats?.analysis_revision !== revision || revision != null && graph?.analysis_revision !== revision) return false;
-    if (result.membership_digest != null && result.membership_digest !== graph?.membership_digest) return false;
+    if (result.membership_digest !== graph?.membership_digest) return false;
     if (!graph?.tracked_ids) return revision == null;
     if (graph.tracked_ids.length !== state.tracked.size || !graph.tracked_ids.every(value => state.tracked.has(value))) return false;
     if (!filters.tracked) return true;
@@ -766,6 +766,8 @@
     if (value.loading) return value.loading.page === page ? value.loading.promise : false;
     if (!force && value.failedPage === page) return false;
     const parameters = new URLSearchParams(value.parameters); parameters.set('page', String(page));
+    const opening = state.firstScreen;
+    const joining = opening?.follow && isCurrentCase(opening.context);
     const flight = { page, promise: null };
     value.loading = flight; value.failedPage = null;
     $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('正在读取…');
@@ -773,8 +775,12 @@
       try {
         const result = checkedResult(await api('/api/flows?' + parameters), page);
         if (!currentQuery(value)) return false;
+        if (joining && !openingMatches(result, value.filters)) {
+          opening.dirty = true;
+          return false;
+        }
         if (result.size !== value.size) throw new Error('流水查询范围已变化，请重新查询');
-        if (result.total !== value.total) return search(state.search.page || pages[0], { refresh: true });
+        if (result.total !== value.total) return doSearch(state.search.page || pages[0], { refresh: true });
         const existing = new Set(rows.map(row => id(row.id)));
         if (result.rows.some(row => existing.has(id(row.id)))) throw new Error('流水顺序已更新，请重新查询');
         const position = capturePosition();
@@ -802,6 +808,9 @@
         if (currentQuery(value)) $('#flowTableScroll').setAttribute('aria-busy', 'false');
       }
     })();
+    // Scrolling while a saved projection is pending can fetch another page
+    // before ready. A discarded prefetch still leaves the current page valid.
+    if (joining) opening.follow(flight.promise.then(() => !opening.dirty && value.failedPage == null));
     return flight.promise;
   }
   function scroll() {

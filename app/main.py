@@ -465,7 +465,7 @@ def account_registry_profile(case_id: int = Query(1, ge=1, le=2147483647),
 def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           min_amount: Optional[str] = None, max_amount: Optional[str] = None,
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
-          tracked: int = 0, canvas_id: int = 0,
+          tracked: int = 0, canvas_id: int | None = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
           counter_exact: bool = False, entity: str = "", granularity: str = "events"):
     try:
@@ -482,6 +482,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             conds.append(f"id in ({','.join(id_list)})")
     if tracked:
         # 仅已上图：限定当前画布的追踪集合
+        canvas_id = canvas_id or 0
         conds.append("id in (select flow_id from tracked_flows where case_id = ? and canvas_id = ?)")
         params += [case_id, canvas_id]
 
@@ -564,7 +565,18 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     from .services import book_scope
     with analysis_snapshot.case_read_snapshot(case_id):
         if books := book_scope.active:
-            books.require_projection(case_id, canvas_id if tracked else None)
+            books.require_projection(case_id, canvas_id)
+            if canvas_id is None:
+                canvas_id = books.canvas_id
+        # Even unfiltered table rows offer canvas actions. Bind those to the
+        # full membership in this read, independent of page and filters. An
+        # ID-only detail (including /by-ids) makes no claim about a canvas.
+        canvas = {}
+        if canvas_id is not None or not ids:
+            canvas_id = canvas_id or 0
+            _require_canvas(case_id, canvas_id)
+            canvas = {"case_id": case_id, "canvas_id": canvas_id,
+                      "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
         if time_filter_basis == "utc" and not db.q_raw(
                 "select 1 from effective_visible_flows as flows where " + " and ".join(conds) + " and trade_time_utc is not null limit 1", params):
             raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
@@ -617,7 +629,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         events = event_resolution.summary(case_id)
         from . import source_ledger
         source_ledger.decorate(case_id, rows)
-        return {"total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
+        return {**canvas, "total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 

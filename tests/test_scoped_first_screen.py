@@ -46,18 +46,32 @@ def scoped(client, make_case, tmp_path, monkeypatch):
 
 def test_scoped_book_reads_a_single_committed_view_while_writing(scoped):
     client, cid, canvas, paths, _ = scoped
+    anchor = db.q_raw("select id from flows where case_id=? order by trade_time", [cid])[0]["id"]
+    binding = {"case_id": cid, "canvas_id": canvas}
+    client.post("/api/track", json={**binding, "flow_ids": [anchor]}).raise_for_status()
+    graph = client.get("/api/graph", params=binding).raise_for_status().json()
+    assert graph["tracked_ids"] == [anchor]
     assert client.get("/api/stats?case_id=1").status_code == 403
     assert client.get(paths[-1] + "&canvas_id=0").status_code == 403
+    assert client.get(paths[-1] + "&tracked=1").status_code == 403
+    assert client.post("/api/canvas/investigation/time", json=binding).status_code == 403
+    bound = paths[-1] + f"&canvas_id={canvas}"
+    paths = [*paths, bound, bound + "&tracked=1"]
     assert client.get(paths[0]).json()["flows"] == 2
     with ThreadPoolExecutor(len(paths)) as pool:
         with db.import_transaction(single_thread=True):
             db.x("update canvases set name='SYN changed' where case_id=?", [cid])
+            db.x("delete from tracked_flows where case_id=?", [cid])
             analysis_snapshot.invalidate(cid)
             jobs = [pool.submit(client.get, path) for path in paths]
             assert not wait(jobs, timeout=6).not_done
             assert all(job.result().status_code == 200 for job in jobs)
-            stats, canvases, saved, flows = (job.result().json() for job in jobs)
-    assert stats["flows"] == flows["total"] == 2
+            stats, canvases, saved, flows, explicit, tracked = (job.result().json() for job in jobs)
+    assert stats["flows"] == flows["total"] == explicit["total"] == 2
+    assert [row["id"] for row in tracked["rows"]] == [anchor]
+    for response in (flows, explicit, tracked):
+        assert response["canvas_id"] == canvas
+        assert response["membership_digest"] == graph["membership_digest"]
     assert stats["analysis_revision"] == flows["analysis_revision"]
     assert [item["id"] for item in canvases] == [canvas]
     assert canvases[0]["name"] == saved["name"] == "SYN scoped canvas"
@@ -65,8 +79,10 @@ def test_scoped_book_reads_a_single_committed_view_while_writing(scoped):
         assert client.get(path).status_code == 403
 
 
-def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monkeypatch):
-    client, cid, _, paths, source = scoped
+@pytest.mark.parametrize("read", ["stats", "flows"])
+def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monkeypatch, read):
+    client, cid, canvas, paths, source = scoped
+    path = paths[0] if read == "stats" else paths[-1] + f"&canvas_id={canvas}"
     assert client.get(paths[0]).json()["flows"] == 2
     entered = threading.Event()
     snapshot = db.read_snapshot
@@ -80,7 +96,7 @@ def test_queued_scoped_read_rechecks_the_original_after_withdrawal(scoped, monke
     monkeypatch.setattr(db, "read_snapshot", queued)
     with ThreadPoolExecutor(2) as pool:
         with snapshot():
-            req = pool.submit(client.get, paths[0])
+            req = pool.submit(client.get, path)
             assert entered.wait(3) and not req.done()
             undo = pool.submit(client.delete, f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
                                params={"expected_batch_id": source["batch_id"]})

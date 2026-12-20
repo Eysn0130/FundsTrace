@@ -445,6 +445,9 @@ def _graph(rows, mirrors, by_id):
 
 
 def time_projection(body, *, ledger_display=False):
+    from .services import book_scope, trace_review
+    if books := book_scope.active:
+        books.require_projection(body.case_id, body.canvas_id)
     rows, selected, mirrors, summary, date_only = _load(body, timeline=True)
     if body.until is not None:
         # The canvas's source postings the frame leaves out for the same reason.
@@ -480,6 +483,9 @@ def time_projection(body, *, ledger_display=False):
         body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
+        # This window can hide a same-size membership replacement. Use the
+        # same complete canvas as /api/graph, within the caller's read snapshot.
+        "membership_digest": trace_review.canvas_membership(body.case_id, body.canvas_id),
         "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
                    "until": _stamp(body.until)},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],

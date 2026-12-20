@@ -83,6 +83,9 @@ def test_cold_workbench_reads_committed_canvases_and_facts_during_write(client, 
     assert data[graph]["tracked_ids"] == [debit] and data[graph]["edges"][0]["total"] == "40.00"
     assert {row["id"]: row["amount"] for row in data[flows]["rows"]} == {credit: "100.00", debit: "40.00"}
     assert [row["id"] for row in data[selected]["rows"]] == [debit]
+    assert data[flows]["membership_digest"] == data[default_graph]["membership_digest"]
+    assert data[selected]["membership_digest"] == data[graph]["membership_digest"]
+    assert data[flows]["membership_digest"] != data[selected]["membership_digest"]
     assert len({data[path]["analysis_revision"] for path in (stats, graph, default_graph, flows, selected)}) == 1
     assert client.get(saved).json() == {"id": named, "name": "SYN changed", "snapshot": {}}
     assert client.get(graph, headers=GRAPH_HEADERS).json()["tracked_ids"] == []
@@ -101,15 +104,19 @@ def test_time_filtered_opening_reads_the_committed_canvas_without_waiting_for_a_
     body = {"case_id": cid, "canvas_id": named, "start": "2041-03-02T09:30:00", "include_undated": False}
     url = "/api/canvas/investigation/time"
     old = analysis_snapshot.revision(cid)
+    graph = f"/api/graph?case_id={cid}&canvas_id={named}"
+    members = client.get(graph).raise_for_status().json()["membership_digest"]
     with ThreadPoolExecutor(1) as pool:
         with db.import_transaction(single_thread=True):
             db.x("delete from tracked_flows where case_id=? and canvas_id=?", [cid, named])
             analysis_snapshot.invalidate(cid)
             response = pool.submit(client.post, url, json=body).result(timeout=10).raise_for_status().json()
             assert response["analysis_revision"] == old
+            assert response["membership_digest"] == members
             assert [(row["id"], row["amount"]) for row in response["flows"]] == [(str(ids[1]), "40.00")]
     current = client.post(url, json=body).raise_for_status().json()
     assert current["analysis_revision"] != old and current["flows"] == []
+    assert current["membership_digest"] == client.get(graph).json()["membership_digest"] != members
     other = make_case("SYN unrelated window")
     assert client.post(url, json={**body, "case_id": other}).status_code == 404
 
@@ -123,6 +130,8 @@ def test_canvas_read_rejects_another_case_and_a_withdrawn_canvas(client, make_ca
         assert client.get(f"/api/canvases?case_id={case}").raise_for_status().json() == []
         assert client.get(f"/api/canvases/{named}?case_id={case}").status_code == 404
         assert client.get(f"/api/graph?case_id={case}&canvas_id={named}", headers=GRAPH_HEADERS).status_code == 404
+        for tracked in (0, 1):
+            assert client.get(f"/api/flows?case_id={case}&canvas_id={named}&tracked={tracked}").status_code == 404
 
 
 def test_the_first_screen_answers_while_a_writer_holds_the_database(client, make_case):
