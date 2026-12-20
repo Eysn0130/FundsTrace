@@ -311,6 +311,7 @@ def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_
 
 @pytest.mark.parametrize("heading", [
     "交易后账户余额", "账户余额：元", "账户余额〔元〕", "账户余额：人民币（元）", "账户余额 单位：元",
+    "账户余额 单位=元", "账户余额 计量单位＝未知", "账户余额 单位=未知（待核）",
 ])
 def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, make_case, heading):
     cid = make_case()

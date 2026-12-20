@@ -125,10 +125,22 @@ def declaration_text(text):
     return _DECLARATION_BRACKETS.sub(lambda m: "(" + next(x for x in m.groups() if x) + ")", text)
 
 
-def measured_title(text):
+_MEASURED_FIELD = r"(金额|余额|结余|发生额|balance)"
+_MEASURE_ASSIGNMENT = r"(?:的?(?:计量)?单位[:=为是]|[:=])"
+
+
+def measured_title(text, *, assignments=False):
     """Keep a stated scale on its monetary subject. A bare 单位 is a separate column."""
-    text = re.sub(r"(金额|余额|结余|发生额|balance)\s*(?:的?(?:计量)?单位\s*)?:(?=\s*\S)", r"\1:", text)
-    return re.sub(r":\s*人民币\s*\(元\)$", ":人民币元", text)
+    if assignments:
+        # Only the separator is interchangeable. Leave the literal scale
+        # (including signs or an unreadable value) to the money reader.
+        text = re.sub(_MEASURED_FIELD + r"\((?:计量)?单位[:=为是]([^()]*)\)$", r"\1:\2", text)
+        text = re.sub(_MEASURED_FIELD + _MEASURE_ASSIGNMENT, r"\1:", text)
+    else:
+        text = re.sub(_MEASURED_FIELD + r"\s*(?:的?(?:计量)?单位\s*)?:(?=\s*\S)", r"\1:", text)
+    text = re.sub(r":\s*人民币\s*\(元\)$", ":人民币元", text)
+    # A missing or malformed scale still belongs to the monetary column.
+    return re.sub(_MEASURED_FIELD + r":(.*)$", r"\1(\2)", text) if assignments else text
 
 
 CURRENCY_TERM = (r"(?:币种|币别|货币(?:种类|种|别|/币别)?|币|currency|ccy)"
@@ -158,7 +170,8 @@ def counter_instrument_role(header, *, variants=False, physical=False):
             continue
         attribute = header[len(side):]
         if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(
-                measured_title(declaration_text(attribute)) if physical >= 8 else declaration_text(attribute)):
+                measured_title(declaration_text(attribute), assignments=physical >= 9)
+                if physical >= 8 else declaration_text(attribute)):
             return "attribute"
         if physical >= 6 and re.fullmatch(
                 r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"

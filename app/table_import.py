@@ -7584,10 +7584,15 @@ def _posting_title(name):
     return _POSTING_MODIFIERS.sub(r"\1", _declaration_text(name))
 
 
+def _statement_assignments():
+    """Use the new grammar on the active reading, keeping the cutover fixed once registered."""
+    return _POSTING_UNITS.get() >= min(14, table_amount_sign.VERSION)
+
+
 def _money_title(text):
     """Ignore heading spacing as in _norm, but never fold a sign on a scale."""
     if _POSTING_UNITS.get() >= 13:
-        text = measured_title(_posting_title(re.sub(r"\s+", "", text)))
+        text = measured_title(_posting_title(re.sub(r"\s+", "", text)), assignments=_statement_assignments())
     else:
         text = _posting_title(text)
     return re.sub(r"(金额|余额|结余|发生额|balance)\s*:\s*([^:()]+)$", r"\1(\2)", text)
@@ -7709,15 +7714,27 @@ def _caption_fields(row):
         # Check the entire next clause at punctuation, including spaces
         # within a title. At a space only a new label can end a value.
         # Never split a list of denominations into a single usable code.
+        current = _statement_assignments()
         start = 0
-        for sep in re.finditer(r"[\s;；,，、]+(?=([^\s;；,，、]+))", text):
+        for sep in re.finditer(r"[\s;；,，、]+(?=([^\s;；,，、]*))", text):
+            # The same separators delimit empty outer clauses. A clause
+            # containing a label but no value still has to be checked.
+            if not sep[1]:
+                if current:
+                    text = text[:sep.start()]
+                break
+            if current and sep.start() == 0:
+                start = sep.end()
+                continue
             following = sep[1] if sep[0].isspace() else _CAPTION_CLAUSE.match(text, sep.end())[0]
             if not (re.match(r"[^:：=]+(?:[:：=]|为|是)", following)
                     or _book_currency_label(following) or _PREAMBLE_CURRENCY_LABEL.search(following)):
                 continue
             prefix = text[start:sep.start()]
-            label = _book_currency_label(prefix) or _PREAMBLE_CURRENCY_LABEL.search(prefix)
-            if re.search(r"[:：=为是]\s*\S", prefix) or (label and _label_value(label)):
+            book = _book_currency_label(prefix)
+            label = book or _PREAMBLE_CURRENCY_LABEL.search(prefix)
+            if (re.search(r"[:：=为是]\s*\S", prefix) or (label and _label_value(label))
+                    or (current and book and not sep[0].isspace())):
                 yield column, prefix
                 start = sep.end()
         yield column, text[start:]
@@ -8734,7 +8751,7 @@ def bank_fields(heading):
 
 def _monetary_attribute(heading, physical):
     """Unavailable, pre-entry and counterparty balances still cannot be identifiers."""
-    with posting_units(12 if physical == 7 else True):
+    with posting_units({7: 12, 8: 13}.get(physical, True)):
         name = _money_title(_money_label(_norm(heading)))
         declaration = _MONEY_DECLARATION.fullmatch(_declaration_name(name))
         return (_money_base(name).endswith(("余额", "结余", "balance", "金额", "发生额"))

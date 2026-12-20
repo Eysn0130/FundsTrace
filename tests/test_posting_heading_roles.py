@@ -80,6 +80,8 @@ def test_other_own_closings_can_refute_but_never_replace_the_selected_book(headi
     "账户余额（交易前）", "账户发生额", "交易发生额余额", "交易前账户余额", "本方账户交易前余额",
     "交易前账户的当前人民币余额", "交易后对方账户的当前人民币余额", "交易后账户当前可用人民币余额",
     "交易后账户当前美元余额",
+    "交易前账户当前人民币余额 单位=元", "交易后对方账户当前余额 单位=元",
+    "交易后账户可用余额 单位=元", "交易后账户当前美元余额 单位=元",
 ])
 def test_other_roles_cannot_refute_a_single_closing_book(heading):
     header, rows = _books(heading)
@@ -441,6 +443,8 @@ def test_a_dangling_caption_cannot_be_erased_by_a_clearer_column(caption, reason
     ("本对账单币种为美元", "实际入账金额单位"), ("币种美元", "单位（实际入账金额）"),
     ("币种（美元）", "本方实际入账金额单位"),
     ("原交易币种：EUR；币种（美元）", "本笔实际入账金额单位"),
+    ("原交易币种：EUR；币种（美元）；", "入账单位"),
+    ("原交易币种：EUR；； 币种（美元）;　；", "入账单位"),
     ("币种美元；原交易币种：EUR", "单位（本次实际入账金额）"),
 ])
 def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_case, database, label, unit):
@@ -471,6 +475,8 @@ def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_c
 @pytest.mark.parametrize("captions", [
     ["本对账单币种为美元", "账户币种:HKD"], ["本对账单币种为美元，账户币种:HKD"], ["币种（美元/港币）"],
     ["币种（美元）；币种（港币）"], ["币种美元 币种港币"], ["原交易币种：EUR；币种（USD）；账户币种（HKD）"],
+    ["币种（美元）；币种：；"], ["币种：；币种（美元）；"], ["币种：USD、HKD；"], ["币种（美元、港币）；"],
+    ["币种（美元）；币种（港币）；　；"],
 ])
 def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     header, row = _posting()
@@ -480,7 +486,30 @@ def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     assert _directions(plan)[-1] == "invalid_currency"
 
 
-@pytest.mark.parametrize("heading", ["交易后账户当前余额：分", "本方交易后账户当前余额〔分〕"])
+def test_final_separator_preserves_both_physical_currency_declarations(client, make_case, database):
+    from app import import_preview_cache
+
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    case = make_case()
+    raw = _csv(["币种（美元）；币种（港币）；"] + [""] * (len(header) - 1), [header, row])
+    view = preview(client, case, raw)
+    assert not view["automatic"] and view["table_summary"]["accepted"] == 0
+    import_preview_cache.discard(view["import_id"])
+    receipt = complete(client, case, view, ready=True)["result"]
+    cold_reopen(database)
+    assert not _observations(client, case)
+    assert _records(client, case, view)[3]["reason_code"] == "invalid_currency"
+    [binding] = [e for e in receipt["table_summary"]["mapping_evidence"] if e["field"] == "posting_amount"]
+    assert json.loads(binding["posting_declarations"]) == [
+        [1, 1, "account_currency", 1, 1, code, False] for code in ("USD", "HKD")]
+
+
+@pytest.mark.parametrize("heading", [
+    "交易后账户当前余额：分", "本方交易后账户当前余额〔分〕",
+    "交易后账户当前人民币余额 单位：分", "交易后账户当前人民币余额 单位=分", "交易后账户当前人民币余额（单位＝分）",
+])
 def test_rival_balance_punctuation_keeps_its_own_scale(heading):
     header, rows = _books(heading, scale=100)
     assert _directions(_parse(header, rows)) == [_payment(row) for row in rows]
