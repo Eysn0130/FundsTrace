@@ -46,7 +46,7 @@ export async function apply(ctx) {
 }
 
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition}) {
-  const tasks = new Map(), sessions = new Map(), awaitingRoute = new Map();
+  const tasks = new Map(), sessions = new Map(), undelivered = new Map();
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
   const matches = (task, message) => task.messageId === message.id && task.requestId === message.source.rpcId;
@@ -84,9 +84,10 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       // Stop only the active investigation, including a retry already
       // prepared by the provider. Another window's queued inputs stay put.
       const {agent, messageId, turn} = task;
-      const stop = current(task) && (!task.routed || task.calls.size || task.reads?.size);
+      const unsent = !task.routed || undelivered.get(task.sessionId) === task;
+      const stop = current(task) && (unsent || task.calls.size || task.reads?.size);
       end(task);
-      if (agent && !task.routed) {
+      if (agent && unsent) {
         // A user stop can leave an idle inbox. Otherwise remember the
         // occurrence through a steer/edit until the driver settles.
         if (agent.status === 'idle') agent.inbox.remove(messageId);
@@ -222,10 +223,10 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (status !== 'idle') { interrupted.delete(session); return; }
     // Session observers cannot append reentrantly. Publish the replacement
     // here, before either a native wake or our hook resumes the queue.
-    const pending = awaitingRoute.get(session.id);
+    const pending = undelivered.get(session.id);
     if (pending?.agent === agent) {
       retireInput(ctx, session, pending.inputSeq);
-      awaitingRoute.delete(session.id);
+      undelivered.delete(session.id);
     }
     settleInbox(agent);
     withdrawn.delete(agent);
@@ -263,10 +264,10 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     }
     const task = sessions.get(session.id);
     if (task && task.agent.session === session && !task.routed) {
-      if (event.type === 'step/start' && event.data.turn === task.turn) task.opened = true;
-      if (task.opened && event.type === 'user/message' && event.surfaceOp === 'append' && matches(task, event.data)) {
+      if (event.type === 'step/start' && event.data.turn === task.turn) task.step = event.data.step;
+      if (task.step && event.type === 'user/message' && event.surfaceOp === 'append' && matches(task, event.data)) {
         task.inputSeq = event.seq;
-        awaitingRoute.set(session.id, task);
+        undelivered.set(session.id, task);
       }
     }
     if (event.type !== 'turn/end') return;
@@ -281,26 +282,44 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (!task || task.agent.session !== session || task.turn !== turn) return;
     // DSH restores an unopened claim to the head before turn/end. Detach
     // its tools, keeping the same revocable registration and deadline.
-    if (!task.opened && !task.routed && task.agent.inbox.nextTurn.some(m => matches(task, m)))
+    if (!task.step && !task.routed && task.agent.inbox.nextTurn.some(m => matches(task, m)))
       releaseStep(task);
     else end(task);
   });
   ctx.on('agent/disposed', ({agent}) => {
-    if (awaitingRoute.get(agent.session.id)?.agent === agent) awaitingRoute.delete(agent.session.id);
+    if (undelivered.get(agent.session.id)?.agent === agent) undelivered.delete(agent.session.id);
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);
+  });
+  // Headers permit the route before pi-ai sends the body. Only content
+  // returned on this input's own live attempt confirms its delivery.
+  ctx.on('agent/assistant-stream', ({agent, frame}) => {
+    const task = undelivered.get(agent.session.id);
+    if (!task || task.agent !== agent || !current(task) || task.signal?.aborted) return;
+    if (frame.type === 'start') {
+      if (frame.turn === task.turn && frame.step === task.step) task.attemptId = frame.attemptId;
+      return;
+    }
+    if (!task.attemptId || frame.attemptId !== task.attemptId) return;
+    if (frame.type === 'end') { task.attemptId = undefined; return; }
+    if (frame.type !== 'chunk' || !task.routed) return;
+    const {chunk} = frame;
+    const content = chunk.type === 'block-end' ? chunk.block : chunk;
+    const text = ['text-delta','reasoning-delta','text','reasoning'].includes(content.type) && content.text;
+    const tool = content.type === 'tool-call-delta' ? content.name || content.argumentsDelta
+      : content.type === 'tool-call' && content.name;
+    if (text || tool) undelivered.delete(task.sessionId);
   });
   // Check the effective pi-ai route on every model step. A saved provider name
   // alone cannot authorize a call or send earlier case results to another model.
   ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
     const task = sessions.get(request.sessionId);
     if (local(request) && request.baseURL !== relay) { end(task); throw unavailable(); }
-    const pending = awaitingRoute.get(request.sessionId);
+    const pending = undelivered.get(request.sessionId);
     if (!request.purpose && pending && (pending !== task || task.signal?.aborted)) throw unavailable();
     if (task && !request.purpose) {
       if (!local(request) || request.baseURL !== task.address) { end(task); throw unavailable(); }
       if (!task.routed) {
         const headers = next();
-        awaitingRoute.delete(request.sessionId);
         task.proposed = false;
         task.routed = true;
         send({type:'ftdb.claim', id:task.id, sessionId:request.sessionId, requestId:task.requestId, address:request.baseURL});

@@ -49,8 +49,8 @@ class Receiver extends LlmAdapter {
   async resolveModel(provider,id){return {provider,id,name:id,inputModalities:['text']};}
   async *stream(opts) {
     if (opts.provider===provider) ctx.waterfall('llm-pi-ai/request-headers',{...opts,baseURL:address},{},()=>({}));
-    const messages=JSON.stringify(opts.messages);
-    const text=opts.messages.findLast(m=>m.source?.kind==='user')?.content[0]?.text;
+    if(pause?.beforeReceive)await pause.beforeReceive(opts);
+    const messages=JSON.stringify(opts.messages), text=opts.messages.findLast(m=>m.source?.kind==='user')?.content[0]?.text;
     const tools=opts.tools?.filter(t=>t.name.startsWith(prefix)).length??0;
     const skill=(await ctx.skills.list({scope:ctx.agents.get(opts.sessionId)})).some(s=>s.name==='case-database');
     const events=await ctx.agents.get(opts.sessionId).session.readEvents();
@@ -321,12 +321,13 @@ try{
     }finally{finish.resolve();}
   });
   for(const kind of ['stop then unbind','stop then resume','stop then remove','unbind before delivery',
-    'stop before delivery','unbind after delivery'])await scenario('claimed input '+kind,async()=>{
+    'stop before delivery','unbind after delivery','stop after route','unbind after route',
+    'stop after delivery'])await scenario('claimed input '+kind,async()=>{
     const first=generation,ticket=second();
     const send2=text=>ask(text,null,randomUUID(),{ticket});
     const returned=kind.startsWith('stop then');
     const stopped=kind.startsWith('stop');
-    const delivered=kind==='unbind after delivery', resume=kind==='stop then resume';
+    const routed=kind.endsWith('after route'), delivered=kind.endsWith('after delivery'), resume=kind==='stop then resume';
     const checkGrants=async expected=>{
       // The sidecar receives Main's revoke over HTTP after the driver is idle.
       for(let i=0;grants.size>expected.length&&i<100;i++)await new Promise(r=>setTimeout(r,5));
@@ -345,30 +346,40 @@ try{
       intercepted=true;
       queueMicrotask(()=>{accepted=commands.cancel({sessionId:agent.id}).accepted;});
     });
-    const stopStream=ctx.on('llm/stream',(request,next)=>{
-      if(returned||delivered||intercepted||ids(request.messages).at(-1)!==b.id)return next();
+    const interrupt=async signal=>{
       intercepted=true;
+      if(stopped)accepted=commands.cancel({sessionId:agent.id}).accepted;
+      else unbind();
+      await tick();
+      cause=signal.reason?.kind;
+      signal.throwIfAborted();
+    };
+    const stopStream=ctx.on('llm/stream',(request,next)=>{
+      if(returned||delivered||routed||intercepted||ids(request.messages).at(-1)!==b.id)return next();
       return (async function*(){
-        if(stopped)accepted=commands.cancel({sessionId:agent.id}).accepted;
-        else unbind();
-        await tick();
-        cause=request.signal.reason?.kind;
-        request.signal.throwIfAborted();
+        await interrupt(request.signal);
         yield* next();
       })();
     });
-    const stopReceipt=ctx.on('llm-pi-ai/request-headers',(request,_,proceed)=>{
-      received.push(ids(request.messages));
+    // Allow Main to receive the claim before the receiver accepts any body.
+    pause.beforeReceive=async request=>{
+      const batch=ids(request.messages);
+      if(routed&&batch.at(-1)===b.id&&!intercepted){
+        await tick();
+        await interrupt(request.signal);
+      }
+      received.push(batch);
       const last=request.messages.at(-1);
       if(last.role==='tool'&&JSON.stringify(last).includes(marker))tails.push(last.toolCallId);
-      return proceed();
-    });
+    };
     try{
       if(delivered)blocked={method:'tools/call',started:Promise.withResolvers(),resume:Promise.withResolvers()};
       pause.resume.resolve();
       if(delivered){
         await blocked.started.promise;
-        unbind();await tick();blocked.resume.resolve();
+        if(stopped)accepted=commands.cancel({sessionId:agent.id}).accepted;
+        else unbind();
+        await tick();blocked.resume.resolve();
       }
       const outcomes=await settled();
       if(!returned&&!delivered)assert.equal(cause,stopped?'user':'hook');
@@ -383,7 +394,7 @@ try{
         else if(!resume){unbind();await tick();}
         assert.deepEqual(ids(agent.inbox.nextTurn),resume?[b.id,c.id]:[c.id]);
         await checkGrants(resume?[grantB,grantC]:[grantC]);
-        assert.deepEqual(received,[]);
+        assert.deepEqual(received,delivered?[[hold,b.id]]:[]);
         await send2('continue');await settled();
       }else assert.deepEqual(outcomes,['completed','hook','completed']);
       const events=await agent.session.readEvents();
@@ -410,7 +421,7 @@ try{
         try{assert.deepEqual(ids(restored.agent.session.deriveMessages()),withC);}
         finally{await restored.dispose();}
       }
-    }finally{stopClaim();stopStream();stopReceipt();}
+    }finally{stopClaim();stopStream();}
   });
   await scenario('undelivered input with reference',async()=>{
     const ref=formatSessionReferenceMention({sessionId:agent.id,label:'synthetic'});
