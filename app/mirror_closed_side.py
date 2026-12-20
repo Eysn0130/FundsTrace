@@ -227,23 +227,6 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
     return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds))
 
 
-def _nonbook_rows(case_id):
-    """Apply the physical balance chain's source restrictions to time-ordered proofs too."""
-    excluded = [row["source_id"] for row in db.q_raw(
-        "select source_id,mapping_json from import_sources where case_id=?", [case_id])
-        if (heading := balance_chain._balance_heading(row["mapping_json"])) is not None
-        and not balance_chain.eligible_heading(heading)]
-    return {row["flow_id"] for row in db.q_raw(f"""
-        select fs.flow_id from flow_sources fs
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
-        where fs.case_id=? and op.active is distinct from false and r.disposition<>'removed'
-          and (fs.source_id in (select unnest(?::varchar[]))
-               or (r.details_json like '%{balance_chain.BOOK_KIND_FIELD}%'
-                   and json_extract_string(r.details_json,'$.{balance_chain.BOOK_KIND_FIELD}')=?))""",
-        [case_id, excluded, balance_chain.LIABILITY_BOOK])}
-
-
 def _closures(case_id, groups, horizon):
     """Both W5 and the shorter run use the same admissible balances and other-book checks.
     Only W5 needs a posting strictly beyond each end of the proof window."""
@@ -253,7 +236,6 @@ def _closures(case_id, groups, horizon):
         return {}, {}
     ledgers = {(own, currency) for own, currency, _, _ in spans}
     timelines, intervals, undated, withheld, reach = balance_chain._movement_index(case_id, ledgers)
-    withheld.update(_nonbook_rows(case_id))
 
     def closes(span, members=None):
         own, currency, start, end = span

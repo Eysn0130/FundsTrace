@@ -966,6 +966,25 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
+def _nonbook_rows(case_id):
+    """Apply the physical balance chain's source restrictions to time-ordered proofs too."""
+    from . import db
+
+    excluded = [row["source_id"] for row in db.q_raw(
+        "select source_id,mapping_json from import_sources where case_id=?", [case_id])
+        if (heading := _balance_heading(row["mapping_json"])) is not None
+        and not eligible_heading(heading)]
+    return {row["flow_id"] for row in db.q_raw(f"""
+        select fs.flow_id from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        where fs.case_id=? and op.active is distinct from false and r.disposition<>'removed'
+          and (fs.source_id in (select unnest(?::varchar[]))
+               or (r.details_json like '%{BOOK_KIND_FIELD}%'
+                   and json_extract_string(r.details_json,'$.{BOOK_KIND_FIELD}')=?))""",
+        [case_id, excluded, LIABILITY_BOOK])}
+
+
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     """Index account and counterpart movements once, before judging any window."""
     from . import db, time_precision
@@ -1076,6 +1095,10 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             blocked = _withheld_segments(case_id, chains, statements)
             withheld.update(int(key) for key, (pairs, _) in places.items()
                             if any(scope in blocked for scope, _ in pairs))
+    # The same index supplies the two-book and closed-side proofs. A manual
+    # mapping preserves a balance value but cannot change its stated meaning.
+    if timelines:
+        withheld.update(_nonbook_rows(case_id))
     return timelines, intervals, undated, withheld, reach
 
 

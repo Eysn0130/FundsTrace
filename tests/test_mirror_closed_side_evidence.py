@@ -135,3 +135,30 @@ def test_manual_pair_survives_and_checks_clock_at_written_precision(client, data
     sides = {int(r["id"]): "payer" if r["raw_self_account"] == a else "payee" for r in _rows(client, cid, cell)}
     outcome = mirror_closed_side.prove(cid, mirror_pairs._GroupPairs(cid, sides))
     assert outcome.reason == ("clock_order_refuted" if refuted else None)
+
+
+@pytest.mark.parametrize("heading,folded", [
+    ("账户可用余额", False), ("日终余额", False), ("余额（可用）", False), ("余额（对方）", False),
+    ("账户余额", True), ("交易余额（元）", True),
+])
+def test_a_120_second_match_requires_book_balances_on_the_registered_sources(
+        client, database, make_case, heading, folded):
+    case = make_case()
+    cell = _cell(81, [(0, 3)])
+    for name, blob in _render([cell]).items():
+        blob = blob.replace("余额".encode(), heading.encode(), 1)
+        path = f"/api/v1/cases/{case}/imports"
+        view = client.post(path + "/preview", files={"file": (name, blob)}).raise_for_status().json()
+        view = client.post(f"{path}/{view['import_id']}/preview", json={
+            "mode": "B", "mapping": {**view["mapping"], "balance": heading}}).raise_for_status().json()
+        assert view["mapping"]["balance"] == heading
+        assert complete(client, case, view)["stage"] == "done"
+
+    # Eight distinct bookends of one yuan; the two 300-yuan observations
+    # are counted separately until the rule can independently prove both books.
+    expected = (9, [{"currency": "CNY", "amount": "308.00"}], 1) if folded else (
+        10, [{"currency": "CNY", "amount": "608.00"}], 0)
+    assert counted(client, case) == expected
+    _reopen(database)
+    assert counted(client, case) == expected
+    _check_pairs(peers(client, case), cell, folded, 1)
