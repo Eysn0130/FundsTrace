@@ -381,3 +381,97 @@ def test_pre_binding_recovery_never_acquires_the_probes_column_grant(
         assert staged(client, case, new).status_code == (200 if explicit else 409)
         assert_registration(client, database, case, new, job["result"])
     assert active_sources(case) == [iid]
+
+
+@pytest.mark.parametrize("stage,target,fault", [
+    ("startup", "copy", "source_missing"),
+    ("parsing", "copy", "source_changed"),
+    ("ready", "copy", "source_changed"),
+    ("ready", "copy", "source_missing"),
+    ("ready", "original", "source_changed"),
+    ("importing", "copy", "source_changed"),
+    ("ready", "copy", "source_unreadable"),
+])
+def test_recovery_keeps_the_accepted_replacement_across_probe_rollback(
+        client, make_case, database, monkeypatch, stage, target, fault):
+    case = make_case()
+    old = preview(client, case, COMPLETE)
+    receipt = complete(client, case, old, ready=True)["result"]
+    new = manual(client, case, old)
+    iid = new["import_id"]
+    url = endpoint(case, new)
+    body = {"mode": new["mode"], "mapping": new["mapping"]}
+    revision = new["ready_evidence"]["revision"]
+    stopped = threading.Event()
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "_run", lambda _iid: stopped.set())
+        assert client.post(url + "/commit", json=body).json()["started"] and stopped.wait(10)
+    tamper_identity(database, iid)
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+
+    # Vary only the file at the real check, before or after taking the
+    # probe's manifest. Let the actual verification and rollback run.
+    path = imports._path((old if target == "original" else new)["import_id"], ".csv")
+    check = imports.require_replacement
+    real_open = imports.os.open
+    observed = []
+
+    def busy(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("temporary synthetic sharing violation")
+        return real_open(file, *args, **kwargs)
+
+    def at_check(session, request, **kwargs):
+        if session["import_id"] != iid or session.get("stage") != stage or observed:
+            return check(session, request, **kwargs)
+        with monkeypatch.context() as patch:
+            if fault == "source_missing":
+                path.unlink()
+            elif fault == "source_changed":
+                change(path, COMPLETE.replace(b"SYN-C", b"SYN-X"))
+            else:
+                patch.setattr(imports.os, "open", busy)
+            try:
+                return check(session, request, **kwargs)
+            except imports.ServiceError as error:
+                observed.append(error.code)
+                raise
+
+    with monkeypatch.context() as patch:
+        if stage == "startup":
+            path.unlink()
+            assert imports.recover_interrupted() == {"recovered": 1, "resumed": 0}
+        else:
+            patch.setattr(imports, "require_replacement", at_check)
+            imports.recover_interrupted()
+            imports.wait_resumed(15)
+            assert observed == [fault]
+    # Restore before even the first GET: polling a missing file would
+    # otherwise make a second observation and mask a lost revocation.
+    temporary = fault == "source_unreadable"
+    if not temporary:
+        change(path, COMPLETE)
+    [saved] = database.q_raw("select revoked_revision from import_sessions where import_id=?", [iid])
+    assert saved["revoked_revision"] == (None if temporary else revision)
+    job = client.get(url).raise_for_status().json()
+    [record] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": iid}).json()["items"]
+    expected = "source_unreadable" if temporary else "ready_evidence_unavailable"
+    assert job["stage"] == "error" and job["recoverable"]
+    assert record["attempt"] == (2 if stage == "importing" else 1)
+    assert job["error_code"] == record["error_code"] == expected
+    assert ("稍后重试" if temporary else "重新核对") in job["error"]
+    assert_registration(client, database, case, old, receipt)
+    if temporary:
+        assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+    else:
+        assert client.post(url + "/commit", json=body).status_code == 409
+        fresh = client.post(url + "/preview", json=body).raise_for_status().json()
+        assert not fresh["automatic"] and fresh["ready_evidence"]["revision"] != revision
+        assert client.post(url + "/commit", json=body).status_code == 409
+        assert client.post(url + "/commit", json={**body, "ready_revision": revision}).status_code == 409
+        assert_registration(client, database, case, old, receipt)
+        body["ready_revision"] = fresh["ready_evidence"]["revision"]
+        assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+    result = finished(client, case, iid)
+    assert result["stage"] == "done" and not client.post(url + "/commit", json=body).json()["started"]
+    assert_registration(client, database, case, new, result["result"])
