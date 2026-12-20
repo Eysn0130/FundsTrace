@@ -1,5 +1,6 @@
 """Run one approved local review using a pinned official Harness installation."""
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import file_digest
 import json
@@ -9,7 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
@@ -420,6 +421,34 @@ class ReviewHost:
         # Under self._guard. Whether the run that began at `start` was cancelled or interrupted.
         return self._cancelled or self._interrupted is not None and self._interrupted >= start
 
+    @contextmanager
+    def _workspace(self):
+        prefix = "funds-trace-official-review-"
+        if self._container is None:
+            with TemporaryDirectory(prefix=prefix) as dirname:
+                yield Path(dirname).resolve()
+            return
+        # The Harness can create session files deeper than MAX_PATH. Keep
+        # the extended path for Python's cleanup, never for Node or its URIs.
+        self.facts = None
+        temporary = None
+        try:
+            parent = Path(gettempdir()).resolve()
+            temporary = TemporaryDirectory(prefix=prefix, dir=_long(parent))
+            yield isolation.private_workspace(parent / Path(temporary.name).name)
+        except InterruptedError:
+            raise
+        except (OSError, isolation.Unavailable):
+            self.facts = {"stopped": "container_access"}
+            raise ReviewEnded(UNAVAILABLE) from None
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.cleanup()
+                except OSError:
+                    self.facts = {"stopped": "workspace_cleanup"}
+                    raise ReviewEnded(UNAVAILABLE) from None
+
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             check_prompt=None, inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
         if protocol != wire.CHAT or not 1 <= gate_port <= 65535:
@@ -431,8 +460,7 @@ class ReviewHost:
         end = start + _SECONDS if deadline is None else min(start + wire.DECISION_SECONDS, deadline)
         _remaining(end)
         cli = self._verified()
-        with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
-            workspace = Path(dirname).resolve()
+        with self._workspace() as workspace:
             home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
             profile = home / "profiles" / runtime.PROFILE
             for folder in (cache, empty, profile):
