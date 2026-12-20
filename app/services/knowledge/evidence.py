@@ -109,6 +109,22 @@ def _statement(text):
 def _named_statements(text, pattern):
     """Scope each filename separately, even if a sentence closes two citations."""
     text = visible_text(text)
+    if "|" in text:
+        # A source in a table applies to all fields in that row, wherever
+        # the source column appears. Keep the header for each local check.
+        remaining = []
+        for block in amount_binding.blocks(text):
+            if isinstance(block, amount_binding.TableRow):
+                body = pattern.sub(" ", block.markdown)
+                for value in block.source_fields():
+                    if not pattern.search(value):
+                        yield value, body
+                for hit in pattern.finditer(block.markdown):
+                    yield hit[1] or hit[0], body
+                remaining.append(body + "\n")
+            else:
+                remaining.append(block)
+        text = "\n".join(remaining)
     # Punctuation inside a registered title is not a sentence boundary.
     plain = pattern.sub(lambda hit: " " * len(hit[0]), text)
     start = 0
@@ -193,7 +209,8 @@ _RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|�
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
     r"|(?P<refund>已(?:经|成功|完成)?退款(?![到入]账)|退款(?:已)?(?:完成|成功))"
-    rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)|支付(?:已)?(?:完成|成功))"
+    rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
+    r"|支付(?:已)?(?:完成|成功)|实付(?=\s*(?:金额|[（(:：]|\d)))"
     r"|(?P<settled>已经?结清|结清了)"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
     rf"|(?P<arrival>(?:已经?|(?<=未)|(?<=没有)|(?<=并非)|(?<=不曾)|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
@@ -248,10 +265,10 @@ class Records(NamedTuple):
     def read(cls, blocks):
         records = cls(set(), set(), set())
         for text in blocks:
-            text = amount_binding.assertion_text(text, carrier=True)
+            text, observations = amount_binding.assertions(text, carrier=True)
             records.identifiers.update(s for s in subjects(text) if s.number)
             records.outcomes.update(outcome for outcome, _ in results(text))
-            records.amounts.update(amount_binding.facts(text))
+            records.amounts.update(observations)
         return records
 
     @classmethod
@@ -303,12 +320,11 @@ def unsupported_result(text, found, question=""):
 
 def record_risk(text, records, question="", *, named=False):
     try:
-        text = amount_binding.assertion_text(text)
+        text, claims = amount_binding.assertions(text, question)
     except ValueError:
         return "amount"
     if unsupported_result(text, records.outcomes, question):
         return "result"
-    claims = amount_binding.claims(text, question)
     if claims and not amount_binding.supported(claims, records.amounts, question):
         return "amount"
     # An unqualified "this sum arrived" cannot silently replace a smaller,
@@ -319,7 +335,7 @@ def record_risk(text, records, question="", *, named=False):
             continue
         receipts = [f for f in records.amounts if f.role == "到账" and same_subject(target, f.owners)]
         for claim in claims:
-            if not claim.role and same_subject(target, claim.owners) and any(
+            if claim.value is not None and not claim.role and same_subject(target, claim.owners) and any(
                     r.uncertain or (r.currency, r.value) != (claim.currency, claim.value) for r in receipts):
                 return "amount"
     # In a multi-file answer the entire question must be grounded, but each
@@ -346,9 +362,16 @@ class SourceNames:
     def __init__(self, documents):
         labels = {}
         self.originals = {}
+        self._split = {}
+        self._whole = {}
         for doc in documents:
             parts = doc.get("parts") or [doc]
             keys = frozenset(p["id"] for p in parts)
+            # In the Wiki projection locations have just been regenerated
+            # from immutable bytes. An engine part can end *inside* a line.
+            positions = [i for p in parts for i in p.get("positions", ())]
+            if len(set(positions)) < len(positions):
+                self._split[doc["id"]] = doc.get("locations", ())
             labels.setdefault(doc["name"].casefold(), set()).add(keys)
             for part in parts:
                 key = part["id"]
@@ -357,6 +380,17 @@ class SourceNames:
                     labels.setdefault(name.casefold(), set()).add(frozenset({key}))
         self.pattern = _file_pattern(labels)
         self.scopes = {name: next(iter(options)) for name, options in labels.items() if len(options) == 1}
+
+    def split_originals(self, sources):
+        """Rebuild cut lines once per Wiki snapshot, only for documents in scope."""
+        result = {}
+        for key in sources:
+            doc, _ = self.originals[key]
+            if doc in self._split:
+                if doc not in self._whole:
+                    self._whole[doc] = Records.read(block["text"] for block in self._split[doc])
+                result[key] = self._whole[doc]
+        return result
 
     def select(self, text, allowed):
         """Each explicit label must overlap the prior question and retrieval scope."""
@@ -409,18 +443,29 @@ class SourceNames:
         return self.pattern.sub(replace, text), cited
 
 
-def citation_risk(text, sources, names, question=""):
+def citation_risk(text, sources, names, question="", *, originals=None):
     """Check each attribution before accepting the combined set of facts."""
     selected = names.select(text, sources.keys())
     if selected is None:
         return "identifier"
+    plain = names.pattern.sub(" ", text)
+    if originals is None:
+        originals = names.split_originals(sources)
+    if originals:
+        # A complete physical row may veto the reading of a cut unit or
+        # qualification. It cannot add any facts to the cited part/chunk.
+        complete = Records.combine((sources | originals).values())
+        if reason := record_risk(plain, complete, question):
+            return reason
+        sources = {k: local.common(originals[k]) if k in originals else local
+                   for k, local in sources.items()}
     for name, body in _named_statements(text, names.pattern):
         keys = names.scopes.get(name.casefold(), frozenset()).intersection(selected)
         if not keys:
             return "identifier"
         if reason := record_risk(body, Records.combine(sources[key] for key in keys), question, named=True):
             return reason
-    return record_risk(names.pattern.sub(" ", text), Records.combine(sources[key] for key in selected), question)
+    return record_risk(plain, Records.combine(sources[key] for key in selected), question)
 
 
 def _verified_records(folder, pairs, names, requested, question, answer):
@@ -430,20 +475,21 @@ def _verified_records(folder, pairs, names, requested, question, answer):
     for doc, chunk in pairs:
         chunks.setdefault(chunk.get("knowledge_id", doc["id"]), []).append(chunk["content"])
     retrieved = {key: Records.read(texts) for key, texts in chunks.items()}
-    physical, common = [], {}
+    physical, common = {}, {}
     for doc in {d["id"]: d for d, _ in pairs}.values():
         spans = []
         blocks = reread(folder, doc, spans=spans)
+        whole = Records.read(block["text"] for block in blocks)
         for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
-            records = Records.read(blocks[i]["text"][start:end] for i, start, end in locations)
-            physical.append(records)
+            physical[part["id"]] = whole
             if part["id"] in requested:
+                records = whole if len(spans) == 1 else Records.read(
+                    blocks[i]["text"][start:end] for i, start, end in locations)
                 common[part["id"]] = records.common(retrieved[part["id"]])
     common = names.bind_question(question, common)
     question = names.pattern.sub(" ", question)
     plain = names.pattern.sub(" ", answer)
-    return (citation_risk(answer, common, names, question)
-            or record_risk(plain, Records.combine(physical), question)
+    return (citation_risk(answer, common, names, question, originals=physical)
             or record_risk(plain, Records.combine(retrieved.values()), question))
 
 
