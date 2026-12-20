@@ -133,6 +133,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           "bank_endpoints_repreview": "原表的账号、卡号核对结果已改变。请按同一原件重新预览后确认。",
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            unit_statement_reading.REPREVIEW: unit_statement_reading.REPREVIEW_MESSAGE,
            identity_reading.REPREVIEW: identity_reading.REPREVIEW_MESSAGE,
@@ -462,7 +463,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
            amount_sign=None, structure_reading=True, source_name="", cell_reading=True, balance_reading=True,
-           long_numbers=True):
+           long_numbers=True, bank_endpoints=True):
     if not balance_reading:
         # The former balance reading, for the reading gate's comparison.
         with table_import.historical_balance_reading():
@@ -479,7 +480,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
-                          cell_reading=cell_reading, long_numbers=long_numbers)
+                          cell_reading=cell_reading, long_numbers=long_numbers, bank_endpoints=bank_endpoints)
     if not cell_reading:
         # The historical cell reading, for the reading gate's comparison.
         with table_import.historical_cell_reading():
@@ -496,7 +497,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                           transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
-                          long_numbers=long_numbers)
+                          long_numbers=long_numbers, bank_endpoints=bank_endpoints)
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     if amount_sign is None:
@@ -603,7 +604,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
                                                 _amount_sign=amount_sign,
                                                 _structure_reading=structure_reading, _source_name=source_name,
-                                                _long_numbers=long_numbers,
+                                                _long_numbers=long_numbers, _bank_endpoints=bank_endpoints,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -1922,7 +1923,7 @@ def _reject_nonposting_amount_mapping(columns, mapping, profile):
 
 
 def _invalid_bank_mapping():
-    return ServiceError(422, "invalid_mapping", "银行名称、开户行和账号或卡号须按各自原列核对")
+    return ServiceError(422, "invalid_mapping", "银行名称、开户行、账号、卡号和金额须按各自原列核对")
 
 
 def _table_mapping(mode, mapping, columns, *, profile, check_column_roles=False):
@@ -2667,9 +2668,14 @@ def _unit_version(request):
     return unit_statement_reading.saved(_session_reading(request, unit_statement_reading.RECEIPT_KEY))
 
 
+def _bank_endpoints(request):
+    return _session_reading(request, table_import.BANK_ENDPOINT_KEY) == table_import.BANK_ENDPOINT_VERSION
+
+
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
+            "bank_endpoints": _bank_endpoints(request),
             "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
@@ -3261,6 +3267,7 @@ def _reading_outcome(parsed, details=frozenset()):
 # their readings here.
 READINGS_KEY = "_readings"
 _READING_GATES = {
+    table_import.BANK_ENDPOINT_KEY: (table_import.BANK_ENDPOINT_VERSION, "bank_endpoints_repreview"),
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
@@ -3278,6 +3285,7 @@ _READING_GATES = {
 _OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
                               "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
 _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
+_READING_DETAILS[table_import.BANK_ENDPOINT_KEY] = _OUTCOME_DETAILS | {"source_ledger_evidence"}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
@@ -3306,6 +3314,8 @@ def _reading_off(name, request):
     compares against none; one saved under a retired version is never
     compared (_refuse_changed_readings).
     """
+    if name == table_import.BANK_ENDPOINT_KEY:
+        return {"bank_endpoints": False}
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
     if name == table_amount_sign.RECEIPT_KEY:
@@ -3332,6 +3342,7 @@ def _readings_off(names, request):
 
 
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
+                  table_import.BANK_ENDPOINT_KEY: "银行账号和卡号读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
@@ -3393,6 +3404,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     for name in pending:
         if name == same_ledger_repeat.RECEIPT_KEY:
             continue  # Read while binding: _refuse_same_ledger_repeats.
+        if name == table_import.BANK_ENDPOINT_KEY and not (plan or {}).get(table_import.BANK_ENDPOINT_KEY):
+            continue
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
         if name == table_amount_sign.RECEIPT_KEY:
@@ -3503,12 +3516,15 @@ def _parse_committed(session, request):
             run_mode = request["mode"] if not is_table or overrides else None
             run_mapping = (import_column_decision.mapping_without_frozen(request, request["mapping"])
                            if not is_table or overrides else None)
+            pending = _pending_readings(request) if is_table else []
+            # The preview cache key describes the source and mapping, not the
+            # reading version. Compare the current parse with the frozen one.
+            check_endpoints = table_import.BANK_ENDPOINT_KEY in pending and profile in table_import.BANK_ENDPOINT_PROFILES
             try:
-                if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                if not check_endpoints and not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                     parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
             except (OSError, ValueError):
                 raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-            pending = _pending_readings(request) if is_table else []
 
             def former(**off):
                 source.seek(0)
@@ -3532,6 +3548,8 @@ def _parse_committed(session, request):
                                  table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
                                  same_ledger_repeat.RECEIPT_KEY} and (
+                                 name != table_import.BANK_ENDPOINT_KEY
+                                 or profile in table_import.BANK_ENDPOINT_PROFILES) and (
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
@@ -4070,6 +4088,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
                                       _unit_statement=_unit_version(stored),
+                                      _bank_endpoints=_bank_endpoints(stored),
                                       _amount_sign=table_amount_sign.session_read(stored),
                                       _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                                       _source_name=session["filename"])
@@ -4217,6 +4236,7 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
                    _structure_reading=table_structure_reading.session_reading(_session_reading(stored, table_structure_reading.RECEIPT_KEY)),
                    _source_name=session["filename"],
+                   _bank_endpoints=_bank_endpoints(stored),
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
                    _unit_statement=_unit_version(stored), _amount_sign=table_amount_sign.session_read(stored))

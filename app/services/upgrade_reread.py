@@ -129,13 +129,15 @@ from .cases import ServiceError
 #      posted; preserve signed headers, independent witnesses and uncertain times.
 #  29  amount-sign-reading-v7: honor the posting's own scale and currency.
 #      An unreadable posting cannot be replaced by the transaction amount.
-REREAD_GENERATION = 29
+#  30  bank-endpoints-v1: check competing counterparty account and card
+#      columns against each physical row, including ordinary workbooks.
+REREAD_GENERATION = 30
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {29: "0435c0a6efaefb61723ef93e37e20835"}
+READINGS_PINNED = {30: "e6f187bfa984de43b578648131b914d9"}
 
 
 def readings_digest():
@@ -177,6 +179,8 @@ def current_readings(parser_version, *, amount_sign=None):
     from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
+    if parser_version in table_import.BANK_ENDPOINT_PROFILES:
+        readings[table_import.BANK_ENDPOINT_KEY] = table_import.BANK_ENDPOINT_READING
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):

@@ -33,7 +33,7 @@ from . import import_progress, money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
     counter_instrument_role, document_number_header, identity_field,
-    payer_bank_identifier, reported_counter_bank_name_header,
+    opening_institution_field, payer_bank_identifier, reported_counter_bank_name_header, reported_instrument_field,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import table_amount_sign, table_status
@@ -460,6 +460,10 @@ CONTRACT_PROFILES = frozenset((CONTRACT_PROFILE, *DIRECTION_PROFILES))
 FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
+BANK_ENDPOINT_KEY = "bank_endpoints"
+BANK_ENDPOINT_VERSION = 1
+BANK_ENDPOINT_READING = "bank-endpoints-v1"
+BANK_ENDPOINT_PROFILES = STRUCTURE_PROFILES | {VOUCHER_REFERENCE_EVIDENCE_PROFILE}
 COUNTER_BANK_NAME_POLICY_KEY = "_counter_bank_name_policy"
 COUNTER_BANK_NAME_POLICY = "reported-counter-bank-name-v1"
 ORDINARY_COUNTER_BANK_ROLE_PROFILES = (REFERENCE_ROLE_PROFILES & SUPPORTED_PROFILES) - TRIAL_TABLE_PROFILES
@@ -4912,6 +4916,8 @@ def source_readings(plan):
     upgrade re-read (upgrade_reread.current_readings) asks this same test.
     """
     readings = dict(table_structure_reading.readings_of(plan))
+    if plan.get(BANK_ENDPOINT_KEY):
+        readings[BANK_ENDPOINT_KEY] = BANK_ENDPOINT_READING
     if plan.get(BALANCE_AFFECTED):
         readings[BALANCE_READING_RECEIPT_KEY] = BALANCE_READING
     from .services import trial_trace_decision
@@ -5162,6 +5168,11 @@ def _field(row, candidates, name, issues, *, normalize=None):
                 except (ValueError, OverflowError):
                     issues.append("unsafe_account_number")
         text = _text(value)
+        if text and candidate.get("counter_checks") and not _identity_placeholder(text):
+            for index in candidate["counter_checks"]:
+                other = _field(row, {name: [{"index": index}]}, name, issues)
+                if other and not _identity_placeholder(other) and not _same_identity(text, other):
+                    issues.append("conflicting_field")
         if text and candidate.get("ordinary_checks"):
             for index, heading in candidate["ordinary_checks"]:
                 other = _ordinary_value(name, heading, row[index]) if index < len(row) else None
@@ -7756,10 +7767,64 @@ def _pending_query_names(document, headers, candidates, profile, header_row, *, 
             "reason": "查询条件不能确定本方户名，请核对原列。", "cells": cells})
 
 
+_BANKS = {"counter_bank", "payer_bank", "payee_bank"}
+_BANK_ALIASES = {alias: field for field in _BANKS for alias in _ALIASES[field]}
+_PARTY_ALIASES = {alias for field, aliases in _ALIASES.items()
+                  if field.endswith(("_account", "_card", "_name")) for alias in aliases}
+# Match a complete bank attribute. 对方银行账号 and 对方银行卡号 name
+# instruments, whereas 对方账号开户行 names the opening bank.
+_BANK_HEADER = re.compile(
+    r"(?:(?P<counter>(?:交易)?对(?:方|手方?|端)|counterparty|counter)|(?P<own>本方|本人|本端|我方|本|我|own|self))?"
+    r"(?:(?:银行)?(?:[账帐][号户]|卡号))?"
+    r"(?:(?P<opening>开户(?:银?行|机构)(?:名称?)?)|银行|银?行名称?|bank(?:name)?)"
+)
+
+
+def bank_fields(heading):
+    """None means no bank declaration. An empty set means retain as source only."""
+    if reported_counter_bank_name_header(heading):
+        return {"counter_bank_name"}
+    if match := _BANK_HEADER.fullmatch(heading):
+        if match["counter"]:
+            return {"counter_bank" if match["opening"] else "counter_bank_name"}
+        # No self-bank field exists. An opening bank without a stated side
+        # may still be chosen manually.
+        return _BANKS if match["opening"] and not match["own"] else set()
+    role = opening_institution_field(heading) or identity_field(heading) or _BANK_ALIASES.get(heading)
+    return {role} if role in _BANKS else None
+
+
+def bank_role_conflict(field, heading):
+    """Check a physical header without nominating an unrecognized column."""
+    allowed = bank_fields(heading)
+    if allowed is not None:
+        return field not in allowed
+    if field == "counter_bank_name":
+        return True
+    if field not in _BANKS and field not in ACCOUNT_CARD_FIELDS:
+        return False
+    role = _READING_FIELDS.get(heading) or _ORDINARY_ROLES.get(heading)
+    if (heading in _FINANCIAL_MONEY_HEADERS or heading in _CONTRACT_MONEY_HEADERS
+            or role in table_financial.MONEY_FIELDS or _SPLIT_SUFFIXED.get(heading)
+            or re.fullmatch(r".*金额(?:\([^()]*\)|\[[^]]*\]|/[^/]+)?", heading)):
+        return True
+    if field in _BANKS:
+        return bool(identity_field(heading) or reported_instrument_field(heading)
+                    or heading in _PARTY_ALIASES or heading in _OWN_IDENTITY_FIELDS
+                    or heading in _IDENTITY_TIERS or heading in _FAR_END_HEADINGS or _own_identity_heading(heading)
+                    or role in _REGION_IDENTITIES)
+    return role in ACCOUNT_CARD_FIELDS and field != role
+
+
 def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_reference=False,
             profile=IDENTITY_PROFILE, tiered_proof=None, manual_mapping_evidence=False, currency_deselected=False,
-            reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None):
+            reported_bank_name_roles=False, direction_alternatives=False, model_columns=None, region_rows=None,
+            bank_endpoints=None):
     """Resolve labels against this region's positions, never an earlier region."""
+    if bank_endpoints is None:
+        # Direct physical trials have no saved parser options. Historical
+        # parses supply their frozen switch for each actual region.
+        bank_endpoints = manual_mapping_evidence or bool(model_columns)
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
     candidates = _candidates(headers, profile, region_rows=region_rows)
@@ -7909,8 +7974,25 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         if bank_names:
             candidates["counter_bank_name"] = bank_names
             candidates["counter_bank"] = [item for item in candidates["counter_bank"] if item not in bank_names]
+    counter_columns = False
+    original_counter = candidates.get("counter_account", ())
     if profile in ENDPOINT_COLUMN_PROFILES:
         _partition_endpoint_columns(candidates, headers)
+    elif bank_endpoints and profile in BANK_ENDPOINT_PROFILES and (mode or _shape(candidates, profile)) != "A":
+        counter_columns = _ordinary_counter_columns(candidates, headers)
+    if bank_endpoints and profile in BANK_ENDPOINT_PROFILES and candidates.get("counter_account"):
+        # A repeated mapping must keep the whole-column validators, too.
+        if any(item.get("ordinary_checks") for item in candidates["counter_account"]):
+            counter_columns = True
+        # 对端账号 supplies an account only in a 本端 table. A second
+        # explicit number can still contradict the primary on this row.
+        checks = tuple(i for i, name in enumerate(contract_names)
+                       if _FAR_END_HEADINGS.get(name) == "counter_account"
+                       and not any(item["index"] == i for item in candidates["counter_account"]))
+        if checks:
+            for item in _identity_columns(candidates, "counter_account")[0]:
+                item["counter_checks"] = checks
+                counter_columns = True
     if (region_rows is not None and table_structure_reading.holder_names() and profile in READING_PROFILES
             and tiered_proof is None and (not manual_mapping_evidence or (mapping or {}).get("self_name"))):
         _holder_name_column(headers, candidates, profile, region_rows)
@@ -7943,6 +8025,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             error = "region_mapping_conflict"
             continue
         index = matches[0]
+        if (bank_endpoints and profile in ORDINARY_COUNTER_BANK_ROLE_PROFILES
+                and bank_role_conflict(field, contract_names[index])):
+            raise TableImportError("原列的银行、账卡或金额职责与映射冲突")
         if ((index in paired and field != "direction")
                 or (field == "direction" and index in original_amounts)):
             if strict:
@@ -7958,7 +8043,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         if field == "counter_bank_name" or profile == COUNTER_BANK_NAME_TAB_PROFILE and field == "counter_bank":
             pinned_mapping[field] = column
             continue
-        if profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS:
+        if (profile in ENDPOINT_COLUMN_PROFILES and field in ACCOUNT_CARD_FIELDS
+                or counter_columns and field in {"counter_account", "counter_card"} and candidates.get(field)):
             if index not in {item["index"] for item in candidates.get(field, ())}:
                 raise TableImportError("端点提案与原列的账或卡职责不一致")
             # Selection cannot discard other witnesses of the same role.
@@ -8079,6 +8165,10 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             candidates[field] = [explicit]
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
+    if bank_endpoints and profile in BANK_ENDPOINT_PROFILES:
+        for item in candidates.get("counter_bank", ()):
+            if bank_fields(contract_names[item["index"]]) == {"counter_bank"}:
+                item["independent_opening_bank"] = True
     if manual_mapping_evidence:
         for field, column in pinned_mapping.items():
             for item in candidates.get(field, ()):
@@ -8108,6 +8198,11 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     current_mapping.pop(field, None)
             else:
                 current_mapping[field] = labels[shown["index"]]
+    if (counter_columns and len(original_counter) == 1 and len(candidates.get("counter_account", ())) > 1
+            and original_counter[0]["index"] in {item["index"] for item in candidates["counter_account"]}):
+        # Preserve the original primary selection. All physical witnesses
+        # still have to agree on each row, including on a mapped replay.
+        current_mapping["counter_account"] = labels[original_counter[0]["index"]]
     if len(payer_banks) == 1:
         [bank] = payer_banks
         current_mapping["payer_account"] = labels[bank]
@@ -9311,13 +9406,29 @@ def _counter_scope(candidates, headers):
     return tuple(scope)
 
 
-def _partition_endpoint_columns(candidates, headers):
+def _ordinary_counter_columns(candidates, headers):
+    """Discover the same counterparty instruments in each ordinary region as in typed CSV.
+
+    A confirmed layout has no structure reading, but a registered literal
+    account alias is still a witness. Unknown labels never nominate a column.
+    """
+    scope = tuple("account" if _READING_FIELDS.get(_norm(_text(header))) == "counter_account" else kind
+                  for header, kind in zip(headers, _counter_scope(candidates, headers)))
+    declared = {index for index, kind in enumerate(scope) if kind in {"account", "card", "mixed"}}
+    native = {item["index"] for field in ("counter_account", "counter_card") for item in candidates.get(field, ())}
+    if not declared or (len(declared) == 1 and declared == native):
+        return False
+    _partition_endpoint_columns(candidates, headers, counter_scope=scope)
+    return True
+
+
+def _partition_endpoint_columns(candidates, headers, *, counter_scope=None):
     # Preserve native item metadata when supplying the corrected physical
     # grouping to the existing financial interpreter and mapping consumer.
     for field in ("counter_account", "counter_card"):
         for item in candidates.get(field, ()):
             item["source_name"] = _text(headers[item["index"]])
-    scope = _counter_scope(candidates, headers)
+    scope = counter_scope if counter_scope is not None else _counter_scope(candidates, headers)
     old = {i["index"]: i for field in ("counter_account", "counter_card") for i in candidates.pop(field, ())}
     for index, kind in enumerate(scope):
         if kind not in {"account", "card", "mixed"}:
@@ -9327,7 +9438,11 @@ def _partition_endpoint_columns(candidates, headers):
                                     "signed": False, "unit_currency": "", "basis": "role_qualified_header"}))
         item.update(source_name=_text(headers[index]), identity_kind="card" if kind == "card" else "account",
                     mixed_identifier=kind == "mixed", augmented_counter_role=index not in old)
+        if counter_scope is not None:
+            item["bank_counter_scope"] = scope
         candidates.setdefault(field, []).append(item)
+    if counter_scope is not None:
+        return  # Only the counterparty changes in an ordinary region.
     # A scoped B ledger has an own identifier. Keep discovery evidence even
     # when there is no proved counterparty column.
     for field in ("self_account", "self_card"):
@@ -9560,13 +9675,21 @@ def _endpoint_scope_notes(rows, header_index, columns, candidates):
     return notes
 
 
-def _row_endpoints(row, candidates, endpoint_notes=()):
+def _independent_counter_banks(candidates):
+    # A missing instrument does not contradict an explicit opening bank.
+    # The bank alone cannot identify a party or authorize a card fallback.
+    return [item for item in candidates.get("counter_bank", ()) if item.get("independent_opening_bank")]
+
+
+def _row_endpoints(row, candidates, endpoint_notes=(), *, counter_scope=None):
     """Derive each posting endpoint from the original roles before suppressing placeholders."""
     financial = dict(candidates)
     evidence = []
     conflicts = []
     missing = set()
     for side, label in (("self", "本方"), ("counter", "对手")):
+        if side == "self" and counter_scope is not None:
+            continue  # The ordinary region keeps its own account / card reading.
         if side == "self" and _ranked(candidates):
             # Same-class own columns are read by tier, not as competing
             # endpoint columns (identity_complement, I1).
@@ -9574,7 +9697,7 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
             continue
         groups = _endpoint_groups(candidates, side)
         roles = [role for role, items in groups.items() if items]
-        scope = _counter_scope_from(candidates) if side == "counter" else ()
+        scope = (counter_scope or _counter_scope_from(candidates)) if side == "counter" else ()
         if side == "counter" and endpoint_notes:
             locations = "、".join(
                 f"R{source_row}C{column}（" + (
@@ -9595,7 +9718,8 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
                 pending.append(index)
         if not roles:
             if side == "counter" and scope:
-                financial.update(counter_account=[], counter_card=[], counter_name=[], counter_bank=[])
+                financial.update(counter_account=[], counter_card=[], counter_name=[],
+                                 counter_bank=_independent_counter_banks(candidates))
                 missing.add(side)
             continue
         primary = roles[0]
@@ -9607,8 +9731,14 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
             states = [(item, _endpoint_state(_value(row, item), own=side == "self")) for item in items]
             # Independently printed partial literals remain evidence. They
             # cannot be completed from visible digits in a different cell.
-            reported[role] = {_text(_value(row, item)) for item, state in states
-                              if state in {"原报实值", "部分遮蔽"}}
+            # Compare workbook numbers as the account reader will post
+            # them (including a fixed-width number format's leading zeros).
+            reported[role] = {
+                _field(row, {"counter_account": [item]}, "counter_account", [])
+                if counter_scope is not None and isinstance(_value(row, item), _WorkbookValue)
+                else _text(_value(row, item))
+                for item, state in states if state in {"原报实值", "部分遮蔽"}
+            }
             disagreements[role] = len(reported[role]) > 1
             usable[role] = [item for item, state in states if state == "原报实值"]
             if disagreements[role]:
@@ -9661,7 +9791,7 @@ def _row_endpoints(row, candidates, endpoint_notes=()):
         if not selected:
             missing.add(side)
             if side == "counter":
-                financial.update(counter_name=[], counter_bank=[])
+                financial.update(counter_name=[], counter_bank=_independent_counter_banks(candidates))
         if primary == "卡号" and selected:
             evidence.append(f"{label}按独立原报卡号作账面标识")
         elif card_key and selected:
@@ -9688,7 +9818,7 @@ def _confirmed_csv_sheet(raw, layout):
             "size": len(raw), "encoding": encoding, "delimiter": delimiter}
 
 
-def _confirmed_mapping(headers, region, profile):
+def _confirmed_mapping(headers, region, profile, *, bank_endpoints=False):
     positions = region["mapping"]
     if len(set(positions.values())) != len(positions) or any(
         not 1 <= n <= len(headers) or type(headers[n - 1]) is not str or not headers[n - 1].strip()
@@ -9696,6 +9826,8 @@ def _confirmed_mapping(headers, region, profile):
     ):
         raise TableImportError("正式映射的物理列为空、越界或重复")
     known = _candidates(headers, profile)
+    if bank_endpoints and profile in BANK_ENDPOINT_PROFILES and region["mode"] == "B":
+        _ordinary_counter_columns(known, headers)
     for field, column in positions.items():
         heading = headers[column - 1]
         normalized = _norm(heading)
@@ -9963,7 +10095,7 @@ def _scoped_field_note_rows(sheet, headings, full_spans, member_by_name):
     return wrong if found else None
 
 
-def _confirmed_sheets(raw, suffix, layout, profile):
+def _confirmed_sheets(raw, suffix, layout, profile, *, bank_endpoints=False):
     evidence_layout = layout["policy"] == CONFIRMED_LAYOUT_EVIDENCE_POLICY
     if ((layout["policy"] != CONFIRMED_LAYOUT_POLICY and not evidence_layout)
             or layout["sha256"] != hashlib.sha256(raw).hexdigest()):
@@ -10025,7 +10157,7 @@ def _confirmed_sheets(raw, suffix, layout, profile):
             headings[sheet["name"], str(header)] = header_cells
             if scoped_notes:
                 full_spans[sheet["name"], header] = region["last_row"], header_cells
-            mode, mapping = _confirmed_mapping(header_cells, region, profile)
+            mode, mapping = _confirmed_mapping(header_cells, region, profile, bank_endpoints=bank_endpoints)
             if checking_new_layout:
                 columns = _columns(header_cells, profile)
                 if (mapping_uses_nonposting_amount(columns, mapping, profile)
@@ -10149,7 +10281,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
 
 
 def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
-          profile=None, _details_pool=None,
+          profile=None, _details_pool=None, _bank_endpoints=False,
           _defer_occurrence_binding=False, _retain_csv_format=False, _auto_event_profile=False, _decoded_csv=None,
           _manual_mapping_evidence=False, _confirmed_layout=None, _trial_xlsx=False, _trial_csv=False,
           _trial_archive_member=False, _verified_reference=None, transaction_status_policy=None,
@@ -10173,7 +10305,7 @@ def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=No
             context.prec = max(context.prec, 50)
             return _parse(source, suffix=suffix, mode=mode, mapping=mapping,
                           reference_policy=reference_policy, voucher_reference=voucher_reference,
-                          profile=profile, details_pool=_details_pool,
+                          profile=profile, details_pool=_details_pool, bank_endpoints=_bank_endpoints,
                           defer_occurrence_binding=_defer_occurrence_binding, retain_csv_format=_retain_csv_format,
                           auto_event_profile=_auto_event_profile, decoded_csv=_decoded_csv,
                           manual_mapping_evidence=_manual_mapping_evidence, confirmed_layout=_confirmed_layout,
@@ -10188,7 +10320,7 @@ def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=No
                           strict_pairing=_strict_pairing, amount_sign_overrides=_amount_sign_overrides)
     return _parse(source, suffix=suffix, mode=mode, mapping=mapping,
                   reference_policy=reference_policy, voucher_reference=voucher_reference,
-                  profile=profile, details_pool=_details_pool,
+                  profile=profile, details_pool=_details_pool, bank_endpoints=_bank_endpoints,
                   defer_occurrence_binding=_defer_occurrence_binding, retain_csv_format=_retain_csv_format,
                   auto_event_profile=_auto_event_profile, decoded_csv=_decoded_csv,
                   manual_mapping_evidence=_manual_mapping_evidence, confirmed_layout=_confirmed_layout,
@@ -10371,8 +10503,16 @@ def _interpret_table_row(row, candidates, mode, profile, reference_policy, sourc
             if reason:
                 outcome = (None, "unresolved", reason, {"financial_effect": "undetermined", "validation_issues": reason})
                 return outcome, row_candidates, row_reference_policy, interpreter, options
-    if profile in ENDPOINT_COLUMN_PROFILES:
-        verified, missing, competition, evidence = _row_endpoints(row, row_candidates, endpoint_notes)
+    counter_scope = None
+    if profile in BANK_ENDPOINT_PROFILES:
+        for field in ("counter_account", "counter_card"):
+            if items := row_candidates.get(field):
+                counter_scope = items[0].get("bank_counter_scope")
+                if counter_scope is not None:
+                    break
+    if profile in ENDPOINT_COLUMN_PROFILES or counter_scope is not None:
+        verified, missing, competition, evidence = _row_endpoints(
+            row, row_candidates, endpoint_notes, counter_scope=counter_scope)
         outcome = interpreter(row, verified, mode, **options)
         result, disposition, reason, details = outcome
         if competition and disposition not in {"non_transaction", "non_monetary"}:
@@ -10506,7 +10646,7 @@ def _independent_direction_postings(raw, suffix, profile, *, reference_policy, v
 
 
 def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
-           profile=PROFILE, details_pool=None,
+           profile=PROFILE, details_pool=None, bank_endpoints=False,
            defer_occurrence_binding=False, retain_csv_format=False, auto_event_profile=False, decoded_csv=None,
            manual_mapping_evidence=False, confirmed_layout=None, trial_xlsx=False, trial_csv=False,
            trial_archive_member=False, verified_reference=None, transaction_status_policy=None,
@@ -10671,7 +10811,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if confirmed_layout is not None:
         if suffix not in {".csv", ".xlsx"} or profile not in CONFIRMED_LAYOUT_PROFILES or auto_event_profile or decoded_csv is not None:
             raise TableImportError("已确认物理表区仅用于此版本独立 CSV 和 XLSX")
-        sheets, confirmed_sections, confirmed_wrong_notes = _confirmed_sheets(raw, suffix, confirmed_layout, profile)
+        sheets, confirmed_sections, confirmed_wrong_notes = _confirmed_sheets(
+            raw, suffix, confirmed_layout, profile, bank_endpoints=bank_endpoints)
         manual_mapping_evidence = True
     elif profile in CSV_DIRECT_ORIGINAL_PROFILES:
         if (suffix != ".csv" or mode is not None or mapping is not None or reference_policy is not None
@@ -10928,6 +11069,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                               and suffix in {".csv", ".tsv", ".txt"} and not confirmed_layout and not trial_csv)
     independent_direction_postings = None
     plan = {"profile": profile, "mode": "B", "mapping": {}, "columns": [], "sheet": "workbook" if suffix in {".xlsx", ".xls"} else "", "rows": [], "records": [], "members": [], "documents": [], "mapping_evidence": []}
+    bank_endpoints = bank_endpoints and profile in BANK_ENDPOINT_PROFILES
+    if bank_endpoints:
+        plan[BANK_ENDPOINT_KEY] = True
     if retain_csv_format:
         # The envelope's cancellation pass may replay this already validated
         # CSV with the exact selected format, without materializing cells again.
@@ -11044,6 +11188,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
+            bank_endpoints=bank_endpoints,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
@@ -11341,7 +11486,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     voucher_reference=voucher_reference, profile=profile,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
-                    model_columns=_model_region(sheet["path"], index),
+                    bank_endpoints=bank_endpoints, model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)

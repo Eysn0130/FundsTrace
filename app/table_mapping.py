@@ -65,6 +65,19 @@ def reported_counter_bank_name_header(header):
     return header in _REPORTED_COUNTER_BANK_NAMES
 
 
+# A qualified opening institution has the same owner as its account.
+# Including it here does not nominate the column for automatic mapping.
+_OPENING_INSTITUTIONS = {
+    prefix + "开户机构" + suffix: side + "_bank"
+    for side in ("payer", "payee", "counter") for prefix in _ROLES[side]
+    for suffix in ("", "名", "名称")
+}
+
+
+def opening_institution_field(header):
+    return _OPENING_INSTITUTIONS.get(header)
+
+
 def payer_bank_identifier(header, *, qualified=False):
     """Identify a payer account/card attribute. Qualified fragments nominate a column for review only."""
     for role in _ROLES["payer"]:
