@@ -966,23 +966,31 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     return answers
 
 
-def _nonbook_rows(case_id):
-    """Apply the physical balance chain's source restrictions to time-ordered proofs too."""
-    from . import db
-
-    excluded = [row["source_id"] for row in db.q_raw(
-        "select source_id,mapping_json from import_sources where case_id=?", [case_id])
-        if (heading := _balance_heading(row["mapping_json"])) is not None
-        and not eligible_heading(heading)]
-    return {row["flow_id"] for row in db.q_raw(f"""
-        select fs.flow_id from flow_sources fs
+# Keep one batch read for every proof window. Group by source so each
+# mapping is parsed once, and include only flows in the requested books.
+_SOURCE_BALANCES = f"""select any_value(s.mapping_json) balance_mapping,
+            list(fs.flow_id) balance_ids,
+            list(fs.flow_id) filter (where r.details_json like '%{BOOK_KIND_FIELD}%'
+                and json_extract_string(r.details_json,'$.{BOOK_KIND_FIELD}')='{LIABILITY_BOOK}') liability_ids
+        from flow_sources fs
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
         where fs.case_id=? and op.active is distinct from false and r.disposition<>'removed'
-          and (fs.source_id in (select unnest(?::varchar[]))
-               or (r.details_json like '%{BOOK_KIND_FIELD}%'
-                   and json_extract_string(r.details_json,'$.{BOOK_KIND_FIELD}')=?))""",
-        [case_id, excluded, LIABILITY_BOOK])}
+          and fs.flow_id in (select id from ledger where self_account in (select account from wanted))
+        group by fs.source_id"""
+
+
+def _nonbook_rows(records):
+    """A manual mapping preserves a balance value but cannot change its stated meaning."""
+    for source in records:
+        if not source["balance_ids"]:
+            continue
+        heading = _balance_heading(source["balance_mapping"])
+        if heading is not None and not eligible_heading(heading):
+            yield from source["balance_ids"]
+        elif source["liability_ids"]:
+            yield from source["liability_ids"]
 
 
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
@@ -1001,9 +1009,11 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name {_OTHER_BALANCES}
-        union all by name {UNTIMED_SQL}""", [accounts, case_id, case_id, case_id])
+        union all by name {UNTIMED_SQL}
+        union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id])
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
+    nonbook = set(_nonbook_rows(records))
     undated = set()
     if account_claims is None and any(row["resolution_policy"] for row in records):
         from . import mirror_relations
@@ -1095,10 +1105,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             blocked = _withheld_segments(case_id, chains, statements)
             withheld.update(int(key) for key, (pairs, _) in places.items()
                             if any(scope in blocked for scope, _ in pairs))
-    # The same index supplies the two-book and closed-side proofs. A manual
-    # mapping preserves a balance value but cannot change its stated meaning.
-    if timelines:
-        withheld.update(_nonbook_rows(case_id))
+    withheld.update(nonbook)
     return timelines, intervals, undated, withheld, reach
 
 
