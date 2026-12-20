@@ -221,9 +221,10 @@
     });
     trackedWrites.add(record);
     return record.promise.finally(() => { trackedWrites.delete(record); }).catch(async error => {
-      // Only the complete-set comparison on state/bulk proves the displayed
-      // membership stale. A rejected command must never enter compensation.
       if (record.current()) await reconcileCanvasError(error, context);
+      // A failed write has no readback. An independent contradiction
+      // still retires its original graph, even on an unrelated PUT error.
+      if (record.current() && record.disproved === state.tracked) await refreshChangedScreen({ retry: true });
       throw error;
     });
   }
@@ -872,16 +873,19 @@
   }
 
   const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
-    observeMembershipChange(digest) {
+    observeMembershipChange(digest, { ticketRejected = false } = {}) {
       const write = [...trackedWrites].find(record => record.current());
-      if (!/^[0-9a-f]{64}$/.test(digest)) return write?.promise;
+      if (!ticketRejected && !/^[0-9a-f]{64}$/.test(digest)) return write?.promise;
       // A page or card can observe a commit before the PUT receipt. Once
       // the receipt arrives, its pending graph may itself be overtaken.
       if (write) {
+        write.disproved = state.tracked;
         supersededMembers.add(state.tracked);
         revokeCanvasOutputs();
-      } else if (supersededMembers.has(state.tracked) && latestGraphRead?.sequence > publishedGraphSequence) {
-        latestGraphRead.observedMembership = digest;
+      } else if (!ticketRejected && supersededMembers.has(state.tracked) && latestGraphRead?.sequence > publishedGraphSequence) {
+        // A later arrival can be an older snapshot. Keep all distinct
+        // evidence for this read until the graph is checked.
+        (latestGraphRead.observedMemberships ??= new Set()).add(digest);
       }
       return write?.promise;
     },

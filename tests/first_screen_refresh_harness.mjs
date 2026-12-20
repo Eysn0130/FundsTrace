@@ -1492,3 +1492,73 @@ test('superseded Q1 and held Excel: ' + action, async () => {
   assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B']);
   assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
 });
+
+for (const reason of ['revision', 'revision Q2 first', 'case', 'canvas', 'row', 'offline', 'rebound'])
+for (const scroll of [false, true])
+test('retired page evidence: ' + reason + (scroll ? ' continuation' : ' query'), async () => {
+  const q1 = deferred(), q2 = deferred(), file = deferred(), files = [];
+  const revised = reason.startsWith('revision'), latestFirst = reason.endsWith('Q2 first');
+  const missing = reason === 'case' || reason === 'canvas';
+  let epoch = revised ? before : wire.swap.old;
+  const h = (revised ? workbench : savedWorkbench)(async (key, n) => {
+    if (key !== 'flows') return epoch[key];
+    const page = Number(h.reads.at(-1).url.searchParams.get('page'));
+    const data = epoch.flows;
+    if (n === 2) {
+      await q1.promise;
+      const message = { case:wire.swap.deleted.flows, canvas:wire.swap.errors.canvas,
+        row:'流水不存在', offline:'offline', rebound:wire.swap.deleted.flows }[reason];
+      if (message) throw Object.assign(new Error(message), { status:reason === 'offline' ? 503 : 404 });
+    }
+    if (n === 3) await q2.promise;
+    return { ...data, page, size:1, rows:data.rows.slice(page - 1, page) };
+  });
+  h.state.search.size = 1;
+  await h.start();
+  h.context.document.getElementById = h.element;
+  vm.runInContext(source('canvas-workspace'), h.context);
+  h.installCanvases();
+  // Generate against the old graph before either query starts. For a
+  // rebound, protect the replacement binding's newly generated file.
+  const exportFile = () => hiddenExport(h, 'xlsx', file, files);
+  let pending = reason === 'rebound' ? null : await exportFile();
+  if (revised) epoch = after;
+  const submit = name => { h.input('fKw', name); return h.element('btnSearch').onclick(); };
+  if (scroll) {
+    const viewport = h.element('flowTableScroll');
+    viewport.scrollHeight = viewport.clientHeight;
+    viewport.dispatchEvent({ type:'wheel', deltaX:0, deltaY:100 });
+  } else submit('Q1');
+  await flush();
+  if (reason === 'rebound') {
+    h.switchCanvas(wire.swap.canvas);
+    await h.context.loadGraph(false, h.context.caseContext(), { tableQuery:'caller' });
+    pending = await exportFile();
+  }
+  const current = submit('Q2');
+  const queries = () => h.reads.filter(r => r.key === 'flows').map(r => r.url.searchParams.get('kw'));
+  assert.deepEqual(queries(), [null, scroll ? null : 'Q1', 'Q2']);
+  const { writing, output, requests } = pending;
+  (latestFirst ? q2 : q1).resolve(); await flush();
+  file.resolve('old'); await writing;
+  assert.deepEqual([files.length, h.element('exportFeedback').textContent],
+    revised || missing ? [0, ''] : [1, '已开始下载']);
+  (latestFirst ? q1 : q2).resolve(); await current; await flush();
+  assert.equal(requests.length, 1);
+  if (missing) {
+    assert.equal(h.state.screenFailed, true);
+    assert.equal(h.element('btnCanvasSave').disabled, true);
+    assert.deepEqual(h.rows(), []);
+    assert.equal(h.state.tracked.size, 0);
+  } else {
+    assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
+    assert.equal(h.element('queryState').textContent, '已应用');
+    if (revised) {
+      assert.equal(h.state.lastGraph.analysis_revision, after.graph.analysis_revision);
+      output.open(); await output.submit('xlsx');
+      assert.equal(files.length, 1);
+      assert.ok(requests[1].includes('expected_revision=' + after.graph.analysis_revision));
+    }
+  }
+  assert.deepEqual(queries().slice(3), revised ? ['Q2'] : []);
+});

@@ -4207,7 +4207,8 @@ async function readGraphData(retry = true, context = caseContext()) {
   if (!isCurrentCase(context) || !graph) return null;
   // A conflicting read during membership settlement rules out publishing
   // this snapshot, including through undo. Recheck without an inverse PUT.
-  if (latest.observedMembership && latest.observedMembership !== graph.membership_digest) {
+  const observed = latest.observedMemberships;
+  if (observed && (observed.size !== 1 || !observed.has(graph.membership_digest))) {
     await refreshChangedScreen({ retry: true });
     return null;
   }
@@ -7677,7 +7678,13 @@ async function contextTicketRead(selection, url, options) {
   } catch (error) {
     if ([404, 409].includes(error.status) && contextIsCurrent(selection, context)
         && selection.load === load && selection.data?.review?.token === token) {
-      await reconcileCanvasError(error, context);
+      // This refusal disproves the ticket but supplies no new member set.
+      // An outstanding local command must still verify its own receipt.
+      const editor = window.FundsCanvasEditor?.membership;
+      if (error.status === 409 && error.message === '图谱上的关系成员已更新，请重新打开核对'
+          && (editor?.observeMembershipChange?.(null, { ticketRejected: true }) || editor?.awaitingGraph)) {
+        closeContext();
+      } else await reconcileCanvasError(error, context);
     }
     throw error;
   }

@@ -143,6 +143,9 @@ def named_swap(client, make_case):
                     client.delete(f"/api/canvases/{removed}?case_id={cid}")):
         assert missing.status_code == 404 and missing.headers["X-FundsTrace-Canvas-Error"] == "missing"
     assert client.get("/api/flows", params={"case_id": cid}).json() == default
+    missing = client.get("/api/flows", params=dict(binding, canvas_id=removed))
+    assert missing.status_code == 404 and missing.json()["detail"] == "画布不存在"
+    errors["canvas"] = missing.json()["detail"]
     return dict(cid=cid, canvas=canvas, old=old, fresh=fresh, edge=edge, opened=opened, errors=errors, path=path,
                 date_ids=date_ids, single=single, updated=updated, original=original, replies=replies,
                 stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
@@ -318,6 +321,7 @@ def test_opening_joins_current_graph_table_and_projections(
     client.delete(f"/api/cases/{swap['cid']}").raise_for_status()
     deleted = {}
     for key, response in [
+        ("flows", client.get("/api/flows", params=binding)),
         ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=swap["date_ids"]), headers=headers)),
         ("detail", client.get(f"/api/context/0/record/{swap['edge']['forward_ids'][0]}", params=binding, headers=headers)),
         ("path", client.post("/api/canvas/investigation/paths", json=dict(

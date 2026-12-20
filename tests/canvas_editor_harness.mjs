@@ -2178,12 +2178,14 @@ for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committ
 });
 
 for (const timing of ['Q1 first', 'Q2 first', 'older continuation', 'card before receipt', 'card during read',
-  'card after read', 'undo card during read', 'undo card concurrent'])
+  'card after read', 'undo card during read', 'undo card concurrent',
+  'undo card concurrent page last', 'undo card concurrent page first', 'undo card same page last'])
 test('membership command ownership: ' + timing, async () => {
   const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
   const { change, inspect, viewport, scroll } = mountSidebar(f, revision);
   const undo = !timing.startsWith('card'), card = timing.includes('card'), continuation = timing === 'older continuation';
   const body = deferred(), sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const concurrent = timing.includes('concurrent'), withPage = timing.includes(' page ');
   const first = deferred(), second = deferred(), searches = [], writes = [], painted = [];
   const amounts = ['15.00', '10.00'];
   if (continuation) amounts.push(...Array(49).fill('1.00'));
@@ -2215,7 +2217,7 @@ test('membership command ownership: ' + timing, async () => {
       const rows = amounts.map((amount, index) => ({ id:index + 1, amount }));
       searches.push([key, page]);
       const reply = response({ ...scope, rows:rows.slice((page - 1) * 50, page * 50), total:rows.length, size:50, page });
-      return holding ? (key === 'Q2' ? second : first).promise.then(() => reply) : reply;
+      return holding ? (key === 'Q2' || withPage ? second : first).promise.then(() => reply) : reply;
     }
     if (path.startsWith('/api/context/1?')) {
       cards++;
@@ -2241,13 +2243,19 @@ test('membership command ownership: ' + timing, async () => {
   const openRow = () => inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
     preventDefault() {}, stopImmediatePropagation() {} });
   if (card) {
+    if (withPage) {
+      h.element('#btnSearch').onclick();
+      assert.deepEqual(searches, [[null,1]]);
+    }
     if (timing !== 'card before receipt') { receipt.resolve(); await reading.promise; }
     // The pending graph read may already have captured our PUT when a
     // different window changes the same canvas again.
-    if (timing === 'undo card concurrent') f.tracked.set('1:0', [2]);
+    if (concurrent) f.tracked.set('1:0', [2]);
     openRow(); await flush();
     assert.equal(cards, 1);
+    if (timing.endsWith('page first')) { second.resolve(); await flush(); }
     if (timing !== 'card after read') first.resolve();
+    if (timing.endsWith('page last')) { await flush(); second.resolve(); }
   } else {
     const submit = key => { h.element('#fKw').value = key; return h.element('#btnSearch').onclick(); };
     if (continuation) {
@@ -2263,7 +2271,7 @@ test('membership command ownership: ' + timing, async () => {
   assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0,'']);
   if (card && timing !== 'card after read') assert.equal(state.ctx.closed, true);
   if (timing === 'Q1 first') { second.resolve(); await flush(); }
-  if (timing === 'undo card concurrent') {
+  if (concurrent) {
     const render = f.env.renderGraph;
     f.env.renderGraph = () => { painted.push([...state.tracked]); render(); };
   }
@@ -2275,7 +2283,7 @@ test('membership command ownership: ' + timing, async () => {
     await done.promise; unsubscribe();
   }
   first.resolve(); second.resolve(); await flush();
-  if (timing === 'undo card concurrent') {
+  if (concurrent) {
     assert.equal(writes.length, 2);
     assert.deepEqual(f.tracked.get('1:0'), [2]);
     assert.equal(f.history.status().count, 0);
@@ -2306,4 +2314,107 @@ test('membership command ownership: ' + timing, async () => {
     assert.equal(writes.length, 3 + index);
     assert.deepEqual([...state.tracked], index % 2 ? [1] : [1,2]);
   }
+});
+
+// Hold the first row refresh until the card is open, then let the queued
+// reversal or an external change invalidate its two-member ticket.
+for (const timing of ['before receipt', 'during read', 'after read', 'external conflict', 'external offline'])
+test('field refusal during local reversal: ' + timing, async () => {
+  const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
+  const external = timing.startsWith('external');
+  const { change, inspect } = mountSidebar(f, revision);
+  const sent = deferred(), firstPut = deferred(), refreshing = deferred(), rows = deferred();
+  const reversed = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const body = deferred(), refusal = deferred(), writes = [], checks = [];
+  const scope = { source_id:'2'.repeat(32), sha256:'b'.repeat(64), parser_version:'funds-trace-table-v87',
+    member_path:'table.csv', source_row:2, header_row:1 };
+  f.intercept((path, options) => {
+    const ids = f.tracked.get('1:0');
+    const basis = { case_id:1, canvas_id:0, analysis_revision:revision, membership_digest:ids.join('').padStart(64,'0') };
+    const anchor = { id:'1', amount:'15.00', currency:'CNY', context_relation:'anchor' };
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob:() => body.promise };
+    if (path === '/api/track/state') {
+      const { expected_ids, desired_ids } = JSON.parse(options.body);
+      writes.push([expected_ids, desired_ids]);
+      assert.deepEqual(expected_ids, ids);
+      if (external && writes.length === 2) {
+        f.tracked.set('1:0', [2]);
+        reversed.resolve();
+        return receipt.promise.then(() => timing === 'external conflict'
+          ? response({ detail:'画布追踪已变更，请刷新后重试' },409) : response({ detail:'服务暂不可用' },503));
+      }
+      f.tracked.set('1:0', desired_ids);
+      (writes.length === 1 ? sent : reversed).resolve();
+      return (writes.length === 1 ? firstPut : receipt).promise.then(() => response({ tracked_ids:desired_ids, ok:true }));
+    }
+    if (path.startsWith('/api/graph?')) {
+      const result = response({ ...state.lastGraph, ...basis, tracked_ids:ids });
+      if (writes.length === 2) { reading.resolve(); return graph.promise.then(() => result); }
+      return result;
+    }
+    if (path.startsWith('/api/flows?')) {
+      const result = response({ ...basis, page:1, size:50, total:2, rows:[{ id:1, amount:'15.00' }, { id:2, amount:'10.00' }] });
+      if (writes.length === 1) { refreshing.resolve(); return rows.promise.then(() => result); }
+      return result;
+    }
+    if (path.startsWith('/api/context/1?')) return response({ ...basis, anchor, rows:[anchor], review:{ token:'SYN-field' } });
+    if (path.startsWith('/api/context/1/record/1?')) return response({ originals:[{ citation_scope:scope,
+      source_row:2, member_path:'table.csv', cells:[{ column:3, header:'对方账号', value:'SYN-B' }] }] });
+    if (path === '/api/context/1/record/1/verify') {
+      checks.push([options.method, options.headers['X-FundsTrace-Review'], JSON.parse(options.body)]);
+      return refusal.promise.then(() => response({ detail:'图谱上的关系成员已更新，请重新打开核对' },409));
+    }
+  });
+  await h.run('loadGraph(false)'); await h.element('#btnSearch').onclick();
+  h.element('#btnFlowOverview').onclick();
+  const toggle = checked => change({ target:{ dataset:{ id:'2' }, checked, matches:() => true }, stopImmediatePropagation() {} });
+  toggle(true); await sent.promise; toggle(false);
+  h.element('#btnCloseFlowOverview').onclick();
+  firstPut.resolve(); await refreshing.promise;
+  assert.deepEqual([...state.tracked], [1,2]);
+  const { file } = await hideExcel(f);
+  inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
+    preventDefault() {}, stopImmediatePropagation() {} });
+  await flush();
+  assert.equal(state.ctx.phase, 'ready');
+  await h.run("openContextRecord('1', {focus(){}})");
+  assert.match(h.element('#ctxDetailContent').innerHTML, /核证所引原列/);
+  h.element('#ctxFieldCandidate').value = 'account';
+  h.element('#ctxFieldColumn').value = '3';
+  h.element('#ctxFieldColumn').onchange();
+  h.element('#ctxVerifyField').isConnected = h.element('#ctxFieldStatus').isConnected = true;
+  rows.resolve(); await reversed.promise;
+  if (!external && timing !== 'before receipt') { receipt.resolve(); await reading.promise; }
+  const check = h.element('#ctxVerifyField').onclick();
+  if (timing !== 'after read') {
+    refusal.resolve(); await flush();
+    assert.equal(state.ctx.closed, true);
+  }
+  body.resolve(new Blob(['old'])); await file;
+  assert.deepEqual([h.downloads.length,h.element('#exportFeedback').textContent], [0,'']);
+  receipt.resolve(); graph.resolve();
+  const done = deferred();
+  const unsubscribe = f.membership.subscribe(status => { if (!status.busy) done.resolve(); });
+  await done.promise; unsubscribe();
+  refusal.resolve(); await check; await flush();
+  assert.deepEqual(checks, [['POST','SYN-field',{ case_id:1, canvas_id:0, analysis_revision:revision,
+    candidate:'account', citation:{ ...scope, column:3 } }]]);
+  assert.equal(state.ctx.closed, true);
+  assert.deepEqual(writes, [[[1],[1,2]],[[1,2],[1]]]);
+  if (external) {
+    assert.deepEqual(f.tracked.get('1:0'), [2]);
+    assert.deepEqual([...state.tracked], [2]);
+    assert.equal(f.history.status().count, 0);
+    assert.equal(f.membership.awaitingGraph, false);
+    return;
+  }
+  assert.deepEqual(f.tracked.get('1:0'), [1]);
+  assert.deepEqual([...state.tracked], [1]);
+  assert.equal(f.history.status().count, 2);
+  for (const [index, button] of ['Undo','Undo','Redo','Redo'].entries()) {
+    assert.equal(await h.element('#btn' + button).onclick(), true);
+    assert.deepEqual([...state.tracked], index % 2 ? [1] : [1,2]);
+    assert.equal(writes.length, 3 + index);
+  }
+  assert.equal(checks.length, 1);
 });

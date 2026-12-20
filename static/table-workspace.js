@@ -663,15 +663,30 @@
   // A superseded page cannot supply rows, but its full canvas digest can
   // still retire the graph against which it was requested. A local write
   // keeps ownership of its receipt, graph readback and latest query refresh.
-  function observePage(result, owner, graph, live) {
-    if (owner.binding !== binding || !isCurrentCase(owner.context) || state.lastGraph !== graph
-        || id(result.case_id) !== id(owner.context.caseId) || id(result.canvas_id) !== id(owner.context.canvasId || 0)
-        || result.analysis_revision !== graph?.analysis_revision || result.membership_digest === graph?.membership_digest) return;
-    const editor = window.FundsCanvasEditor?.membership;
-    const write = editor?.observeMembershipChange?.(result.membership_digest);
-    if (live) return write;
-    if (!write && !editor?.awaitingGraph && graph?.analysis_revision && graph.membership_digest
-        && /^[0-9a-f]{64}$/.test(result.membership_digest)) return screenChanged();
+  async function readPage(parameters, page, owner, live) {
+    const graph = state.lastGraph;
+    const ownsGraph = () => owner.binding === binding && isCurrentCase(owner.context) && graph === state.lastGraph;
+    let result;
+    try {
+      result = checkedResult(await api('/api/flows?' + parameters), page);
+    } catch (error) {
+      if (error.status === 404 && ownsGraph() && !live()) await reconcileCanvasError(error, owner.context);
+      throw error;
+    }
+    if (!ownsGraph() || id(result.case_id) !== id(owner.context.caseId)
+        || id(result.canvas_id) !== id(owner.context.canvasId || 0)) return result;
+    const complete = graph?.analysis_revision && graph.membership_digest
+      && /^[0-9a-f]{32}$/.test(result.analysis_revision) && /^[0-9a-f]{64}$/.test(result.membership_digest);
+    if (result.analysis_revision !== graph?.analysis_revision) {
+      // A member command never changes the case revision.
+      if (complete && !live()) await screenChanged();
+    } else if (result.membership_digest !== graph?.membership_digest) {
+      const editor = window.FundsCanvasEditor?.membership;
+      const write = editor?.observeMembershipChange?.(result.membership_digest);
+      if (write && live()) await Promise.allSettled([write]);
+      else if (complete && !live() && !write && !editor?.awaitingGraph) await screenChanged();
+    }
+    return result;
   }
   function supersededPage(flight, result) {
     return flight.membershipChanged && result.analysis_revision === state.lastGraph.analysis_revision;
@@ -742,10 +757,7 @@
     try {
       let result, clampedReads = 0;
       for (;;) {
-        const graph = state.lastGraph;
-        result = checkedResult(await api('/api/flows?' + parameters), page);
-        const write = observePage(result, flight, graph, live());
-        if (write) await Promise.allSettled([write]);
+        result = await readPage(parameters, page, flight, live);
         if (!live() || supersededPage(flight, result)) return false;
         if (!screenMatches(result, filters)) return screenChanged();
         // Deleting a batch may shrink a restored or refreshed deep position.
@@ -827,10 +839,7 @@
     $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('正在读取…');
     flight.promise = (async () => {
       try {
-        const graph = state.lastGraph;
-        const result = checkedResult(await api('/api/flows?' + parameters), page);
-        const write = observePage(result, value, graph, currentQuery(value));
-        if (write) await Promise.allSettled([write]);
+        const result = await readPage(parameters, page, value, () => currentQuery(value));
         if (!currentQuery(value) || supersededPage(flight, result)) return false;
         if (!screenMatches(result, value.filters) || result.analysis_revision !== value.revision
             || result.membership_digest !== value.membership) return screenChanged();
