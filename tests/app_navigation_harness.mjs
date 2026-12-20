@@ -43,8 +43,13 @@ function harness(startup = {}) {
   const frame = element('casesFrame'), analysis = element('analysisFrame'), graph = element('graphPage');
   Object.defineProperty(frame, 'src', { set(value) { srcWrites++; frame.setAttribute('src', value); }, get: () => frame.getAttribute('src') });
   Object.defineProperty(analysis, 'src', { set(value) { analysis.setAttribute('src', value); }, get: () => analysis.getAttribute('src') });
-  for (const [target, node] of [['workspace', frame], ['analysis', analysis]]) node.contentWindow = {
-    postMessage(message, targetOrigin) { posts.push({ message: plain(message), targetOrigin, target }); } };
+  for (const [target, node] of [['workspace', frame], ['analysis', analysis]]) {
+    node.contentWindow = {
+      postMessage(message, targetOrigin) { posts.push({ message: plain(message), targetOrigin, target }); } };
+    // A navigation replaces the document even when its WindowProxy stays put.
+    node.contentDocument = {};
+    node.reload = () => { node.contentDocument = {}; return node.fire('load'); };
+  }
   const nav = ['home', 'cases', 'accounts', 'analysis'].map(page => { const node = element('nav-' + page); node.dataset.navPage = page; return node; });
   const algorithm = element('pathsLink'); algorithm.dataset.analysisAlgorithm = 'paths';
   const document = {
@@ -493,7 +498,7 @@ test('a frame load clears its ready instance and modal, sends hello, and require
     await h.ready(oldId, target);
     await h.receive(modalMessage(h, oldId, true), { source: target.contentWindow });
     assert.equal(h.calls.modal.at(-1), true);
-    const posted = h.posts.length; await target.fire('load');
+    const posted = h.posts.length; await target.reload();
     assert.equal(h.calls.modal.at(-1), false);
     const hello = h.posts.slice(posted).find(item => item.message.type === 'feedback-hello');
     assert.deepEqual(hello, { target: key, targetOrigin: 'http://synthetic.local', message: { channel: 'fundstrace:workspace', version: 1, type: 'feedback-hello' } });
@@ -704,7 +709,7 @@ for (const change of ['failed', 'pagehide', 'switch', 'reload', 'dialog']) test(
       await h.emit('pageshow', { persisted: true });
     }
     if (change === 'switch') { h.navigation.show('home'); h.navigation.show('cases'); }
-    if (change === 'reload') { await h.frame.fire('load'); await h.ready('workspace-next-document'); }
+    if (change === 'reload') { await h.frame.reload(); await h.ready('workspace-next-document'); }
     if (change === 'dialog') {
       await h.receive(modalMessage(h, h.instanceId, false));
       await h.receive(modalMessage(h, h.instanceId, true));
@@ -801,7 +806,7 @@ test('frame reload detaches its feedback source and suppresses context until the
     const task = feedbackMessage(h, oldId, { event: { id: 'reload-running', kind: 'task', operation: key === 'analysis' ? 'analysis' : 'import', status: 'running', title: '合成执行任务' } });
     await h.receive(task, { source: target.contentWindow }); assert.equal(h.calls.feedback.length, 1);
     assert.deepEqual(h.calls.feedbackDetached, []);
-    await target.fire('load');
+    await target.reload();
     assert.deepEqual(h.calls.feedbackDetached, [key + ':' + oldId]);
     const afterLoad = h.posts.length; h.navigation.sync();
     assert.equal(h.posts.slice(afterLoad).some(item => item.target === key && item.message.type === 'context'), false,
