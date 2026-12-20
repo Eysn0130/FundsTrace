@@ -1,12 +1,13 @@
 """Published case library through the real decision queues and loopback MCP gateway."""
 import json
+import shutil
 import subprocess
 
 import pytest
 
 from app import db, paths as app_paths
 from app.services import knowledge, trial_pair_decision
-from app.services.decisions import import_queue, investigate
+from app.services.decisions import import_queue, investigate, procedures
 from app.services.desktop_model_trial import Choice
 from app.services.knowledge import desktop, library, lookup, paths
 from app.services.knowledge.service import KnowledgeService
@@ -36,6 +37,8 @@ def published(tmp_path, monkeypatch, database, request):
                           source.DOCS[0]["chunks"][0]["content"] + "\n" + original)
         folder = _edition(tmp_path / "fixture", setup)
     bundle = tmp_path / "bundle"
+    # Exercise the installed review path with the actual pinned procedures.
+    shutil.copytree(app_paths.BUNDLE_DIR / procedures.FOLDER, bundle / procedures.FOLDER)
     (bundle / "static/knowledge").mkdir(parents=True)
     (bundle / "static/knowledge/rail.js").write_text("__FTKB_WINDOW__", "utf8")
     monkeypatch.setattr(app_paths, "DATA_DIR", (tmp_path / "wiki").resolve())

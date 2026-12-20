@@ -559,7 +559,7 @@ test('a reopened separate group still exposes pair corrections without suggestin
 for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]) for (const rebound of [true, false]) {
   test(`${side} ${rebound ? "A-B-A" : "new modal"}: a late ${succeeds ? 'success' : 'failure'} cannot settle the new judgment`, async () => {
     const calls = [], pending = [], refreshed = [];
-    const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {} };
+    const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {}, lastGraph: { nodes: [], edges: [], tracked_ids: [] } };
     const mirrorJudgment = { decided: new Set() };
     const context = vm.createContext({
       state, mirrorJudgment, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
