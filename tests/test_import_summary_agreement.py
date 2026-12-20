@@ -461,3 +461,40 @@ def test_a_repreview_that_changes_any_pending_evidence_is_atomic(client, make_ca
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_not_applied"
     assert import_column_decision.KEY not in json.loads(imports._session(case, view["import_id"])["request_json"])
     assert not active_sources(case) and not import_column_decision.memory()
+
+
+@pytest.mark.parametrize("withdraw", [True, False])
+def test_expired_summary_qualification_keeps_an_explicit_history_choice(client, make_case, measured, monkeypatch, withdraw):
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    frozen = _submit(client, case, view, offer).raise_for_status().json()
+    monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
+    [old] = _offers(client, case, frozen)
+    assert old["status"] == "frozen"
+    assert not import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+    assert old["agreement"].get("withdrawable") is True
+    if not withdraw:
+        renewed = repreview(client, case, frozen).raise_for_status().json()
+        assert renewed["mapping"] == view["mapping"] and not renewed["automatic"]
+        assert not import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+        assert _submit(client, case, frozen, old, rejected_by_user=True).status_code == 409
+        assert not active_sources(case)
+        return
+    reset = _submit(client, case, frozen, old, rejected_by_user=True).raise_for_status().json()
+    assert reset["mapping"] == view["mapping"]
+    assert import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+    assert _submit(client, case, frozen, old, rejected_by_user=True).status_code == 409
+    assert not active_sources(case)
+
+
+def test_unfrozen_summary_is_not_a_frozen_withdrawal(client, make_case, measured):
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    assert _submit(client, case, view, offer, rejected_by_user=True).status_code == 422
+    assert not import_agreement.withdrawn(offer["header_sha256"], "summary", 9)
+    manual = _submit(client, case, view, offer, confirmed_by_user=True).raise_for_status().json()
+    [row] = _offers(client, case, manual)
+    assert row["status"] == "frozen" and not row["agreement"].get("withdrawable")
+    assert _submit(client, case, manual, offer, rejected_by_user=True).status_code == 422

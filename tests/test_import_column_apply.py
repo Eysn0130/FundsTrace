@@ -700,6 +700,7 @@ def test_withdrawal_revokes_the_original_retryable_cell_and_commit(client, make_
     assert staged(client, case, untouched).status_code == 200
     assert client.get(base + "/flows").json()["total"] == 0
 
+
 @pytest.mark.parametrize("width", [13, 14])
 def test_repeated_header_marker_is_not_a_column_count(client, database, make_case, models, monkeypatch, width):
     from test_cross_source_support import cold_reopen
@@ -723,3 +724,60 @@ def test_repeated_header_marker_is_not_a_column_count(client, database, make_cas
     for _ in range(2):
         assert staged(client, case, view).raise_for_status().json() == before
     assert not import_queue._plans
+
+
+@pytest.mark.parametrize("target", ["original", "replacement"])
+@pytest.mark.parametrize("fault", ["same_size", "missing", "before_write"])
+def test_replacement_requires_both_actual_files(client, make_case, models, database, monkeypatch, target, fault):
+    from app.services import import_column_decision
+
+    case = make_case()
+    old, _ = imported_with_a_late_answer(client, case, models[1])
+    base = f"/api/v1/cases/{case}/imports"
+    original = f"{base}/{old['import_id']}"
+    fresh = client.post(original + "/column-decisions/apply", json={
+        "manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]
+    }).raise_for_status().json()["preview"]
+    assert import_queue.settle(client.app, 10)
+    [cell] = [q for q in staged(client, case, fresh).json()["questions"] if q["field"] == "C3"]
+    files = [database.DATA_DIR / "uploads" / (v["import_id"] + ".csv") for v in (old, fresh)]
+    if target == "replacement":
+        files.reverse()
+    path, other = files
+
+    def change():
+        if fault == "missing":
+            path.unlink()
+        else:
+            copy = path.with_suffix(".new")
+            copy.write_bytes(OPEN_DIRECTION.replace(b"SYN-D", b"SYN-X"))
+            copy.replace(path)
+        assert other.read_bytes() == OPEN_DIRECTION
+
+    before = len(models[0])
+    url = f"{base}/{fresh['import_id']}"
+    revision = fresh["ready_evidence"]["revision"]
+    body = {"mode": fresh["mode"], "mapping": fresh["mapping"], "ready_revision": revision}
+    if fault == "before_write":
+        check = import_column_decision.check_summary_overlap
+
+        def after_parse(*args):
+            check(*args)
+            change()
+
+        monkeypatch.setattr(import_column_decision, "check_summary_overlap", after_parse)
+        client.post(url + "/commit", json=body).raise_for_status()
+        result = finished(client, case, fresh["import_id"])
+        assert result["stage"] == "error"
+        assert path.read_bytes() != OPEN_DIRECTION
+    else:
+        change()
+        read = staged(client, case, fresh)
+        ask = client.post(url + "/column-decisions", json={"revision": revision, "member_path": cell["member_path"],
+                                                            "header_row": cell["header_row"], "field": cell["field"]})
+        commit = client.post(url + "/commit", json=body)
+        again = client.post(url + "/preview", json=body)
+        assert (read.status_code, ask.status_code, commit.status_code, again.status_code) == (409, 409, 409, 409)
+    assert import_queue.settle(client.app, 10) and len(models[0]) == before
+    assert active_sources(case) == [old["import_id"]]
+    assert client.get(original).raise_for_status().json()["result"]["source_id"] == old["import_id"]

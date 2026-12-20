@@ -122,6 +122,7 @@ export function createImportWorkflow(options) {
       update(item, { columnError: '', columnsPending: (item.columnsPending ?? 0) + 1,
         columnQuestions: item.columnQuestions.map(cell => cell === retry ? { ...cell, state: 'deciding' } : cell) });
     } else update(item, { columnsPending: item.preview?.column_questions ?? 0 });
+    let readingProgress = false;
     try {
       if (retry) {
         const { member_path, header_row, field } = retry;
@@ -130,7 +131,9 @@ export function createImportWorkflow(options) {
       while (valid()) {
         await pause(lifetime.signal);
         if (!valid()) return;
+        readingProgress = true;
         const response = await options.client.columnDecisions(importId, revision, lifetime.signal);
+        readingProgress = false;
         if (!valid()) return;
         if (response.source_issue && response.revision === revision) {
           throw Object.assign(new Error('原件已变化或无法读取，请核对原件后重新预览。'), { code: response.source_issue });
@@ -181,7 +184,12 @@ export function createImportWorkflow(options) {
       if (obsolete(failure) && item.phase === 'ready') return retirePreview(item, failure);
       // A column read must not settle an in-flight write. Keep the historical receipt.
       if (obsolete(failure) && item.phase === 'done') item.job = { ...item.job, source_available: false };
-      update(item, { ...clearedColumns, columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
+      // After the deadline another upload can still own the queue. A
+      // transient GET failure must not revoke the already queued rule commit.
+      const transient = readingProgress && failure.name !== 'AbortError' &&
+        (failure.status == null || failure.status >= 500 || [408, 429].includes(failure.status));
+      update(item, { ...clearedColumns, autoSubmit: transient && item.autoSubmit,
+        columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
   function stop(message = '已停止后续文件；已提交任务继续处理') {
@@ -303,7 +311,7 @@ export function createImportWorkflow(options) {
       await poll(item, token, false, pollSignal);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item);
+      if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: 'unknown', error: failure.message });
       task(item);
     }
@@ -448,7 +456,7 @@ export function createImportWorkflow(options) {
       if (current(item, token)) accept(item, value);
     } catch (failure) {
       if (!current(item, token)) return;
-      if (obsolete(failure)) retirePreview(item);
+      if (obsolete(failure)) retirePreview(item, failure);
       else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
     }
   }
@@ -680,7 +688,7 @@ export function createImportWorkflow(options) {
     },
     edit(id, change) {
       const item = items.find(row => row.id === id);
-      if (!item || !alive() || active(item) || item.phase !== 'ready' || running) return;
+      if (!item || !alive() || active(item) || item.phase !== 'ready' || running && !item.autoSubmit) return;
       if (change.mode && change.mode !== item.mode) {
         item.mappingDrafts[item.mode] = item.mapping;
         if (item.mappingDrafts[change.mode]) change = { ...change, mapping: item.mappingDrafts[change.mode] };

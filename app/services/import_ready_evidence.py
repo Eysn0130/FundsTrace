@@ -213,11 +213,11 @@ def remember_preview(import_id, result):
     db.x("update import_sessions set request_json=? where import_id=?", [encoded, import_id])
 
 
-def require_revision(session, revision):
+def require_revision(session, revision, *, renew=False):
     from . import imports
 
     if (session["stage"] != "ready" or session["source_state"] != "retained"
-            or not session["expires_at"] or session["expires_at"] <= imports._now()):
+            or not session["expires_at"] or (not renew and session["expires_at"] <= imports._now())):
         raise ServiceError(409, "ready_evidence_unavailable", "导入预览已失效，请重新预览")
     request = json.loads(session["request_json"] or "{}")
     imports.require_replacement(session, request)
