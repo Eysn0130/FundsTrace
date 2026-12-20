@@ -899,14 +899,23 @@ def changed_records(case_id, where, params):
     cards = ledger_navigation.posted_cards(case_id, (row["id"] for row in rows)) if rows else {}
     claims = account_keys.competition_aliases(case_id) if cards else {}
     changed = []
+    recheck = set()
     for row in rows:
         accounts = {row["payer_account"], row["payee_account"]} - {None, ""}
         possible = {other for account in accounts for other in links.get(account, ())}
         for number in cards.get(int(row["id"]), ()):
             possible.add(number)
             possible.update(claims.get(number, ()))
+            # A newly established card link can change the relevance of
+            # earlier records. The claim's date cannot bound those records.
+            recheck.update(claims.get(number, ()))
+            recheck.add(number)
+            if row["self_account"]:
+                recheck.add(row["self_account"])
         changed.append({"accounts": accounts | possible, "clock": transaction_time.clock(row),
                         "own": row["self_account"], "zoned": row["trade_time_utc"] is not None})
+    if recheck:
+        changed.append({"accounts": recheck, "clock": None, "own": None, "zoned": False})
     return changed
 
 

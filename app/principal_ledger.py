@@ -125,20 +125,38 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
     return result
 
 
+def _opposite_book_order(stream, positions):
+    """Does a continuous printed run put these observations in a different order?
+
+    Positions are in the proposed time order. The witness for another
+    order can precede or follow both selected entries, not just lie
+    between them. Stop at every missing balance or unproved movement.
+    Clocks are precisely what this independent reading is checking.
+    """
+    rank = {pos: n for n, pos in enumerate(positions)}
+    for indices in (range(len(stream)), reversed(range(len(stream)))):
+        previous, size, last, inverted = None, 0, -1, False
+        for i in indices:
+            row, entry = stream[i]
+            if not row or entry.balance is None or len(entry.movements) != 1:
+                previous = None
+                continue
+            if previous is None or entry.balance - previous != entry.movements[0]:
+                size, last, inverted = 0, -1, False
+            previous = entry.balance
+            size += 1
+            if i in rank:
+                inverted |= rank[i] < last
+                last = rank[i]
+            if inverted and size >= 3:
+                return True
+    return False
+
+
 def _competing_postings(stream, positions):
     """Check the full run and the windows actually used by forward and reverse tracing."""
     from . import balance_chain
 
-    if len(positions) == 2:
-        # A step can start with the first credit in time, or have two
-        # possible opening witnesses. The two selected movements alone
-        # are not a second proof. Read the whole intervening paper span.
-        # Its reverse must close at *every* link, with no skipped rows.
-        first, last = positions
-        if abs(first - last) < 2:
-            return False
-        step = 1 if first < last else -1
-        return balance_chain.competing_order(stream, range(first, last + step, step))
     if len(positions) < 3:
         return False
     if balance_chain.competing_order(stream, positions):
@@ -179,6 +197,8 @@ def disputed_order(case_id, rows):
         return False
     for _, stream, positions in balance_chain.trace_streams(case_id, ids):
         ordered = [positions[key] for key in ids if key in positions]
+        if _opposite_book_order(stream, ordered):
+            return True
         entries = [stream[i][1] for i in ordered]
         # A principal request can start at the credit itself. A preceding
         # original is a witness only, never added to the principal interval.

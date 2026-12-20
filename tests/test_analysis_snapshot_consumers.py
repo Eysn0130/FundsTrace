@@ -4,6 +4,7 @@ import io
 import openpyxl
 
 from test_event_import import csv_rows
+from test_export_pending_note import raw_graph_snapshot
 from test_folder_evidence import accepted
 from test_principal_network_api import imported_network, own
 from test_graph_view_export import graph_snapshot
@@ -30,9 +31,13 @@ def test_table_graph_and_exports_share_revision_and_reject_old_generation(client
     originals = list(book['原始账簿观察'].values)
     assert len(originals) == 5
     assert graph['funds'] == table['funds']
-    snapshot = graph_snapshot()
-    snapshot.update(case_id=cid)
-    snapshot['view']['analysis_revision'] = revision
+    # Binding an unrelated 10 quadrillion synthetic neighborhood to the
+    # current revision cannot turn its amounts into this case's facts.
+    unrelated = graph_snapshot()
+    unrelated.update(case_id=cid)
+    unrelated['view']['analysis_revision'] = revision
+    assert client.post('/api/export/graph.html', json=unrelated).status_code == 409
+    snapshot = raw_graph_snapshot(cid, graph)
     response = client.post('/api/export/graph.html', json=snapshot)
     assert response.status_code == 200 and revision in response.text
     accepted(client, cid, [('synthetic-next.csv', csv_rows([own('SYN-B','SYN-E','SYN-B','SYN-E4',3,'1.00','1.00')]))], scope_bank=None)

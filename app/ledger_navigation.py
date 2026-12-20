@@ -734,16 +734,17 @@ def ledger_numbers(case_id, accounts):
     numbers = {account: {account} for account in accounts if account}
     if not numbers:
         return numbers
+    candidates = account_keys.competition_aliases(case_id)
+    for account, values in numbers.items():
+        # Expand the book once. Its attached cards can recall the rows
+        # naming those cards, never the other holders' entire ledgers.
+        values.update(candidates.get(account_keys.competition_key(account), ()))
     for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
             select distinct f.self_account account, f.raw_self_account raw, f.self_source_card card,
                    f.self_card typed_card, f.self_source_account typed_account
             from effective_flows f join wanted on f.self_account=wanted.account where f.case_id=?""",
             [list(numbers), case_id]):
         numbers[row["account"]].update(filter(None, row.values()))
-    candidates = account_keys.competition_aliases(case_id)
-    for values in numbers.values():
-        for value in tuple(values):
-            values.update(candidates.get(account_keys.competition_key(value), ()))
     return numbers
 
 

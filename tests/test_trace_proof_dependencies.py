@@ -43,6 +43,33 @@ def test_two_visible_entries_alone_cannot_discard_a_closing_printed_block(client
             assert "proof" not in _step(client, cid, anchor)
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("intact", [True, False])
+def test_adjacent_amounts_can_change_order_with_an_outside_witness(client, make_case, database, reverse, intact):
+    # Time order: 100 -> 0 -> 110 -> 100. The printed block can
+    # alternatively end with the receipt. A one-cent difference rules
+    # out that reading while leaving all the time links intact.
+    cid = make_case()
+    tail = ("10.00", "100.00") if intact else ("9.99", "100.01")
+    paper = [("11:00:00", C, "进", "110.00", "110.00"), ("12:00:00", E, "出", *tail),
+             ("10:00:00", D, "出", "100.00", "0.00"), ("09:00:00", B, "进", "100.00", "100.00")]
+    imported(client, cid, _book(*(paper[::-1] if reverse else paper)), "printed.csv")
+    _main(client, cid)
+    ids = rows_by(client, cid)
+    credit, debit = ids[B, A, "100.00"], ids[A, D, "100.00"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [int(credit)]}).raise_for_status()
+    client.post("/api/main-accounts", json={"case_id": cid, "account": D}).raise_for_status()
+    _reopen(database)
+    if intact:
+        assert graph(client, cid)["tracked_ids"] == [int(credit)]
+    for anchor, other, role in ((credit, debit, "target"), (debit, credit, "source")):
+        result = trace(client, cid, anchor, role, x=1)
+        assert result["picked_ids"] == ([] if intact else [other])
+        if intact:
+            assert result["decision"]["rule"] == "order_unknown"
+            assert "proof" not in _step(client, cid, anchor)
+
+
 @pytest.mark.parametrize("third_party", [False, True])
 @pytest.mark.parametrize("explicit", [False, True])
 def test_currency_of_a_competing_book_needs_original_support(client, make_case, database, third_party, explicit):
@@ -233,6 +260,65 @@ def test_pending_card_can_recall_a_book_even_if_both_account_numbers_differ(
     assert trace(client, cid, credit)["picked_ids"] == []
     assert withdraw(client, cid, source) == 200
     assert set(graph(client, cid)["tracked_ids"]) == {int(credit), int(debit)}
+
+
+def test_adding_a_card_later_rechecks_earlier_steps_on_both_import_and_withdrawal(client, database, make_case):
+    from test_cross_source_support import register
+    from test_mirror_second_review import HEAD, book
+    from test_proven_destinations import NAMES
+    from test_trace_stale_export import _files, _usable
+
+    cid = make_case()
+    credit, debit = _matched(client, cid)
+    card = "6217000099998888"
+    gaps = [[*_gap(f"09:2{i}:11", sign, owner=E, peer=C), card] for i, sign in enumerate(("贷", "借"))]
+    register(client, cid, book("separate.csv", gaps, head=[*HEAD, "交易日期时间", "交易是否成功", "对方卡号"]))
+    assert trace(client, cid, credit)["picked_ids"] == [debit]
+    before = graph(client, cid)
+    day = ["2026-08-19 08:00:00", A, NAMES[A], E, NAMES[E], "借", "1.00", "0.00", "CNY",
+           "SYN-NEW", "转账", "", card]
+    support = register(client, cid, book("card.csv", [day], head=[*HEAD, "本方卡号"]))
+    assert graph(client, cid)["tracked_ids"] == [int(credit)]
+    _reopen(database)
+    assert all(r.status_code == 409 for r in _files(client, cid, before, bound=True).values())
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    current = graph(client, cid)
+    assert current["tracked_ids"] == [int(credit)]
+    assert current["trace_pending"] == [{"anchor_id": credit, "direction": "target", "reason": "order_unknown"}]
+    _usable(client, cid, current, 1)
+    assert withdraw(client, cid, support) == 200
+    _reopen(database)
+    assert set(graph(client, cid)["tracked_ids"]) == set(before["tracked_ids"])
+    assert _step(client, cid, credit)["proof"]["certain"] == "50.00"
+
+
+def test_a_shared_card_is_not_a_link_to_every_entry_of_the_other_book(client, database, make_case):
+    from test_cross_source_support import register
+    from test_mirror_second_review import HEAD, book
+    from test_proven_destinations import NAMES
+
+    cid = make_case()
+    card = "6217000099998888"
+    own = _book(("08:00:00", E, "出", "1.00", "0.00"), ("09:00:00", B, "进", "50.00", "50.00"),
+                ("10:00:00", D, "出", "50.00", "0.00"), ("11:00:00", C, "进", "1.00", "1.00"))
+    register(client, cid, ("main.csv", ("\n".join(row + "," + (card if i else "本方卡号")
+                                                  for i, row in enumerate(own.decode().splitlines())) + "\n").encode()))
+    _main(client, cid)
+    ids = rows_by(client, cid)
+    credit, debit = ids[B, A, "50.00"], ids[A, D, "50.00"]
+    day = ["2026-08-19 08:00:00", E, NAMES[E], C, NAMES[C], "借", "1.00", "0.00", "CNY",
+           "SYN-NEW", "转账", "", card]
+    register(client, cid, book("holder.csv", [day], head=[*HEAD, "本方卡号"]))
+    assert trace(client, cid, credit)["picked_ids"] == [debit]
+    for written, unit, competes in (("", "CNY", False), (card, "CNY", True), (card, "USD", False)):
+        gap = _gap("09:25:11", "借", owner=E, peer=C, status="02", currency=unit)
+        filler = _gap("16:00:11", "借", owner=E, peer=C, amount="7.00")
+        batch = register(client, cid, book("extra.csv", [[*gap, written], [*filler, ""]],
+                                          head=[*HEAD, "交易日期时间", "交易是否成功", "本方卡号"]))
+        _reopen(database)
+        assert trace(client, cid, credit)["picked_ids"] == ([] if competes else [debit])
+        assert withdraw(client, cid, batch) == 200
+        assert set(graph(client, cid)["tracked_ids"]) == {int(credit), int(debit)}
 
 
 def test_later_posting_cannot_erase_the_earlier_order_dispute(client, make_case):

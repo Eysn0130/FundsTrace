@@ -8,7 +8,7 @@ import pytest
 from app import ledger_navigation
 from app.services import tracing
 from test_export_pending_note import image_url, models_handed_to_g6, raw_graph_snapshot, synthetic_image
-from test_proven_destinations import A, B, D, graph, imported, judged_case, rows_by, trace
+from test_proven_destinations import A, B, D, graph, imported, judged_case, rows_by, statement, trace
 from test_trace_direction_contradicted import _BOOK, _book
 from test_trace_review import review
 from test_trace_route import _reopen
@@ -49,6 +49,29 @@ def test_legacy_relations_without_ids_must_still_match_the_current_canvas(client
     assert after["analysis_revision"] == current["analysis_revision"] and not after["edges"]
     for update in ({}, {"membership_digest": after["membership_digest"]}, {"canvas_id": other}):
         assert publish({**view, **update}).status_code == 409
+
+
+def test_live_ids_cannot_carry_the_old_amount_after_a_member_was_removed(client, make_case):
+    from test_export_pending_note import canvas_snapshot, pending_case
+
+    cid = pending_case(client, make_case, "SYN partial relation")
+    before = graph(client, cid)
+    [left, right] = before["edges"][0]["ids"]
+    client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0,
+                                                  "flow_ids": [left]}).raise_for_status()
+    current = graph(client, cid)
+    assert before["analysis_revision"] == current["analysis_revision"]
+    [edge] = current["edges"]
+    assert edge["cnt"] == 1 and edge["total"] == "100.00"
+    url = "/api/export/graph.html"
+    snapshot = raw_graph_snapshot(cid, current)
+    [fresh] = models_handed_to_g6(client.post(url, json=snapshot).raise_for_status().text)["edges"]
+    assert fresh["data"]["total"] == "100.00"
+    # Some clients update the ID list on the already drawn edge before
+    # re-rendering the amounts. The current node totals provide no veto.
+    [old] = canvas_snapshot(cid, before)["edges"]
+    old["data"]["ids"] = [right]
+    assert client.post(url, json={**snapshot, "edges": [old]}).status_code == 409
 
 
 def _files(client, cid, current, *, bound):
@@ -144,6 +167,59 @@ def test_a_stale_case_cannot_block_the_current_case_or_erase_a_judgment(client, 
     after = graph(client, cid)
     assert not after["trace_stale"] and after["tracked_ids"] == before["tracked_ids"]
     _usable(client, cid, after, 2)
+
+
+@pytest.mark.usefixtures("former_amount_sign_reading")
+def test_a_source_record_alone_cannot_validate_the_money_on_a_mixed_edge(client, make_case):
+    from test_source_ledger import imported as ledger
+
+    cid, _, _ = ledger(client, make_case)
+    rows = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()["rows"]
+    ids = {r["amount"]: int(r["id"]) for r in rows}
+    positive, negative = ids["10.00"], ids["-5.00"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [positive, negative]}).raise_for_status()
+    current = graph(client, cid)
+    url = "/api/export/graph.html"
+    missing = raw_graph_snapshot(cid, current)
+    [edge] = missing["edges"]
+    assert {int(i) for i in edge.pop("ids")} == {positive, negative}
+    assert int(edge["source_ledger"]["records"][0]["id"]) == negative
+    [live] = models_handed_to_g6(client.post(url, json=missing).raise_for_status().text)["edges"]
+    assert live["data"]["total"] == "10.00"
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [positive]}).raise_for_status()
+    now = graph(client, cid)
+    assert now["analysis_revision"] == current["analysis_revision"]
+    for members in ({}, {"ids": [negative]}):
+        stale = {**missing, "edges": [{**edge, **members}]}
+        assert client.post(url, json=stale).status_code == 409
+    remaining = client.post(url, json=raw_graph_snapshot(cid, now)).raise_for_status()
+    [source] = models_handed_to_g6(remaining.text)["edges"]
+    assert source["data"]["cnt"] == 0 and source["data"]["total"] is None
+
+
+def test_export_rechecks_cash_on_the_node_even_when_the_edges_still_match(client, make_case):
+    cid = make_case()
+    data = statement(A, ("2026-05-19 09:00:00", B, "进", "100.00"),
+                     ("2026-05-19 10:00:00", "", "出", "75.00"))
+    imported(client, cid, data.replace("75.00,CNY,转账".encode(), "75.00,CNY,ATM取现".encode()), "cash.csv")
+    rows = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()["rows"]
+    ids = {r["amount"]: int(r["id"]) for r in rows}
+    client.post("/api/track", json={"case_id": cid, "flow_ids": list(ids.values())}).raise_for_status()
+    current = graph(client, cid)
+    url = "/api/export/graph.html"
+    snapshot = raw_graph_snapshot(cid, current)
+    live = models_handed_to_g6(client.post(url, json=snapshot).raise_for_status().text)
+    assert any("取现 1笔·¥75.00" in row["label"] for row in live["nodes"])
+    legacy = deepcopy(snapshot)
+    legacy["nodes"] = [{"id": row["id"], "label": row["label"]} for row in live["nodes"]]
+    assert client.post(url, json=legacy).status_code == 200
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [ids["75.00"]]}).raise_for_status()
+    now = graph(client, cid)
+    assert now["edges"] == current["edges"] and current["analysis_revision"] == now["analysis_revision"]
+    for body in (snapshot, legacy):
+        assert client.post(url, json=body).status_code == 409
+    clean = models_handed_to_g6(client.post(url, json=raw_graph_snapshot(cid, now)).raise_for_status().text)
+    assert not any("取现 1笔" in row["label"] for row in clean["nodes"])
 
 
 @pytest.mark.parametrize("shape", ["raw", "g6"])
