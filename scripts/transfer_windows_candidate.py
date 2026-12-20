@@ -20,13 +20,15 @@ if __package__:
     from .release_evidence import llama_declaration, verify_llama_receipt
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from .upgrade_baseline import parse_baseline, validate_installer_identity
+    from .upgrade_baseline import (STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+                                   valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 else:
     import candidate_recheck
     from release_evidence import llama_declaration, verify_llama_receipt
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from upgrade_baseline import parse_baseline, validate_installer_identity
+    from upgrade_baseline import (STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+                                  valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 
 REPO = "Eysn0130/FundsTrace"
 EVIDENCE_BRANCH = "codex/release-evidence"
@@ -268,7 +270,7 @@ def standard_archive(standard, output, members):
 
 
 def data(file):
-    return json.loads(file.read_text(encoding="utf-8-sig"))
+    return candidate_recheck.read_json(file)
 
 
 def digest(file):
@@ -416,7 +418,7 @@ def verify_host_report(host, version, package, source_file):
 def verify_upgrade_origin(candidate, installer, baseline, current_sha256, current_bytes):
     """Require the source baseline, candidate declaration and installed bytes to agree."""
     assert candidate["installerUpgradeFrom"] == baseline["prior"]["version"]
-    assert json.dumps(candidate["upgradeBaseline"], sort_keys=True) == json.dumps(baseline, sort_keys=True)
+    assert same_identity(candidate["upgradeBaseline"], baseline)
     assert installer["status"] == "passed"
     validate_installer_identity(installer, baseline, current_sha256, current_bytes)
     return baseline["prior"]["version"]
@@ -439,38 +441,13 @@ def verify_startup_close_gate(installer):
 
 def verify_startup_close_checks(checks):
     assert isinstance(checks, dict), "Startup-close checks are missing or invalid"
-    for name in (
-        "installedStartupCloseBusinessPaused", "installedStartupCloseNativeCaption",
-        "installedStartupCloseCleanExit", "installedStartupCloseBackendReleased",
-        "installedStartupCloseNoPageExceptions",
-    ):
+    for name in STARTUP_CLOSE_CHECKS:
         assert checks.get(name) is True, f"Startup-close check did not pass: {name}"
 
 
 def verify_startup_close_diagnostic(helper):
     """Reject a failed or contradictory installed-app-smoke --startup-close report."""
-    assert isinstance(helper, dict) and helper.get("status") == "passed" and helper.get("failedCheck") is None
-    assert type(helper.get("schemaVersion")) is int and helper["schemaVersion"] == 1
-    verify_startup_close_checks(helper.get("checks"))
-    assert all(value is True for value in helper["checks"].values()), "Startup-close helper check failed"
-    # A late instrumentation error can coexist with the earlier successful checks.
-    assert helper.get("instrumentationFailed", False) is False and helper.get("rendererFaults", []) == []
-    assert not {"startupNativeFailure", "failure", "failureDetail", "startupFailure"}.intersection(helper)
-    markers = helper.get("mainProcessErrorMarkers")
-    assert isinstance(markers, dict)
-    assert {"objectDestroyed", "javascriptErrorInMainProcess", "uncaughtException"} <= markers.keys()
-    assert all(value is False for value in markers.values())
-    close = helper.get("startupClose")
-    assert isinstance(close, dict) and all(close.get(key) is True for key in (
-        "businessRendererPausedBeforeScript", "backendOriginObserved", "keptPausedForNativeClose"))
-    caption = close.get("nativeCaption")
-    assert isinstance(caption, dict) and caption.get("status") == "passed" and caption.get("failedCheck") is None
-    assert type(caption.get("schemaVersion")) is int and caption["schemaVersion"] == 1
-    assert caption.get("processBound") is True
-    assert not {"failureCode", "failureDetail", "reason"}.intersection(caption)
-    interaction = caption.get("interaction")
-    assert isinstance(interaction, dict) and all(interaction.get(key) is True for key in (
-        "CloseButtonClicked", "WindowClosedObserved"))
+    assert valid_startup_close_diagnostic(helper), "Startup-close helper check failed"
 
 
 def verify_icon_report(icons, candidate, installer, expected_icon_sha):
@@ -510,7 +487,7 @@ def main():
     source = run["head_sha"]
     assert re.fullmatch(r"[0-9a-f]{40}", source)
     assert json.loads(gh("api", f"repos/{REPO}/commits/{args.tag}"))["sha"] == source
-    current = tuple(map(int, args.tag[1:].split("."))) >= (0, 2, 1)
+    current = dual_library(args.tag[1:])
     verify_transfer_identity(run, source, args.sha256, args.bytes)
     release = resolve_draft_release(args.tag)
     approved = {"sha256": args.sha256, "bytes": args.bytes}
@@ -578,42 +555,9 @@ def main():
             assert verify_upgrade_origin(candidate, installer, baseline, expected["sha256"], expected["bytes"]) == prior_version
             assert all(value == "passed" for value in installer["checks"].values())
             verify_startup_close_report(installer, args.tag[1:])
-            assert all(installer["checks"][name] == "passed" for name in (
-                "upgradeBaseline", "presentationPreferencesSeeded", "obsoleteInstalledFileRemoved",
-                "installedExecutableIcons", "installedShortcutIcons",
-                "upgradedPresentationPreferences", "sameVersionReinstalled", "reinstalledResourceIntegrity",
-                "reinstalledDataFilesUnchanged", "reinstalledExistingCaseData",
-                "reinstalledPresentationPreferences", "presentationPreferencesRetained"))
-            assert all(installer["priorDataChecks"][name] is True for name in (
-                "priorBackendSeeded", "priorExactMoneyAndCurrency", "priorCanvasAndTracking",
-                "priorPackageExported", "priorEofReopened"))
-            assert all(installer["upgradedDataChecks"][name] is True for name in (
-                "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
-            assert all(installer["reinstalledDataChecks"][name] is True for name in (
-                "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
-            if candidate.get("inAppUpdateFixture") is True:
-                cycle = app["updateCycle"]
-                version_parts = [int(part) for part in args.tag[1:].split(".")]
-                next_version = f"{version_parts[0]}.{version_parts[1]}.{version_parts[2] + 1}"
-                assert cycle["currentVersion"] == args.tag[1:] and cycle["nextVersion"] == next_version
-                assert cycle["privateFixtureOnly"] is True and cycle["productionFeedModified"] is False
-                assert cycle["tlsVerificationDisabled"] is False
-                assert re.fullmatch(r"[0-9a-f]{64}", cycle["installerSha256"])
-                assert all(cycle["requests"][name] > 0 for name in ("manifest", "truncate", "corrupt", "valid"))
-                assert all(app["checks"][name] is True for name in (
-                    "installedInterruptedUpdateRejected", "installedCorruptUpdateRejected",
-                    "installedUpdateProgressAndReady", "installedUpdateLaterRetainsApplication",
-                    "installedUpdateConfirmedRestart", "installedUpdateAutoRelaunch",
-                    "installedUpdateExactResources", "installedUpdateRelaunchNormalClose"))
-                assert installer["checks"]["installedInAppUpdate"] == "passed"
-                assert all(installer["inAppUpdateDataChecks"][name] is True for name in (
-                    "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                    "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                    "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
+            # Current candidates already went through both account checks in verify_artifact.
+            if not current:
+                validate_upgrade_checks(installer, app, args.tag[1:], private_update=candidate.get("inAppUpdateFixture") is True)
         for key, file in (
             ("nativeManifestSha256", manifest_path), ("hostResourcesReportSha256", host_path),
             ("iconResourcesReportSha256", base / "native-icon-resources.json"),

@@ -46,10 +46,11 @@ def artifact(tmp_path):
 def make_artifact(tmp_path, version):
     base = tmp_path / "source" / "artifact"
     base.mkdir(parents=True)
+    prior = "0.1.17" if version == "0.2.1" else "0.1.12"
     baseline = {"schemaVersion": 1, "targetVersion": version,
-                "prior": {"version": "0.1.12", "sha256": "b" * 64, "bytes": 123},
-                "priorInstallerUrl": "https://github.com/Eysn0130/FundsTrace/releases/download/v0.1.12/"
-                                     "FundsTrace-0.1.12-windows-x64-unsigned.exe"}
+                "prior": {"version": prior, "sha256": "b" * 64, "bytes": 123},
+                "priorInstallerUrl": f"https://github.com/Eysn0130/FundsTrace/releases/download/v{prior}/"
+                                     f"FundsTrace-{prior}-windows-x64-unsigned.exe"}
     raw_baseline = {key: value for key, value in baseline.items() if key != "priorInstallerUrl"}
     baseline["baselineSha256"] = sha(json.dumps(raw_baseline, sort_keys=True, separators=(",", ":")).encode())
     installer = b"MZ synthetic original EXE"
@@ -68,9 +69,15 @@ def make_artifact(tmp_path, version):
     candidate = {"schemaVersion": 1, "candidate": "unsigned-installer", "platform": "win32", "arch": "x64",
                  "checks": {"installerLifecycle": "passed", "freshInstallerLifecycle": "passed"},
                  "executableVersion": {"fileVersion": version + ".0", "productVersion": version},
-                 "upgradeBaseline": baseline, "installerUpgradeFrom": "0.1.12", "files": file_records,
+                 "upgradeBaseline": baseline, "installerUpgradeFrom": prior, "files": file_records,
                  "nativeManifestSha256": sha(native),
                  "freshUserCompatibilitySha256": sha(files["fresh-standard-user/compatibility.json"])}
+    if version == "0.2.1":
+        files.update(current_reports(baseline, sha(installer), len(installer)))
+        candidate.update(inAppUpdateFixture=False, installerReportSha256=sha(files["native-installer-smoke.json"]),
+                         installedAppReportSha256=sha(files["native-installed-app-smoke.json"]),
+                         standardUserCompatibilitySha256=sha(files["standard-user/compatibility.json"]),
+                         freshUserCompatibilitySha256=sha(files["fresh-standard-user/compatibility.json"]))
     files["windows-candidate.json"] = json_bytes(candidate)
     for name, value in files.items():
         file = base / name
@@ -81,6 +88,83 @@ def make_artifact(tmp_path, version):
     (base / "windows-candidate.sha256").write_text("".join(f"{value}  {name}\n" for name, value in sums.items()))
     return {"base": base, "payload": payload, "baseline": baseline, "sha": sha(installer),
             "bytes": len(installer), "candidate": candidate}
+
+
+PRIOR_UI_FLAGS = (
+    "originalPreferencesUnchanged", "onlyExpectedKeys", "windowStateMatchesNative",
+    "nativeUserResizeObserved", "nativeCaptionCloseObserved", "processExitedZero",
+    "backendReleased", "closePreservedPreferenceBytes",
+)
+DATA_FLAGS = (
+    "upgradedRereadSettled", "upgradedDefaultLibraryVerified", "upgradedFactsUnchanged",
+    "upgradedCanvasAndTracking", "legacyPackageRoundTrip", "upgradedAnalysisPaths",
+    "upgradedAnalysisCycles", "upgradedAtomicCanvas", "upgradedEofReopened", "upgradedSourceFilesUnchanged",
+)
+CLOSE_FLAGS = ("windowPresent", "workspaceTitle", "windowEnabled", "windowVisible", "responding",
+               "requestSent", "exited", "processExitedZero", "backendReleased")
+
+
+def current_reports(baseline, digest, size):
+    """Synthetic successful reports, following the installer and the two different startup helpers."""
+    version, prior = baseline["targetVersion"], baseline["prior"]
+    identity = dict(status="passed", targetVersion=version, currentInstallerSha256=digest, currentInstallerBytes=size)
+    wrapper = {"status": "passed", "checks": dict.fromkeys(("standardAccount", "standardUserLifecycle", "cleanup"), True)}
+    startup_close = dict.fromkeys(("installedStartupCloseBusinessPaused", "installedStartupCloseNativeCaption",
+        "installedStartupCloseCleanExit", "installedStartupCloseBackendReleased", "installedStartupCloseNoPageExceptions"), True)
+    common = dict.fromkeys((
+        "upgradeBaseline", "presentationPreferencesSeeded", "installedExecutableIcons", "installedShortcutIcons",
+        "installedApplicationStartupClose", "installedApplicationStarted", "installedApplicationNormalClose",
+        "sameVersionReinstalled", "reinstalledResourceIntegrity", "reinstalledDataFilesUnchanged",
+        "reinstalledExistingCaseData", "reinstalledPresentationPreferences", "presentationPreferencesRetained",
+        "installedMaximizedWindowRecovery", "syntheticDataRetained", "cleanup"), "passed")
+    lifecycle = dict(identity, currentVersion=version, upgradeBaseline=baseline, startupCloseChecks=startup_close)
+    ui = dict.fromkeys(PRIOR_UI_FLAGS, True)
+    ui.update(priorVersion=prior["version"], originalSha256="1" * 64, baselineSha256="2" * 64,
+              expectedDefaultCaseSha256="3" * 64, windowStateRendererReadable=False)
+    upgrade = dict(lifecycle, priorVersion=prior["version"], priorInstallerSha256=prior["sha256"],
+                   priorInstallerBytes=prior["bytes"], priorUiPresentationBaseline=ui,
+                   priorDataChecks=dict.fromkeys(("priorBackendSeeded", "priorExactMoneyAndCurrency",
+                       "priorCanvasAndTracking", "priorPackageExported", "priorEofReopened"), True),
+                   upgradedDataChecks=dict.fromkeys(DATA_FLAGS, True), reinstalledDataChecks=dict.fromkeys(DATA_FLAGS, True))
+    upgrade["checks"] = {**common, **dict.fromkeys((
+        "priorInstallerDigest", "priorInstalled", "priorCaseDataWrittenByInstalledBackend", "priorUiPresentationBaseline",
+        "obsoleteInstalledFileRemoved", "upgradedSameIdentity", "upgradeFirstStartup", "upgradedPresentationPreferences",
+        "upgradedExistingCaseData", "legacyCasePackageCompatible", "upgradedAnalysisAndAtomicCanvas",
+        "priorLibraryRetained"), "passed")}
+    app = {"status": "passed", "presentationMemory": {"windowStateRendererReadable": False},
+           "checks": dict.fromkeys((
+        "installedExecutableStarted", "authenticatedWorkspaceLoaded", "activationFree", "noPageExceptions",
+        "normalClose", "backendReleasedAfterClose", "installedPresentationUserResize",
+        "installedPresentationMaximizedBeforeClose", "installedPresentationMaximizedAfterRelaunch",
+        "installedPresentationRestoredAfterRelaunch"), True)}
+    files = {"standard-user/compatibility.json": json_bytes(wrapper)}
+    for prefix in ("", "standard-user/", "fresh-standard-user/"):
+        files[prefix + "native-installed-app-smoke.json"] = json_bytes(app)
+        files[prefix + "native-import-recovery-smoke.json"] = json_bytes({"status": "passed"})
+        if prefix != "fresh-standard-user/":
+            files[prefix + "native-installer-smoke.json"] = json_bytes(upgrade)
+    # Only a fresh install preserves the first preference bytes and the first GUI subreport.
+    prefs = b'{"fund_case":"1"}\n'
+    fresh = dict(lifecycle, mode="fresh", fixtureOrigin="current-seeded",
+                 firstStartupPreferencesBase64=base64.b64encode(prefs).decode(),
+                 firstStartupPreferencesSha256=sha(prefs), firstStartupPreferencesBytes=len(prefs))
+    fresh["presentationPreferenceFixture"] = {
+        "beforeSha256": sha(prefs), "afterSha256": "4" * 64, "otherClientKeysPreserved": True,
+        "mergedKeys": ["fund_case", "fund_edge_labels", "fund_edge_type", "fund_show_ids", "fund_show_photos"],
+    }
+    fresh["checks"] = {**common, **dict.fromkeys(("freshInstalled", "freshStartup", "frozenBackendFormats"), "passed")}
+    startup = {"status": "passed", "mode": "fresh-startup", "checks": dict.fromkeys((
+        "freshStateInitiallyAbsent", "installedExecutableStarted", "authenticatedWorkspaceLoaded",
+        "firstWorkspaceEntered", "defaultCaseSelected", "defaultCaseEmpty", "activationFree", "noPageExceptions",
+        "normalClose", "backendReleasedAfterClose", "clientCreatedDefaultData"), True),
+        "nativeClose": {"schemaVersion": 1, "status": "passed", "processBound": True,
+                        "interaction": {"CloseButtonClicked": True, "WindowClosedObserved": True}}}
+    files["fresh-standard-user/compatibility.json"] = json_bytes(dict(wrapper, **identity, mode="fresh"))
+    files["fresh-standard-user/native-installer-smoke.json"] = json_bytes(fresh)
+    files["fresh-standard-user/fresh-startup-smoke.json"] = json_bytes(startup)
+    files["fresh-standard-user/installed-formats-smoke.json"] = json_bytes({
+        "status": "passed", "checks": dict.fromkeys(checks.FORMAT_CHECKS, True)})
+    return files
 
 
 def verify(value, version=VERSION):
@@ -469,6 +553,194 @@ def test_receipt_binds_fresh_upgrade_reports_and_environment_without_a_status_fi
     result = checks.collect_reports(root, source)
     assert result["fresh-standard-user/native-installed-app.png"]["sha256"] == sha(b"synthetic screenshot")
     assert "standard-user/standard-user-environment.json" in result
+
+
+@pytest.fixture
+def current_lifecycle(tmp_path):
+    artifact = make_artifact(tmp_path, "0.2.1")
+    candidate, _, _ = bind_llama(artifact["base"])
+    rebind_original(artifact["base"], candidate)
+    source = verify(artifact, "0.2.1")
+    root = tmp_path / "recheck"
+    for name, raw in current_reports(artifact["baseline"], artifact["sha"], artifact["bytes"]).items():
+        (root / name).parent.mkdir(exist_ok=True, parents=True)
+        (root / name).write_bytes(raw)
+    return root, source
+
+
+@pytest.mark.parametrize("account", ["", "standard-user"])
+@pytest.mark.parametrize("section,key", [
+    ("checks", key) for key in ("priorUiPresentationBaseline", "upgradeFirstStartup", "priorLibraryRetained",
+                                "upgradedPresentationPreferences", "legacyCasePackageCompatible",
+                                "sameVersionReinstalled", "reinstalledPresentationPreferences", "syntheticDataRetained")
+] + [("priorUiPresentationBaseline", key) for key in (*PRIOR_UI_FLAGS, "windowStateRendererReadable",
+     "originalSha256", "baselineSha256", "expectedDefaultCaseSha256", "priorVersion")]
+  + [(section, key) for section in ("upgradedDataChecks", "reinstalledDataChecks") for key in DATA_FLAGS])
+def test_current_recheck_requires_every_upgrade_proof(current_lifecycle, account, section, key):
+    root, source = current_lifecycle
+    path = root / account / "native-installer-smoke.json"
+    report = checks.read_json(path)
+    original = report[section].pop(key)
+    for wrong in (None, 0, 1, not original, "true"):
+        if wrong is not None:
+            report[section][key] = wrong
+        path.write_bytes(json_bytes(report))
+        with pytest.raises(ValueError):
+            checks.collect_reports(root, source)
+
+
+@pytest.fixture
+def receipt_command(current_lifecycle, monkeypatch):
+    root, source = current_lifecycle
+    source.update(source=checks.SOURCE_KIND, rebuilt=False, sourceRun="123", sourceCommit=COMMIT,
+                  artifactId=456, artifactName="fundstrace-windows-x64-candidate-123")
+    source_file = root.parent / "source.json"
+    output = root.parent / "receipt.json"
+    monkeypatch.setattr(sys, "argv", ["candidate_recheck.py", "receipt", "--source", str(source_file),
+        "--report-root", str(root), "--commit", COMMIT, "--test-run", "999", "--output", str(output)])
+    checks.write_json(source_file, source)
+    preparation = {key: source[key] for key in (
+        "source", "rebuilt", "sourceCommit", "sourceRun", "artifactId", "artifactName", "targetVersion",
+        "targetSha256", "targetBytes", "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")}
+    preparation.update(status="passed", schemaVersion=1, testCommit=COMMIT, testRun="999",
+                       extractedApplicationSha256=sha(b"MZ synthetic installed EXE"))
+    checks.write_json(root / "preparation.json", preparation)
+    return root, source, output
+
+
+@pytest.mark.parametrize("key,wrong", [
+    ("artifactId", 999), ("sourceRun", "555"), ("testRun", "555"), ("testCommit", "b" * 40),
+    ("rebuilt", 0), ("targetSha256", "c" * 64), ("extractedApplicationSha256", "f" * 64),
+    ("originalChecksumsSha256", "1" * 64), ("upgradeBaseline", None),
+])
+def test_recheck_preparation_must_match_source_and_run(receipt_command, key, wrong):
+    root, _, output = receipt_command
+    path = root / "preparation.json"
+    report = checks.read_json(path)
+    report[key] = wrong
+    path.write_bytes(json_bytes(report))
+    with pytest.raises(ValueError):
+        checks.main()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("account,name,field,value", [
+    ("", "native-installer-smoke.json", "priorUiPresentationBaseline", None),
+    ("", "native-installer-smoke.json", "targetVersion", "0.1.13"),
+    ("standard-user", "native-installer-smoke.json", "priorUiPresentationBaseline.priorVersion", "0.1.16"),
+    ("", "native-installer-smoke.json", "priorUiPresentationBaseline.originalSha256", "2" * 64),
+    ("", "native-installer-smoke.json", "priorUiPresentationBaseline.baselineSha256", "3" * 64),
+    ("", "native-installer-smoke.json", "priorUiPresentationBaseline.expectedDefaultCaseSha256", "1" * 64),
+    ("", "native-installer-smoke.json", "priorUiPresentationBaseline.expectedDefaultCaseSha256", "D" * 64),
+    ("standard-user", "native-installer-smoke.json", "priorDataChecks.priorExactMoneyAndCurrency", 1),
+    ("standard-user", "native-installer-smoke.json", "startupCloseChecks.installedStartupCloseCleanExit", 1),
+    ("standard-user", "native-installer-smoke.json", "productionUpdateClose", {"exited": False}),
+    ("", "native-installed-app-smoke.json", "updateRelaunchClose", {"backendReleased": False}),
+    ("standard-user", "native-installed-app-smoke.json", "checks.normalClose", None),
+    ("standard-user", "native-installed-app-smoke.json", "checks.backendReleasedAfterClose", 1),
+    ("", "native-installed-app-smoke.json", "presentationMemory.windowStateRendererReadable", 0),
+    ("fresh-standard-user", "fresh-startup-smoke.json", "checks.firstWorkspaceEntered", None),
+    ("fresh-standard-user", "fresh-startup-smoke.json", "checks.defaultCaseSelected", None),
+    ("fresh-standard-user", "fresh-startup-smoke.json", "nativeClose.processBound", 1),
+    ("fresh-standard-user", "native-installer-smoke.json", "currentVersion", "0.1.17"),
+    ("fresh-standard-user", "native-installer-smoke.json", "upgradeBaseline.schemaVersion", True),
+    ("fresh-standard-user", "native-installer-smoke.json", "presentationPreferenceFixture.beforeSha256", "1" * 64),
+    ("fresh-standard-user", "native-installer-smoke.json", "presentationPreferenceFixture.otherClientKeysPreserved", 1),
+])
+def test_current_receipt_rechecks_both_original_and_new_reports(receipt_command, account, name, field, value):
+    root, source, output = receipt_command
+    path = root / account / name
+    original = path.read_bytes()
+    report = checks.read_json(path)
+    target = report
+    *parents, key = field.split(".")
+    for parent in parents:
+        target = target[parent]
+    if value is None:
+        del target[key]
+    else:
+        target[key] = value
+    path.write_bytes(json_bytes(report))
+    with pytest.raises(ValueError):
+        checks.main()
+    assert not output.exists()
+    path.write_bytes(original)
+    checks.main()
+    assert checks.read_json(output)["reports"][path.relative_to(root).as_posix()]["sha256"] == sha(original)
+
+    base = Path(source["evidenceRoot"])
+    (base / account / name).write_bytes(json_bytes(report))
+    candidate = checks.read_json(base / "windows-candidate.json")
+    candidate.update(installerReportSha256=checks.digest(base / "native-installer-smoke.json"),
+                     installedAppReportSha256=checks.digest(base / "native-installed-app-smoke.json"))
+    rebind_original(base, candidate)
+    with pytest.raises(ValueError):
+        checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"])
+
+
+@pytest.fixture
+def published_upgrade(current_lifecycle):
+    root, source = current_lifecycle
+    inputs = {key: source[key] for key in ("upgradeBaseline", "targetVersion", "targetSha256", "targetBytes")}
+    inputs.update(source="published GitHub Release installer", rebuilt=False, productionInAppUpdate=True,
+                  targetReleaseTag="v0.2.1", testCommit=COMMIT)
+    checks.write_json(root / "published-upgrade-inputs.json", inputs)
+    for folder in (root, root / "standard-user"):
+        path = folder / "native-installer-smoke.json"
+        installer = checks.read_json(path)
+        installer["checks"].update(dict.fromkeys(("productionUpdateOfficialFeedConfigured",
+            "productionUpdateAutoRelaunch", "productionUpdateRelaunchClose"), "passed"))
+        installer["productionUpdateClose"] = dict.fromkeys((*CLOSE_FLAGS, "sameWindowsSession"), True)
+        path.write_bytes(json_bytes(installer))
+        checks.write_json(folder / "native-prior-presentation-baseline.json", {
+            "status": "passed", "presentationBaseline": installer["priorUiPresentationBaseline"],
+            "priorCheckpointSha256": "4" * 64, "checks": dict.fromkeys((
+                "priorCaseSelected", "priorPresentationStartupCompleted", "priorPresentationPreferencesBefore",
+                "priorPresentationNativeUserResize", "priorPresentationWindowPersisted", "priorPresentationNativeCaptionClose",
+                "priorPresentationCleanExit", "priorPresentationBackendReleased", "priorPresentationBaselineBytes",
+                "priorPresentationNoPageExceptions"), True)})
+        checks.write_json(folder / "native-production-update.json", {
+            "status": "passed", "priorCheckpointSha256": "5" * 64,
+            "checks": dict.fromkeys(("priorCaseSelected", "installedProductionUpdateConfiguration",
+                "installedProductionUpgradePreferencesBefore", "installedProductionUpdateAvailable",
+                "installedProductionUpdateCacheInitiallyEmpty", "installedProductionUpdateDownloadedAndReady",
+                "installedProductionDownloadedInstallerIntegrity", "installedProductionUpdateLaterRetainsApplication",
+                "installedProductionUpdateConfirmedRestart", "productionUpdateOldBackendReleased",
+                "productionUpdateNoPageExceptions"), True),
+            "updateCycle": {"currentVersion": "0.1.17", "nextVersion": "0.2.1", "productionFeed": True,
+                "privateFixtureOnly": False, "productionFeedModified": False, "tlsVerificationDisabled": False,
+                "installerSha256": source["targetSha256"], "installerBytes": source["targetBytes"],
+                "installerSha512": base64.b64encode(hashlib.sha512(b"MZ synthetic original EXE").digest()).decode(),
+                "cacheInitiallyEmpty": True, "downloadedInstallerIntegrityVerified": True}})
+    return root, source["upgradeBaseline"], source["targetSha256"], source["targetBytes"]
+
+
+@pytest.mark.parametrize("account", ["", "standard-user"])
+def test_published_upgrade_verifies_the_actual_production_helpers_only(published_upgrade, account):
+    checks.verify_upgrade_reports(*published_upgrade, production_update=True)
+    with pytest.raises(ValueError):
+        checks.verify_upgrade_reports(*published_upgrade)
+    folder = published_upgrade[0] / account
+    for name, section, keys in (
+        ("native-installer-smoke.json", "productionUpdateClose", (*CLOSE_FLAGS, "sameWindowsSession")),
+        ("native-installer-smoke.json", "checks", ("productionUpdateAutoRelaunch", "productionUpdateRelaunchClose")),
+        ("native-production-update.json", "checks", ("productionUpdateOldBackendReleased", "priorCaseSelected")),
+        ("native-production-update.json", "updateCycle", ("currentVersion", "nextVersion", "installerSha256",
+            "installerBytes", "productionFeed", "privateFixtureOnly", "tlsVerificationDisabled")),
+        ("native-prior-presentation-baseline.json", "presentationBaseline", ("originalSha256", "processExitedZero")),
+    ):
+        path = folder / name
+        original = path.read_bytes()
+        for key in keys:
+            report = json.loads(original)
+            old = report[section].pop(key)
+            for wrong in (None, 1, 0, not old, "true", "f" * 64):
+                if wrong is not None:
+                    report[section][key] = wrong
+                path.write_bytes(json_bytes(report))
+                with pytest.raises(ValueError):
+                    checks.verify_upgrade_reports(*published_upgrade, production_update=True)
+        path.write_bytes(original)
 
 
 @pytest.mark.parametrize("key", ["freshInstalled", "freshStartup", "frozenBackendFormats"])
