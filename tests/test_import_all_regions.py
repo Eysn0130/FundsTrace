@@ -1,6 +1,7 @@
 """Physical import mappings across ordinary uploads, interruptions and upgrade re-reads."""
 import io
 import json
+import shutil
 import threading
 from copy import deepcopy
 from decimal import Decimal
@@ -8,25 +9,39 @@ from decimal import Decimal
 import pytest
 from openpyxl import Workbook
 
-from app.services import import_mapping_check as check, imports
+from app import table_amount_sign
+from app.api.models import ImportResult
+from app.services import import_mapping_check as check, imports, upgrade_reread
+from app.services.cases import ServiceError
 from test_automatic_table_import import preview
+from test_cross_source_support import cold_reopen
+from test_flag_fx import _books
 from test_folder_evidence import archive, complete
 from test_import_auto_resume import idle_thread
 from test_import_balance_rule import OPEN_BALANCE, OPEN_DIRECTION, ledger
+from test_signed_amount_direction import _observations
+from test_upgrade_reread import facts, status
 
 CLOSED = OPEN_BALANCE.replace("本次余额", "余额")
 
 
-def workbook(second):
+def ledger_in_fen(heading):
+    lines = ledger(heading, account="SYN-FEN").decode().splitlines()
+    lines[0] = lines[0].replace("交易金额", "交易金额(分)")
+    for index, line in enumerate(lines[1:], 1):
+        cells = line.split(",")
+        cells[1] = str(int(Decimal(cells[1]) * 100))
+        lines[index] = ",".join(cells)
+    return ("\n".join(lines) + "\n").encode()
+
+
+def workbook(*tables):
     book = Workbook()
-    for index, heading in enumerate((CLOSED, second)):
+    for index, data in enumerate(tables):
         sheet = book.active if not index else book.create_sheet()
         sheet.title = f"SYN-{index}"
-        for number, line in enumerate(ledger(heading, account=f"SYN-A{index}").decode().splitlines()):
-            values = line.split(",")
-            if index:
-                values[1] = str(int(Decimal(values[1]) * 100)) if number else "交易金额(分)"
-            sheet.append(values)
+        for line in data.decode("utf-8-sig").splitlines():
+            sheet.append(line.split(","))
     stream = io.BytesIO()
     book.save(stream)
     book.close()
@@ -64,7 +79,7 @@ def probe(old):
 def test_second_sheet_decides_even_when_the_first_mapping_matches(
         client, database, make_case, monkeypatch, registered, heading, accepted, added):
     case = make_case()
-    raw = workbook(heading)
+    raw = workbook(ledger(CLOSED), ledger_in_fen(heading))
     # Before the balance rule understood amounts in fen these previews
     # were automatic, but no rule chose an additional physical column.
     with monkeypatch.context() as patch:
@@ -120,6 +135,12 @@ def test_all_amount_columns_and_their_own_scales_survive_a_round_trip(client, da
     assert signature == check.freeze(old, summary)
     summary["mapping_evidence"].reverse()
     assert signature == check.freeze(old, summary)
+    # Display copy and the parser's version are not physical column uses.
+    earlier = deepcopy(summary)
+    earlier["profile"] = "previous-profile"
+    earlier["documents"][0].update(source_contract="previous", contract_sha256="0" * 64)
+    earlier["mapping_evidence"][0]["basis"] = "原表标题匹配"
+    assert signature == check.freeze(old, earlier)
     # Neither moving a later physical column nor silently dropping a
     # corroborating one should pass by keeping the primary map and hash.
     for key, value in (("field", "balance"), ("column_index", "3"), ("unit_factor", "1"),
@@ -151,6 +172,21 @@ def test_legacy_replay_needs_the_original_and_its_readings(client, database, mak
     path = imports._path(old["import_id"], old["suffix"])
     path.write_bytes(path.read_bytes().replace(b"SYN-A", b"SYN-X"))
     assert not check.matches(old, fresh)
+
+
+def test_a_fresh_probe_must_still_have_its_own_verified_signature(client, database, make_case):
+    case = make_case()
+    view = preview(client, case, ledger(CLOSED))
+    assert complete(client, case, view, ready=True)["stage"] == "done"
+    old = session(database, view)
+    fresh = probe(old)
+    assert check.matches(old, fresh)
+    ready = json.loads(session(database, fresh)["request_json"])
+    del ready[check.KEY]
+    for altered in (ready, {**ready, check.KEY: "0" * 64}):
+        database.x("update import_sessions set request_json=? where import_id=?",
+                   [json.dumps(altered), fresh["import_id"]])
+        assert not check.matches(old, fresh)
 
 
 def test_an_empty_mapping_needs_an_actual_empty_receipt(client, database, make_case):
@@ -192,6 +228,12 @@ def test_unreceipted_replay_uses_the_saved_reading_even_when_neither_side_has_de
     # Even copying the new signature into a request cannot establish its old meaning.
     request[check.KEY] = check.freeze(old, fresh["table_summary"])
     assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
+    database.x("update import_sessions set owner_token='previous-process', request_json=? where import_id=?",
+               [json.dumps({**json.loads(old["request_json"]), imports._CODE_IDENTITY_KEY: None}), old["import_id"]])
+    assert imports.recover_interrupted()["resumed"] == 1
+    imports.wait_resumed(30)
+    assert session(database, view)["error_code"] == "import_interrupted"
+    assert not any(facts(database, case).values())
 
 
 def test_primary_choice_is_physical_even_when_the_same_two_text_columns_remain(client, database, make_case):
@@ -202,6 +244,15 @@ def test_primary_choice_is_physical_even_when_the_same_two_text_columns_remain(c
     assert [col["index"] for col in region["columns"] if col["options"] == ["summary"]] == [7, 8]
     assert view["preview"][0]["summary"] == "SYN-X；SYN-Y"
     bound = session(database, view)
+    # A commit without the optional editor revision still uses both columns.
+    summary = view["table_summary"]
+    unedited = check.freeze(bound, summary)
+    assert check.freeze(bound, dict(summary, column_regions=[])) == unedited
+    alternate = deepcopy(summary)
+    alternate["column_regions"][0]["columns"][7]["fields"] = ["channel"]
+    assert check.freeze(bound, alternate) != unedited
+    alternate["column_regions"][0]["columns"][7]["fields"] = []
+    assert check.freeze(bound, alternate) != unedited
     api = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
     updated = client.post(api, json={
         "mode": view["mode"], "mapping": view["mapping"], "ready_revision": view["ready_evidence"]["revision"],
@@ -209,3 +260,165 @@ def test_primary_choice_is_physical_even_when_the_same_two_text_columns_remain(c
                           "fields": ["summary"], "primary": "summary"}]}).raise_for_status().json()
     assert updated["mapping"] == view["mapping"] and updated["preview"][0]["summary"] == "SYN-Y"
     assert check.freeze(bound, updated["table_summary"]) != check.freeze(bound, view["table_summary"])
+    assert json.loads(session(database, updated)["request_json"])[check.KEY] == check.freeze(bound, updated["table_summary"])
+
+
+@pytest.mark.parametrize("heading", [OPEN_BALANCE, OPEN_DIRECTION, CLOSED], ids=["balance", "direction", "same"])
+def test_restart_uses_the_final_mapping_and_writes_the_same_request_once(
+        client, database, make_case, monkeypatch, heading):
+    case = make_case()
+    raw = workbook(ledger(CLOSED), ledger_in_fen(heading))
+    with monkeypatch.context() as old:
+        old.setattr(imports, "apply_preview_rules", lambda view: view)
+        old.setattr(imports, "code_identity", lambda: "0" * 32)
+        view = preview(client, case, raw, "syn.xlsx")
+        stop(client, case, view, monkeypatch)
+    original = session(database, view)
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+    assert imports.recover_interrupted()["resumed"] == 1
+    imports.wait_resumed(30)
+    base = f"/api/v1/cases/{case}"
+    for _ in range(2):
+        cold_reopen(database)
+        job = client.get(base + "/imports/" + view["import_id"]).raise_for_status().json()
+        if heading == CLOSED:
+            assert job["stage"] == "done" and job["result"]["ok"] == 48
+            assert len(_observations(client, case)) == 48
+            assert {r["source_id"] for r in facts(database, case)["flow_sources"]} == {view["import_id"]}
+        else:
+            assert (job["stage"], job["error_code"]) == ("error", "import_interrupted")
+            assert not any(facts(database, case).values())
+        assert imports.recover_interrupted()["resumed"] == 0
+    assert json.loads(original["request_json"])[check.KEY] == check.freeze(original, view["table_summary"])
+    assert not database.q_raw("select 1 from import_column_decisions")
+    if heading == CLOSED:
+        source = base + "/sources/" + view["import_id"]
+        assert client.get(source + "/file").raise_for_status().content == raw
+        client.delete(source + "/operation", params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+        assert not _observations(client, case)
+    else:
+        # Reopening the interrupted import echoes the original public mapping.
+        # Its previously unrepresented sheet still needs the current proof.
+        task = base + "/imports/" + view["import_id"]
+        reviewed = client.post(task + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
+        current = reviewed.raise_for_status().json()
+        assert current["automatic"] is False and current["table_summary"]["accepted"] == 48
+        assert [(e["member_path"], e["column_index"]) for e in current["table_summary"]["mapping_evidence"]
+                if e["basis"] == "rule_verified"] == [("worksheets/0002", "6" if heading == OPEN_BALANCE else "3")]
+        assert not _observations(client, case)
+        assert complete(client, case, current, ready=True)["result"]["ok"] == 48
+        cold_reopen(database)
+        assert len([row for row in _observations(client, case) if row["balance"] is not None]) == 48
+
+
+@pytest.mark.parametrize("heading", [OPEN_DIRECTION, OPEN_BALANCE, CLOSED], ids=["direction", "balance", "same"])
+def test_an_fx_upgrade_waits_for_a_changed_mapping_but_can_revert_an_equivalent_one(
+        client, database, make_case, monkeypatch, heading):
+    case = make_case()
+    raw = workbook(ledger_in_fen(heading), _books("入账金额(分)")[0])
+    with monkeypatch.context() as old:
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 25)
+        old.setattr(imports, "AMOUNT_SIGN_READING", 3)
+        old.setitem(imports._READING_GATES, "amount_sign", (3, table_amount_sign.REPREVIEW))
+        old.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
+        old.setattr(imports, "apply_preview_rules", lambda view: view)
+        view = preview(client, case, raw, "fx.xlsx")
+        receipt = complete(client, case, view, ready=True)["result"]
+    assert receipt["ok"] == (44 if heading == OPEN_DIRECTION else 45)
+    before = facts(database, case)
+    assert {r["currency"] for r in before["flows"]} == {"CNY", "INR"}
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    cold_reopen(database)
+    base = f"/api/v1/cases/{case}"
+    state = status(client, case)
+    if heading != CLOSED:
+        [item] = state["needs_review"]
+        assert (item["source_id"], item["reason"]) == (view["import_id"], "reread_needs_review")
+        assert facts(database, case) == before
+        assert not database.q_raw("select 1 from import_column_decisions")
+        review = client.post(base + f"/reread/sources/{view['import_id']}/preview").raise_for_status().json()
+        assert review["automatic"] is False and review["table_summary"]["accepted"] == 45
+        assert facts(database, case) == before
+        job = complete(client, case, review, ready=True)
+        assert job["stage"] == "done" and job["result"]["ok"] == 45
+        [decision] = job["result"]["model_mapping"]
+        assert (decision["member_path"], decision["column"], decision["basis"]) == (
+            "worksheets/0001", 3 if heading == OPEN_DIRECTION else 6, "rule_verified")
+        cold_reopen(database)
+        assert not status(client, case)["needs_review"]
+    else:
+        assert state["revert_available"] and not state["needs_review"]
+    rows = _observations(client, case)
+    assert len(rows) == 45 and sum(r["balance"] is not None for r in rows) == 45
+    for currency, count in (("USD", 10), ("EUR", 11)):
+        assert [r["amount"] for r in rows if r["currency"] == currency] == ["1.00"] * count
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    if heading == CLOSED:
+        assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+        cold_reopen(database)
+        assert facts(database, case) == before
+    assert client.get(base + "/imports/" + view["import_id"]).raise_for_status().json()["result"] == receipt
+    assert client.get(base + f"/sources/{view['import_id']}/file").raise_for_status().content == raw
+
+
+def test_failed_review_does_not_leave_a_partial_preview_or_its_rule_choices(
+        client, database, make_case, monkeypatch):
+    case = make_case()
+    with monkeypatch.context() as old:
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 25)
+        old.setattr(imports, "apply_preview_rules", lambda view: view)
+        view = preview(client, case, ledger_in_fen(OPEN_BALANCE))
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+    before = facts(database, case)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    real = imports.apply_preview_rules
+
+    def moved(preview):
+        result = real(preview)
+        assert result["mapping"]["balance"] == "本次余额"
+        raise ServiceError(409, "preview_changed", "SYN")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "apply_preview_rules", moved)
+        response = client.post(f"/api/v1/cases/{case}/reread/sources/{view['import_id']}/preview")
+    assert response.status_code == 409
+    assert facts(database, case) == before and status(client, case)["needs_review"]
+    assert database.q_raw("select import_id from import_sessions") == [{"import_id": view["import_id"]}]
+    assert not database.q_raw("select 1 from import_column_decisions")
+
+
+def test_checkpointed_interruption_keeps_the_receipt_when_the_redo_is_recovered_from_wal(
+        client, database, make_case, monkeypatch, tmp_path):
+    # Mix completed and pending receipts in the same checkpoint. Redoing
+    # this older request then appends a probe and updates the original row.
+    raw = workbook(ledger(CLOSED), ledger_in_fen(CLOSED))
+    for index in range(3):
+        case = make_case(f"SYN-complete-{index}")
+        view = preview(client, case, raw, "syn.xlsx")
+        assert complete(client, case, view, ready=True)["stage"] == "done"
+    case = make_case("SYN-stopped")
+    view = preview(client, case, raw, "syn.xlsx")
+    with monkeypatch.context() as old:
+        old.setattr(imports, "code_identity", lambda: "0" * 32)
+        stop(client, case, view, monkeypatch)
+    iid = view["import_id"]
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+    database.x("checkpoint")
+    assert imports.recover_interrupted()["resumed"] == 1
+    imports.wait_resumed(30)
+    result = client.get(f"/api/v1/cases/{case}/imports/{iid}").raise_for_status().json()["result"]
+    assert result["ok"] == 48
+    saved = session(database, view)["result_json"]
+
+    # Closing the live database checkpoints it and hides the failure.
+    copy = tmp_path / "reopen.duckdb"
+    with database._lock:
+        shutil.copyfile(database.DB_PATH, copy)
+        shutil.copyfile(str(database.DB_PATH) + ".wal", str(copy) + ".wal")
+    with database._connect(copy) as reopened:
+        stage, receipt = reopened.execute(
+            "select stage,result_json from import_sessions where import_id=?", [iid]).fetchone()
+        assert reopened.execute("select count(*) from flow_sources where source_id=?", [iid]).fetchone() == (48,)
+        assert stage == "done" and receipt is not None
+        assert receipt == saved
+        assert ImportResult.model_validate_json(receipt).model_dump(mode="json") == result

@@ -12,6 +12,12 @@ from .cases import ServiceError
 
 
 KEY = "_region_mapping_v1"
+# Only a distinct assignment or holder scope changes the meaning of a
+# binding. Ordinary alias explanations and reader version labels can change.
+_ASSIGNMENTS = frozenset({
+    import_column_decision.RULE, import_column_decision.VERIFIED, import_column_decision.AGREED,
+    import_column_decision.CONFIRMED, "reported_holder_name", "matched_query_account_name",
+})
 
 
 def freeze(session, plan):
@@ -30,15 +36,24 @@ def freeze(session, plan):
     documents.sort(key=lambda doc: doc["member_path"])
     columns = sorted((
         item["member_path"], str(item["header_row"]), str(item["column_index"]), item["field"],
-        item["column"], item["basis"], str(item["candidate_count"]),
+        item["column"], item["basis"] if item["basis"] in _ASSIGNMENTS else "", str(item["candidate_count"]),
         *(str(item.get(key, "")) for key in ("unit", "unit_factor", "source_role", "parent_row",
                                              "query_account_column", "own_account_column", "time_format"))
     ) for item in plan["mapping_evidence"])
-    # A primary text column or an explicit exclusion can change the result
-    # without changing the set of candidates.
-    uses = sorted((region["member_path"], region["header_row"], col["index"], sorted(col["fields"]), col["primary"])
-                  for region in plan.get("column_regions", ()) for col in region["columns"]
-                  if col["options"] or col["fields"])
+    # The optional editor repeats the parser's assignments. A receipt can
+    # omit it while still reading every column. Keep only additional uses,
+    # exclusions and primary choices, even when the public map is unchanged.
+    uses = []
+    if regions := plan.get("column_regions"):
+        assigned = {column[:4] for column in columns}
+        for region in regions:
+            for col in region["columns"]:
+                position = region["member_path"], str(region["header_row"]), str(col["index"])
+                fields = col["fields"]
+                if (col["primary"] or (col["options"] and not fields)
+                        or any((*position, field) not in assigned for field in fields)):
+                    uses.append((*position, sorted(fields), col["primary"]))
+        uses.sort()
     payload = [session["sha256"], session["size_bytes"], members, documents, columns, uses]
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
@@ -136,7 +151,9 @@ def matches(old, preview):
                 or import_column_decision.regions(frozen) != import_column_decision.regions(ready)):
             return False
         current = freeze(new, preview["table_summary"])
-        if KEY in ready and ready[KEY] != current:
+        # Only the historical request can predate sealing. Check both
+        # digests against the actual bindings, not just against each other.
+        if ready.get(KEY) != current:
             return False
         previous = _previous(old, frozen)
         return previous == current and (KEY not in frozen or frozen[KEY] == previous)

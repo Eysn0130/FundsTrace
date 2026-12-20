@@ -107,31 +107,84 @@ def test_old_ready_compares_row_outcomes(client, make_case, monkeypatch, changed
     _assert_income(client, cid)
 
 
-def test_generation_30_rereads_the_original_once_and_can_revert(client, database, make_case, monkeypatch):
+def _confirm_new_counter_column(client, database, cid, view, receipt, raw, check_income):
+    """The new witness changes the actual mapping even if the first selection is unchanged."""
+    def accounts(summary):
+        return {int(x["column_index"]) for x in summary["mapping_evidence"] if x["field"] == "counter_account"}
+
+    assert receipt["ok"] == 2 and "bank_endpoints" not in receipt["readings"]
+    assert accounts(receipt["table_summary"]) == {3}
+    before = facts(database, cid)
+    api = f"/api/v1/cases/{cid}"
+    card = api + f"/imports/{view['import_id']}"
+    original = api + f"/sources/{view['import_id']}/file"
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    cold_reopen(database)
+    current = status(client, cid)
+    [held] = current["needs_review"]
+    assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
+    assert not current["revert_available"] and client.post(api + "/reread/revert").status_code == 409
+    assert facts(database, cid) == before
+    assert client.get(card).raise_for_status().json()["result"] == receipt
+    assert client.get(original).raise_for_status().content == raw
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+    review = api + f"/reread/sources/{view['import_id']}/preview"
+    fresh = client.post(review).raise_for_status().json()
+    assert fresh["automatic"] is False and fresh["mapping"] == view["mapping"]
+    assert accounts(fresh["table_summary"]) == {3, 10}
+    assert fresh["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
+    assert facts(database, cid) == before
+    job = complete(client, cid, fresh, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 1
+    cold_reopen(database)
+    assert not status(client, cid)["needs_review"] and client.post(review).status_code == 404
+    check_income(client, cid)
+    assert client.get(card).raise_for_status().json()["result"] == receipt
+    assert client.get(original).raise_for_status().content == raw
+    source = api + f"/sources/{fresh['import_id']}"
+    assert client.get(source + "/file").raise_for_status().content == raw
+    client.delete(source + "/operation", params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
+    cold_reopen(database)
+    assert not _observations(client, cid)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_generation_30_requires_confirmation_of_the_new_account_column(client, database, make_case, monkeypatch):
     cid = make_case()
     blob = _xlsx(HEAD, [BAD, GOOD])
     with monkeypatch.context() as old:
         _as_generation_29(old)
         view = preview(client, cid, blob, "book.xlsx")
-        job = complete(client, cid, view, ready=True)
-    receipt = job["result"]
-    assert receipt["ok"] == 2 and "bank_endpoints" not in receipt["readings"]
+        receipt = complete(client, cid, view, ready=True)["result"]
+    _confirm_new_counter_column(client, database, cid, view, receipt, blob, _assert_income)
+
+
+def test_a_new_witness_requires_review_even_when_both_columns_agree(client, database, make_case, monkeypatch):
+    # A legacy upload is still read as legacy on restart. The user's new
+    # review, opened from the v1 panel, has to be confirmable on that surface.
+    cid = make_case()
+    with monkeypatch.context() as old:
+        _as_generation_29(old)
+        view = client.post("/api/import/preview", params={"case_id": cid},
+                           files={"file": ("syn.xlsx", _xlsx(HEAD, [GOOD]))}).raise_for_status().json()
+        receipt = complete(client, cid, view, legacy=True)["result"]
+    assert receipt["ok"] == 1
+    assert {int(e["column_index"]) for e in receipt["table_summary"]["mapping_evidence"]
+            if e["field"] == "counter_account"} == {3}
     before = facts(database, cid)
-    api = f"/api/v1/cases/{cid}"
-    card = api + f"/imports/{view['import_id']}"
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    [held] = status(client, cid)["needs_review"]
+    assert held["reason"] == "reread_needs_review" and facts(database, cid) == before
+    api = f"/api/v1/cases/{cid}/reread/sources/{view['import_id']}/preview"
+    reviewed = client.post(api).raise_for_status().json()
+    assert not reviewed["automatic"] and reviewed["table_summary"]["accepted"] == 1
+    assert {int(e["column_index"]) for e in reviewed["table_summary"]["mapping_evidence"]
+            if e["field"] == "counter_account"} == {3, 10}
+    assert complete(client, cid, reviewed, ready=True)["stage"] == "done"
     cold_reopen(database)
-    current = status(client, cid)
-    assert current["revert_available"] and current["summary"]["removed"] == 1
     _assert_income(client, cid)
-    assert client.get(card).raise_for_status().json()["result"] == receipt
-    assert client.get(api + f"/sources/{view['import_id']}/file").raise_for_status().content == blob
-    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    assert client.post(api + "/reread/revert").raise_for_status().json()["state"] == "reverted"
-    cold_reopen(database)
-    assert facts(database, cid) == before
-    assert client.get(card).raise_for_status().json()["result"] == receipt
-    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert not status(client, cid)["needs_review"]
 
 
 @pytest.mark.parametrize("alias", ["收/付方账号", "对方账户账号", "cpty_acct"])

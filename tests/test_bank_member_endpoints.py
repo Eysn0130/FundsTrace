@@ -8,7 +8,7 @@ import pytest
 from app import import_preview_cache, table_archive
 from app.services import imports, upgrade_reread
 from test_automatic_table_import import preview as standalone
-from test_bank_endpoint_reading import BAD, GOOD, HEAD
+from test_bank_endpoint_reading import BAD, GOOD, HEAD, _confirm_new_counter_column
 from test_cross_source_support import cold_reopen
 from test_folder_evidence import complete, entities, preview
 from test_signed_amount_direction import _csv, _observations, _records, _xlsx
@@ -147,31 +147,15 @@ def test_old_ready_uses_the_original_archive_reading(client, database, make_case
 
 
 @pytest.mark.parametrize("name,encode", [("sheet.csv", _csv), ("sheet.xlsx", _xlsx)])
-def test_generation_31_replays_zip_once_and_can_revert(client, database, make_case, monkeypatch, name, encode):
+def test_generation_31_requires_confirmation_of_the_new_zip_member_column(client, database, make_case, monkeypatch, name, encode):
     cid = make_case()
     with monkeypatch.context() as old:
         _generation_30(old)
         view = preview(client, cid, [(name, encode(HEAD, [BAD, GOOD]))], zipped=True, scope_bank=None)
         receipt = complete(client, cid, view, ready=True)["result"]
-    assert receipt["ok"] == 2 and "bank_endpoints" not in receipt["readings"]
-    before = facts(database, cid)
-    api = f"/api/v1/cases/{cid}"
-    card = api + f"/imports/{view['import_id']}"
-    original = api + f"/sources/{view['import_id']}/file"
+    original = f"/api/v1/cases/{cid}/sources/{view['import_id']}/file"
     raw = client.get(original).raise_for_status().content
-    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    cold_reopen(database)
-    current = status(client, cid)
-    assert current["revert_available"] and current["summary"]["removed"] == 1, current
-    _income(client, cid)
-    assert client.get(card).raise_for_status().json()["result"] == receipt
-    assert client.get(original).raise_for_status().content == raw
-    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    assert client.post(api + "/reread/revert").raise_for_status().json()["state"] == "reverted"
-    cold_reopen(database)
-    assert facts(database, cid) == before
-    assert client.get(card).raise_for_status().json()["result"] == receipt
-    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    _confirm_new_counter_column(client, database, cid, view, receipt, raw, _income)
 
 
 @pytest.mark.parametrize("as_directory", [True, False])

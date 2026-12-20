@@ -37,7 +37,7 @@ from app import identity_complement as identity_reading
 from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
-from . import import_bank_roles, import_column_decision, import_ready_evidence
+from . import import_bank_roles, import_column_decision, import_mapping_check, import_ready_evidence
 from .main_accounts import detect_without_own_column, mark_automatic
 
 
@@ -2190,6 +2190,7 @@ def _discard_ready(import_ids):
             for row in db.q_raw("select suffix,sha256 from import_sessions where import_id=? and stage='ready'", [import_id]):
                 db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
                      [import_id, row["suffix"], row["sha256"], _now()])
+                db.x("delete from import_column_decisions where import_id=?", [import_id])
                 db.x("delete from import_sessions where import_id=? and stage='ready'", [import_id])
     purge_deleted_case_uploads()
 
@@ -2450,6 +2451,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             plan = parsed[0].attrs["table_plan"]
             from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
             request = {"_table_profile": plan["profile"],
+                       import_mapping_check.KEY: import_mapping_check.freeze(session, plan),
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
                        READINGS_KEY: _current_readings()}
@@ -2816,6 +2818,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         column_choice = getattr(body, "column_decisions", None)
         expired_rules = import_column_decision.expired_balance_choices(request)
         released = False
+        retry_rules = False
         if (apply_physical_layout or column_edits is not None or body.mode != session["mode"]
                 or body.mapping != json.loads(session["mapping_json"] or "{}")):
             # The user decides this mapping now; a frozen model choice no longer applies.
@@ -2825,6 +2828,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
             released = import_column_decision.release_unqualified(request, expired_rules)
+            # Opening an interrupted automatic request echoes only the first
+            # mapping. Recheck other regions without overriding manual choices.
+            retry_rules = (session["error_code"] == "import_interrupted" and _resumed(session)
+                           and not _table_overrides(session) and not request.get(source_column_use.CHOICES)
+                           and _fresh_upload_reproduces(session, request))
         elif expired_rules:
             # A choice for another field must not freeze a proposal on an obsolete revision.
             import_column_decision.require_current_balance_rule(request)
@@ -3082,6 +3090,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 request[READINGS_KEY] = _current_readings()
                 if table_plan := parsed[0].attrs.get("table_plan"):
+                    request[import_mapping_check.KEY] = import_mapping_check.freeze(session, table_plan)
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
                     _remember_source_posting_holds(request, table_plan)
@@ -3135,11 +3144,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 import_ready_evidence.remember_preview(import_id, result)
         finally:
             _close_staging(parsed)
-    if released and expired_rules and result.get("ready_evidence"):
+    if (retry_rules or (released and expired_rules)) and result.get("ready_evidence"):
         # The ordinary admission path verifies the retained original again. Run it only
         # after the new preview revision has committed and its staging lock is released.
-        from .decisions import import_queue
-        return import_queue.apply_rules(case_id, import_id, result)
+        result["automatic"] = False
+        return apply_preview_rules(result)
     return result
 
 
@@ -3928,9 +3937,16 @@ def _run(import_id, prepared=None, *, defer_events=False):
             # active: DuckDB can show a large commit to other connections
             # while its commit-time checkpoint is still writing it, and an
             # exit then loses the whole transaction.
-            db.x("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
-                      updated_at=?,expires_at=? where import_id=? and owner_token=?""",
-                 [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+            # Keep RETURNING: on DuckDB 2.0.1, after appending a probe to
+            # checkpointed sessions a plain UPDATE can replay from the WAL
+            # with the old NULL receipt even though the counts survived.
+            saved = con.execute("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
+                       updated_at=?,expires_at=? where import_id=? and owner_token=? and stage='importing'
+                       returning import_id""",
+                    [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30),
+                     import_id, OWNER_TOKEN]).fetchone()
+            if saved != (import_id,):
+                raise import_validation.IntegrityError("Import session changed before its receipt was saved")
         # The data commit has returned. If the report below fails, a later
         # request of this process publishes it once this thread has exited.
         if not getattr(db._transaction_state, "depth", 0):
@@ -4529,8 +4545,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request["reference_policy_basis"] = stored["reference_policy_basis"]
                     if _REFERENCE_COLUMNS_TRIAL in stored:
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
-                if import_column_decision.KEY in stored:
-                    request[import_column_decision.KEY] = stored[import_column_decision.KEY]
+                for key in (import_column_decision.KEY, import_mapping_check.KEY):
+                    if key in stored:
+                        request[key] = stored[key]
                 if revision is not None:
                     from .decisions.import_queue import COMMITTED_REVISION
                     # The preview's 2+1 questions keep being answered and shown after the import.
@@ -5679,10 +5696,9 @@ def _commit_after_update(case_id, import_id, surface, frozen):
 
     The original is previewed by the upload path itself, so the decision whether
     it needs confirmation is the upload's, with all its inputs. The preview runs
-    outside the write lock, after the first screen. Under the lock only the
-    comparison and the commit run, once the case and this redo's session are
-    found unchanged: the preview needs no confirmation and maps as the frozen
-    request does. Otherwise the import waits for the user, with nothing written.
+    outside the write lock, after the first screen. Compare all regions there
+    too: an older request can require another read of the retained original.
+    Recheck both sessions under the lock before adopting the preview.
     """
     from app.api.models import CommitRequest
     session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
@@ -5700,12 +5716,9 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                                    redo_probe_of=import_id, replacing=frozenset({replaced}) if replaced else (),
                                    review_of=replaced)
             fresh = preview["import_id"]
-            if surface == "v1":
-                _redo_rules.binding = fresh, import_id
-                try:
-                    preview = apply_preview_rules(preview)
-                finally:
-                    del _redo_rules.binding
+            preview = import_mapping_check.finish_probe(session, preview)
+            if not import_mapping_check.matches(session, preview):
+                raise _NotRedone()
         with db.transaction():
             current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
                                   from import_sessions s where s.import_id=?""", [import_id])
@@ -5715,12 +5728,13 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                 raise _NotRedone()
             current = current[0]
             new = db.q_raw("select * from import_sessions where import_id=?", [fresh])[0]
-            if (preview.get("automatic") is not True or preview.get("mode") != frozen["mode"]
-                    or preview.get("mapping") != frozen["mapping"]
+            taken = json.loads(new["request_json"] or "{}")
+            if (current["request_json"] != session["request_json"] or current["case_id"] != case_id
+                    or new["case_id"] != case_id or new["stage"] != "ready"
+                    or taken.pop(_REDO_PROBE_OF, None) != import_id
                     or (new["sha256"], new["size_bytes"]) != (current["sha256"], current["size_bytes"])):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
-            taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
             db.x("""update import_sessions set mode=?,mapping_json=?,columns_json=?,request_json=?,stage='ready',
                       expires_at=? where import_id=?""",
                  [new["mode"], new["mapping_json"], new["columns_json"], _json(taken) if taken else None,
