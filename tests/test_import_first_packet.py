@@ -13,7 +13,9 @@ from test_official_review_tools import agent_review, calls, gate
 
 
 _COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
-                   pytest.param("Beneficiary Name", id="beneficiary")]
+                   pytest.param("Beneficiary Name", id="beneficiary"),
+                   pytest.param("收款人（单位或个人）全称", id="joint-holder"),
+                   pytest.param("Name of Beneficiary", id="reverse-holder")]
 
 
 @pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人",
@@ -87,7 +89,9 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
               "Sender Identity Document Number", "Account Identifier", "收 款 人／全称（备选）",
               "对方帐户／持有人", "付款方全称", "Payee Full Name",
               "付款人（个人）中文全名", "收款方（个人/单位）英文名称", "汇款人（单位）名称",
-              "Beneficiary’s Full Name", "Beneficiary (Company) Name"]
+              "Beneficiary’s Full Name", "Beneficiary (Company) Name",
+              "付款方（个人或机构）英文全名", "客户（单位及个人）名称", "对方单位或个人名称",
+              "Full Name of the Payer", "NAME_OF_ACCOUNT_HOLDER", "Recipient (Individual or Company) Name"]
     columns = [import_columns.Column(1, "标记", ("J",), None)]
     columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
     packet = import_queue._question(1, columns, ("direction",), 1, [2])
@@ -254,7 +258,8 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
     assert import_queue._question(2, cols, ("direction",), 1, [2]) == import_queue.RULE_ONLY
 
 
-@pytest.mark.parametrize("heading", ["渠道名称", "交易摘要", "机构备注", "账户余额", "交易金额(分)", "手续费"])
+@pytest.mark.parametrize("heading", ["渠道名称", "交易摘要", "机构备注", "账户余额", "交易金额(分)", "手续费",
+                                     "客户附言", "收款人渠道名称", "Name of Payment Channel", "Beneficiary Bank Fee"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
 
@@ -367,7 +372,10 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
         {"reason": "investigation_tool_failed"}]
 
 
-def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime):
+@pytest.mark.parametrize("cn,en", [("收款人（单位）全称", "Beneficiary Name"),
+                                   ("收款人（单位或个人）全称", "Name of Beneficiary")],
+                         ids=["original", "joint-reverse"])
+def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime, cn, en):
     from test_official_review_transport import _model, _reply
 
     def vote(choice):
@@ -375,7 +383,7 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
                 "answers": {"choice": {"choice": choice, "confidence": .98}}}
         return _reply(json.dumps(body).encode(), mime="application/json")
 
-    data = "交易时间,交易金额,标记,账号,收款人（单位）全称,Beneficiary Name\n" + "".join(
+    data = f"交易时间,交易金额,标记,账号,{cn},{en}\n" + "".join(
         f"2026-01-01 10:0{i}:00,{i}.00,J,SYN-A,SYN-CN-{i},SYN-EN-{i}\n" for i in range(1, 9))
     replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), gate.says({"answer": "NONE"})]
     with (gate._model([vote("direction")]) as (one, first), gate._model([vote("NEW")]) as (two, second),
@@ -388,4 +396,4 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
         assert 'R2C3="J"' in first[0]["state"]
         for packet in [*first.raw, *second.raw, *seen.raw]:
             body = json.dumps(json.loads(packet), ensure_ascii=False)
-            assert all(word not in body for word in ("收款人（单位）全称", "Beneficiary Name", "SYN-CN-", "SYN-EN-"))
+            assert all(word not in body for word in (cn, en, "SYN-CN-", "SYN-EN-"))

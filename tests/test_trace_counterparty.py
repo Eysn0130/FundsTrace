@@ -346,16 +346,27 @@ def test_a_standalone_amount_in_a_memo_creates_no_new_account(client, make_case)
     assert not prepared.reason and role.verify(cid, anchor, revision, prepared.digest, "YES").supported
 
 
-@pytest.mark.parametrize("where", ["transfer", "ledger", "padded-ledger", "two-accounts"])
-def test_role_requires_unambiguous_number_boundaries(client, make_case, where):
-    memo = "转账给 " + E + "20.01元" if where == "transfer" else None
+_GROUPED_A = " ".join(A[i:i+4] for i in range(0, len(A), 4))
+
+
+@pytest.mark.parametrize("memo,written", [
+    pytest.param("转账给 " + E + "20.01元", None, id="transfer"),
+    pytest.param(None, A + " 20元01分", id="ledger"),
+    pytest.param(None, "0" + A + " 20元01分", id="padded-ledger"),
+    pytest.param(None, A + " " + B, id="two-accounts"),
+    pytest.param("转账给 " + E[:4] + " " + E[4:] + "20.01元", None, id="grouped-transfer"),
+    pytest.param("转账给 " + _GROUPED_A + " 12320.01元", None, id="own-prefix"),
+    pytest.param(None, _GROUPED_A + "20.01元", id="grouped-ledger"),
+    pytest.param(None, "0" + _GROUPED_A + "20.01元", id="padded-grouped-ledger"),
+])
+def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, written):
     cid, anchor, _ = _book(client, make_case, remarks=memo)
     if not memo:
-        raw = statement(E, ("2026-04-30 13:00:00", A, "进", "20.01"))
-        written = ("0" if where == "padded-ledger" else "") + A + " 20元01分"
-        if where == "two-accounts":
-            written = A + " " + B
-        result = imported(client, cid, raw.replace(A.encode(), written.encode()), "peer.csv")["result"]
+        # The original compound and two-account fixtures named A. The
+        # grouped fixtures have no holder to support or refute the payer.
+        peer = written if _GROUPED_A in written else A
+        raw = statement(E, ("2026-04-30 13:00:00", peer, "进", "20.01"))
+        result = imported(client, cid, raw.replace(peer.encode(), written.encode()), "peer.csv")["result"]
         [row] = db.q_raw("select raw_payer_account,payer_account from effective_flows where case_id=? "
                          "and self_account=? and amount=20.01", [cid, E])
         assert row == {"raw_payer_account": written, "payer_account": written}
@@ -363,12 +374,20 @@ def test_role_requires_unambiguous_number_boundaries(client, make_case, where):
     prepared = role.prepare(cid, anchor, revision)
     verdict = role.verify(cid, anchor, revision, prepared.digest, "YES")
     reason = "number_ambiguous" if memo else "competing_ledger"
-    assert (prepared.reason, verdict.supported, verdict.exclusions) == (reason, False, ())
-    assert not prepared.dossier and not trace(client, cid, anchor, x=1)["picked_ids"]
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    assert (prepared.reason, verdict.supported, verdict.exclusions) == (reason, False, ())
+    assert not prepared.dossier
     if not memo:
-        if where == "two-accounts":
+        if _GROUPED_A in written:
+            prefix = "".join(written.split()[:-1])
+            assert not evidence_trace.number_places(cid, prefix).numbers["places"]
+            gap = rows_by(client, cid)[A, "", "20.01"]
+            [record] = evidence_pair.load(cid, [gap], neighbours=False).records
+            assert evidence_trace.same_amount(cid, record, "本行", {}, "10days").numbers["other_ledgers"] == 1
+        if written == A + " " + B:
             assert not evidence_trace.number_occurrences(cid, A + B)
         client.delete(f"/api/v1/cases/{cid}/sources/{result['source_id']}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()

@@ -149,19 +149,6 @@ def _role(row, cells):
             and cells[row.candidate - 1]["fields"] in (["summary"], ["remarks"]))
 
 
-def _excludes_own(value, own):
-    """A composite counterparty cell may name us even if the whole string differs."""
-    if account_keys.unusable_identifier(value) or numbers.ambiguous_amount(value, account_column=True):
-        return False
-    candidates = {value}
-    for start, end, _, _ in numbers.runs(value, identity_cards=False):
-        span = value[start:end]
-        if numbers.multiple_accounts(span):
-            return False
-        candidates.add(span)
-    return all(trace_review._identifier_match(candidate, alias) == "other" for candidate in candidates for alias in own)
-
-
 def _competition(case_id, record, text, own):
     """Check the tool's whole mirror horizon and competing books, never the tool's displayed prefix."""
     try:
@@ -195,7 +182,7 @@ def _competition(case_id, record, text, own):
             continue
         # Both the original and the projected endpoint must rule us out.
         # A padded spelling of any own alias is unknown, never a different payer.
-        if not all(_excludes_own(rival[k], own) for k in (peer, "raw_" + peer)):
+        if not all(numbers.excludes_own(rival[k], own) for k in (peer, "raw_" + peer)):
             raise evidence.Unavailable("competing_ledger")
     return tuple(item.source for item in mirrors), witness, [r["id"] for r in rivals]
 
@@ -242,7 +229,7 @@ def _prepare(case_id, anchor_id, revision):
     # A failed exact lookup is not evidence against own:self. In particular,
     # spreadsheet formatting may add or drop leading zeros on any alias.
     if (not key or not own or account_keys.unusable_identifier(row.own_number)
-            or not _excludes_own(text, own | {row.own_number})):
+            or not numbers.excludes_own(text, own | {row.own_number})):
         return Prepared("own_number_unproved")
     if number.reused:
         return Prepared("number_reused")
