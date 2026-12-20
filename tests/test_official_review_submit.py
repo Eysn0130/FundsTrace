@@ -343,3 +343,57 @@ def test_rejected_hand_in_cannot_buy_a_third_answer(second):
     assert answer is None and provider.last_review_stage == "verdict_invalid"
     assert len(seen) == 3 and ran == ["G1"]
     assert provider.official_review_receipt is None
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_correction_starts_only_the_sse_envelope_before_the_new_answer(monkeypatch, revoked):
+    from http.client import HTTPConnection
+    from threading import Event
+    from app.services.desktop_model_trial import ProviderError
+
+    headers = Event()
+    closed = Event()
+    getresponse = HTTPConnection.getresponse
+
+    def response(connection, *args, **kwargs):
+        result = getresponse(connection, *args, **kwargs)
+        if (result.getheader("Content-Type") == "text/event-stream"
+                and result.getheader("Content-Length") is None):
+            assert result.status == 200 and result.getheader("Connection") == "close"
+            headers.set()
+        return result
+
+    def active():
+        if closed.is_set():
+            raise ProviderError("synthetic grant withdrawn")
+
+    monkeypatch.setattr(HTTPConnection, "getresponse", response)
+    tool, ran = _tool()
+    fresh = {"answer": "R2", "basis": ["R2"], "excluded": [], "confidence": .8}
+    with gate._model([calls(GROUP, "G1"), _mixed_turn(), gate.says(fresh)]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, gate.Host(gate.Session.review), wire.CHAT)
+        provider.begin_decision()
+        forward = provider._forward
+
+        def slower(*args, **kwargs):
+            if len(seen) == 2:
+                assert headers.wait(3)
+                if revoked:
+                    closed.set()
+            return forward(*args, **kwargs)
+
+        monkeypatch.setattr(provider, "_forward", slower)
+
+        def review():
+            return provider.review_counterparty(gate.PROMPT, {}, None, active, None, tools=(tool, _submit()),
+                                                answer_schema=investigate.submission_schema(SUBMISSION))
+
+        if revoked:
+            with pytest.raises(ProviderError):
+                review()
+            assert len(seen) == 2 and provider.official_review_receipt is None
+        else:
+            assert review() == fresh and len(seen) == 3
+            assert provider.last_review_stage == "terminal_matched"
+            assert "tools" not in seen[-1] and seen[-1]["messages"] == seen[-2]["messages"]
+        assert headers.is_set() and ran == ["G1"]
