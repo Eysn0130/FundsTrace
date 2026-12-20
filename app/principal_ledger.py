@@ -7,7 +7,7 @@ closed until that history is supplied, rather than reading effective_flows.
 """
 from datetime import datetime, time
 from decimal import Decimal, localcontext
-from itertools import groupby
+from itertools import groupby, pairwise
 import json
 
 from . import db, time_precision, transaction_time
@@ -149,21 +149,17 @@ def _opposite_book_order(stream, positions):
     """
     from . import balance_chain
     rank = {pos: n for n, pos in enumerate(positions)}
-    for indices in (range(len(stream)), reversed(range(len(stream)))):
-        previous, size, last, inverted = None, 0, -1, False
-        for i in indices:
-            row, entry = stream[i]
-            if not row or entry.balance is None or len(entry.movements) != 1:
-                previous = None
+    # Every inversion contains an inverted pair of successive selected
+    # positions in print order. Test its smallest possible closing span:
+    # for neighbours either third row suffices. An incompatible declaration
+    # farther away must not mask a shorter, still viable counterexample.
+    for left, right in pairwise(sorted(positions)):
+        spans = ((left - 1, right), (left, right + 1)) if right == left + 1 else ((left, right),)
+        for start, end in spans:
+            if start < 0 or end >= len(stream):
                 continue
-            if previous is None or not balance_chain.printed_link(stream, previous, i):
-                size, last, inverted = 0, -1, False
-            previous = i
-            size += 1
-            if i in rank:
-                inverted |= rank[i] < last
-                last = rank[i]
-            if inverted and size >= 3:
+            sequence = range(start, end + 1) if rank[left] > rank[right] else range(end, start - 1, -1)
+            if balance_chain.printed_sequence(stream, sequence, posted_only=True):
                 return True
     return False
 

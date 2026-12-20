@@ -147,7 +147,9 @@ def test_refresh_rejects_a_previously_drawn_ambiguous_route(client, make_case, d
     # Recreate the prior projection with a genuine request and receipt bound
     # to these same originals. Restore the veto before any revalidation.
     with monkeypatch.context() as old:
-        old.setattr(balance_chain, "competing_order", lambda stream, ordered: False)
+        # Both the principal window and the full route now test the printed
+        # run. Recreate the legacy state before either veto was applied.
+        old.setattr(balance_chain, "printed_sequence", lambda stream, sequence, *, posted_only=False: False)
         assert trace(client, cid, anchor)["picked_ids"] == [debit]
         assert tracing.route_receipt(cid, 0, anchor)["proof"]["certain"] == "20.00"
     database.x("update trace_status set stale=true where case_id=?", [cid])
