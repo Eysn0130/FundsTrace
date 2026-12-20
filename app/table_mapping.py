@@ -115,16 +115,21 @@ def _bank_attribute(attribute, qualified=False):
     return None
 
 
-def counter_instrument_role(header, *, variants=False):
+def counter_instrument_role(header, *, variants=False, physical=False):
     """Classify a physical label. Discovery by itself conveys no posting authority."""
     if variants:
         # Apply the spelling to the entire attribute, including qualified
         # query/history forms. Earlier endpoint readings keep their grammar.
         header = header.replace("帐户", "账户")
-    for side in _ROLES["counter"]:
+    # v5 must try the complete role before the shorter 交易对手 can
+    # classify the remaining 方账号 as a merely possible account.
+    prefixes = ("交易对手方", *_ROLES["counter"]) if physical else _ROLES["counter"]
+    for side in prefixes:
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
+        if physical and re.fullmatch(r"(?:银行)?(?:账户|[账帐]号|卡号)(?:可用)?余额(?:\((?:元|分|万元)\))?", attribute):
+            return "balance"
         if kind := _bank_attribute(attribute):
             return kind
         if attribute in _MIXED_FORMS:
