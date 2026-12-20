@@ -18,10 +18,11 @@ MATERIAL_VERSION = "import-columns-v1"
 FIVE_FIELD_VERSION = "import-column-use-v2"
 PREVIOUS_COLUMN_VERSION = "import-column-use-v3"
 EXPANDED_COLUMN_VERSION = "import-column-use-v4"
-COLUMN_VERSION = "import-column-use-v5"
+PROGRESS_COLUMN_VERSION = "import-column-use-v5"
+COLUMN_VERSION = "import-column-use-v6"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v3"
+SCOPED_QUESTION_VERSION = "import-column-roles-v4"
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
 # (this material, both first answers agreeing): for the five fields asked here
@@ -128,7 +129,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
             or any(type(n) is not int or n <= header_row for n in sample_rows)
             or list(sample_rows) != sorted(set(sample_rows))
             or any(len(item.values) != len(sample_rows) for item in columns)
-            or version not in (FIVE_FIELD_VERSION, PREVIOUS_COLUMN_VERSION, EXPANDED_COLUMN_VERSION, COLUMN_VERSION)
+            or version not in (FIVE_FIELD_VERSION, PREVIOUS_COLUMN_VERSION, EXPANDED_COLUMN_VERSION, PROGRESS_COLUMN_VERSION, COLUMN_VERSION)
             or not set(fields) <= targets.keys()):
         raise ValueError("invalid physical column question")
     if by_column[column].decided is not None:
@@ -167,7 +168,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     review = frozenset(n for n, item in by_column.items() if item.decided is None)
     opened = shown & review
     packet = [version, text, question, options]
-    if version in (EXPANDED_COLUMN_VERSION, COLUMN_VERSION):
+    if version in (EXPANDED_COLUMN_VERSION, PROGRESS_COLUMN_VERSION, COLUMN_VERSION):
         # Two byte-identical first packets can grant different follow-up reads.
         packet.append(sorted(review))
     else:
@@ -177,13 +178,14 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
         # a measured single-role question when the proof rebuilds the packet.
         if version == FIVE_FIELD_VERSION or not set(fields) < set(region_fields) <= targets.keys():
             raise ValueError("invalid regional column choices")
-        scoped = (SCOPED_QUESTION_VERSION if progress else
+        scoped = ("import-column-roles-v3" if version == PROGRESS_COLUMN_VERSION else
+                  SCOPED_QUESTION_VERSION if progress else
                   "import-column-roles-v2" if version == EXPANDED_COLUMN_VERSION else "import-column-roles-v1")
         packet.extend((scoped, region_fields))
     digest = sha256(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     counts = {"columns_total": len(columns), "columns_sent": len(lines), "sample_rows": len(sample_rows),
               "columns_omitted": len(columns) - len(lines), "values_truncated": 0, "headings_truncated": 0}
-    if version in (EXPANDED_COLUMN_VERSION, COLUMN_VERSION):
+    if version in (EXPANDED_COLUMN_VERSION, PROGRESS_COLUMN_VERSION, COLUMN_VERSION):
         counts.update(review_columns=len(review), review_columns_omitted=len(review - shown))
     return ColumnMaterial(text, question, options, counts, digest, column, opened, shown, review)
 

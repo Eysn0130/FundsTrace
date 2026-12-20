@@ -208,7 +208,8 @@ def previous_question(staged):
 
     return (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS
             and staged.get("gate", {}).get("material_version") in
-            (import_columns.PREVIOUS_COLUMN_VERSION, import_columns.EXPANDED_COLUMN_VERSION))
+            (import_columns.PREVIOUS_COLUMN_VERSION, import_columns.EXPANDED_COLUMN_VERSION,
+             import_columns.PROGRESS_COLUMN_VERSION))
 
 
 def _confirmation_valid(session, revision, position, staged):
@@ -219,7 +220,7 @@ def _confirmation_valid(session, revision, position, staged):
     if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
             or staged["proof"]["kind"] != "none"):
         return False
-    # The same v4 envelope predates the current identity exclusions.
+    # Previous envelopes predate the current identity exclusions.
     # Its version alone establishes neither a column grant nor a proof.
     if not previous_question(staged) and staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION:
         return False
