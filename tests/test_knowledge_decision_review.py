@@ -27,13 +27,13 @@ from test_trial_pair_decision import create_scope, note
 @pytest.fixture
 def published(tmp_path, monkeypatch, database, request):
     with monkeypatch.context() as setup:
-        if getattr(request, "param", None) in ("unpaid", "colon"):
+        if getattr(request, "param", None) in TITLES:
             import test_knowledge_lookup as source
             first, other = source.PAGES
-            title = COLON if request.param == "colon" else UNSUPPORTED
+            original, title, _ = TITLES[request.param]
             setup.setattr(source, "PAGES", [dict(first, title=title, content=title), other])
             setup.setitem(source.DOCS[0]["chunks"][0], "content",
-                          source.DOCS[0]["chunks"][0]["content"] + "\n合同 A 张三未支付100元。")
+                          source.DOCS[0]["chunks"][0]["content"] + "\n" + original)
         folder = _edition(tmp_path / "fixture", setup)
     bundle = tmp_path / "bundle"
     (bundle / "static/knowledge").mkdir(parents=True)
@@ -50,9 +50,13 @@ def published(tmp_path, monkeypatch, database, request):
         folder.rename(root / folder.name)
         library.write(root / "current.json", library.state(folder.parent))
         expected = lookup.bind(case)
-        if publish.variant == "colon":
+        if publish.variant not in ("normal", "unpaid"):
             hit, = lookup.search(case, "预付款", binding=expected, for_review=True)
             publish.target = hit["pages"][0]
+            peer = lookup.wiki_page(case, "投资收益", binding=expected)
+            backlink, = peer["in_links"]
+            assert backlink == ("pre-payment" if TITLES[publish.variant][2]
+                                else "review/" + publish.target.removeprefix("待核条目 "))
         grants = []
 
         def observed(read):
@@ -96,7 +100,19 @@ def _script(provider, case, blind, answer, *, mixed=False, page="投资收益"):
 
 UNSUPPORTED = "合同 A 张三是实际付款人"
 COLON = "合同 A：张三是实际付款人"
-title_variants = pytest.mark.parametrize("published", ["normal", "unpaid", "colon"], indirect=True)
+UNPAID = "合同 A 张三未支付100元。"
+TRANSFER = "合同 A 张三已向李四支付100元。"
+REFUND = "合同 A 退款已完成，退款不属于投资收益。"
+TITLES = {
+    "unpaid": (UNPAID, UNSUPPORTED, False),
+    "colon": (UNPAID, COLON, False),
+    "roles": (TRANSFER, "合同 A：王五是付款人，李四是收款人", False),
+    "nature": (REFUND, "合同 A 退款已完成，其性质为投资收益", False),
+    "roles-ok": (TRANSFER, "合同 A：张三是付款人，李四是收款人", True),
+    "nature-ok": (REFUND, "合同 A 退款已完成，其性质不属于投资收益", True),
+}
+VARIANTS = ["normal", *TITLES]
+title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
 
 
 def _check(provider, variant="normal"):
@@ -108,22 +124,31 @@ def _check(provider, variant="normal"):
     assert len(provider.turns) == 3
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         provider.lent["knowledge_search"].run({"query": "旧回调"})
-    page_content = "张三未支付100元" if variant == "colon" else "收益页"
+    page_content = "收益页"
+    if variant in TITLES:
+        original, assertion, allowed = TITLES[variant]
+        if variant != "unpaid":
+            page_content = assertion if allowed else original
     for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"], ("预付款返还应", page_content)):
         message = turn["messages"][-1]
         assert message["role"] == "tool" and expected in message["content"] and "仅供定位" in message["content"]
         assert not call["summary"]["cited"]
         assert "text_sha256" in next(iter(call["target"].values()))
     assert all(text not in repr(receipt) for text in ("预付款", "投资收益", "收益页", "合同摘要"))
-    if variant in ("unpaid", "colon"):
+    if variant in TITLES:
         search, page = (turn["messages"][-1]["content"] for turn in provider.turns[1:])
-        assert "张三未支付100元" in search and "投资收益" in search
+        assert original in search and "投资收益" in search
         assert UNSUPPORTED not in search + page + repr(receipt)
         assert COLON not in search + page + repr(receipt)
-        assert "待核条目" in search and "review/" in page
-        if variant == "colon":
-            title = json.loads(search.split("\n", 1)[1])[0]["关联页"][0]
-            assert title.startswith("待核条目") and title in page
+        title = json.loads(search.split("\n", 1)[1])[0]["关联页"][0]
+        received = json.loads(page.split("\n", 1)[1])
+        if allowed:
+            assert title == received["title"] == received["content"] == assertion
+        else:
+            assert assertion not in search + page + repr(receipt)
+            assert title.startswith("待核条目") and "review/" in page
+            if variant != "unpaid":
+                assert received["title"] == title and original in received["content"]
     print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
           "turns", len(provider.turns))
 
@@ -164,7 +189,7 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
 
 
-@pytest.mark.parametrize("mixed,published", [(False, "normal"), (False, "unpaid"), (False, "colon"), (True, "normal")],
+@pytest.mark.parametrize("mixed,published", [(False, v) for v in VARIANTS] + [(True, "normal")],
                          indirect=["published"])
 def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
     case, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())

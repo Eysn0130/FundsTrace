@@ -167,7 +167,7 @@ def _named_statements(text, pattern):
         yield active, "".join(body)
 
 
-_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款)")
+_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
 _RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
 _CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
@@ -175,39 +175,45 @@ _NATURE = rf"(?:的?性质\s*(?:[:：]\s*{_CLASSIFY}?|{_CLASSIFY}))"
 _CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_NATURE}|{_CLASSIFY})(?:一笔)?"
                          r"(?![\u4e00-\u9fff]{1,23}元(?:$|\s))([\u4e00-\u9fff]{2,24})(?![\u4e00-\u9fff\d])")
 _CONTINUED_PREDICATE = re.compile(
-    rf"\s*(?:但|却|而)?(?:该笔|这笔|该)?(?:交易|款项)?(?:最终|实际)?"
+    rf"\s*(?:但|却|而)?(?:该笔|这笔|该|其)?(?:交易|款项)?(?:最终|实际)?"
     rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_NATURE}|{_CLASSIFY})")
 
 
-def _predicates(row):
+def _predicates(row, action):
     """Expand an omitted action only inside the same statement and record."""
-    action = None
-    row = re.sub(rf"[（(]\s*({_NATURE}[^()（）]+)[）)]", r"，\1", row)
+    row = re.sub(rf"[（(]\s*(其?{_NATURE}[^()（）]+)[）)]", r"，\1", row)
     for part in amount_binding.payment_clauses(row):
         for clause in re.split(rf"(?<=\S)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
             if not clause.strip():
                 continue
             if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
                 clause = action + clause[continuation.start("predicate"):]
-            yield clause
             verbs = set(_ACTION.findall(clause))
             action = next(iter(verbs)) if len(verbs) == 1 else None
+            yield clause, action
 
 
 def attributed_statements(text):
     """A continuation can refer only to the immediately preceding record in the same block."""
     for line in visible_text(FILE.sub(" ", text)).splitlines():
         previous = frozenset()
+        action = None
         for row, term in amount_binding.sentences(line):
             owners = previous if _CONTINUATION.match(row) else frozenset()
+            if len(owners) != 1 or not re.match(rf"\s*其{_NATURE}", row):
+                action = None
             previous = term.owners if term and not term.uncertain else frozenset()
             if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
                 continue
             # Keep a trailing qualification with the assertion it modifies.
             row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
-            row, notes = amount_binding.record_statuses(row)
-            yield from notes
-            for clause in _predicates(row):
+            for part, action in _predicates(row, action):
+                clause, notes = amount_binding.record_statuses(part)
+                # Strip the individual notes before looking for an outer
+                # denial or reservation. B's 未签署 does not qualify A.
+                if notes and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause)
+                                  or re.search(r"否认|并非|不属实", clause)):
+                    yield from notes
                 explicit = subjects(clause)
                 previous |= explicit
                 owners = explicit or owners
@@ -278,7 +284,8 @@ class PaymentDetail(NamedTuple):
         times = {fact.when for fact in facts if fact.when}
         attached = next(iter(times)) if len(times) == 1 else ""
         # 未能 modifies the result verb here, not the certainty of a report.
-        return cls(extent, when[0] if when else attached, parties, failure.replace("未能", "未"))
+        failure = re.sub(r"^(?:未能|没有)(?=成功|完成)", "未", failure)
+        return cls(extent, when[0] if when else attached, parties, failure)
 
 
 def results(text):
@@ -287,7 +294,8 @@ def results(text):
         matches = list(_RESULT.finditer(clause))
         # A recognized outcome never certifies an unparsed second assertion.
         # Preserve uncertain statements, but do not use them as proof.
-        if (_FINANCIAL.search(clause) and _ASSERTIVE.search(_RESULT.sub(" ", clause))
+        remainder = _RESULT.sub(" ", clause)
+        if ((_FINANCIAL.search(clause) and _ASSERTIVE.search(remainder) or re.search(_NATURE, remainder))
                 and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause))):
             yield ("unresolved", True, codes, clause.strip()), clause.strip()
         for index, match in enumerate(matches):
