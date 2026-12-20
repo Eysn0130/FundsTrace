@@ -1,5 +1,6 @@
 import {shieldPipes} from './wiki-links.mjs'
 import React, {useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
+import {citationFocus} from './citation.mjs'
 import {PageFind} from './find.jsx'
 import {selectionInside,passageText,scanBlock} from './find.mjs'
 import {
@@ -69,9 +70,15 @@ export function Cells({cells,query,links=null,choose=null}) {
   </div>)}</dl>
 }
 
+function Passage({text,query,focus,coordinate=null}){
+  if(!focus)return <Mark query={query}>{text}</Mark>
+  if(coordinate!==focus.coordinate)return text
+  return <>{focus.before}<mark>{focus.term}</mark>{focus.after}</>
+}
+
 // Columns and row numbers come exclusively from the source worksheet. A header
 // is never inferred from the first visible row (it may be a filtered data row).
-function Worksheet({blocks,query,inspect}){
+function Worksheet({blocks,query,inspect,focus}){
   const sheets=new Map()
   for(const row of blocks){
     const sheet=row.where.replace(/ · 第 \d+ 行$/,'')
@@ -98,8 +105,8 @@ function Worksheet({blocks,query,inspect}){
             {letters.map(l=>{
               const cell=fields.get(l)
               return <td key={l} title={l+index}>
-                {cell&&<><small><Mark query={query}>{cell.coordinate}</Mark></small>
-                <span><Mark query={query}>{cell.value}</Mark></span></>}</td>
+                {cell&&<><small><Mark query={focus?'':query}>{cell.coordinate}</Mark></small>
+                <span><Passage text={cell.value} coordinate={cell.coordinate} query={query} focus={focus}/></span></>}</td>
             })}
             {inspect&&<td><IconButton icon={QuoteCiteIcon} label={'引用'+title+'第 '+index+' 行到新笔记'} onClick={()=>inspect(row)}/></td>}
           </tr>)}</tbody>
@@ -312,7 +319,8 @@ function positionLabel(text){
 }
 
 export function Original({doc, api, page=null, main=false, full=false, enlarge=null, initialSearch='', inspect=null, goFilter=null, blockIndex=null}) {
-  const [source,setSource]=useState(null)
+  const [readback,setSource]=useState(null)
+  const source=readback?.blocks
   const [error,setError]=useState('')
   const [img,setImg]=useState(null)
   const [number,setNumber]=useState(null)
@@ -342,10 +350,10 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
     const first=sourceView.current?.querySelector('mark')
     if(first)first.scrollIntoView({block:'nearest',inline:'nearest'})
   },[source,filter,number,onlyCited])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     let valid=true
     setSource(null);setError('');setNumber(null)
-    api('source',{id:doc.id}).then(r=>{if(valid)setSource(r.blocks)})
+    api('source',{id:doc.id}).then(r=>{if(valid)setSource(r)})
       .catch(e=>{if(valid)setError(e.message)})
     return ()=>{valid=false}
   },[doc.id,api])
@@ -362,6 +370,10 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
   const blocks=shown.filter(b=>(pinned===null||pinned===b.number-1)&&(passageText(b,filter)+' '+b.where).toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
   if(error)return <p role="alert" className="error">{error}</p>
   if(!source)return <p role="status" className="muted">正在核对原件…</p>
+  const focus=pinned!==null&&readback.position?.[0]===pinned&&source[pinned]
+    ?citationFocus(source[pinned],readback.position):null
+  if(pinned!==null&&(!focus||focus.term!==filter))
+    return <p role="alert" className="error">引文位置已变化，请重新查证。</p>
   return <div ref={sourceView} className={'original'+(full?' full':'')+(main?' document':'')+(hasScan?' has-scan':'')}>
     <div className="source-info">{!main&&<DocIcon doc={doc} size={26}/>}<div>
       {main?<h1>{doc.name}</h1>:<b>{doc.name}</b>}
@@ -402,14 +414,14 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
       {!blocks.length&&<p className="muted">{onlyCited?'本页引用范围内没有匹配内容。':'原文中没有匹配内容。'}
         {onlyCited&&<button type="button" className="text-button" onClick={()=>showCited(false)}>在全文中查找</button>}</p>}
       {sourceType(doc)==='xlsx'&&blocks.length>0&&blocks.every(b=>b.cells?.length)?
-        <Worksheet blocks={blocks} query={filter} inspect={inspect}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
+        <Worksheet blocks={blocks} query={filter} inspect={inspect} focus={focus}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
         <b>{positionLabel(b.where)}</b><span className="grow"/>
         {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(b.number)}><Eye size={15} aria-hidden/>{scanBlock(b)?'图文对照':'原页'}</button>}
         {inspect&&selection?.original===b.where?<button type="button" className="quote-selection" onMouseDown={e=>e.preventDefault()}
           onClick={()=>inspect(selection.block)}><QuoteCiteIcon size={15} aria-hidden/>引用选段</button>:
           inspect&&<IconButton icon={QuoteCiteIcon} label="引用此段到新笔记" onClick={()=>inspect(b)}/>}</div>
         {b.cells?<Cells cells={b.cells} query={filter}/>:<pre onMouseUp={e=>chooseQuote(e.currentTarget,b)}
-          onKeyUp={e=>{if(e.shiftKey)chooseQuote(e.currentTarget,b)}}><Mark query={filter}>{passageText(b,filter)}</Mark></pre>}
+          onKeyUp={e=>{if(e.shiftKey)chooseQuote(e.currentTarget,b)}}><Passage text={passageText(b,filter)} query={filter} focus={focus}/></pre>}
       </section>)}
     </>}
     {goFilter&&!doc.index_only&&<button className="outline" type="button" onClick={()=>goFilter(doc)}><OriginalDocsIcon size={16} aria-hidden/>查看引用本文件的条目</button>}

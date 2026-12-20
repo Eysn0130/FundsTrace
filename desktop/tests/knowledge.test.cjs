@@ -55,7 +55,8 @@ test('the bootstrap carries the knowledge paths only while the line fits', () =>
 
 test('知识库查证 mounts without asking at Host start and checks the bound case and Qwen at each question', async t => {
   const asked = [];
-  let catalog = { enabled: true, nine: true, case_key: '7-2026-12-01 08:00:00' };
+  const binding = 'a'.repeat(64);
+  let catalog = { enabled: true, nine: true, case_key: '7-2026-12-01 08:00:00', binding };
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', chunk => { body += chunk; });
@@ -64,7 +65,7 @@ test('知识库查证 mounts without asking at Host start and checks the bound c
       asked.push({ path: req.url, owner: req.headers['x-ftkb-owner'], token: req.headers['x-fundstrace-desktop'], body: parsed });
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(parsed.op === 'catalog' ? catalog
-        : { text: 'SYN answer', scope: 'case', revision: 1, caption: '引用原文', references: [] }));
+        : { text: 'SYN answer', scope: 'case', binding, revision: 1, caption: '引用原文', references: [] }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -91,7 +92,13 @@ test('知识库查证 mounts without asking at Host start and checks the bound c
   };
   assert.match(await query(), /SYN answer/);
   assert.deepEqual(asked.slice(0, 2).map(row => row.body.op), ['catalog', 'start']);
-  assert.deepEqual(asked[0], { path: '/api/knowledge/home', owner: 'desktop-main', token: 'b'.repeat(64), body: { op: 'catalog', case: '7' } });
+  const request = { case: '7', case_key: options.caseKey, id: child.sent[0].id, scope: 'case' };
+  assert.deepEqual(asked[0], { path: '/api/knowledge/home', owner: 'desktop-main', token: 'b'.repeat(64),
+    body: { ...request, op: 'catalog' } });
+  assert.deepEqual(asked[1].body, { ...request, op: 'start', binding, question: 'SYN?', model: '9b' });
+  assert.deepEqual(asked[2], asked[0]);
+  catalog = { enabled: true, nine: true, case_key: options.caseKey };
+  assert.match(await query(), /查证未完成/);
   catalog = { enabled: true, nine: true, case_key: '7-other' };
   assert.match(await query(), /案件已变更/);
   catalog = { enabled: true, nine: false, case_key: options.caseKey };
@@ -99,6 +106,87 @@ test('知识库查证 mounts without asking at Host start and checks the bound c
   catalog = { enabled: false, text: '当前案件没有挂载知识库。' };
   assert.match(await query(), /没有挂载知识库/);
   assert.equal(asked.filter(row => row.body.op === 'start').length, 1, 'no question starts without the checks');
+});
+
+test('knowledge turns keep the original grant through polling, cancellation and the final reply', { timeout: 10000 }, async t => {
+  const { EventEmitter, once } = require('node:events');
+  const { homeRoute } = await import('../harness/knowledge/home-bridge.mjs');
+  const { sourceLink } = await import('../../frontend/knowledge/citation.mjs');
+  const caseKey = '7-SYN', binding = 'e'.repeat(64), calls = [];
+  const events = new EventEmitter();
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    const input = JSON.parse(body);
+    calls.push(input);
+    events.emit('request', input, value => res.end(JSON.stringify(value)));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const controller = new AbortController();
+  const child = Object.assign(new EventEmitter(), { connected: true, sent: [], send(message) {
+    this.sent.push(message);
+    this.emit('reply', message);
+  } });
+  homeRoute({ caseId: '7', caseKey, signal: controller.signal }, server.address().port,
+    'x-fundstrace-desktop', 'synthetic', 'http://127.0.0.1:34265').attach(child);
+  const catalog = { enabled: true, case_key: caseKey, nine: true, binding };
+  const locator = 'general-v3-r0-b1-18-24-' + 'a'.repeat(64);
+  const answer = { text: 'SYN answer', caption: '引用原文', revision: 3, binding, scope: 'general',
+    references: [{ name: 'SYN.xlsx', ordinal: 0, position: [1, 18, 24], locator }] };
+  const issue = async () => {
+    const id = crypto.randomUUID();
+    const expected = { case: '7', case_key: caseKey, scope: 'general', id };
+    const next = once(events, 'request');
+    child.emit('message', { type: 'ftkb.query', id, question: 'SYN?', skipped: 0, model: '9b', scope: 'general',
+      case: '8', case_key: '8-other', binding: 'bad' });
+    const [query, respond] = await next;
+    assert.deepEqual(query, { ...expected, op: 'catalog' });
+    respond(catalog);
+    const [start, begin] = await once(events, 'request');
+    const ticket = { ...expected, binding };
+    assert.deepEqual(start, { ...ticket, op: 'start', question: 'SYN?', skipped: 0, model: '9b' });
+    return { begin, ticket };
+  };
+  const { begin, ticket } = await issue();
+  begin({ busy: true });
+  const [status, finish] = await once(events, 'request');
+  assert.deepEqual(status, { ...ticket, op: 'status' });
+  finish(answer);
+  const [final, confirm] = await once(events, 'request');
+  assert.deepEqual(final, calls[0]);
+  confirm(catalog);
+  const [{ text }] = await once(child, 'reply');
+  assert.match(text, /通用资料 · 仅供参考/);
+  assert.ok(!text.includes(binding) && !text.includes(caseKey) && !text.includes('127.0.0.1'));
+  const href = text.match(/\[SYN\.xlsx\]\(([^)]+)\)/)[1];
+  // This persisted answer is now in a new Host document on another exact origin.
+  const origin = 'http://127.0.0.1:45234';
+  const link = { href, ownerDocument: { defaultView: { origin, location: { origin } } } };
+  const click = { target: { closest: () => link }, isTrusted: true, button: 0, preventDefault() {}, stopImmediatePropagation() {} };
+  assert.deepEqual(sourceLink(click, origin), { scope: 'general', locator });
+  assert.equal(sourceLink(click, 'http://127.0.0.1:34265'), null);
+
+  const late = await issue();
+  late.begin(answer);
+  const [, changed] = await once(events, 'request');
+  changed({ ...catalog, binding: 'd'.repeat(64) });
+  assert.doesNotMatch((await once(child, 'reply'))[0].text, /SYN|ftkb:/);
+  const wrong = await issue();
+  wrong.begin({ ...answer, scope: 'case' });
+  assert.doesNotMatch((await once(child, 'reply'))[0].text, /SYN|ftkb:/);
+  const cancelled = await issue();
+  child.emit('message', { type: 'ftkb.cancel', id: cancelled.ticket.id });
+  cancelled.begin({ busy: true });
+  const [cancel, stop] = await once(events, 'request');
+  assert.deepEqual(cancel, { ...cancelled.ticket, op: 'cancel' });
+  stop({ busy: false });
+  const abandoned = await issue();
+  controller.abort();
+  abandoned.begin(answer);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(child.sent.length, 3);
 });
 
 test('a knowledge page that never answers the draft check does not hold closing, quitting or reloading', async () => {

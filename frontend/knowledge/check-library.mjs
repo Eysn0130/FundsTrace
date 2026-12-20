@@ -3,10 +3,11 @@ import {createRequire} from 'node:module'
 import assert from 'node:assert/strict'
 import {readingText,matchRanges,snippet,passageText} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
-import {sourceLink} from './citation.mjs'
+import {sourceLink,citationFocus} from './citation.mjs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
+const origin='http://127.0.0.1:34265'
 const {window}=new JSDOM('<article><p>编号 <b>00</b><a>08</a>72 <span popover>000872</span> 与 A+B.</p>'+
-  '<p>不能跨段</p><p>查找</p><table><tr><td>34.00</td><td>元</td></tr></table></article>')
+  '<p>不能跨段</p><p>查找</p><table><tr><td>34.00</td><td>元</td></tr></table></article>',{url:origin+'/host/'})
 globalThis.NodeFilter=window.NodeFilter
 const checks=[]
 function test(name,run){
@@ -47,21 +48,42 @@ test('label_does_not_cover_neighbor',()=>{
   assert.ok(captions.get('a').y<0)
   assert.ok(captions.get('b').y>0)
 })
-const origin='http://127.0.0.1:34265'
-function click(href,isTrusted=true,button=0){
+function click(href,isTrusted=true,button=0,expected=origin){
   const link=window.document.createElement('a')
   link.href=href
   link.append(window.document.createElement('span'))
   let stops=0
   const result=sourceLink({target:link.firstChild,isTrusted,button,
-    preventDefault(){stops++},stopImmediatePropagation(){stops++}},origin)
+    preventDefault(){stops++},stopImmediatePropagation(){stops++}},expected)
   return [result,stops]
 }
 const route=origin+'/api/knowledge/cite'
-test('general_physical_link',()=>assert.deepEqual(click(route+'#general-v1-r0-b0-4-11'),[
-  {revision:1,ordinal:0,scope:'general',point:[0,4,11]},2]))
-test('older_document_link',()=>assert.deepEqual(click(route+'#v42-r12'),[
-  {revision:42,ordinal:12,scope:'case',point:null},2]))
+const locator='general-v1-r0-b0-4-11-'+'f'.repeat(64)
+const href='ftkb:'+locator
+test('general_physical_link',()=>assert.deepEqual(click(href),[{scope:'general',locator},2]))
+test('code_point_offsets_choose_the_physical_cell_not_the_first_substring',()=>{
+  const row={text:'A4　🚀AA-100-X | D4　AA-100 金额100元。',cells:[
+    {coordinate:'A4',value:'🚀AA-100-X'},{coordinate:'D4',value:'AA-100 金额100元。'}]}
+  const offset=Array.from('A4　🚀AA-100-X | D4　').length
+  assert.deepEqual(citationFocus(row,[1,offset,offset+6]),{coordinate:'D4',before:'',term:'AA-100',after:' 金额100元。'})
+  assert.equal(citationFocus(row,[1,offset-1,offset+6]),null)
+  assert.deepEqual(citationFocus({text:'🚀AA-100-X AA-100'},[0,10,16]),
+    {coordinate:null,before:'🚀AA-100-X ',term:'AA-100',after:''})
+})
+test('legacy_cannot_locate_by_ordinal',()=>{
+  for(const hash of ['#v42-r12','#general-v1-r0-b0-4-11'])assert.deepEqual(click(route+hash),[{legacy:true},2])
+})
+test('wrong_frame_or_untrusted',()=>{
+  for(const expected of ['null',origin+'0',origin.replace('34265','34266'),'https://127.0.0.1:34265'])
+    assert.deepEqual(click(href,true,0,expected),[null,2])
+  assert.deepEqual(click(href,false),[null,2])
+  assert.deepEqual(click(href,true,1),[null,2])
+})
+test('malformed_or_network_locator',()=>{
+  for(const url of [href+'?',href+'#x',href.slice(0,-1),href.replace('-4-11-','-11-4-'),'ftkb://host/'+locator])
+    assert.deepEqual(click(url),[null,2])
+  assert.deepEqual(click(route+'#'+locator),[null,2])
+})
 test('foreign_or_ordinary_link',()=>{
   for(const url of [route.replace('34265','34266')+'#v1-r0',origin+'/help#v1-r0'])
     assert.deepEqual(click(url),[null,0])
@@ -74,5 +96,32 @@ test('untrusted_click',()=>{
   assert.deepEqual(click(route+'#case-v2-r1',false),[null,2])
   assert.deepEqual(click(route+'#case-v2-r1',true,1),[null,2])
 })
+// Exercise the actual rail entry while its desk scripts are still loading.
+const {document}=window
+document.body.innerHTML='<div id="appPageHost"></div><button id="navAnalysis"></button><a id="ref">SYN</a>'
+const target=document.querySelector('#ref')
+target.href=href
+const event={target,isTrusted:true,button:0,preventDefault(){},stopImmediatePropagation(){}}
+let generation=1,shown
+const located=[]
+window.FundsAppNavigation={page:'home',registerPage(name,config){shown=config.shown},show(){}}
+Object.assign(globalThis,{window,document,caseContext:()=>({caseId:7,generation}),
+  isCurrentCase:context=>context.generation===generation})
+await import('./rail.mjs')
+window.FTKB.handlers.locate=(id,link)=>located.push([id,link])
+window.FundsKnowledgeLocate('7',event)
+generation+=2
+document.head.querySelector('script').onload()
+await Promise.resolve()
+document.head.querySelectorAll('script')[1].onload()
+await new Promise(resolve=>setImmediate(resolve))
+test('case_changed_during_load',()=>assert.deepEqual(located,[]))
+window.FundsKnowledgeLocate('7',event)
+shown(false)
+await Promise.resolve()
+test('navigation_superseded_click',()=>assert.deepEqual(located,[]))
+window.FundsKnowledgeLocate('7',event)
+await Promise.resolve()
+test('fresh_click',()=>assert.deepEqual(located,[['7',{scope:'general',locator}]]))
 console.log('Library interaction checks',checks.length,'passed')
 window.close()

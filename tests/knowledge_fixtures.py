@@ -103,6 +103,8 @@ def question_worker(mode, data_dir):
             if mode not in ("no_hit", "no_tool"):
                 provider.tool_evidence = [json.dumps(
                     f'<chunk chunk_id="{chunk["id"]}" chunk_index="0"><content>{chunk["content"]}</content></chunk>')]
+            if mode == "worksheet":
+                return SimpleNamespace(returncode=0, stdout="AA-100 金额100元。".encode())
             return SimpleNamespace(returncode=0, stdout=b"" if mode == "empty" else b"SYN answer")
 
         agent.subprocess = SimpleNamespace(run=respond)

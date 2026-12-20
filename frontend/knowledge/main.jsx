@@ -26,7 +26,7 @@ host.addEventListener('keydown',e=>{
   if(e.defaultPrevented||typing)e.stopPropagation()
 })
 let selectedScope='case'
-let visible=false, binding=null, generation=null, requestId=0, citation=null
+let visible=false, binding=null, generation=null, requestId=0, pageBinding=null, citation=null
 const epoch=window.FTKB.window
 const valid=b=>visible && binding===b && isCurrentCase(b.context,false)
 
@@ -70,6 +70,10 @@ function Library({b,initial}){
     const version=data.seq
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     const base={case:String(b.context.caseId||''),session:initial.session,seq:version}
+    if(path==='source'){
+      value={...value,scope:b.scope,page_binding:initial.page_binding}
+      if(b.cite&&version===initial.seq&&value.id===initial.source)value.citation=b.cite.locator
+    }
     if(value instanceof FormData){
       for(const [k,v] of Object.entries(base))value.set(k,String(v))
     }else value={...value,...base}
@@ -131,7 +135,6 @@ function Library({b,initial}){
     if(initial.interrupted?.discarded)say('上次处理未完成，已清理未发布的临时副本。原版本仍可使用。','warning')
     if(initial.interrupted?.retained)say('有临时副本未能安全识别，已原样保留。','warning')
     if(initial.recovered)say('已找回未写入的草稿。请打开草稿检查并保存。','warning')
-    else if(initial.staleReference)say('这份答复对应较早版本，请在主页重新查证。','warning')
     inspect(++poll.current,false)
     return ()=>{poll.current++;clearTimeout(clock.current)}
   },[])
@@ -225,9 +228,13 @@ function bind(){
   const waiting=text=>root.render(<div className="fallback"><Empty icon={LockSimple} title={text}/></div>)
   waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
   const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
-  settled.then(()=>post('bind',data))
+  settled.then(()=>{
+    if(!valid(b))return
+    if(b.cite)Object.assign(data,{citation:b.cite.locator,page_binding:pageBinding})
+    return post('bind',data)
+  })
     .then(payload=>{
-      if(!valid(b))return
+      if(!valid(b)||!payload)return
       if(!payload.allowed)return waiting('当前案件已不存在或已关闭，请重新选择案件。')
       if(payload.scope!==b.scope)return waiting('知识库范围已改变，请重新打开。')
       selectedScope=b.scope
@@ -235,21 +242,7 @@ function bind(){
       b.seq=payload.seq
       const held=waitingDraft(b)
       if(held){payload.recovered=true;payload.draft=held.draft}
-      if(b.cite){
-        const doc=payload.view.documents[b.cite.ordinal]
-        if(payload.seq===b.cite.revision && doc && String(b.context.caseId)===b.cite.caseId){
-          payload.source=doc.id
-          if(b.cite.point){
-            const [block,start,end]=b.cite.point
-            const row=doc.locations[block]
-            if(row&&start<end&&end<=Array.from(row.text).length){
-              payload.sourceBlock=block
-              payload.sourceTerm=Array.from(row.text).slice(start,end).join('')
-            }
-          }
-        }
-        else payload.staleReference=true
-      }
+      pageBinding=payload.page_binding
       root.render(<Boundary key={b.request}><Library b={b} initial={payload}/></Boundary>)
     }).catch(e=>{
       if(!valid(b))return
@@ -262,7 +255,8 @@ function bind(){
 // The link was already claimed by rail.mjs (sourceLink) in the Agent frame's click.
 handlers.locate=(caseId,target)=>{
   if(nav.page!=='home'||String(caseContext().caseId)!==caseId)return
-  citation={caseId,...target}
+  syncCase()
+  citation=target
   if(!nav.show('knowledge'))citation=null
 }
 handlers.shown=active=>{
@@ -280,8 +274,17 @@ function syncCase(){
   generation=context.generation
   selectedScope='case'
   const data={case:String(context.caseId||''),generation,request:++requestId,window:epoch,background:true}
-  settled.then(()=>post('bind',data))
-    .catch(()=>{if(!visible&&generation===context.generation)generation=null})
+  // A first click can load this module and require its background binding in the
+  // same turn. Wait for that exact window/request before presenting the link.
+  settled=settled.then(async()=>{
+    if(!isCurrentCase(context,false))return false
+    const result=await post('bind',data)
+    if(result.allowed&&isCurrentCase(context,false))pageBinding=result.page_binding
+    return !!result.allowed
+  }).catch(()=>{
+    if(!visible&&generation===context.generation)generation=null
+    return false
+  })
 }
 window.addEventListener('funds-trace:workbench',syncCase)
 if(window.fundsWorkbenchReady)syncCase()
