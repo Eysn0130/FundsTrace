@@ -123,6 +123,7 @@ def test_only_an_agreed_column_can_be_withdrawn(client, make_case, models):
     for extra in ({"rejected_by_user": True}, {"rejected_by_user": True, "confirmed_by_user": True}):
         refused = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], **extra}])
         assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_invalid"
+        assert "模型" not in refused.json()["error"]["message"] and "智能" not in refused.json()["error"]["message"]
 
 
 def test_only_an_allowed_proof_kind_admits_without_the_user(client, make_case, models, monkeypatch):

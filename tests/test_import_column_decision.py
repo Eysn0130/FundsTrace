@@ -126,6 +126,7 @@ def test_a_stale_or_foreign_choice_is_refused(client, make_case, models):
                                  "ready_revision": other_view["ready_evidence"]["revision"],
                                  "column_decisions": [choice]})
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
+    assert "模型" not in response.json()["error"]["message"]
     second = repreview(client, case, view, column_decisions=[choice]).raise_for_status().json()
     # The old preview's revision is gone.
     stale = repreview(client, case, view, column_decisions=[choice])
@@ -152,6 +153,7 @@ def test_a_choice_that_meets_a_rule_column_is_refused(client, make_case, models,
          [json.dumps(changed), decision["position"]])
     response = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}])
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
+    assert "模型" not in response.json()["error"]["message"]
     request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                   [view["import_id"]])[0]["request_json"])
     assert "_column_decision_v1" not in request

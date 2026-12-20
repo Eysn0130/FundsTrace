@@ -45,11 +45,11 @@ def _old(case_id, import_id):
             where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""",
                         [int(case_id), import_id])
         if not rows:
-            raise ServiceError(404, "column_apply_source_missing", "这份导入已撤回或原件未留存，无法采用模型映射")
+            raise ServiceError(404, "column_apply_source_missing", "这份导入已撤回或原件未留存，无法采用映射")
         old = rows[0]
         frozen = json.loads(old["request_json"] or "{}")
         if old["surface"] != "v1" or not imports.plain_upload_shape(old, frozen):
-            raise ServiceError(409, "column_apply_unsupported", "此来源暂不支持采用晚到的模型映射")
+            raise ServiceError(409, "column_apply_unsupported", "此来源暂不支持采用晚到的映射")
         if any(frozen.get(key) for key in _USER_DECISIONS):
             raise ServiceError(409, "column_apply_needs_review", "这份导入含有你手动确认过的读法，请撤回该文件后重新导入")
         if db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing', 'importing')
@@ -58,7 +58,7 @@ def _old(case_id, import_id):
             raise ServiceError(409, "column_apply_in_progress", "这份文件正在按确认的映射重新入账，请稍候")
         if frozen.get(imports.GENERATION_KEY, 0) < upgrade_reread.REREAD_GENERATION or any(
                 row["import_id"] == import_id for row in upgrade_reread._eligible(int(case_id))):
-            raise ServiceError(409, "column_apply_reread_first", "这份原件要先按新版本重读，再采用模型映射")
+            raise ServiceError(409, "column_apply_reread_first", "这份原件要先按新版本重读，再采用映射")
         revision = frozen.get(import_queue.COMMITTED_REVISION)
         if revision is None:
             raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
@@ -74,13 +74,13 @@ def _late(session, revision, choices):
            where case_id=? and import_id=? and preview_revision=?""",
         [session["case_id"], session["import_id"], revision]) if row["position"] in selected}
     if any(not rows.get(position) for position in selected):
-        raise ServiceError(409, "column_apply_stale", "部分模型映射建议已失效，请刷新后再确认")
+        raise ServiceError(409, "column_apply_stale", "部分映射建议已失效，请刷新后再确认")
     if any(choice.rejected_by_user for choice in choices):
         raise ServiceError(422, "column_decision_invalid", "已入账来源的建议只能确认")
     # A suggestion the models did not adopt needs the user before a replacement is prepared.
     if any(not choice.confirmed_by_user and rows[choice.receipt_id]["admission"] != "auto"
            for choice in choices):
-        raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
+        raise ServiceError(422, "column_decision_unproven", "这项映射尚未核证，请在映射格确认后使用")
     return [(choice, rows[choice.receipt_id]) for choice in choices]
 
 

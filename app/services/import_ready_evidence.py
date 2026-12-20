@@ -163,6 +163,11 @@ def remember_preview(import_id, result):
                 and not request.get(imports._CONFIRMED_LAYOUT)
                 and (columns := import_direction_role_decision.pending_scope(summary, layout_members, mode=result["mode"]))):
             manifest[import_direction_role_decision._PENDING] = columns
+    # The question position uses the original member index. Layouts may
+    # omit empty sheets, so their iteration order cannot reconstruct it.
+    ordinal = {m["member_path"]: i for i, m in enumerate(summary["members"])}
+    for entry in (*manifest["regions"], *layout_members):
+        entry["member_index"] = ordinal[entry["scope"]["member_path"]]
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])
     import_source_money.remember(stored, request, manifest, summary["profile"])
     request.pop(_KEY, None)

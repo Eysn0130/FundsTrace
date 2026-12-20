@@ -92,16 +92,20 @@ describe('table reference policy choice', () => {
     expect(client.commit).not.toHaveBeenCalled();
   });
 
-  it('uses a source-verified initial rule only when the user confirms the current preview', async () => {
+  it.each(['rule_verified_source_columns', 'model_verified_source_columns'] as const)(
+    'shows the same source hint for %s and waits for confirmation', async basis => {
     const client = clientFor();
     const member = { member_path: 'table.csv', sheet: '', source_rows: 2, header_rows: [1] };
     const layout = { revision: 'a'.repeat(32), members: [member] };
-    client.preview = vi.fn(async () => ({ ...separated, reference_policy_basis: 'rule_verified_source_columns' as const, layout_review: layout }));
+    client.preview = vi.fn(async () => ({ ...separated, reference_policy_basis: basis,
+      layout_model_assisted: basis === 'model_verified_source_columns', layout_review: layout }));
     client.intakeStatus = vi.fn(async () => ({ enabled: true, configured: true }));
     client.importReferenceTrial = vi.fn();
     show(client); upload();
     expect((await screen.findByRole('checkbox', { name: label }) as HTMLInputElement).checked).toBe(true);
     expect(screen.queryByRole('button', { name: '核对编号用途' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: label }).getAttribute('aria-describedby')).toBe(screen.getByText('已根据原表表头选择此项。').id);
+    expect(screen.queryByText(/全表流水已核证/)).toBeNull();
     expect(client.commit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
     await screen.findByRole('status', { name: '导入完成' });

@@ -491,14 +491,19 @@ test('each listed pair shows the serial, balance and source line of its two rows
 
 // Second recheck, item 2: the pair a rule folded shows as answered "same" by
 // the rule, and the user may answer "two transfers".
-test('a pair the rule folded says so and can be answered two transfers', () => {
+test('a folded pair shows the same verdict and editable controls regardless of its source', () => {
   const rule = { group_key: 'r', payer_ids: ['1'], payee_ids: ['2'], member_ids: ['1', '2'], score_same: 85, verdict: 'same',
     oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, rule: '120s',
       pairs: [{ kept: '1', folded: '2', gap_seconds: 30, dates: ['2026-01-02'] }] } };
   const [same, separate] = markup([rule]);
   assert.deepEqual([same.label, same.disabled, separate.label, separate.disabled], ['同一笔', false, '两笔', false]);
-  assert.equal(same.basis, '规则已判同一笔 · 两侧相差 30 秒 · CNY 100.00');
+  assert.equal(same.basis, '已认定同一笔 · 两侧相差 30 秒 · CNY 100.00');
   assert.equal(separate.basis, '两侧相差 30 秒 · CNY 100.00');
+  const adopted = { ...rule, facts: { ...rule.facts, rule: undefined, decided: true } };
+  assert.equal(markupHtml([adopted]), markupHtml([rule]));
+  for (const verdict of [null, 'separate']) {
+    assert.doesNotMatch(markupHtml([{ ...rule, verdict }]), /已认定同一笔/);
+  }
   assert.match(markupHtml([rule]), /data-mirror-verdict="same"[^>]*aria-pressed="true"/);
 });
 
@@ -510,7 +515,7 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
       pairs: [{ kept: '1', folded: payee, gap_seconds: gap, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', clock], ...extra } });
   const [ruleSame, , toldSame, toldApart] = markup([pair('r', '3', '2026-01-02 10:01:00', 60, 'same', { rule: '120s' }),
     pair('d', '2', '2026-01-02 10:00:30', 30, 'separate', { decided: true })]);
-  assert.equal(ruleSame.basis, '规则已判同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(ruleSame.basis, '已认定同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
   assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 30 秒 · CNY 100.00');
   for (const [seconds, gap] of [[0, '不足 1 秒'], [8, '8 秒'], [119, '1 分钟 59 秒'],
       [120, '2 分钟'], [121, '2 分钟 1 秒'], [3661, '1 小时 1 分钟 1 秒']]) {
@@ -529,7 +534,15 @@ test('a dormant same-pair answer reads as such in the column', () => {
     oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, decided: true,
       pairs: [{ kept: '1', folded: '2', gap_seconds: 20, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', '2026-01-02 10:00:20'],
       dormant: '这项认定暂不生效：示例原因' } };
-  assert.match(markupHtml([dormant]), /<p class="sg-judgment">这项认定暂不生效：示例原因<\/p>/);
+  assert.doesNotMatch(markupHtml([dormant]), /已认定同一笔/);
+  for (const verdict of ['same', 'separate']) {
+    const html = markupHtml([{ ...dormant, verdict }]);
+    assert.equal(html.match(/aria-pressed="false"/g)?.length, 2);
+    const [note, id] = html.match(/<p class="sg-judgment" id="([^"]+)">原答：(.+?)。这项认定暂不生效：示例原因<\/p>/);
+    assert.ok(note.includes(verdict === 'same' ? '原答：同一笔' : '原答：两笔'));
+    assert.equal(html.split('aria-describedby="' + id + '"').length, 3);
+    assert.ok(markup([{ ...dormant, verdict }]).every(item => !item.disabled));
+  }
   assert.doesNotMatch(markupHtml([{ ...dormant, facts: { ...dormant.facts, dormant: undefined } }]), /暂不生效/);
 });
 
