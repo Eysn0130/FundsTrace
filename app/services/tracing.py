@@ -43,7 +43,8 @@ BATCH_STEP_LIMIT = 10
 # v23: retain conflicting order witnesses and check extended closing runs.
 # v24: a complete alternative posting order can refute either direction.
 # v25: recompute retained requests after source and representative changes, including undrawn steps.
-TRACE_POLICY = "trace-window-v25"
+# v26: reconsider conflicting order excerpts and verified single-row package members.
+TRACE_POLICY = "trace-window-v26"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

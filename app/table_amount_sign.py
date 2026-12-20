@@ -62,10 +62,11 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 10: resolve original, posted and closing amounts and their denominations by physical column.
 # 11: check all holder declarations, closing balances and posted denominations.
 # 12: keep raw holder vetoes independent of selection and bind all posting declarations.
-VERSION = 12
+# 13: distinguish scoped posting scales, adjacent denominations and closing balance rivals.
+VERSION = 13
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v12"
+READING = "amount-sign-reading-v13"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
@@ -73,12 +74,12 @@ RECEIPT_KEY = "amount_sign"
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
                              "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
-                             "amount-sign-reading-v10", "amount-sign-reading-v11", READING))
+                             "amount-sign-reading-v10", "amount-sign-reading-v11", "amount-sign-reading-v12", READING))
 
 
 def uses_posting_facts(reading):
     """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
-    return reading is True or reading in (6, 7, 8, 9, 10, 11)
+    return reading is True or reading in (6, 7, 8, 9, 10, 11, 12)
 
 
 def session_read(request):
@@ -627,7 +628,7 @@ def posting_streams(rows, *, fact_for=None, reading=True):
             # Preserve a global break (unknown account or currency).
             yield (*key, gaps[key[:2]]) if key else None, item, entry
 
-    physical = reading is True or reading in (9, 10, 11)
+    physical = reading is True or reading in (9, 10, 11, 12)
     streams = balance_chain.streams(_physical_books(rows, fact_for, reading) if physical else historical())
     if fact_for is not None:
         for stream in streams.values():
@@ -714,7 +715,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None, *, reading):
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
         streams = (posting_streams(rows, fact_for=lambda fact: fact, reading=reading)
-                   if reading is True or reading in (8, 9, 10, 11) else balance_chain.streams(rows))
+                   if reading is True or reading in (8, 9, 10, 11, 12) else balance_chain.streams(rows))
         for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):

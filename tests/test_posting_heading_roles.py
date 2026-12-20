@@ -248,7 +248,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
         revised = review.raise_for_status().json()
         assert not revised["automatic"] and facts(database, case) == before
         result = complete(client, case, revised, ready=True)["result"]
-        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v12"
+        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v13"
         cold_reopen(database)
         assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"], r["balance"])
                 for r in _observations(client, case)] == expected
@@ -263,7 +263,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
     result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
     if interrupted:
-        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v12"
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v13"
         client.delete(base + f"/sources/{key}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()
         cold_reopen(database)
@@ -514,3 +514,13 @@ def test_qualified_posting_preserves_both_movements_and_binds_the_physical_colum
         (8, "posting_amount", value), (9, "posting_currency", "入账币种"), (10, "posting_amount_unit", scale)]
     for other, expected in [("分", ("SYN-P", "SYN-A", "1.00", "USD")), ("元", "conflicting_unit")]:
         assert _directions(_parse(header + ["本笔实际入账金额单位"], [row + [other]])) == [expected]
+
+
+def test_v12_replays_the_previous_posting_scale_and_closing_balance_scope():
+    header, row = _posting(unit="本笔实际入账金额单位")
+    row[6] = "EUR"
+    assert _directions(_parse(header, [row], reading=12)) == [("SYN-P", "SYN-A", "100.00", "USD")]
+    assert _directions(_parse(header, [row])) == [("SYN-P", "SYN-A", "1.00", "USD")]
+    header, rows = _books("交易后账户当前人民币余额")
+    assert _directions(_parse(header, rows, reading=12)) == [WAIT, *(_payment(r, inverse=True) for r in rows[1:])]
+    assert _directions(_parse(header, rows)) == [_payment(r) for r in rows]

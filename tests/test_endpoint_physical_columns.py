@@ -22,7 +22,7 @@ def _post(client, database, cid, view, expected):
     receipt = job["result"]
     base = f"/api/v1/cases/{cid}"
     assert client.get(base + f"/imports/{view['import_id']}").raise_for_status().json()["result"] == receipt
-    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v7"
+    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v8"
     rows = sorted(_observations(client, cid), key=lambda r: r["trade_time"])
     assert [(r["raw_payer_account"], r["raw_payee_account"], r["currency"], r["amount"])
             for r in rows] == expected
@@ -382,3 +382,9 @@ def test_directory_cannot_recreate_a_withheld_ledger_card(client, make_case, dat
                              card_state="confirmed" if expected else "missing") for role in ("payer", "self")]
     _withdraw(client, case, view, receipt)
     assert not database.q_raw("select 1 from resolved_endpoints where case_id=?", [case])
+
+
+def test_v7_and_v8_do_not_share_the_manual_balance_column_restriction():
+    heading = "账户余额 单位：元"
+    assert not table_import.bank_role_conflict("counter_account", heading, physical=7)
+    assert table_import.bank_role_conflict("counter_account", heading, physical=8)

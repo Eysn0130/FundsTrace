@@ -148,13 +148,15 @@ from .cases import ServiceError
 #  38  amount-sign-reading-v12, bank-endpoints-v7, import-balance-proof-v8
 #      and posting-order-v2: physical role conflicts, posting units, original
 #      currency and scoped order declarations across table and archive input.
-REREAD_GENERATION = 38
+#  39  amount-sign-reading-v13 and bank-endpoints-v8: bind posting scales,
+#      multiple declarations per cell and qualified closing balances.
+REREAD_GENERATION = 39
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {38: "db78e8f91f7d541f8ef7e12162345c60"}
+READINGS_PINNED = {39: "f18fa71b162ae4332c595031ddf9389d"}
 
 
 def readings_digest():

@@ -157,7 +157,8 @@ def counter_instrument_role(header, *, variants=False, physical=False):
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
-        if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(measured_title(declaration_text(attribute))):
+        if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(
+                measured_title(declaration_text(attribute)) if physical >= 8 else declaration_text(attribute)):
             return "attribute"
         if physical >= 6 and re.fullmatch(
                 r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"

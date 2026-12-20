@@ -91,7 +91,7 @@ def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_ca
     value = graph(client, cid)
     assert not value["trace_stale"] and value["tracked_ids"] == [int(anchor)]
     assert value["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "direction_contradicted"}]
-    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v25"}]
+    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v26"}]
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": True})
     assert review.json()["review"]["trace_steps"] == [{"direction": direction, **detail["decision"]}]
 

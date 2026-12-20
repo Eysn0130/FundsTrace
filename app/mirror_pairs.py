@@ -88,7 +88,8 @@ from .table_import import _ISO_CURRENCIES
 # v42: compare directory aliases and declared orders on both sides before folding.
 # v43: recheck the full book, including ordinary tables and orders outside the time cut.
 # v44: compare scoped physical order declarations and rebind manual pairs after a split.
-POLICY = "ledger-mirror-pairs-v44"
+# v45: re-evaluate order from all linked observations, including partial excerpts.
+POLICY = "ledger-mirror-pairs-v45"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
