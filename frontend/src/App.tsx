@@ -6,7 +6,7 @@ import { AccountWorkspace } from './accounts/AccountWorkspace';
 import type { AccountWorkspaceActions } from './accounts/types';
 import { Modal } from './components/Modal';
 import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker';
-import { createHttpFundsSession } from './adapters/http';
+import { changeChannel, createHttpFundsSession, notifyChange } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
 import type { FundsQueryDraft } from './panel/FundsPanel';
@@ -20,15 +20,6 @@ function panelAccess(context: Pick<WorkspaceContext, 'caseId' | 'generation'>) {
     panelAccess(child: Document, caseId: string, generation: number): { canvasGeneration: number; revision?: number; writable: boolean } | null;
   } };
   return parent.FundsAppNavigation?.panelAccess?.(document, context.caseId, context.generation);
-}
-
-const changeChannel = 'fundstrace:reread:v1';
-
-function notifyChange(caseId: string, kind: 'data' | 'reread') {
-  if (typeof window.BroadcastChannel !== 'function') return;
-  const channel = new window.BroadcastChannel(changeChannel);
-  channel.postMessage({ caseId, kind });
-  channel.close();
 }
 
 async function reportReread(caseId: string, request: Promise<RereadStatus>) {
@@ -134,7 +125,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   // A fast host refresh may finish before the invalidation message arrives.
   // Only acknowledge its revision after React retires the old confirmation.
   useLayoutEffect(() => {
-    if (embedded && selectedId) renderedRevision.current = panelAccess({ caseId: selectedId, generation })?.revision;
+    renderedRevision.current = embedded ? panelAccess({ caseId: selectedId, generation })?.revision : dataRevision;
   }, [embedded, selectedId, generation, dataRevision]);
   useEffect(() => {
     if (embedded || !selectedId || typeof window.BroadcastChannel !== 'function') return;
@@ -166,7 +157,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       return isOwnContext() && !!access?.writable && access.canvasGeneration === canvasGeneration
         && access.revision === renderedRevision.current;
     };
-    const { withdrawImportSource, reread, revertReread, applyReread } = api;
+    const { reread, revertReread, applyReread } = api;
     let offeredRevert = false;
     // Once dispatched, a revision change belongs to its original case. A
     // closed dialog must not suppress the invalidation of other windows.
@@ -189,24 +180,6 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       }),
       revertReread: revertReread && ((id, revision) => reportReread(id, revertReread(id, revision))),
       applyReread: applyReread && ((id, _signal, options) => reportReread(id, applyReread(id, undefined, options))),
-      withdrawImportSource: withdrawImportSource ? async (caseId, sourceId, batchId, signal) => {
-        const result = await withdrawImportSource(caseId, sourceId, batchId, signal);
-        if (result.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) return result;
-        if (!embedded || signal?.aborted || !isOwnContext()) {
-          notifyChange(caseId, 'data');
-          return result;
-        }
-        if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
-          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
-        try {
-          await ownBridge().request('data-changed', {}, signal);
-        } catch {
-          notifyChange(caseId, 'data');
-          if (!signal?.aborted && isOwnContext()) feedbackPort?.notify({ id: `withdraw-refresh:${sourceId}`, operation: 'import',
-            severity: 'warning', title: '已撤回导入，案件刷新未完成' });
-        }
-        return result;
-      } : undefined,
     };
     const pendingJobs = new Set<string>();
     const transport: FundsApi = embedded ? { ...revisions,
@@ -263,6 +236,23 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       },
     } : revisions;
     const binding = createHttpFundsSession({ context, canWrite, scopeKey: `standalone:${selected.id}:${++nextBinding.current}`, generation, transport,
+      withdrawalRevision: () => renderedRevision.current,
+      onWithdrawn: async (result, signal) => {
+        const { case_id: caseId, source_id: sourceId } = result;
+        if (!embedded || !isOwnContext()) {
+          notifyChange(caseId, 'data');
+          return;
+        }
+        if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
+          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+        try {
+          await ownBridge().request('data-changed', {}, signal);
+        } catch {
+          notifyChange(caseId, 'data');
+          if (!signal.aborted && isOwnContext()) feedbackPort?.notify({ id: `withdraw-refresh:${sourceId}`, operation: 'import',
+            severity: 'warning', title: '已撤回导入，案件刷新未完成' });
+        }
+      },
       actions: actionsForCase ? actionsForCase(context) : embedded ? {
         ...createBrowserFundsActions(context, api),
         openGraph: signal => bridge.current?.request('open-graph', {}, signal),

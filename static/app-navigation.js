@@ -313,7 +313,17 @@
         // Keep the closed signal until a fresh dialog opens. A delayed
         // request from this same iframe must not create its own lifetime.
         if (!message.open) (panelImports ??= new AbortController()).abort();
-        else if (panelImports?.signal.aborted) panelImports = null;
+        else {
+          if (panelImports?.signal.aborted) panelImports = null;
+          // A reply may have reached another page while this dialog was
+          // closed. Reopening it can resume the deferred read, never the write.
+          if (page === 'cases' && state.screenRefreshRequired && !state.firstScreen && !state.screenFailed) {
+            const binding = caseContext();
+            void refreshAll().catch(() => {
+              if (page === 'cases' && isCurrentCase(binding)) toast('案件刷新未完成，请重新打开导入记录重试', 'err');
+            });
+          }
+        }
       }
       feedbackModals[key] = message.open; applyFeedbackModal(); return;
     }
@@ -469,15 +479,20 @@
   });
   function invalidateCaseData() {
     resetTrialLedgerLookup(false);
-    revision++; sync(); post({type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration});
-    if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration},location.origin);
+    revision++;
+    const change = {type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration};
+    // The canvas import dialog lives in this document, outside the iframe bridge.
+    window.dispatchEvent(new CustomEvent('funds:case-data-changed', { detail: change }));
+    sync(); post(change);
+    if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,...change},location.origin);
   }
   async function dataChanged() {
     // A receipt retires the old home now, even if reading it again must
     // wait for the user to return. An in-progress opening owns its retry.
-    // An open import queue may have another file to submit. Finish the
-    // authoritative read before returning to that queue, even off home.
-    const refresh = page === 'home' || state.firstScreen || (page === 'cases' && panelImports && !panelImports.signal.aborted);
+    // A receipt opened from history has no upload lease. It needs the
+    // same complete read as an import queue before the next file can change.
+    const refresh = page === 'home' || state.firstScreen || (page === 'cases' &&
+      (feedbackModals.workspace || (panelImports && !panelImports.signal.aborted)));
     if (state.firstScreen) state.firstScreen.dirty = true;
     else if (refresh) state.screenRefreshRequired = true;
     else withdrawFirstScreen();
