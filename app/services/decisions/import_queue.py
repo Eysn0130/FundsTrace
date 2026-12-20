@@ -384,7 +384,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         # Mixed real markers still go through the full direction and memory checks.
         nonbinary = set()
         summary = preview["table_summary"]
-        # A memo alone cannot clear an opaque posting status. Use the
+        # Neither a memo nor a channel can clear an opaque posting status. Use the
         # complete count, never the sampled reasons: a single posted row can
         # still gain a memo. A balance can help even an unposted observation.
         size = summary.get("record_total")
@@ -424,7 +424,7 @@ def plan(case_id, import_id, preview, *, layout=None):
             choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
-            elif choices == ("summary",) and all_status_held:
+            elif all_status_held and set(choices) <= {"summary", "channel"}:
                 skipped.append((position, key, STATUS_UNRESOLVED))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))

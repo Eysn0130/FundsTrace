@@ -240,18 +240,19 @@ def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
 
 
+@pytest.mark.parametrize("heading,role", [("交易摘要信息", "summary"), ("辅助通道信息", "channel")])
 @pytest.mark.parametrize("posted,with_balance,accepted", [(False, False, 0), (True, False, 1), (False, True, 3)])
 def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_blocked(
-        client, make_case, models, posted, with_balance, accepted):
+        client, make_case, models, posted, with_balance, accepted, heading, role):
     from test_import_summary_agreement import _ledger
     from test_folder_evidence import complete
 
     seen, rule = models
-    rule["answer"] = lambda *_: ("summary", .96)
+    rule["answer"] = lambda *_: (role, .96)
     # Without a closing balance step, a row with an opaque status
     # has no independent proof that it was posted.
     lines = [",".join(c for i, c in enumerate(line.split(",")) if with_balance or i != 7)
-             for line in _ledger("交易摘要信息").decode().splitlines()]
+             for line in _ledger(heading).decode().splitlines()]
     text = [lines[0] + ",交易状态"] + [
         line + (",成功" if posted and index == 1 else ",尚未判明") for index, line in enumerate(lines[1:])]
     cid = make_case()
