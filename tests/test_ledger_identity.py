@@ -292,7 +292,7 @@ def test_reading_the_identities_never_fails_an_import(client, make_case, monkeyp
     cid = make_case("identity failure")
     register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, _busy()))
 
-    def broken(case_id):
+    def broken(case_id, withheld):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(account_identity, "_joined", broken)
     register(client, cid, _book("card.csv", "本方卡号", CARD, _busy()))
