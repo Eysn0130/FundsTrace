@@ -109,3 +109,104 @@ def test_directory_competes_with_original_numbers_outside_the_canvas(client, dat
     assert withdraw(client, cid, batch) == 200
     _reopen(database)
     assert peers(client, cid) == before
+
+
+def test_directory_gaps_follow_written_numbers_not_names(client, database, make_case):
+    cid = make_case()
+    cells = [_cell(n, [(0, 3), (45, 48)], extra=GAP_BEFORE) for n in range(620, 625)]
+    cells.append(_cell(625, [(10, 13)], days=1))  # Only the 120-second proof can apply.
+    CARRIERS["directory_once"](client, cid, *_books(*cells))
+    ids = track_all(client, cid)
+    before = peers(client, cid)
+    assert counted(client, cid) == (59, [{"currency": "CNY", "amount": "3348.00"}], 11)
+    # The third book never appears on the canvas. Its smaller amount can
+    # disprove coverage but cannot be found as a same-amount rival.
+    rows = []
+    for cell, side in zip(cells, "ABAABA", strict=True):
+        number = cell.account(side).replace("-", " ")
+        account = "SYN-OTHER" if cell.number in (622, 623) else number
+        card = cell.account(side) if cell.number == 622 else ""
+        unit = "USD" if cell.number == 624 else "CNY"
+        rows.append(["2041-03-02 10:00:20", "SYN-THIRD", "合成丙", account,
+                     "合成甲" if side == "A" else "合成乙", "贷", "20", "", unit,
+                     f"SYN-X{cell.number}", "转账", "", card])
+    batch = register(client, cid, book("third.csv", rows, head=[*HEAD, "对方卡号"]))
+    _reopen(database)
+    # Only the different account with the same name and the explicit USD
+    # leave their two pairs intact. Seven 300 CNY observations count again.
+    expected = {key: peer for key, peer in before.items() if peer and key.startswith(("SYN-00623-", "SYN-00624-"))}
+    assert {key: peer for key, peer in peers(client, cid).items() if peer} == expected
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    assert set(graph["tracked_ids"]) == set(map(int, ids))
+    assert (graph["transaction_count"], len(graph["mirror_pending"])) == (66, 4)
+    assert counted(client, cid) == (72, [{"currency": "CNY", "amount": "5548.00"},
+                                        {"currency": "USD", "amount": "20.00"}], 4)
+    assert withdraw(client, cid, batch) == 200
+    _reopen(database)
+    assert peers(client, cid) == before
+
+
+@pytest.mark.parametrize("side,orders,mode,fold", [
+    ("A", "124356", "reverse", False),
+    ("A", "123356", "repeat", False),
+    ("B", "124356", "reverse", False),
+    ("B", "123356", "repeat", False),
+    ("B", "133456", "opening-witness", False),
+    ("A", "123456", "reverse-print", True),
+    ("A", "124356", "split-members", True),
+    ("A", "124356", "order-number", True),
+])
+def test_directory_posting_order_within_one_scope(client, database, make_case, side, orders, mode, fold):
+    from test_folder_evidence import accepted
+    from test_mirror_second_review import state
+
+    cid = make_case()
+    entries = []
+    for name, data in _books():
+        head, *rows = csv.reader(data.decode().splitlines())
+        if mode == "order-number":
+            head[head.index("交易流水号")] = "订单号"
+        else:
+            head.append("记账顺序号")
+        for row, number in zip(rows, orders if name.startswith(side) else "123456", strict=True):
+            if mode == "order-number":
+                row[head.index("订单号")] = ("10" if name.startswith("A") else "20") + number
+            else:
+                row.append(number)
+        if mode == "reverse-print":
+            rows.reverse()
+        if mode == "split-members" and name.startswith(side):
+            entries.append(book("part.csv", rows[:3], head=head))
+            rows = rows[3:]
+        entries.append(book(name, rows, head=head))
+    accepted(client, cid, entries, scope_bank=None)
+    _reopen(database)
+    # Two payments of 300 plus eight bookends. If a shared declaration
+    # contradicts the balance links the two crossed matches remain possible.
+    assert state(client, cid) == ((10, "608.00", 0) if fold else (12, "1208.00", 1))
+    actual = peers(client, cid)
+    for i in (0, 1):
+        payer, payee = (f"SYN-00605-P{i}", f"SYN-00605-R{i}")
+        if mode == "order-number":
+            payer, payee = str(104 - i), str(203 + i)
+        assert actual[payer] == (payee if fold else None)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_directory_declared_order_and_balances_need_the_same_fee_order(client, make_case, conflict):
+    from test_mirror_second_review import state
+
+    # The 1.50 fee shares a second with P0. Only P0, fee, P1 chains:
+    # 5698 -> 5696.50 -> 5396.50. Print newest first in both runs.
+    cell = _cell(630, [(0, 3), (45, 48)], extra=GAP_BEFORE + [("A", "Z", "借", "1.50", 0, False)])
+    entries = []
+    for name, data in _books(cell):
+        head, *rows = csv.reader(data.decode().splitlines())
+        for index, row in enumerate(rows, 1):
+            if name.startswith("A") and conflict and index in (3, 4):
+                index = 7 - index
+            row.append(str(index))
+        entries.append(book(name, reversed(rows), head=[*head, "记账顺序号"]))
+    cid = make_case()
+    CARRIERS["directory_once"](client, cid, *entries)
+    assert state(client, cid) == ((13, "1209.50", 1) if conflict else (11, "609.50", 0))
