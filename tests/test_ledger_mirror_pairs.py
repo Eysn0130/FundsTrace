@@ -329,6 +329,7 @@ def test_typed_endpoint_imports_still_fold(client, database, make_case, with_ref
 def test_exports_analysis_and_report_read_the_fold(client, make_case):
     import io
     import openpyxl
+    from test_export_pending_note import models_handed_to_g6, raw_graph_snapshot
     cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"], numbered=True)
     track_all(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
@@ -350,7 +351,19 @@ def test_exports_analysis_and_report_read_the_fold(client, make_case):
                          "statistics_policy": "evidence-bounded-funds-v1", "source_funds": graph["funds"],
                          "transaction_count": graph["transaction_count"], "source_funds_scope": "tracked_selection"}}
     assert graph["funds"]["folded_observation_count"] == 1
-    assert client.post("/api/export/graph.html", json=snapshot).status_code == 200
+    # The two banks' original spellings are not the graph's four resolved
+    # endpoints. A made-up combined edge must not stand for either relation.
+    assert len(graph["nodes"]) == 4 and len(graph["edges"]) == 2
+    assert client.post("/api/export/graph.html", json=snapshot).status_code == 409
+    live = raw_graph_snapshot(cid, graph)
+    live["view"].update({k: snapshot["view"][k] for k in (
+        "statistics_policy", "source_funds", "transaction_count", "source_funds_scope")})
+    exported = client.post("/api/export/graph.html", json=live).raise_for_status()
+    actual = models_handed_to_g6(exported.text)["edges"]
+    assert {(r["source"], r["target"]) for r in actual} == {(r["source"], r["target"]) for r in graph["edges"]}
+    assert sorted((r["data"]["cnt"], r["data"]["total"]) for r in actual) == [(0, "0.00"), (1, "100.00")]
+    assert sorted(r["label"] for r in actual) == sorted(["已计入另一连线", "¥100.00\n1笔"])
+    assert {int(i) for r in actual for i in r["data"]["ids"]} == set(graph["tracked_ids"])
 
 
 def test_a_confirmed_event_takes_the_pair_and_dissolves_the_fold(client, database, make_case):
