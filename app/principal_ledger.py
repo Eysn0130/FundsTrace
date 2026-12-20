@@ -52,7 +52,18 @@ def unresolved_currency_bases():
 
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amount=None):
     """Read currency gaps from active source links, including historical tables."""
+    return _currency_rows(case_id, account, ids, start, end, amount)
+
+
+def other_currency_postings(case_id, account, currency, start, end, amount=None):
+    """When a selected posting lacks its unit, check the books the default would exclude."""
+    return _currency_rows(case_id, account, (), start, end, amount, other_than=currency)
+
+
+def _currency_rows(case_id, account, ids, start, end, amount, *, other_than=None):
+    """Both readings use the same original numbers, clock precision and cross-book skew."""
     from . import ledger_navigation
+    ids = list(ids)
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
@@ -73,15 +84,24 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
     low = ledger_navigation._shift(start, -skew) if has_window else None
     high = ledger_navigation._shift(end, skew) if has_window else None
     scan_start = low.replace(second=0, microsecond=0) if has_window else None
-    gaps = db.q_raw("""with names as (select unnest(?::varchar[]) a)
+    if other_than is None:
+        source = """flows f
+            join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id"""
+        condition = """op.active is distinct from false and r.disposition in ('imported','duplicate')
+            and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[]))"""
+        unit = list(unresolved_currency_bases())
+    else:
+        source = f"{db.case_source_flows(case_id)} f"
+        condition = "f.currency is distinct from ? and f.payer_account is distinct from f.payee_account"
+        unit = other_than
+    gaps = db.q_raw(f"""with names as (select unnest(?::varchar[]) a)
         select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
                coalesce(f.self_account=? or s.entity_id=?,false) own_book,
                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
-        from flows f
+        from {source}
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
-        join flow_sources fs on fs.case_id=f.case_id and fs.flow_id=f.id
-        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
         where f.case_id=? and (f.id in (select unnest(?::bigint[])) or
           (? and (? is null or f.amount=cast(? as decimal(18,2))) and
             (f.self_account in (select a from names) or s.entity_id in (select a from names)
@@ -91,17 +111,15 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
             ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
              or (? and f.trade_time between date_trunc('day',?::timestamp) and ?)
              or coalesce(f.trade_time_utc,f.trade_time) is null)))
-          and op.active is distinct from false and r.disposition in ('imported','duplicate')
-          and json_extract_string(r.details_json,'$.currency_basis') in (select unnest(?::varchar[]))""",
-        [sorted(accounts), account, account, case_id, list(ids), has_window, amount, amount, case_id, card_ids,
-         zoned, scan_start, high, has_window and not zoned, low, low,
-         list(unresolved_currency_bases())])
+          and {condition}""",
+        [sorted(accounts), account, account, case_id, ids, has_window, amount, amount, case_id, card_ids,
+         zoned, scan_start, high, has_window and not zoned, low, low, unit])
     if not has_window or not gaps:
         for gap in gaps:
             gap.pop("own_book")
         return gaps
-    # A stored CNY fallback can also compete with a non-CNY ledger. Read
-    # precision from its own original, before filtering to the requested book.
+    # Read precision from the original before filtering to the requested book.
+    days = time_precision.day_only(case_id, {int(g["id"]): g["stamp"] for g in gaps if g["basis"] == "unqualified"})
     minutes = time_precision.whole_minutes(case_id, {int(g["id"]): g["stamp"] for g in gaps})
     selected = set(map(str, ids))
     result = []
@@ -109,12 +127,8 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amou
         stamp = gap["stamp"]
         own_book = gap.pop("own_book")
         if stamp is not None:
-            if gap["basis"] == "unqualified" and stamp.time() == time.min:
-                gap["latest"] = datetime.combine(stamp.date(), time.max)
-            elif int(gap["id"]) in minutes:
-                gap["latest"] = stamp.replace(second=59, microsecond=999999)
-            else:
-                gap["latest"] = stamp if stamp.microsecond else stamp.replace(microsecond=999999)
+            key = int(gap["id"])
+            _, gap["latest"] = ledger_navigation._written_span(stamp, key in days, key in minutes)
             if not own_book:
                 gap["stamp"] = ledger_navigation._shift(stamp, -skew)
                 gap["latest"] = ledger_navigation._shift(gap["latest"], skew)
