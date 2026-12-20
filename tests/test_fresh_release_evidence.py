@@ -7,9 +7,13 @@ import pytest
 
 from scripts import release_evidence as evidence
 from scripts.transfer_windows_candidate import standard_archive
+from test_candidate_recheck import (
+    APPLICATION_EXE, BACKEND_EXE, BACKEND_OK, CLOSE_FLAGS, ONLINE, PNG, change_report,
+    current_reports, icon_report, synthetic_baseline,
+)
 from test_release_evidence import (
-    SOURCE, RUN, candidate, sha, write_json, startup_candidate,
-    rebind_candidate, standard_contents, bind_llama,
+    ASAR, ASAR_PATH, HOST_REPORT, SOURCE, RUN, candidate, packaged_host, sha, write_json, startup_candidate,
+    rebind_candidate, rehash, standard_contents, write_standard, bind_llama,
 )
 
 
@@ -20,43 +24,114 @@ FORMAT_CHECKS = (
 )
 
 
-def fresh_candidate(candidate, *, version="0.1.13"):
-    base, old = startup_candidate(candidate)
+def current_account(files, reports, prefix, *, update=False):
+    """Keep each account's icon and screenshot evidence when adding its lifecycle reports."""
+    for path, data in reports.items():
+        if path.startswith(prefix) and "/" not in path[len(prefix):]:
+            name = path[len(prefix):]
+            if name in ("native-installer-smoke.json", "native-installed-app-smoke.json"):
+                prior, current = json.loads(files[name]), json.loads(data)
+                if "startup" in current:
+                    current["startup"] = {**prior["startup"], **current["startup"]}
+                data = json.dumps({**prior, **current}).encode()
+            files[name] = data
+    if update:
+        installer = json.loads(files["native-installer-smoke.json"])
+        app = json.loads(files["native-installed-app-smoke.json"])
+        installer["checks"].pop("installedMaximizedWindowRecovery")
+        installer["checks"]["installedInAppUpdate"] = "passed"
+        installer["inAppUpdateDataChecks"] = installer["upgradedDataChecks"].copy()
+        del app["presentationMemory"], app["titlebar"]["nativeClose"]
+        del app["checks"]["isolatedPresentationPreferencesRestored"]
+        app["checks"] = {k: v for k, v in app["checks"].items() if not k.startswith("installedPresentation")}
+        app["checks"].update(dict.fromkeys(("installedUpdateAvailableFromTrustedPrivateHttps",
+            "installedInterruptedUpdateRejected",
+            "installedCorruptUpdateRejected", "installedUpdateProgressAndReady", "installedUpdateLaterRetainsApplication",
+            "installedUpdateConfirmedRestart", "installedUpdateAutoRelaunch", "installedUpdateExactResources",
+            "installedUpdateRelaunchNormalClose"), True))
+        app["updateRelaunchClose"] = dict.fromkeys(CLOSE_FLAGS, True)
+        app["updateCycle"] = {"currentVersion": "0.2.1", "nextVersion": "0.2.2", "privateFixtureOnly": True,
+                              "productionFeedModified": False, "tlsVerificationDisabled": False, "installerSha256": "d" * 64,
+                              "requests": dict(manifest=5, truncate=1, corrupt=1, valid=1, transferredBytes=5505024,
+                                               rejected=0, tlsFailures=0, corruptCompleted=1, validCompleted=1)}
+        for name in evidence.UPDATE_SCREENSHOTS:
+            files[name] = PNG
+        files["native-installer-smoke.json"] = json.dumps(installer).encode()
+        files["native-installed-app-smoke.json"] = json.dumps(app).encode()
+
+
+def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, fault=None, run=RUN):
+    base, old = startup_candidate(candidate, update=update)
     installer = {**old, "path": f"build/desktop/electron/FundsTrace-{version}-windows-x64-unsigned.exe"}
-    rebind_candidate(base, installer, tag=f"v{version}")
     fresh = standard_contents(base)
     for name in evidence.UPDATE_SCREENSHOTS:
         fresh.pop(name, None)
-    identity = {"schemaVersion": 1, "status": "passed", "mode": "fresh", "targetVersion": version,
-                "currentInstallerSha256": installer["sha256"], "currentInstallerBytes": installer["bytes"]}
-    fresh["compatibility.json"] = json.dumps({**identity, "checks": {"cleanup": True}}).encode()
-    lifecycle = json.loads(fresh["native-installer-smoke.json"])
-    lifecycle.update(identity, fixtureOrigin="current-seeded")
-    preferences = b'{ "fund_window_state": {"x": 7} }\r\n'
-    lifecycle.update(firstStartupPreferencesBase64=base64.b64encode(preferences).decode("ascii"),
-                     firstStartupPreferencesSha256=sha(preferences), firstStartupPreferencesBytes=len(preferences))
-    lifecycle["checks"].update({key: "passed" for key in (
-        "freshInstalled", "freshStartup", "frozenBackendFormats", "cleanup")})
-    fresh["native-installer-smoke.json"] = json.dumps(lifecycle).encode()
-    fresh["fresh-startup-smoke.json"] = json.dumps({
-        "schemaVersion": 1, "status": "passed", "mode": "fresh-startup",
-        "checks": {key: True for key in (
-            "freshStateInitiallyAbsent", "installedExecutableStarted", "authenticatedWorkspaceLoaded",
-            "defaultCaseEmpty", "activationFree", "noPageExceptions", "normalClose",
-            "backendReleasedAfterClose", "clientCreatedDefaultData")}}).encode()
-    fresh["installed-formats-smoke.json"] = json.dumps({
-        "schemaVersion": 1, "status": "passed", "checks": dict.fromkeys(FORMAT_CHECKS, True)}).encode()
+    if version == "0.2.1":
+        baseline = baseline or synthetic_baseline(version)
+        manifest = (base / "backend/funds-trace-backend/build-manifest.json").read_bytes()
+        reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest),
+                                  run=run, commit=SOURCE, taskbar=True)
+        write_json(base / "native-icon-resources.json", icon_report(installer["sha256"]))
+        write_json(base / HOST_REPORT, packaged_host())
+        main = {name: (base / name).read_bytes() for name in reports if "/" not in name}
+        main["native-backend-smoke.json"] = json.dumps(BACKEND_OK).encode()
+        standard = standard_contents(base)
+        current_account(main, reports, "", update=update)
+        current_account(standard, reports, "standard-user/", update=update)
+        current_account(fresh, reports, "fresh-standard-user/")
+        if fault:
+            account, name, field, wrong = fault
+            files = {"main": main, "standard": standard, "fresh": fresh}[account]
+            report = json.loads(files[name])
+            change_report(report, field, wrong)
+            files[name] = json.dumps(report).encode()
+        for name, content in main.items():
+            (base / name).write_bytes(content)
+        write_standard(base, standard)
+    else:
+        identity = {"schemaVersion": 1, "status": "passed", "mode": "fresh", "targetVersion": version,
+                    "currentInstallerSha256": installer["sha256"], "currentInstallerBytes": installer["bytes"]}
+        fresh["compatibility.json"] = json.dumps({**identity, "checks": {"cleanup": True}}).encode()
+        lifecycle = json.loads(fresh["native-installer-smoke.json"])
+        lifecycle.update(identity, fixtureOrigin="current-seeded")
+        preferences = b'{ "fund_window_state": {"x": 7} }\r\n'
+        lifecycle.update(firstStartupPreferencesBase64=base64.b64encode(preferences).decode("ascii"),
+                         firstStartupPreferencesSha256=sha(preferences), firstStartupPreferencesBytes=len(preferences))
+        lifecycle["checks"].update({key: "passed" for key in (
+            "freshInstalled", "freshStartup", "frozenBackendFormats", "cleanup")})
+        fresh["native-installer-smoke.json"] = json.dumps(lifecycle).encode()
+        fresh["fresh-startup-smoke.json"] = json.dumps({
+            "schemaVersion": 1, "status": "passed", "mode": "fresh-startup",
+            "checks": {key: True for key in (
+                "freshStateInitiallyAbsent", "installedExecutableStarted", "authenticatedWorkspaceLoaded",
+                "defaultCaseEmpty", "activationFree", "noPageExceptions", "normalClose",
+                "backendReleasedAfterClose", "clientCreatedDefaultData")}}).encode()
+        fresh["installed-formats-smoke.json"] = json.dumps({
+            "schemaVersion": 1, "status": "passed", "checks": dict.fromkeys(FORMAT_CHECKS, True)}).encode()
+    rebind_candidate(base, installer, tag="v" + version)
     folder = base / "fresh-standard-user"
     folder.mkdir()
     for name, value in fresh.items():
         (folder / name).write_bytes(value)
     standard_archive(folder, base / evidence.FRESH_ARCHIVE, fresh)
     value = json.loads((base / "windows-candidate.json").read_text())
+    if baseline:
+        value["files"].append(dict(path=ASAR_PATH, bytes=len(ASAR), sha256=sha(ASAR)))
+        value["files"].append(dict(path="build/desktop/electron/win-unpacked/FundsTrace.exe",
+                                   bytes=len(APPLICATION_EXE), sha256=sha(APPLICATION_EXE)))
+        value["checks"]["nativeBackendSmoke"] = "passed"
+        value.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"])
+        for name, data in (("build-manifest.json", manifest), ("funds-trace-backend.exe", BACKEND_EXE)):
+            path = "build/desktop/electron/win-unpacked/resources/backend/" + name
+            value["files"].append(dict(path=path, bytes=len(data), sha256=sha(data)))
     value["checks"]["freshInstallerLifecycle"] = "passed"
     value["freshUserCompatibilitySha256"] = sha(fresh["compatibility.json"])
     write_json(base / "windows-candidate.json", value)
     sums = base / "windows-candidate.sha256"
     with sums.open("a") as output:
+        for item in value["files"]:
+            if item["path"].startswith("build/desktop/electron/win-unpacked/"):
+                output.write(f"{item['sha256']}  {item['path']}\n")
         output.write(f"{sha((base / 'windows-candidate.json').read_bytes())}  build/desktop/windows-candidate.json\n")
         for name, contents in fresh.items():
             output.write(f"{sha(contents)}  build/desktop/fresh-standard-user/{name}\n")
@@ -66,6 +141,9 @@ def fresh_candidate(candidate, *, version="0.1.13"):
     lines = [line for line in lines if not line.endswith("  build/desktop/windows-candidate.json")]
     sums.write_text("\n".join([*lines, candidate_line]) + "\n")
     summary = json.loads((base / "release-verification.json").read_text())
+    if baseline:
+        summary.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"],
+                       sourceRun=run, sourceAttempt="1")
     summary["freshUserArchiveSha256"] = sha((base / evidence.FRESH_ARCHIVE).read_bytes())
     write_json(base / "release-verification.json", summary)
     return base, installer, fresh
@@ -73,7 +151,7 @@ def fresh_candidate(candidate, *, version="0.1.13"):
 
 def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate, tmp_path):
     base, installer, _ = fresh_candidate(candidate, version="0.2.1")
-    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, installer=installer)
+    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, source_attempt="1", installer=installer)
     with pytest.raises(ValueError, match="requires llama"):
         evidence.prepare_evidence(base, tmp_path / "incomplete", **params)
     _, raw, _ = bind_llama(base)
@@ -82,6 +160,113 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
     assert (output / "evidence/llama-receipt.json").read_bytes() == raw
     assert (output / "evidence" / evidence.FRESH_ARCHIVE).read_bytes() == (base / evidence.FRESH_ARCHIVE).read_bytes()
     assert evidence.verify_evidence(output) == manifest
+    assert manifest["sourceAttempt"] == "1"
+    write_json(output / "manifest.json", {**manifest, "sourceAttempt": "2"})
+    with pytest.raises(ValueError, match="sourceAttempt"):
+        evidence.verify_evidence(output)
+
+
+@pytest.mark.parametrize("fault", ["other-asar", "missing-check", "failed", "checksum", "duplicate",
+                                   "main-png", "standard-png", "fresh-png"])
+def test_reopen_rejects_rebound_host_and_screenshot_evidence(candidate, tmp_path, fault):
+    base, installer, _ = fresh_candidate(candidate, version="0.2.1")
+    bind_llama(base)
+    output = tmp_path / "archive"
+    evidence.prepare_evidence(base, output, tag="v0.2.1", source_commit=SOURCE,
+                              source_run=RUN, source_attempt="1", installer=installer)
+    root = output / "evidence"
+    sums_path = root / "windows-candidate.sha256"
+    sums = {name: digest for digest, name in (line.split("  ", 1) for line in sums_path.read_text().splitlines())}
+    manifest = json.loads((root / "windows-candidate.json").read_bytes())
+    name = "native-installed-app.graph.png"
+    if fault in ("standard-png", "fresh-png"):
+        account = "standard-user" if fault == "standard-png" else "fresh-standard-user"
+        public = "standard-user-compatibility.zip" if fault == "standard-png" else evidence.FRESH_ARCHIVE
+        items = evidence._standard_contents(root / public)
+        items[name] = PNG[:9]
+        with zipfile.ZipFile(root / public, "w") as archive:
+            for member, raw in items.items():
+                archive.writestr(member, raw)
+        sums[f"build/desktop/{account}/{name}"] = sha(items[name])
+        summary = json.loads((root / "release-verification.json").read_bytes())
+        summary[fault.split("-")[0] + "UserArchiveSha256"] = sha((root / public).read_bytes())
+        write_json(root / "release-verification.json", summary)
+        rehash(output, public)
+        rehash(output, "release-verification.json")
+    elif fault == "main-png":
+        (root / name).write_bytes(PNG[:9])
+        sums["build/desktop/" + name] = sha(PNG[:9])
+        rehash(output, name)
+    elif fault == "checksum":
+        sums[ASAR_PATH] = sha(b"different archive")
+    elif fault == "duplicate":
+        manifest["files"].append(dict(path=ASAR_PATH.replace("app.asar", "APP.ASAR"),
+                                      bytes=len(ASAR), sha256=sha(ASAR)))
+        sums[manifest["files"][-1]["path"]] = sha(ASAR)
+    else:
+        host = json.loads((root / HOST_REPORT).read_bytes())
+        if fault == "other-asar":
+            host["appArchiveSha256"] = sha(b"different archive")
+        elif fault == "missing-check":
+            del host["checks"]["sourceHashes"]
+        else:
+            host["status"] = "failed"
+        write_json(root / HOST_REPORT, host)
+        manifest["hostResourcesReportSha256"] = sums["build/desktop/" + HOST_REPORT] = sha((root / HOST_REPORT).read_bytes())
+        rehash(output, HOST_REPORT)
+    write_json(root / "windows-candidate.json", manifest)
+    sums["build/desktop/windows-candidate.json"] = sha((root / "windows-candidate.json").read_bytes())
+    sums_path.write_text("".join(f"{digest}  {item}\n" for item, digest in sums.items()))
+    for file in ("windows-candidate.json", "windows-candidate.sha256"):
+        rehash(output, file)
+    with pytest.raises(ValueError, match="PNG" if fault.endswith("-png") else "host|asar"):
+        evidence.verify_evidence(output)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    (("main", "native-installed-app-smoke.json", "startup.waiting.screenshots.0.width", 2), "PNG"),
+    (("standard", "native-installed-app-smoke.json", "startup.waiting.screenshots.1.deviceScaleFactor", 1.25), "PNG"),
+    (("fresh", "native-installed-app-smoke.json", "startup.waiting.matrix", None), "startup"),
+    (("main", "native-installed-app-smoke.json", "startup.waiting.matrix.19.resources.iconLoaded", False), "startup"),
+    (("standard", "native-installed-app-smoke.json", "startup.waiting.matrix.19.overflow.width", 743), "startup"),
+    (("fresh", "native-installed-app-smoke.json", "startup.waiting.matrix.19.surface.height", 240), "startup"),
+    (("fresh", "native-installed-app-smoke.json", "workspaceWindowIcons.taskbarCapture.height", 2), "PNG"),
+    (("standard", "compatibility.json", "limits.networkIsolation", ONLINE), "network isolation"),
+    (("main", "native-installed-app-smoke.json", "updateCycle.requests.manifest", 1), "manifest rechecks"),
+    (("standard", "native-installed-app-smoke.json", "updateFixtureDiagnostics", {"lastPhase": "error"}), "Application error"),
+    (("main", "native-installed-app-smoke.json", "startup.completion.handoff.targetDisposed", False), "handoff"),
+    (("fresh", "native-installed-app-smoke.json", "startup.completion.observation.scriptErrors", 1), "observation"),
+    (("fresh", "native-installed-app-smoke.json", "titlebar.nativeClose.interaction.Before.Maximized", False), "maximized"),
+    (("standard", "native-import-recovery-smoke.json", "synthetic", None), "synthetic inputs"),
+    (("fresh", "native-import-recovery-smoke.json", "limits", None), "import recovery"),
+    (("standard", "native-installer-smoke.json", "shortcutIcons.status", "failed"), "icon report"),
+    (("main", "native-installer-smoke.json", "lifecycle.testRun", "999"), "Lifecycle identity"),
+    (("standard", "native-import-recovery-smoke.json", "lifecycle.accountRole", "main"), "Lifecycle identity"),
+    (("fresh", "standard-user-environment.json", "lifecycle.testAttempt", "2"), "Lifecycle identity"),
+    (("fresh", "installed-formats-smoke.json", "lifecycle.testCommit", "b" * 40), "Lifecycle identity"),
+    (("fresh", "fresh-startup-smoke.json", "lifecycle.targetSha256", "c" * 64), "Lifecycle identity"),
+    (("fresh", "installed-formats-smoke.json", "backendExecutableSha256", "e" * 64), "backendExecutableSha256"),
+    (("fresh", "installed-formats-smoke.json", "backendManifestSha256", "a" * 64), "backendManifestSha256"),
+    (("fresh", "installed-formats-smoke.json", "cases.0.effectiveAmountTotals.0.amount", "1025.48"), "effectiveAmount"),
+    (("fresh", "installed-formats-smoke.json", "cases.1.restoredFactsAndSources", False), "restoredFacts"),
+    (("fresh", "installed-formats-smoke.json", "cases.2.reimportAddsZero", False), "reimportAddsZero"),
+    (("main", "native-installed-app-smoke.json", "privateFixtureCleanupFailed", True), "Application error"),
+    (("standard", "native-installed-app-smoke.json", "startup.agent.entered", 3200), "milestones"),
+    (("main", "native-backend-smoke.json", "checks.eofShutdown", None), "eofShutdown"),
+    (("main", "native-installer-smoke.json", "checks.uninstallRegistrationRemoved", None), "uninstallRegistration"),
+    (("standard", "standard-user-environment.json", "standardToken", False), "standardToken"),
+    (("standard", "native-import-recovery-smoke.json", "checks.completedReceiptReopened", None), "completedReceipt"),
+    (("fresh", "native-installed-app-smoke.json", "checks.normalClose", None), "normalClose"),
+    (("fresh", "native-installer-smoke.json", "preferenceBytes", b'{"fund_case":"3"}'), "default case"),
+    (("fresh", "native-installer-smoke.json", "currentDataChecks.currentFactsUnchanged", False), "currentFacts"),
+    (("fresh", "native-installer-smoke.json", "reinstalledDataChecks.currentPackageRoundTrip", False), "currentPackage"),
+])
+def test_v021_archive_rechecks_lifecycle_even_with_rebound_zip_and_candidate(candidate, tmp_path, fault, reason):
+    base, installer, _ = fresh_candidate(candidate, version="0.2.1", fault=fault)
+    bind_llama(base)
+    with pytest.raises(ValueError, match=reason):
+        evidence.prepare_evidence(base, tmp_path / "archive", tag="v0.2.1", source_commit=SOURCE,
+                                  source_run=RUN, source_attempt="1", installer=installer)
 
 
 def test_fresh_archive_roundtrip_and_historical_contract(candidate, tmp_path):

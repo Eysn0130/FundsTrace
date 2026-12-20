@@ -11,6 +11,7 @@ from scripts import transfer_windows_candidate as transfer
 from scripts import build_desktop_backend as builder
 from scripts.transfer_windows_candidate import verify_host_report, verify_upgrade_origin, verify_icon_report
 from scripts.upgrade_baseline import validate_baseline
+from test_release_evidence import packaged_host
 
 
 BACKEND_LICENSES = ("LICENSES/MIT.txt", "docs/licensing.md", "docs/licensing.en.md")
@@ -245,6 +246,8 @@ def fixture(updater, *, version="0.1.8", brand=False):
                       "assets/icon.ico": b"\x00\x00\x01\x00SYN icon frames\r\n"})
     report = {"status": "passed", "version": version, "checks": {"sourceHashes": True},
               "hostFiles": {name: hashlib.sha256(value).hexdigest() for name, value in files.items()}}
+    if version == "0.2.1":
+        report = {**packaged_host(), "hostFiles": report["hostFiles"]}
     package = {"dependencies": {"electron-updater": "6.8.9"}} if updater else {}
     return files, report, package
 
@@ -309,7 +312,7 @@ process.stdout.write(JSON.stringify(files));
     files = {name: (root / source).read_bytes() for name, source in paths.items()
              if name != "package.json"}
     package = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-    report = {"status": "passed", "version": package["version"], "checks": {"sourceHashes": True},
+    report = {**packaged_host(), "version": package["version"],
               "hostFiles": {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}}
     return files, report, package, paths
 
@@ -318,6 +321,16 @@ def test_transfer_accepts_actual_startup_shell_package_and_source_assets(current
     files, report, package, paths = current_host
     assert paths["LICENSE"] == "LICENSE"
     verify_host_report(report, package["version"], package, files.__getitem__)
+
+
+@pytest.mark.parametrize("check", ["exactHostAllowlist", "packageIdentity", "sourceHashes",
+                                   "preferencesAndPreloadIncluded"])
+def test_transfer_requires_each_actual_host_check(current_host, check):
+    files, original, package, _ = current_host
+    report = deepcopy(original)
+    del report["checks"][check]
+    with pytest.raises(ValueError, match="host"):
+        verify_host_report(report, package["version"], package, files.__getitem__)
 
 
 @pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json",
