@@ -177,3 +177,12 @@ def test_a_number_written_full_width_under_another_name_makes_it_reused(client, 
         _line("10:30:00", OURS, THIRD, "借", 2, 55),
         [*_line("11:00:00", OURS, THEIRS, "借", 1, 56)[:3], "⑤" + THIRD[1:], "合成戊", *_line("11:00:00", OURS, THEIRS, "借", 1, 56)[5:]]]))
     assert numbers.reused(cid, THIRD) is True
+
+
+def test_decimal_is_not_a_card_group_or_a_reason_to_drop_an_adjacent_account():
+    number = "6222 0000 5000 0005"
+    for text in ("收款账号 " + number + " 20.01元", "20.01 " + number, number + " -20.01元", number + " 20元"):
+        [found] = numbers.runs(text)
+        assert text[found[0]:found[1]] == number
+    for text in ("**** " + number + " 20.01元", "12345678.00", "12345678元", "20260430 20.01元"):
+        assert not numbers.runs(text)

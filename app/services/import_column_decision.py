@@ -220,8 +220,10 @@ def _confirmation_valid(session, revision, position, staged):
     if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
             or staged["proof"]["kind"] != "none"):
         return False
-    if not previous_question(staged):
-        return staged.get("gate", {}).get("material_version") == import_columns.COLUMN_VERSION
+    # The same v4 envelope predates the current identity exclusions.
+    # Its version alone establishes neither a column grant nor a proof.
+    if not previous_question(staged) and staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION:
+        return False
     scope, column = staged["scope"], staged["column"]
     if (scope["preview_revision"] != revision or scope["source_sha256"] != session["sha256"]
             or type(column) is not int or not position.endswith(f":{scope['header_row']}:c{column}")
@@ -243,6 +245,12 @@ def _confirmation_valid(session, revision, position, staged):
 
 def suggestion(session, revision, position, staged):
     """Use the same eligibility for the visible action and the late batch."""
+    if staged["field"] == "direction" and staged["basis"] != RULED:
+        from .decisions import import_queue
+
+        region = import_queue._whole_region(session["case_id"], session["import_id"], staged["scope"])
+        if import_queue._direction_refusal(region, staged["column"], require_pair=False):
+            return None
     if (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS and staged["basis"] != RULED
             and (previous_question(staged) or staged["admission"] == "confirm_required")
             and not _confirmation_valid(session, revision, position, staged)):

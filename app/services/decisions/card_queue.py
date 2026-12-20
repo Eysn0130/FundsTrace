@@ -12,7 +12,7 @@ from ... import db, mirror_pairs
 from .. import case_database_review, model_runtime, official_review_wire, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
-from . import calibration, claims, evidence_pair, gates, investigate, queue, registry, review
+from . import calibration, claims, evidence_pair, gates, investigate, procedures, queue, registry, review
 from .evidence import Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
@@ -264,11 +264,19 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
     item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner,
                          authorize=authorize)
     service = queue.for_app(app)
+    bound = queue.binding_sha256(item, queue.Evidence(binding, digest), queue.runtime_revision(runtime))
+    status = registry.terminal(case_id, domain, position, bound)
+    if (not check_only and inquiry is not None and status and status["outcome"] == "failed"
+            and status["counts"].get("review_stage_procedure_mismatch") == 1):
+        # Reopening while the procedure is still missing must not spend
+        # another pair of first answers or a blind review.
+        try:
+            procedures.block(inquiry.spec.procedure)
+        except procedures.ProcedureMismatch:
+            check_only = True
     # A readback never schedules work, even after a failed or expired attempt.
     if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:
         return {**summary, "state": "pending"}
-    bound = queue.binding_sha256(item, queue.Evidence(binding, digest), queue.runtime_revision(model_runtime.current(app)))
-    status = registry.terminal(case_id, domain, position, bound)
     if status:
         if status["outcome"] == "failed":
             timeout = status["reason"] in {"model_timeout", "review_timeout", "investigation_timeout"}

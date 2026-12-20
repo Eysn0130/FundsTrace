@@ -521,9 +521,14 @@ def _contains(text, key):
     """Whether `text` writes the whole number `key` (separators the identity vocabulary drops ignored), not as
     a part of a longer run of letters and digits."""
     from ... import account_keys
+    from . import counterparty_numbers
 
     if not isinstance(text, str):
         return False
+    # A space before an amount can also be a grouping character in a
+    # card. Check the same spans as the role question before folding it.
+    if key.isdigit() and any(run[3] == key for run in counterparty_numbers.runs(text, identity_cards=False)):
+        return True
     plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
     start = plain.find(key)
     while start >= 0:
@@ -535,11 +540,8 @@ def _contains(text, key):
     return False
 
 
-def number_places(case_id, number, name="标出的号码"):
-    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
-    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
-    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
-    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+def number_occurrences(case_id, number):
+    """All registered places and their roles, before the tool's display limit."""
     from ... import account_keys, db
 
     key = account_keys.spelling_key(number)
@@ -563,6 +565,15 @@ def number_places(case_id, number, name="标出的号码"):
     places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
                for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
                if _contains(row["literal"], key)]
+    return places
+
+
+def number_places(case_id, number, name="标出的号码"):
+    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
+    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
+    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
+    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+    places = number_occurrences(case_id, number)
     counts = Counter(group for _place, group in places)
     head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
             + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))

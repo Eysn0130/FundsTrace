@@ -10,14 +10,14 @@ from typing import NamedTuple
 import unicodedata
 
 from ... import account_keys, counterparty, db, source_ledger, table_import, transaction_time
-from .. import trace_review
+from .. import imports, trace_review
 from ..cases import ServiceError
 from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
 from . import investigate, registry, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
-POLICY = "trace-counterparty-role-v2"
+POLICY = "trace-counterparty-role-v3"
 QUESTION = ("原件已能确定各笔支出的份额，尚未确定其中一处的对方身份。"
             "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
             "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")
@@ -44,6 +44,7 @@ class Prepared(NamedTuple):
     role_places: tuple = ()
     proposal_only: bool = True
     own_codes: tuple = ()
+    sources: tuple = ()
 
     def cites_original(self, verdict, reads):
         """An exclusion needs the candidate and a verified own cell, on the original row."""
@@ -158,6 +159,14 @@ def _role(row, cells):
             and cells[row.candidate - 1]["fields"] in (["summary"], ["remarks"]))
 
 
+def _excludes_own(value, own):
+    """A composite counterparty cell may name us even if the whole string differs."""
+    if account_keys.unusable_identifier(value) or numbers.ambiguous_amount(value, account_column=True):
+        return False
+    candidates = {value, *(value[start:end] for start, end, _, _ in numbers.runs(value, identity_cards=False))}
+    return all(trace_review._identifier_match(candidate, alias) == "other" for candidate in candidates for alias in own)
+
+
 def _competition(case_id, record, text, own):
     """Check the tool's whole mirror horizon and competing books, never the tool's displayed prefix."""
     try:
@@ -184,16 +193,28 @@ def _competition(case_id, record, text, own):
           and id<>? and (trade_time is null or abs(datediff('day',trade_time,cast(? as date)))<=?)""",
         [case_id, record.currency, record.amount, int(record.id), record.wall.date(), days])
     peer = "payer_account" if record.way == "out" else "payee_account"
-    opposite = "payee_account" if record.way == "out" else "payer_account"
     for rival in rivals:
         if mirrors and str(rival["id"]) == mirrors[0].id:
             continue
         if rival["self_account"] == record.account:
             continue
-        if (any(account_keys.spelling_key(rival[k]) in own for k in (peer, "raw_" + peer))
-                or rival["self_account"] == rival[opposite] and account_keys.unusable_identifier(rival[peer])):
+        # Both the original and the projected endpoint must rule us out.
+        # A padded spelling of any own alias is unknown, never a different payer.
+        if not all(_excludes_own(rival[k], own) for k in (peer, "raw_" + peer)):
             raise evidence.Unavailable("competing_ledger")
-    return tuple(item.source for item in mirrors), witness
+    return tuple(item.source for item in mirrors), witness, [r["id"] for r in rivals]
+
+
+def _sources(case_id, window, rivals, occurrences):
+    # Bind all copies of the allocation, plus records that the two lookup
+    # tools can return. A display limit must not trim the evidence scope.
+    ids = [row["id"] for row in window.rows] + rivals
+    named = {place[0] for place, _ in occurrences}
+    rows = db.q_raw("""select source_id,sha256 from import_sources where case_id=? and
+        (source_id in (select unnest(?::varchar[])) or source_id in (
+            select source_id from flow_sources where case_id=? and flow_id in (select unnest(?::bigint[]))))
+        order by source_id""", [case_id, list(named), case_id, ids])
+    return tuple((r["source_id"], r["sha256"]) for r in rows)
 
 
 def _prepare(case_id, anchor_id, revision):
@@ -211,7 +232,9 @@ def _prepare(case_id, anchor_id, revision):
     own = numbers.own_numbers(case_id, record)
     peer = "payee" if record.way == "out" else "payer"
     listed = numbers._from_original(case_id, original, own, holder=gap[peer + "_name"])
-    if listed is None or len(listed) != 1:
+    if listed is None:
+        return Prepared("number_ambiguous")
+    if len(listed) != 1:
         return Prepared("number_not_unique" if listed else "number_missing")
     [number] = listed
     row = evidence_trace.CounterpartyRow(entry["member_path"], int(entry["header_scope"]), entry["source_row"],
@@ -222,7 +245,7 @@ def _prepare(case_id, anchor_id, revision):
     # A failed exact lookup is not evidence against own:self. In particular,
     # spreadsheet formatting may add or drop leading zeros on any alias.
     if (not key or not own or account_keys.unusable_identifier(row.own_number)
-            or any(trace_review._identifier_match(text, value) != "other" for value in own | {row.own_number})):
+            or not _excludes_own(text, own | {row.own_number})):
         return Prepared("own_number_unproved")
     if number.reused:
         return Prepared("number_reused")
@@ -232,9 +255,10 @@ def _prepare(case_id, anchor_id, revision):
            for value in (gap["raw_" + peer + "_account"], record.counterpart, gap[peer + "_card"])):
         return Prepared("endpoint_conflict")
     definite = _role(row, cells)
-    if evidence_trace.number_places(case_id, text).numbers["as_cells"]:
+    occurrences = evidence_trace.number_occurrences(case_id, text)
+    if any(group == "cells" for _, group in occurrences):
         return Prepared("not_account")
-    mirrors, witness = _competition(case_id, record, text, own)
+    mirrors, witness, rivals = _competition(case_id, record, text, own)
     dossier = evidence_trace.counterparty_dossier(row)
     if dossier.over:
         return Prepared("input_over_budget")
@@ -243,13 +267,14 @@ def _prepare(case_id, anchor_id, revision):
     places = window.cited + mirrors
     roles = tuple((*row.place, c["column"]) for c in cells if c["present"] and c["value"]
                   and c["fields"] in (["self_account"], ["self_card"], ["direction"]))
-    digest = _hash([scope, window.digest, proof, places, roles, sorted(own), witness, dossier.digest, definite])
+    sources = _sources(case_id, window, rivals, occurrences)
+    digest = _hash([scope, window.digest, proof, places, roles, sorted(own), witness, dossier.digest, definite, sources])
     own_codes = tuple(f"C{c['column']}" for c in cells if c["present"] and c["value"]
                       and c["fields"] in (["self_account"], ["self_card"])
                       and account_keys.spelling_key(c["value"]) in own)
     return Prepared(row=row, dossier=dossier, spec=evidence_trace.counterparty_spec(row, dossier),
                     scope=scope, digest=digest, places=places, role_places=roles, proposal_only=not definite,
-                    own_codes=own_codes)
+                    own_codes=own_codes, sources=sources)
 
 
 def prepare(case_id, anchor_id, revision):
@@ -275,7 +300,7 @@ def verify(case_id, anchor_id, revision, digest, choice):
     fresh = prepare(case_id, anchor_id, revision)
     if fresh.reason:
         return claims.Verified("insufficient", CLAIM, reason=fresh.reason)
-    if not isinstance(digest, str) or fresh.digest != digest:
+    if not isinstance(digest, str) or fresh.digest != digest or not _originals_live(case_id, fresh.sources):
         return claims.Verified("insufficient", CLAIM, reason="evidence_changed")
     if type(choice) is not str or choice != "YES" or fresh.proposal_only:
         return claims.Verified("insufficient", CLAIM, reason="role_unproved", scope_digest=digest)
@@ -312,6 +337,20 @@ def _role_cells(prepared, active):
                          {"type": "object", "properties": {}, "required": [], "additionalProperties": False})
 
 
+def _originals_live(case_id, sources):
+    """A live analysis revision alone cannot attest to retained bytes."""
+    try:
+        for source_id, digest in sources:
+            with db.read_lock():
+                original = imports._registered_original(case_id, source_id)
+            if original["active_batch_id"] is None or original["sha256"] != digest:
+                return False
+            imports._source(original)
+    except ServiceError:
+        return False
+    return bool(sources)
+
+
 def schedule(app, case_id, canvas_id, anchor_id, revision, ticket, owner, active, *, check_only):
     """The model may examine a disputed role, never turn a share into a destination on that authority."""
     from . import card_queue, procedures
@@ -321,13 +360,18 @@ def schedule(app, case_id, canvas_id, anchor_id, revision, ticket, owner, active
         return
     spec, dossier = prepared.spec, prepared.dossier
     procedure = procedures.digest(spec.procedure)
-    tools = {**evidence_trace.COUNTERPARTY_TOOLS, "original_role_cells": _role_cells(prepared, active)}
+
+    def live():
+        # The card or ticket can expire while the files are being read.
+        return active() and _originals_live(case_id, prepared.sources) and active()
+
+    tools = {**evidence_trace.COUNTERPARTY_TOOLS, "original_role_cells": _role_cells(prepared, live)}
     binding = _hash([prepared.digest, ticket["ticket"]])
     return card_queue._schedule(
         app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
         dossier, QUESTION, evidence_trace.COUNTERPARTY_OPTIONS, tools,
         {name: tool.target_schema for name, tool in tools.items()}, prepared.scope,
         lambda code: verify(case_id, anchor_id, revision, prepared.digest, code), None,
-        check_only=check_only, review_owner=owner, validate=active,
+        check_only=check_only, review_owner=owner, validate=live,
         versions=(dossier.version, evidence_trace.VERSION, investigate.VERSION, investigate.VERDICT,
                   procedures.DELIVERY, procedure), inquiry=prepared)

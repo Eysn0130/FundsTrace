@@ -535,15 +535,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
                "packet_version": import_columns.COLUMN_VERSION,
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
-               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
-               "review": review.binding(runtime(), measured=review_measured)}
-
-    if binding["review"] != "none":
-        from . import evidence_import
-        # The same first packet may be answerable under a new investigation
-        # protocol. A prior refusal is still history, not a binding for it.
-        binding.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
-                       procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
 
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
@@ -561,18 +553,21 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     def evidence():
         if isinstance(asked, str):
             return asked
-        if ("investigation" in binding and (binding["investigation"] != investigate.VERSION
-                                            or binding["column_tools"] != evidence_import.VERSION
-                                            or binding["procedure"] != procedures.REGISTRY.get(COLUMN_PROCEDURE)
-                                            or binding["delivery"] != procedures.DELIVERY)):
-            return "stale"
         if summary_gate and import_agreement.summary_gate(runtime_revision(runtime())) != summary_gate:
             return "stale"
         if not _live(case_id, import_id, revision):
             return "stale"
         if RULE_ONLY_FIELDS.intersection(scope["fields"]):
             return RULE_ONLY
-        return Evidence(binding, asked.sha256)
+        # Availability can change without a change to runtime.facts(). Bind
+        # each submission independently; the queue compares the frozen copy
+        # again before the lease and at adoption.
+        current = {**binding, "review": review.binding(runtime(), measured=review_measured)}
+        if current["review"] != "none":
+            from . import evidence_import
+            current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
+                           procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+        return Evidence(current, asked.sha256)
 
     # The answer column's shape, judged when the answer
     # is in and before adoption: reading the whole region back can take as long
@@ -594,7 +589,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
 
     def answered(provider, evidence):
         decision = import_columns.answer(provider, asked, active=active)
-        if isinstance(decision, str) or evidence.binding["review"] == "none":
+        if isinstance(decision, str):
+            return decision
+        if evidence.binding["review"] == "none":
+            if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
+                                abstain=(import_columns.ABSTAIN,)):
+                return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
@@ -850,7 +850,7 @@ def _direction_refusal(region, column, *, require_pair):
     cells = region.cells.get(column) if region else None
     if not cells:
         return SHAPE_UNTOLD
-    if not _flag_shape(cells, require_pair=require_pair):
+    if _private_identity(region.headings.get(column)) or not _flag_shape(cells, require_pair=require_pair):
         return SHAPE_VETO
     # A clock-ordered balance change can contradict even an unfamiliar
     # heading without an opening-balance column. It cannot prove that
@@ -1295,6 +1295,31 @@ def _require(case_id, import_id, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
 
 
+def _retry(service, import_id, item):
+    """Only the original cell can resume an unserved review. A change in
+    host availability cannot reopen a completed refusal or an adopted answer."""
+    previous = item.binding_sha256 and registry.terminal(item.case_id, DOMAIN, item.position, item.binding_sha256)
+    if not previous:
+        return service.submit(item, front=True)
+    pending = previous["counts"].get("review_pending")
+    if previous["outcome"] in registry.SETTLED and not pending:
+        return False
+    old = item.snapshot.binding
+    state = service._runtime().status()
+    if state.get("state") != "ready":
+        return False
+    if pending or old["review"] != "none" or previous["outcome"] == "not_enabled":
+        if (state.get("review") or {}).get("state") != "ready":
+            return False
+        try:
+            procedures.block(COLUMN_PROCEDURE)
+        except procedures.ProcedureMismatch:
+            return False
+    if not _live(item.case_id, import_id, old["preview_revision"], old["source_revision"]):
+        return False
+    return service.submit(item, front=True)
+
+
 def ask(app, case_id, import_id, revision, member_path, header_row, field):
     """The original mapping cell asks again, first in the queue. False when it
     is already queued or running, or settled for this question."""
@@ -1312,7 +1337,8 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
                 matches.append(item)
     if not matches:
         raise ServiceError(404, "column_question_unavailable", "该映射格当前没有待问的原列用途，请重新预览")
-    return bool(sum(for_app(app).submit(item, front=True) for item in matches))
+    service = for_app(app)
+    return bool(sum(_retry(service, import_id, item) for item in matches))
 
 
 # How the original mapping cell shows a planned question: still being decided

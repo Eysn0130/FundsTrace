@@ -7,9 +7,10 @@ from app import analysis_snapshot, db
 from app.services import official_review_wire as wire, tracing
 from app.services.decisions import evidence_trace, procedures, queue, registry, trace_counterparty
 from app.services.desktop_model_trial import Choice
+from test_decisions_review import runtime  # noqa: F401
 from test_official_review_tools import agent_review, calls, gate
 from test_product_card_queue import local  # noqa: F401
-from test_proven_destinations import C, graph, trace
+from test_proven_destinations import A, B, C, graph, imported, statement, trace
 from test_trace_counterparty import _book
 from test_trace_review import review
 from test_trace_route import _reopen
@@ -51,11 +52,7 @@ def test_only_the_verified_share_can_ask_for_a_missing_role(client, make_case, l
 @pytest.mark.parametrize("path", ["complete", "sql_only", "missing_rival", "bad_reason", "wrong_cell"])
 def test_sourced_investigation_is_bound_to_the_role_and_cannot_claim_the_allocation(client, make_case, local, path):
     cid, anchor, _ = _book(client, make_case)
-    runtime = local()
-    runtime.host = runtime
-    runtime.available = lambda: None
-    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
-    runtime.single_choice = lambda tag, *_: Choice("NO" if tag == "d1-2b" else "DEFER", .97)
+    runtime = _reviewer(local)
     prompts = []
 
     def review_step(prompt, *a, **kwargs):
@@ -90,3 +87,118 @@ def test_sourced_investigation_is_bound_to_the_role_and_cannot_claim_the_allocat
         assert "转账给 " + C in runtime.turns[3]["messages"][-1]["content"]
     assert C not in str(record)
     assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+def _reviewer(local):
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
+    runtime.single_choice = lambda tag, *_: Choice("NO" if tag == "d1-2b" else "DEFER", .97)
+    return runtime
+
+
+def _role_replies():
+    proposal = {"answer": "YES", "basis": ["C10"], "confidence": .98,
+                "excluded": [{"rival": "own:self", "why": "account_differs", "refs": ["C2", "C10"]}]}
+    return [calls("original_role_cells", {}, "read"), calls(wire.SUBMIT, proposal, "done")]
+
+
+@pytest.mark.parametrize("moment", ["lease", "read", "mirror", "submission", "unchanged"])
+def test_retained_role_source_required_until_last_receipt(client, make_case, runtime, moment):
+    from contextlib import contextmanager
+    from test_decisions_import_queue import first_endpoints
+    from test_official_review_transport import _model
+
+    cid, anchor, result = _book(client, make_case)
+    if moment == "mirror":
+        raw = statement(C, ("2026-04-30 13:00:00", A, "进", "20.01"))
+        result = imported(client, cid, raw, "mirror.csv")["result"]
+    source = db.DATA_DIR / "uploads" / (result["source_id"] + ".csv")
+    original = source.read_bytes()
+    changed = original.replace(A.encode(), B.encode()) if moment == "mirror" else original.replace(b"30.02", b"30.01")
+    assert original != changed and len(original) == len(changed)
+    first, changed_at = [], []
+
+    def choose(tag, *_):
+        first.append(tag)
+        return Choice("NO" if tag == "d1-2b" else "DEFER", .97)
+
+    def change(at):
+        if moment == at:
+            changed_at.append((len(first), len(seen), len(seen.tokenized)))
+            source.write_bytes(changed)
+
+    @contextmanager
+    def lease(roles):
+        change("lease")
+        yield provider
+
+    def run(session):
+        read = session.call_tool
+
+        def observe(call):
+            response = read(call)
+            if call[1].endswith("original_role_cells"):
+                assert response[0] == 200 and C in response[1]
+                change("mirror" if moment == "mirror" else "read")
+            return response
+
+        session.call_tool = observe
+        answer = session.review(prompt=provider.host.prompt)
+        if len(seen) == 3:
+            change("submission")
+        return answer
+
+    replies = [gate.says({"choice": "DEFER"}), *_role_replies()]
+    with first_endpoints(choose) as endpoints, _model(replies, endpoints) as (provider, seen):
+        provider.host.script = run
+        runtime(provider)
+        client.app.state.model_runtime.lease = lease
+        assert not trace(client, cid, anchor, x=1)["picked_ids"]
+        row, counts = _attempt(client, cid, anchor)
+        if moment == "unchanged":
+            assert row["reason"] == "review_vote_unmeasured" and counts["review_terminal_matched"] == 1
+            assert len(first) == 2 and len(seen) == 3 and provider.official_review_receipt
+        else:
+            assert changed_at == [(len(first), len(seen), len(seen.tokenized))]
+            assert row["outcome"] == "stale" and not counts.get("review_terminal_matched")
+            assert not provider.official_review_receipt
+        assert not tracing.route_receipt(cid, 0, anchor) and graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+def test_missing_role_procedure_retries_only_on_reopen_after_recovery(client, make_case, local, tmp_path, monkeypatch):
+    cid, anchor, _ = _book(client, make_case)
+    runtime = _reviewer(local)
+    prompts = []
+
+    def respond(prompt, *args, **kwargs):
+        prompts.append(bool(kwargs.get("tools")))
+        if not prompts[-1]:
+            return {"choice": "DEFER"}
+        return agent_review(runtime, _role_replies(), prompt, *args, **kwargs)
+
+    runtime.review_counterparty = respond
+    with monkeypatch.context() as missing:
+        missing.setattr(procedures, "path", lambda _name: tmp_path / "absent")
+        assert not trace(client, cid, anchor, x=1)["picked_ids"]
+        row, counts = _attempt(client, cid, anchor)
+        assert row["reason"] == "investigation_tool_failed" and counts["review_stage_procedure_mismatch"] == 1
+        assert row["outcome"] == "failed"
+        # Simulate the earlier receipt without changing its stage, ticket or attempts.
+        db.x("update model_attempts set outcome='undecided' where case_id=? and domain='trace'", [cid])
+        card = review(client, cid, anchor)["review"]
+        assert queue.for_app(client.app).wait_idle(20)
+    response = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 1, "review": True},
+                          headers={"X-FundsTrace-Review": card["token"]}).raise_for_status().json()
+    assert queue.for_app(client.app).wait_idle(20) and prompts == [False]
+    assert _attempt(client, cid, anchor)[0]["outcome"] == "undecided"
+    review(client, cid, anchor)
+    after, counts = _attempt(client, cid, anchor)
+    assert prompts == [False, False, True]
+    assert response["review"]["model_check"]["retryable"]
+    assert after["binding_sha256"] == row["binding_sha256"]
+    assert after["reason"] == "review_vote_unmeasured" and counts["review_terminal_matched"] == 1
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert queue.for_app(client.app).wait_idle(20) and prompts == [False, False, True]
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"

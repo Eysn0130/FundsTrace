@@ -12,7 +12,8 @@ from test_formula_results import _workbook
 from test_official_review_tools import agent_review, calls, gate
 
 
-@pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人"])
+@pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人",
+                                     "汇款人全称", "收款人英文全称"])
 def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(client, make_case, models, heading):
     seen, rule = models
     rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
@@ -91,7 +92,8 @@ def _wide(private="对手单位名称"):
     return ("\n".join(lines) + "\n").encode()
 
 
-@pytest.mark.parametrize("heading", ["对手单位名称", "收款人全称", "对方账户持有人"])
+@pytest.mark.parametrize("heading", ["对手单位名称", "收款人全称", "对方账户持有人",
+                                     "汇款人全称", "收款人英文全称"])
 def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, make_case, runtime, heading):
     class Inspector(Answers):
         def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
@@ -273,7 +275,9 @@ def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_block
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").raise_for_status().content == raw
 
 
-def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_neighbours(client, make_case, runtime):
+@pytest.mark.parametrize("heading", ["对方名称", "汇款人全称", "收款人英文全称"])
+def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_neighbours(
+        client, make_case, runtime, heading):
     class Inspector(Answers):
         def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
             if not kwargs.get("tools"):
@@ -288,7 +292,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
     runtime(provider)
     case = make_case()
-    data = ("交易时间,交易金额,标记,账号,对方名称\n"
+    data = (f"交易时间,交易金额,标记,账号,{heading}\n"
             "2026-01-01 10:01:00,1.00,J,SYN-A,SYN-X\n\n"
             "2026-01-01 10:02:00,2.00,D,SYN-A,SYN-Y\n"
             "2026-01-01 10:03:00,3.00,J,SYN-A,SYN-Z\n"
@@ -297,6 +301,8 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert import_queue.settle(client.app, 15)
     from app.services.decisions import procedures
     assert procedures.BEGIN not in provider.blind
+    assert heading not in provider.blind + provider.inquiry
+    assert "SYN-" not in provider.blind
     assert provider.inquiry.count(procedures.block("import-column")) == 1
     assert procedures.block("trace-counterparty") not in provider.inquiry
     tool = provider.tools["column_cell"]

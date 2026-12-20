@@ -92,10 +92,11 @@ def _check(domain, position, binding_sha256, outcome, reason, gate_passed, count
         raise ValueError("model attempt runtime revision must be a code")
 
 
-def _import_outcome(domain, outcome, reason):
-    # A missing procedure or failed tool did not serve the import question.
-    # Keep a model's completed refusal settled, including repeated invalid calls.
-    if domain == "import" and outcome == "undecided" and reason == "investigation_tool_failed":
+def _review_outcome(domain, outcome, reason, counts):
+    # A missing procedure never reached investigation. A failed tool alone
+    # is not enough to reopen a trace verdict or a completed refusal.
+    if (outcome == "undecided" and reason == "investigation_tool_failed"
+            and (domain == "import" or domain == "trace" and counts.get("review_stage_procedure_mismatch") == 1)):
         return "failed"
     return outcome
 
@@ -104,7 +105,7 @@ def record(case_id, domain, position, *, binding_sha256, outcome, reason=None, g
            material_sha256=None, runtime_revision=None):
     """Record the terminal outcome of one attempt; a later one for the same binding replaces it."""
     counts = {} if counts is None else counts
-    outcome = _import_outcome(domain, outcome, reason)
+    outcome = _review_outcome(domain, outcome, reason, counts)
     _check(domain, position, binding_sha256, outcome, reason, gate_passed, counts, material_sha256,
            runtime_revision)
     with db.transaction() as con:
@@ -135,8 +136,8 @@ def terminal(case_id, domain, position, binding_sha256):
     # Interpret just those failures on lookup, without rewriting the old receipt.
     if row["outcome"] == "undecided" and row["reason"] in {"investigation_timeout", "investigation_unserved"}:
         row["outcome"] = "failed"
-    row["outcome"] = _import_outcome(domain, row["outcome"], row["reason"])
     row["counts"] = json.loads(row.pop("counts_json"))
+    row["outcome"] = _review_outcome(domain, row["outcome"], row["reason"], row["counts"])
     return row
 
 

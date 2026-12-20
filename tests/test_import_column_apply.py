@@ -4,6 +4,8 @@ import json
 import threading
 import time
 
+import pytest
+
 from app import db
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
@@ -137,8 +139,10 @@ def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, mode
     assert refused.status_code == 404 and refused.json()["error"]["code"] == "column_apply_source_missing"
 
 
+@pytest.mark.parametrize("version", ["import-column-use-v3", "import-column-use-v4"])
 def test_previous_summary_requires_current_physical_evidence_and_a_separate_commit(
-        client, make_case, models, tmp_path):
+        client, make_case, models, tmp_path, database, version):
+    from test_cross_source_support import cold_reopen
     from test_import_open_fields import _ledger
 
     case = make_case()
@@ -158,14 +162,14 @@ def test_previous_summary_requires_current_physical_evidence_and_a_separate_comm
     # Fixture for the old manual-suggestion envelope, without any proof.
     prior = json.loads(row["decision_json"])
     assert prior["field"] == "summary" and prior["proof"] == {"kind": "none"}
-    prior["gate"]["material_version"] = "import-column-use-v3"
+    prior["gate"]["material_version"] = version
 
     def install(item):
         db.x("update import_column_decisions set decision_json=? where import_id=?", [json.dumps(item), source])
 
     def status():
         [item] = client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
-        assert item["gate"]["material_version"] == "import-column-use-v3"
+        assert item["gate"]["material_version"] == version
         return item["status"]
 
     choice = {"receipt_id": row["position"], "confirmed_by_user": True}
@@ -183,18 +187,22 @@ def test_previous_summary_requires_current_physical_evidence_and_a_separate_comm
     path.write_bytes(original)
     assert status() == "suggested"
     assert client.post(url + "/apply", json={**payload, "ready_revision": "0" * 32}).status_code == 409
-    assert apply(client, case, view, choice).status_code == 409
+    if version == "import-column-use-v3":
+        assert apply(client, case, view, choice).status_code == 409
     refused = client.post(url + "/apply", json={**payload, "column_decisions": [{"receipt_id": row["position"]}]})
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
     assert sessions(case) == 1
-    replacement = client.post(url + "/apply", json={**payload, "preview_only": False}).raise_for_status().json()
+    # v3 forces preview even when not requested. Ask for the same preview on v4.
+    request = {**payload, "preview_only": version == "import-column-use-v4"}
+    replacement = client.post(url + "/apply", json=request).raise_for_status().json()
     assert not replacement["committed"] and replacement["preview"]["mapping"]["summary"] == "业务附言"
     assert active_sources(case) == [source] and client.get(api + "/flows").json()["total"] == 2
     [frozen] = staged(client, case, replacement["preview"]).raise_for_status().json()["decisions"]
-    assert frozen["status"] == "frozen" and frozen["gate"]["material_version"] == "import-column-use-v3"
+    assert frozen["status"] == "frozen" and frozen["gate"]["material_version"] == version
     result = complete(client, case, replacement["preview"], ready=True)
     assert result["stage"] == "done" and result["result"]["ok"] == 2
     assert [d["basis"] for d in result["result"]["model_mapping"]] == ["manual_override"]
+    cold_reopen(database)
     assert active_sources(case) == [replacement["import_id"]]
     assert sorted(r["summary"] for r in client.get(api + "/flows").json()["items"]) == ["SYN memo one", "SYN memo two"]
     assert client.post(url + "/apply", json=payload).status_code == 404
@@ -360,7 +368,6 @@ def test_commit_before_question_planning_preserves_only_the_frozen_preview(clien
 
 def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(client, make_case, models, historical_identity_questions):
     from app.services.decisions import evidence_import
-    import pytest
 
     started, release = threading.Event(), threading.Event()
     answer = by_field({COUNTER_ACCOUNT: ("C5", .99)})
@@ -389,3 +396,67 @@ def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(c
     client.delete(f"/api/v1/cases/{case}/sources/{view['import_id']}/operation",
                   params={"expected_batch_id": job["result"]["batch_id"]}).raise_for_status()
     assert import_queue._whole_column(case, view["import_id"], row["scope"], 5) is None
+
+
+@pytest.mark.parametrize("entry", ["ready", "done"])
+@pytest.mark.parametrize("version", ["import-column-use-v3", "import-column-use-v4"])
+def test_prior_identity_suggestion_cannot_be_confirmed_or_replace_a_source(
+        client, make_case, models, database, monkeypatch, entry, version):
+    from app.services.decisions import import_columns
+    from test_cross_source_support import cold_reopen
+    from test_import_open_fields import _ledger
+
+    case = make_case()
+    models[1]["answer"] = lambda *_: ("summary", .97)
+    heading = "收款人全称备注"
+    # Generate an old manual proposal with the earlier identity policy.
+    # The current rules must recheck it at both confirmation entries.
+    private = import_queue._private_identity
+    with monkeypatch.context() as prior:
+        prior.setattr(import_columns, "COLUMN_VERSION", version)
+        prior.setattr(import_queue, "_private_identity",
+                      lambda label, roles=(): label != heading and private(label, roles))
+        view = preview(client, case, _ledger(heading, ["SYN one", "SYN two"]))
+        assert import_queue.settle(client.app, 15)
+        [item] = staged(client, case, view).raise_for_status().json()["decisions"]
+        assert item["gate"]["material_version"] == version
+        assert item["field"] == "summary" and item["status"] == "suggested"
+    choice = {"receipt_id": item["position"], "confirmed_by_user": True}
+    source = view["import_id"]
+    revision = view["ready_evidence"]["revision"]
+    url = f"/api/v1/cases/{case}/imports/{source}/column-decisions"
+    if entry == "ready":
+        [before] = staged(client, case, view).raise_for_status().json()["decisions"]
+        refused = repreview(client, case, view, column_decisions=[choice])
+        assert (before["status"], refused.status_code) == ("superseded", 422)
+        return
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 2
+    cold_reopen(database)
+    [old] = client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
+    late = client.post(url + "/apply", json={"ready_revision": revision, "preview_only": True,
+                                            "column_decisions": [choice]})
+    assert (old["status"], late.status_code) == ("superseded", 409)
+    assert active_sources(case) == [source] and sessions(case) == 1
+    manual = client.post(url + "/apply", json={"manual_review": True, "preview_only": True,
+                                              "ready_revision": revision}).raise_for_status().json()
+    assert not manual["committed"] and active_sources(case) == [source]
+
+
+def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make_case, models, monkeypatch):
+    from test_decisions_import_queue import NO_DIRECTION
+
+    case = make_case()
+    models[1]["answer"] = lambda *_: ("direction", .97)
+    heading = "汇款人全称"
+    private = import_queue._private_identity
+    with monkeypatch.context() as prior:
+        prior.setattr(import_queue, "_private_identity",
+                      lambda label, roles=(): label != heading and private(label, roles))
+        view = preview(client, case, NO_DIRECTION.replace("标记".encode(), heading.encode()))
+        assert import_queue.settle(client.app, 15)
+        [item] = staged(client, case, view).raise_for_status().json()["decisions"]
+        assert item["field"] == "direction" and item["status"] == "suggested"
+    choice = {"receipt_id": item["position"], "confirmed_by_user": True}
+    [old] = staged(client, case, view).raise_for_status().json()["decisions"]
+    refused = repreview(client, case, view, column_decisions=[choice])
+    assert (old["status"], refused.status_code) == ("superseded", 422)

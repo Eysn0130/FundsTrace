@@ -37,3 +37,51 @@ def test_unchanged_first_packet_retries_a_new_investigation_and_keeps_history(
         assert receipt["reason"] == "review_abstained" and receipt["outcome"] == "undecided"
     assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
     assert not db.q_raw("select 1 from flows where case_id=?", [case])
+
+
+@pytest.mark.parametrize("missing", ["weights", "host"])
+def test_original_cell_can_resume_only_after_review_recovers(client, make_case, runtime, missing):
+    provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .9)}, {"choice": "direction"})
+    runtime(provider, review_state="unavailable")
+    engine = client.app.state.model_runtime
+    status = engine.status
+    if missing == "weights":
+        engine.status = lambda: {**status(), "state": "unavailable", "reason": "models_missing"}
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 20)
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+    ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv",
+           "header_row": 1, "field": "C3"}
+
+    def history():
+        return db.q_raw("""select binding_sha256, material_sha256, outcome, reason, counts_json
+                           from model_attempts where case_id=? and position like '%:c3' order by recorded_at""", [case])
+
+    [old] = history()
+    assert old["reason"] == ("model_not_enabled" if missing == "weights" else "first_disagree")
+    assert not provider.prompts
+    assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    engine.status, engine.review_state = status, "ready"
+    for _ in range(2):
+        assert not client.get(url, params={"revision": ask["revision"]}).raise_for_status().json()["decisions"]
+    assert import_queue.settle(client.app, 20) and history() == [old]
+    source = db.DATA_DIR / "uploads" / (view["import_id"] + ".csv")
+    source.write_bytes(NO_DIRECTION.replace(b"4.00,D", b"4.00,J"))
+    assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    assert history() == [old] and not provider.prompts
+    source.write_bytes(NO_DIRECTION)
+    queued = client.post(url, json=ask).raise_for_status().json()["queued"]
+    assert import_queue.settle(client.app, 20)
+    assert (queued, len(provider.prompts)) == (True, 2)
+    before, after = history()
+    assert before == old and before["binding_sha256"] != after["binding_sha256"]
+    assert after["reason"] == "review_vote_unmeasured" and provider.official_review_receipt
+    assert "首判候选" not in provider.prompts[0][0] and "首判候选" in provider.prompts[1][0]
+    assert provider.prompts[1][4]["columns"] == [3]
+    assert [call["tool"] for call in provider.official_review_receipt["tool_calls"]] == [
+        "column_profile", "direction_balance"]
+    assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    engine.review_state = "unavailable"
+    assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])

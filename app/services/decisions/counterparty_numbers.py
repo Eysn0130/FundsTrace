@@ -39,6 +39,8 @@ SEPARATORS = re.compile(r"[\s'＇－-]+")
 _RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
                   rf"(?:(?:{SEPARATORS.pattern})?[0-9０-９])+"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
+_AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?[0-9０-９]+(?:[.．][0-9０-９]+|(?=\s*[元分](?!\w)))")
+_ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号)\s*[:：]?\s*$")
 _DATES = {8: "%Y%m%d", 14: "%Y%m%d%H%M%S"}
 _NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
@@ -96,11 +98,25 @@ def _valid_day(text):
     return True
 
 
+def ambiguous_amount(text, *, account_column):
+    """An amount occupying an explicit account slot can hide a joined
+    number. With no boundary, neither invent a split nor certify absence."""
+    for match in _AMOUNT.finditer(text or ""):
+        whole = re.split(r"[.．]", match[0])[0].lstrip("+＋－-")
+        if len(whole) >= account_keys.ACCOUNT_DIGITS and (account_column or _ACCOUNT_LABEL.search(text, 0, match.start())):
+            return True
+    return False
+
+
 def runs(text, identity_cards=True):
     """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``. ``identity_cards``
     False keeps runs shaped as identity card numbers (an account or card column's own value)."""
     found = []
-    for match in _RUN.finditer(text or ""):
+    # A decimal or unit-bearing amount is a separate token, even when
+    # separated only by spaces used also inside a grouped card.
+    # Keep every original character offset for the dossier and citations.
+    text = _AMOUNT.sub(lambda m: "，" * len(m[0]), text or "")
+    for match in _RUN.finditer(text):
         # A visible tail of a masked account (or a piece of a longer serial) is not a complete number.
         left, right = match.span()
         while left and text[left - 1].isspace():
@@ -268,6 +284,9 @@ def _from_original(case_id, original, own, *, holder=""):
     if read is None:
         return None
     cells = [(column, value) for column, _heading, value in raw]
+    if any(ambiguous_amount(text, account_column=role == NUMBER_COLUMN)
+           for column, text in cells if (role := read(column)) and isinstance(text, str)):
+        return None
     return numbers_in(cells, read, own, lambda key: reused(case_id, key, holder=holder))
 
 

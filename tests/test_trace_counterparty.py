@@ -11,7 +11,7 @@ from test_trace_proof_grades import ledger
 from test_trace_review import review
 
 
-def _book(client, make_case, note="转账给 " + C, *, opening=-100, missing=C, extra_gap=False):
+def _book(client, make_case, note="转账给 " + C, *, opening=-100, missing=C, extra_gap=False, remarks=None):
     # The fixture books 1.00 before the anchor. -100 / 900 cents therefore give 0.00 / 10.00.
     raw = ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.03"),
                  ("2026-05-01 10:00:00", C, "出", "20.01"),
@@ -20,6 +20,9 @@ def _book(client, make_case, note="转账给 " + C, *, opening=-100, missing=C, 
     for line in lines[2:]:
         if line[3] == missing or extra_gap and line[3] == D:
             line[3], line[-1] = "", note
+    if remarks is not None:
+        for n, line in enumerate(lines):
+            line.append("备注" if n == 0 else remarks if n == 3 else "")
     cid = make_case(f"SYN original role {opening}")
     raw = "".join(",".join(line) + "\n" for line in lines).encode()
     job = imported(client, cid, raw, "book.csv")
@@ -188,21 +191,36 @@ def test_scope_is_reopened_even_after_a_success(client, make_case):
     ("reused", "number_reused"), ("different", "counter_ledger_conflict"),
     ("absent", "counter_ledger_conflict"), ("other", "competing_ledger"),
     ("inside", "window_unavailable"), ("mirrors", "counter_ledger_conflict"), ("blank", "competing_ledger"),
+    ("padded", "competing_ledger"), ("adjacent", "competing_ledger"), ("cents", "competing_ledger"),
 ])
 def test_ledger_contradictions_and_competition(client, make_case, case, reason):
     cid, anchor, _ = _book(client, make_case)
     # Except "inside", the other statements predate the anchor. They can still contradict this role.
-    raw = statement(E if case in {"other", "inside", "blank"} else C,
+    raw = statement(E if case in {"other", "inside", "blank", "padded", "adjacent", "cents"} else C,
                     ("2026-05-01 10:00:00" if case == "inside" else "2026-04-30 13:00:00",
                      B if case == "different" else A, "进", "2.01" if case == "absent" else "20.01"))
     if case == "reused":
         raw = raw.replace("丙".encode(), "合成异名".encode())
     if case == "mirrors":
         raw += raw.splitlines(keepends=True)[1].replace(b"13:00", b"14:00")
+    if case in {"adjacent", "cents"}:
+        raw = raw.replace(A.encode(), (A + (" 20.01元" if case == "adjacent" else " 2001分")).encode())
+    if case == "padded":
+        raw = raw.replace(A.encode(), ("0" + A).encode())
     if case == "blank":
         raw = raw.replace(A.encode(), b"")
-    imported(client, cid, raw, "another.csv")
-    prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    result = imported(client, cid, raw, "another.csv")["result"]
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    if case in {"padded", "adjacent", "cents"}:
+        gap = rows_by(client, cid)[A, "", "20.01"]
+        [record] = evidence_pair.load(cid, [gap], neighbours=False).records
+        assert evidence_trace.same_amount(cid, record, "本行", {}, "10days").numbers["other_ledgers"] == 1
+        verdict = role.verify(cid, anchor, revision, prepared.digest, "YES")
+        assert (prepared.reason, verdict.supported, verdict.exclusions) == (reason, False, ())
+        client.delete(f"/api/v1/cases/{cid}/sources/{result['source_id']}/operation",
+                      params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+        assert role.prepare(cid, anchor, analysis_snapshot.revision(cid)).digest
     assert prepared.reason == reason and not prepared.digest
 
 
@@ -264,3 +282,65 @@ def test_another_written_payee_stays_in_the_competition(client, make_case, separ
     revision = analysis_snapshot.revision(cid)
     assert role.prepare(cid, anchor, revision).reason == "number_not_unique"
     assert not role.verify(cid, anchor, revision, "0" * 64, "YES").supported
+
+
+@pytest.mark.parametrize("tail", ["", " 20.01元", "　２０．０１元"])
+def test_payee_beside_amount_in_another_cell_is_still_a_rival(client, make_case, tail):
+    cid, anchor, _ = _book(client, make_case, remarks="收款账号：" + E + tail)
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    verdict = role.verify(cid, anchor, revision, prepared.digest, "YES")
+    assert (prepared.reason, verdict.supported, verdict.exclusions) == ("number_not_unique", False, ())
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+
+
+def test_amount_neighbour_is_found_in_registered_text_by_the_lookup_tool(client, make_case):
+    cid, anchor, _ = _book(client, make_case, "收款账号：" + C + " 20.01元")
+    [gap] = evidence_pair.load(cid, [rows_by(client, cid)[A, "", "20.01"]], neighbours=False).records
+    [number] = numbers.external_numbers(cid, gap)
+    assert (number.column, number.start, number.end) == (10, 5, 5 + len(C))
+    assert evidence_trace.number_places(cid, C).numbers["as_text"] == 1
+    rejected = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    assert rejected.proposal_only
+
+
+@pytest.mark.parametrize("peer,amount,tool,target", [
+    (B, "20.01", "same_amount_rivals", {"window": "10days"}),
+    (C, "2.01", "number_places", {}),
+])
+def test_role_proof_depends_on_the_other_originals_returned_by_tools(client, make_case, peer, amount, tool, target):
+    cid, anchor, _ = _book(client, make_case)
+    raw = statement(E, ("2026-04-30 13:00:00", peer, "进", amount))
+    source = imported(client, cid, raw, "peer.csv")["result"]["source_id"]
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason
+    finding = evidence_trace.COUNTERPARTY_TOOLS[tool].run(prepared.scope, target)
+    assert source in {place[0] for place in finding.cited}
+    assert role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+    path = db.DATA_DIR / "uploads" / (source + ".csv")
+    path.write_bytes(raw.replace(peer.encode(), A.encode()))
+    assert not role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+
+
+@pytest.mark.parametrize("where", ["memo", "ledger"])
+def test_no_boundary_between_an_account_and_amount_cannot_exclude_a_rival(client, make_case, where):
+    memo = "收款账号：" + E + "20.01元" if where == "memo" else None
+    cid, anchor, _ = _book(client, make_case, remarks=memo)
+    if where == "ledger":
+        raw = statement(E, ("2026-04-30 13:00:00", A, "进", "20.01"))
+        imported(client, cid, raw.replace(A.encode(), (A + "20.01元").encode()), "peer.csv")
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    verdict = role.verify(cid, anchor, revision, prepared.digest, "YES")
+    assert prepared.reason == ("number_ambiguous" if where == "memo" else "competing_ledger")
+    assert not verdict.supported and not verdict.exclusions and not prepared.dossier
+
+
+def test_a_standalone_amount_in_a_memo_creates_no_new_account(client, make_case):
+    cid, anchor, _ = _book(client, make_case, remarks="余额 1234567820.01元")
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason and role.verify(cid, anchor, revision, prepared.digest, "YES").supported
