@@ -29,7 +29,7 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
-from app import table_amount_sign
+from app import amount_sign_history, table_amount_sign
 from app import table_structure_reading
 from app import long_number_reading
 from app import unit_statement_reading
@@ -3290,7 +3290,7 @@ def _reading_off(name, request):
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
     if name == table_amount_sign.RECEIPT_KEY:
-        return {"amount_sign": False}
+        return {"amount_sign": amount_sign_history.saved(_session_reading(request, name), table_amount_sign.VERSION)}
     if name == table_import.BALANCE_READING_RECEIPT_KEY:
         return {"balance_reading": False}
     if name == long_number_reading.RECEIPT_KEY:
@@ -3374,8 +3374,16 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             continue  # Read while binding: _refuse_same_ledger_repeats.
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
-        if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
-            continue  # The amount-sign reading did not read this source (a frozen profile).
+        if name == table_amount_sign.RECEIPT_KEY:
+            if table_amount_sign.AFFECTED not in (plan or {}):
+                continue  # The amount-sign reading did not read this source (a frozen profile).
+            try:
+                amount_sign_history.saved(_session_reading(request, name), table_amount_sign.VERSION)
+            except ValueError:
+                # No faithful replay is available for this reading. Never approximate it by
+                # turning the whole feature off, which can agree with today's output by accident.
+                changed.append(name)
+                continue
         if name == table_import.BALANCE_READING_RECEIPT_KEY and not (plan or {}).get(table_import.BALANCE_AFFECTED):
             continue  # No balance column the reading reads.
         if name == long_number_reading.RECEIPT_KEY and not long_number_reading.applies(plan):
