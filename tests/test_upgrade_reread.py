@@ -2376,3 +2376,55 @@ def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(cl
     assert client.post(f"/api/v1/cases/{old_case}/reread/revert", json=confirmation).status_code == 409
     assert len(told) == 2
     decision_queue._queues.discard(queue)
+
+
+@pytest.mark.parametrize("control", ["restored", "unknown_program", "different_revision", "changed_file"])
+def test_only_a_proven_generation_44_probe_refusal_can_recover(client, database, make_case, monkeypatch, control):
+    # Reproduce the generation 44 status of the old *system* check.
+    # The registration, inaccessible file, revocation and snapshot are real.
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 43)
+    cid, sid, put_back = two_originals(client, database, make_case, "Synthetic archive restoration")
+    upgrade(monkeypatch, generation=44)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    previous = status(client, cid)
+    [missing] = previous["needs_review"]
+    assert (missing["source_id"], missing["reason"]) == (sid, "source_missing")
+    row = upgrade_reread._row(cid)
+    assert row["snapshot_dir"] and row["write_revision"]
+    [old] = database.q_raw("select revoked_revision,result_json from import_sessions where import_id=?", [sid])
+    assert old["revoked_revision"]
+    review = json.loads(row["review_json"])
+    review[0]["reason"] = "ready_evidence_unavailable"
+    affected = "65190a3fcc16bcc562997fdb73449327"
+    database.x("update case_rereads set code_identity=?,review_json=? where case_id=?",
+               ["0" * 32 if control == "unknown_program" else affected, json.dumps(review), cid])
+    assert status(client, cid)["needs_review"][0]["reason"] == "source_missing"
+    put_back()
+    path = imports._path(sid, ".csv")
+    original = path.read_bytes()
+    if control == "different_revision":
+        from app import analysis_snapshot
+        analysis_snapshot.invalidate(cid)
+    if control == "changed_file":
+        path.write_bytes(original[:-1] + b"!")
+    outcome = start(monkeypatch)
+    updated = status(client, cid)
+    if control == "restored":
+        assert outcome == {"reread": 1, "skipped": 0}
+        assert not updated["needs_review"] and updated["revert_available"]
+        assert updated["summary"]["restored"] and counted(client, cid) == (4, "155.00")
+        assert previous["revert_revision"] != updated["revert_revision"]
+        assert upgrade_reread._row(cid)["snapshot_dir"] == row["snapshot_dir"]
+    else:
+        assert updated["needs_review"] and not updated["revert_available"]
+        assert not updated["summary"].get("restored")
+        if control == "changed_file":
+            path.write_bytes(original)
+        else:
+            assert outcome == {"reread": 0, "skipped": 0}
+    assert start(monkeypatch) == {"reread": 0, "skipped": 0}
+    assert database.q_raw("select revoked_revision,result_json from import_sessions where import_id=?", [sid]) == [old]
+    if control == "restored":
+        assert revert_current(client, cid).status_code == 200
+        assert counted(client, cid) == (2, "130.00")
+        assert start(monkeypatch) == {"reread": 0, "skipped": 0}

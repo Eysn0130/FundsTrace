@@ -5,6 +5,8 @@ import { linkAbortSignal } from '../panel/cancellation';
 
 const changes = { added: '新增', removed: '移除', changed: '内容变化', display: '显示信息变化', other: '其他变化' } as const;
 const reasons: Record<string, string> = {
+  ready_evidence_unavailable: '旧申请已失效，原批次已保留。请重新预览后核对',
+  restore_failed: '原件补读未完成，原批次已保留。请重新预览后核对',
   reread_needs_review: '新版本读法需要重新预览确认映射',
   posting_order_repreview: '记账顺序的原件依据有变化，已保留原批次。请重新预览后确认',
   reread_held_at_write: '写入时出现预览时没有的待核行',

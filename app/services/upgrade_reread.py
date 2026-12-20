@@ -466,18 +466,86 @@ def _due():
         # Only a re-read that finished (current, none) or is still to run (pending, waiting): a
         # revert (declined), a failure or a review waits for the user, who is told (``restored``).
         for row in db.q_raw("""select case_id from case_rereads where generation=? and coalesce(declined_generation,0)<?
-                and state in ('current','none','pending','waiting') and review_json like ? order by case_id""",
-                            [REREAD_GENERATION, REREAD_GENERATION, f'%"{MISSING}"%']):
+                and state in ('current','none','pending','waiting') and (review_json like ? or review_json like ?) order by case_id""",
+                            [REREAD_GENERATION, REREAD_GENERATION, f'%"{MISSING}"%', f'%"{_REFUSED_PROBE}"%']):
             if row["case_id"] not in due and _restored(row["case_id"], _row(row["case_id"]) or {}):
                 due.append(row["case_id"])
         return sorted(due)
 
 
+# 44: only these two builds (54e40edc, 9bf69215) probed a registered
+# original as if its retired upload grant had to be usable. Both wrote
+# the same P5 snapshot format. This list grants no P6 compatibility.
+_REFUSED_PROBE = "ready_evidence_unavailable"
+_AFFECTED_PROBES = frozenset({"7386b22a20fafe3018394095c8799c3d", "65190a3fcc16bcc562997fdb73449327"})
+
+
+def _interrupted_probes(case_id, row, sources):
+    """Identify the old *system* refusal, never an arbitrary rejected request."""
+    if not (REREAD_GENERATION == row.get("generation") == 44 and row["state"] == "current"
+            and row["code_identity"] in _AFFECTED_PROBES and row.get("snapshot_dir")
+            and (row.get("declined_generation") or 0) < REREAD_GENERATION):
+        return set()
+    refused = {item["source_id"] for item in json.loads(row["review_json"] or "[]")
+               if item.get("reason") == _REFUSED_PROBE}
+    if not refused:
+        return set()
+    import duckdb
+    from . import imports
+    if analysis_snapshot.revision(case_id) != row["write_revision"] or _tracked_digest(case_id) != row["tracked_digest"]:
+        return set()
+    directory = Path(row["snapshot_dir"])
+    if not _revision_folder(directory) or directory.parent.name != str(case_id):
+        return set()
+    # Verify the receipt and the exact operation in the upgrade's one
+    # original snapshot. Neither a later replacement nor a matching name
+    # and a stale reason code alone can identify this registration.
+    try:
+        manifest = json.loads((directory / "manifest.json").read_text("utf8"))
+        if manifest["case_id"] != case_id:
+            return set()
+        files = []
+        for table in ("import_sources", "import_source_operations"):
+            path = directory / (table + ".parquet")
+            if path.is_symlink() or _file_digest(path) != manifest["tables"][table]["sha256"]:
+                return set()
+            files.append(str(path))
+        saved = db.q_raw("""select s.source_id,o.batch_id,s.sha256,s.size_bytes,s.mode,s.mapping_json
+            from read_parquet(?) s join read_parquet(?) o using(case_id,source_id)
+            where s.case_id=? and o.active""", [*files, case_id])
+    except (OSError, ValueError, KeyError, TypeError, duckdb.Error):
+        return set()
+    original = {r["source_id"]: r for r in saved}
+    retry = set()
+    for source in sources:
+        sid = source["import_id"]
+        if sid not in refused or sid not in original:
+            continue
+        if any(original[sid][k] != source[k] for k in ("batch_id", "sha256", "size_bytes", "mode")):
+            continue
+        try:
+            if json.loads(original[sid]["mapping_json"]) != json.loads(source["mapping_json"]):
+                continue
+        except (TypeError, ValueError):
+            continue
+        grant = _registration(source)
+        if not grant["revoked"] or grant["case_id"] != case_id:
+            continue
+        try:
+            if imports.replacement_binding(imports._registered_original(case_id, sid)) == grant:
+                retry.add(sid)
+        except ServiceError:
+            continue
+    return retry
+
+
 def _restored(case_id, row):
-    """The originals this generation could not read in this case that can be read again now."""
+    """A missing original is back, or a known P5 probe needs one fresh check."""
+    sources = _eligible(case_id)
     listed = {item["source_id"] for item in (json.loads(row["review_json"]) if row.get("review_json") else [])
               if item.get("reason") == MISSING}
-    return [source for source in _eligible(case_id) if source["import_id"] in listed] if listed else []
+    listed.update(_interrupted_probes(case_id, row, sources))
+    return [source for source in sources if source["import_id"] in listed]
 
 
 # The persisted facts of a flow, by meaning (review L6): the business facts that
@@ -1118,6 +1186,22 @@ def follow_replacement(case_id):
     _drop_temp()
 
 
+def _registration(old):
+    """The system's own grant is for one registered batch, not its old upload ticket."""
+    from . import imports
+    return imports.replacement_binding({**old, "active_batch_id": old["batch_id"]})
+
+
+def _check_registration(old):
+    from . import imports
+    current = imports._registered_original(old["case_id"], old["import_id"])
+    if (imports.replacement_binding(current) != _registration(old)
+            or current["request_json"] != old["request_json"]
+            or current["sha256"] != old["sha256"] or current["size_bytes"] != old["size_bytes"]):
+        raise _Moved()
+    imports._source(current)
+
+
 def _prepare(case_id, old, replacing, budget):
     """A new session reading this original as a new upload would, committed but not yet written.
 
@@ -1144,7 +1228,7 @@ def _prepare(case_id, old, replacing, budget):
         with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY):
             preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
                                            redo_probe_of=old["import_id"], replacing=replacing, held_out=held,
-                                           review_of=old["import_id"])
+                                           review_of=old["import_id"], review_binding=_registration(old))
             new_id = preview["import_id"]
             preview = import_mapping_check.finish_probe(old, preview)
         if not import_mapping_check.matches(old, preview, reread=True):
@@ -1164,7 +1248,8 @@ def _prepare(case_id, old, replacing, budget):
             # The automatic re-read withdraws the old sources together. Do
             # not carry the user's single-source replacement into its write.
             if (stored.pop(imports._REDO_PROBE_OF, None) != old["import_id"]
-                    or stored.pop(imports.REREAD_REPLACES_KEY, None) != old["import_id"]):
+                    or stored.pop(imports.REREAD_REPLACES_KEY, None) != old["import_id"]
+                    or stored.pop(imports._REPLACEMENT_BINDING, None) != _registration(old)):
                 raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
             db.x("update import_sessions set request_json=? where import_id=?",
                  [imports._json(stored) if stored else None, new_id])
@@ -1367,6 +1452,17 @@ def reread_case(case_id):
             return "deferred"
         sources, missing = _candidates(case_id)
         selected = _candidate_ids((sources, missing))
+        current_revision = analysis_snapshot.revision(case_id)
+        retries = _interrupted_probes(case_id, row, sources) if restoring else set()
+        unresolved = []
+        if restoring:
+            # A probe refused again, or without provenance, stays for
+            # manual review even if some unrelated file comes back.
+            prior = {i["source_id"]: i for i in json.loads(row.get("review_json") or "[]")
+                     if i["reason"] in (_REFUSED_PROBE, RESTORE_FAILED)}
+            blocked = ({old["import_id"] for old in sources} & prior.keys()) - retries
+            unresolved = [prior[sid] for sid in sorted(blocked)]
+            sources = [old for old in sources if old["import_id"] not in blocked]
         # A missing copy would pin its former flows. Keep this group due
         # so the existing restoration path rebinds it when the copy returns.
         unavailable = {(source["sha256"], source["size_bytes"]) for source in missing}
@@ -1386,6 +1482,7 @@ def reread_case(case_id):
     prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
     # Retry under the same memory cap. Keep just the plan being written and
     # avoid parallel query buffers, still committing all originals together.
+    skipped.extend(unresolved)
     low_memory = previous.get("state") in ("pending", "waiting", "failed") and _memory_failure(previous)
     budget = [0 if low_memory else _PARSED_RECORDS]
     try:
@@ -1393,7 +1490,8 @@ def reread_case(case_id):
             try:
                 prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}), budget)))
             except ServiceError as error:
-                skipped.append(_review_item(old, error.code))
+                reason = RESTORE_FAILED if error.code == _REFUSED_PROBE else error.code
+                skipped.append(_review_item(old, reason))
             with db.transaction():
                 _set(case_id, progress_done=done)
             time.sleep(0)  # yield to request threads between originals
@@ -1418,9 +1516,14 @@ def reread_case(case_id):
             # when every selected registration is still active.
             # A revert finished meanwhile wins (review M-4).
             if (_busy(case_id, new_ids) or _candidate_ids(_candidates(case_id)) != selected
+                    or analysis_snapshot.revision(case_id) != current_revision
                     or restoring and (now.get("state") != previous.get("state")
                                       or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
                 raise _Moved()
+            # The probe cannot renew a revoked ticket. The old batch is
+            # still active here; the new copy is verified again by _run.
+            for old, *_ in prepared:
+                _check_registration(old)
             try:
                 _hold(case_id, dict(zip(old_ids, new_ids)))
                 if not appending:
@@ -1471,6 +1574,9 @@ def reread_case(case_id):
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
             if appending:
                 summary = _combined(json.loads(previous["summary_json"]), summary)
+            # Only a successful, compatible repair may extend the old
+            # rollback point. Do not relabel a skipped or unchanged probe.
+            repaired = any(sid in retries for sid in old_ids)
             analysis_snapshot.invalidate(case_id)
             if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
@@ -1478,7 +1584,7 @@ def reread_case(case_id):
                  summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
                  progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
-                 **({} if appending else {"code_identity": imports.code_identity()}))
+                 **({} if appending and not repaired else {"code_identity": imports.code_identity()}))
         _drain_folders()
         # Committed: the case's running background decision is cut and asked again.
         from .decisions import queue as decision_queue
@@ -1841,6 +1947,13 @@ def _still_to_review(case_id, row):
         return []
     active = {item["source_id"] for item in db.q_raw("""select source_id from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])}
+    if any(i.get("reason") == _REFUSED_PROBE for i in items):
+        from . import imports
+        for item in items:
+            if item.get("reason") == _REFUSED_PROBE and item["source_id"] in active:
+                session = imports._registered_original(case_id, item["source_id"])
+                if imports._source_availability_issue(session) == MISSING:
+                    item["reason"] = MISSING
     # An original unreadable then and readable again now says so (the panel says what happens next).
     back = {source["import_id"] for source in _restored(case_id, row)} if any(
         item.get("reason") == MISSING for item in items) else set()
