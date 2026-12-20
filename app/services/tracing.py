@@ -256,7 +256,7 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
         receipt = json.loads(rows[0]["route_receipt_json"])
         if receipt["policy"] == trace_route.POLICY:
             revision = analysis_snapshot.revision(case_id)
-            if reread or receipt["analysis_revision"] != revision:
+            if reread or receipt["analysis_revision"] != revision or needs_refresh(case_id):
                 # A mirror may have been separated or assigned to another
                 # posting since the receipt. Never follow a stored peer ID.
                 anchors = db.q_raw("""select id,self_account,payee_account,currency,amount from effective_flows
@@ -269,7 +269,8 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
 
 
 def _with_route(decision, receipt):
-    if receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]:
+    if decision.get("_disputed_order") or decision.get("_unposted") or (
+            receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]):
         return decision
     if receipt["result"] == "destination":
         decision = {**decision, "status": "proven", "rule": "verified_balance_route", "rows": decision["candidates"]}
@@ -440,7 +441,7 @@ def _barred(decision):
     """Evidence against drawing an automatic step stays visible on a tracked anchor."""
     return decision["status"] == "pending" and (
         decision.get("_unposted") or decision.get("note") == ledger_navigation.OTHER_LEDGER
-        or decision["rule"] == "direction_contradicted")
+        or decision.get("_disputed_order") or decision["rule"] == "direction_contradicted")
 
 
 def _auto_decision(case_id, decision, mains, removed):
@@ -891,8 +892,14 @@ def changed_records(case_id, where, params):
     from app import transaction_time
     rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
-    return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
+    links = ledger_navigation.competing_accounts(case_id)
+    changed = []
+    for row in rows:
+        accounts = {row["payer_account"], row["payee_account"]} - {None, ""}
+        possible = {other for account in accounts for other in links.get(account, ())}
+        changed.append({"accounts": accounts | possible, "clock": transaction_time.clock(row),
+                        "own": row["self_account"], "zoned": row["trade_time_utc"] is not None})
+    return changed
 
 
 def mirrors_changed(case_id, flow_ids):
@@ -1184,15 +1191,21 @@ def _journal_changes(case_id, batch_id):
     # Read this batch even on withdrawal. An unresolved posting may have
     # only a raw ledger digest and no flow at all. Its active state is
     # checked by the decision, never inferred from the batch's posted rows.
-    from app import mirror_unposted
-
-    scopes = set()
-    for key, endpoints, *_ in mirror_unposted.journal_movements(case_id, batch_id=batch_id):
-        accounts.update(endpoints)
+    scopes, endpoints = set(), set()
+    for key, numbers, *_ in ledger_navigation.journal_candidates(case_id, batch_id=batch_id):
+        endpoints.update(numbers)
         if key:
             scopes.add(key)
     if scopes:
         accounts.update(_ledger_accounts(case_id, scopes))
+    if endpoints:
+        # A waiting row never enters the posted spelling map. Compare its
+        # actual numbers with all spellings and cards of the traced books.
+        keys = {ledger_navigation._number(value) for value in endpoints}
+        mains = [row["account"] for row in db.q_raw(
+            "select account from effective_main_accounts where case_id=?", [case_id])]
+        accounts.update(book for book, values in ledger_navigation.ledger_numbers(case_id, mains).items()
+                        if keys.intersection(map(ledger_navigation._number, values)))
     # Revisit retained steps (no drawn rows or pending reason) and their
     # still-open counterparts on a new or withdrawn source gap too.
     return accounts | {row["account"] for row in db.q_raw("""select distinct
