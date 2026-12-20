@@ -2564,7 +2564,7 @@ class GraphPdfIn(BaseModel):
             raise HTTPException(409, "时间回放图片缺少画布成员摘要，请刷新画布后再导出")
         note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
                              note=self.canvas_id is not None and self.flow_ids is not None,
-                             membership=self.membership_digest)
+                             membership=self.membership_digest, caption=self.description)
         return "\n".join(text for text in (self.description, note) if text) or self.description
 
 
@@ -2824,8 +2824,98 @@ def _check_playback_stats(selection, view):
             raise HTTPException(409, "时间回放统计已变化，请刷新画布后再导出")
 
 
+def _relation_range(edge, currency):
+    """The same interval used by graph-relations.js for filtering and exact widths."""
+    projected = (edge.get("funds") or {}).get("totals")
+    totals = projected if isinstance(projected, list) else edge.get("amount_totals", [])
+    unknown = projected is not None and any(t.get("currency") is None for t in totals)
+    matches = [t for t in totals if t.get("currency") == currency]
+    if not matches:
+        return (money_decimal("0"), None, False) if unknown else None
+    if len(matches) != 1:
+        raise HTTPException(409, "同一关系的币种合计不唯一，请刷新画布后再导出")
+    row, = matches
+    if row.get("amount") is not None:
+        value = money_decimal(row["amount"])
+        return value, None if unknown else value, not unknown
+    upper = row.get("upper")
+    return money_decimal(row["lower"]), None if unknown or upper is None else money_decimal(upper), False
+
+
+def _width_limits(frame, currency):
+    low = high = None
+    missing = 0
+    for edge in frame["edges"]:
+        interval = _relation_range(edge, currency)
+        if interval is None:
+            missing += 1
+        elif interval[2]:
+            amount = interval[0]
+            low = min(low, amount) if low is not None else amount
+            high = max(high, amount) if high is not None else amount
+    return low, high, missing
+
+
+def _filter_pairs(frame, rule):
+    lo = money_decimal(rule.min) if rule.min else None
+    hi = money_decimal(rule.max) if rule.max else None
+    for edge in frame["edges"]:
+        interval = _relation_range(edge, rule.currency)
+        if interval is None:
+            continue
+        lower, upper, _ = interval
+        if (lo is None or upper is None or upper >= lo) and (hi is None or lower <= hi):
+            yield edge["source"], edge["target"]
+
+
+def _check_image_scope(case_id, canvas_id, caption, flow_ids):
+    # Without a membership digest the image can only describe a reproducible
+    # whole canvas or amount filter. Never infer an unseen window from pixels.
+    if not any(marker in caption for marker in ("金额→线宽", "关系筛选：", "FundsTrace · 全部图谱")):
+        return
+    frame = _graph(case_id, canvas_id)
+    for line in caption.splitlines():
+        if line.startswith("金额→线宽"):
+            match = re.fullmatch(r"金额→线宽：(.{1,32}) (—|[0-9]{1,37}(?:[.][0-9]{1,2})?) — (—|[0-9]{1,37}(?:[.][0-9]{1,2})?)"
+                                 r" · sqrt · 全追踪图统一比例 1.5–7；未确定金额不映射线宽", line)
+            if match:
+                code, low, high = match.groups()
+                current = _width_limits(frame, "" if code == "未标注币种" else code)
+                if tuple(None if x == "—" else money_decimal(x) for x in (low, high)) == current[:2]:
+                    continue
+            raise HTTPException(409, "图片金额图例无法核实，请刷新画布后再导出")
+        if line.startswith("关系筛选："):
+            match = re.fullmatch(r"关系筛选：(.{1,32}) · (.{1,40}) — (.{1,40})；金额范围相交的关系保留待核；追踪数据未删除", line)
+            if not match:
+                raise HTTPException(409, "图片筛选范围不明确，请刷新画布后再导出")
+            code, low, high = match.groups()
+            try:
+                rule = GraphRelationFilter(currency="" if code == "未标注币种" else code,
+                                           min=None if low == "不限下界" else low,
+                                           max=None if high == "不限上界" else high)
+            except ValueError:
+                raise HTTPException(409, "图片筛选范围不明确，请刷新画布后再导出") from None
+            allowed = set(_filter_pairs(frame, rule))
+            selected = [e for e in frame["edges"] if (e["source"], e["target"]) in allowed]
+        # Historical plain captions can accompany a narrower time selection
+        # for its same-pair note. Only the renderer's full export declares all labels.
+        elif line.startswith("FundsTrace · 全部图谱") and line.endswith(" · 导出全部标签"):
+            selected = frame["edges"]
+        else:
+            continue
+        current_ids = {int(item) for edge in selected for item in edge.get("ids", ())}
+        current_ids.update(int(row["id"]) for edge in selected
+                           for row in (edge.get("source_ledger") or {}).get("records", ()) if row.get("id") is not None)
+        if current_ids != set(flow_ids or ()):
+            raise HTTPException(409, "图片关系范围已变化，请刷新画布后再导出")
+
+
 def _check_snapshot_stats(view, full, frame):
     """The original canvas supplies denominators even when a filter hides a member."""
+    if width := view.amount_width:
+        bounds = tuple(money_decimal(x) if x is not None else None for x in (width.min_amount, width.max_amount))
+        if width.invalid_edges or (*bounds, width.missing_edges) != _width_limits(frame, width.currency):
+            raise HTTPException(409, "图谱金额图例已变化，请刷新画布后再导出")
     funds = frame["funds"] if view.source_funds_scope == "time_window_selection" else full["funds"]
     if ((view.scope == "visible" and (view.total_nodes, view.total_edges) != (len(full["nodes"]), len(full["edges"])))
             or (view.transaction_count is not None and view.transaction_count != full["transaction_count"])
@@ -2833,7 +2923,7 @@ def _check_snapshot_stats(view, full, frame):
         raise HTTPException(409, "画布范围或资金统计已变化，请刷新画布后再导出")
 
 
-def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges):
+def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges, *, membership):
     """Match the workbench's time projection, then its visible business scope."""
     window = export_view.time_window if export_view else None
     bounds = (dict(start=window.start, end=window.end, until=window.until,
@@ -2853,6 +2943,15 @@ def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges):
             or any(not isinstance(a, str) or a not in accounts for a in shown)
             or any(not isinstance(a, str) or not isinstance(b, str) or (a, b) not in pairs for a, b in relations)):
         raise HTTPException(409, "图谱含当前画布范围外的账户或关系，请刷新画布后再导出")
+    if export_view and export_view.scope == "all" and (set(shown) != accounts or set(relations) != pairs):
+        raise HTTPException(409, "全部图谱的成员已变化，请刷新画布后再导出")
+    # With no digest a bare filter cannot distinguish a stale subset from
+    # extra local hiding. A narrower live selection can still bind its digest.
+    if (export_view and export_view.scope == "visible" and export_view.mode == "filtered"
+            and export_view.relation_filter and membership is None
+            and not (window and window.narrower_view)
+            and set(relations) != set(_filter_pairs(frame, export_view.relation_filter))):
+        raise HTTPException(409, "无法核实筛选范围，请刷新画布后再导出")
     # Legacy requests can name a relation alone for its note. An isolated
     # visible account still contributes its own unlinked cash and fee rows.
     visible = set(shown) | {account for pair in relations for account in pair}
@@ -2972,7 +3071,7 @@ def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  edges=None, nodes=(), view=None, edge_labels=None):
+                  edges=None, nodes=(), view=None, edge_labels=None, caption=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2988,13 +3087,15 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids if edges is None else None)
         if edges is not None and (edges or nodes or view):
-            projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges)
+            projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges, membership=membership)
             _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)
         if edges is None and (expected is None or (membership is None and not flow_ids)):
             # The server cannot derive a bitmap's revision or selection from
             # its pixels. A bound empty selection therefore needs its digest.
             raise HTTPException(409, "图谱图片缺少可核实的修订或成员，请刷新画布后再导出")
+        if edges is None and membership is None and caption:
+            _check_image_scope(case_id, canvas_id or 0, caption, flow_ids)
         if not note:
             return ""
         if edges is not None and canvas_id is not None:
