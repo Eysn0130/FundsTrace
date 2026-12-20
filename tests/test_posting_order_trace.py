@@ -285,7 +285,8 @@ def test_independent_payment_keeps_its_bounds_after_a_disputed_cycle(client, mak
 
 @pytest.mark.parametrize("direction", ["target", "source"])
 @pytest.mark.parametrize("numbers", [(1, 2, "", "", 5, 3), ("", "", "", "", 5, 3)])
-def test_blank_postings_can_bridge_a_disputed_cut(client, database, make_case, direction, numbers):
+@pytest.mark.parametrize("excerpt", [False, True])
+def test_blank_postings_can_bridge_a_disputed_cut(client, database, make_case, direction, numbers, excerpt):
     from decimal import Decimal
     from test_trace_unposted_competition import _step
 
@@ -304,14 +305,45 @@ def test_blank_postings_can_bridge_a_disputed_cut(client, database, make_case, d
             balance += Decimal(amount) if to == "B" else -Decimal(amount)
             assert balance == Decimal(after)
     cid = make_case()
-    ids = _import(client, cid, book, numbers, rotate=0)
-    anchor = ids[1 if direction == "target" else 2]
+    ids = _import(client, cid, book, [""] * len(book) if excerpt else numbers, rotate=0)
+    anchor, peer = (ids[1], ids[2]) if direction == "target" else (ids[2], ids[1])
+
+    def reopen_and_refresh():
+        from app import account_identity
+
+        _reopen(database)
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(90)
+        refresh = client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+        assert not refresh.json()["trace_stale"]
+
+    if excerpt:
+        # With only rows 5 and 6, neither the anchor nor its immediate
+        # neighbours have the excerpt among their own source registrations.
+        assert trace(client, cid, anchor, direction)["picked_ids"] == [peer]
+        rows = []
+        for i, number in enumerate(numbers, 1):
+            if number:
+                row = book_row("B", *book[i - 1], i, number, str(i))
+                row["交易时间"] += "+00:00"
+                rows.append(row)
+        _, receipt = accepted(client, cid, [("excerpt.csv", csv_rows(rows))], scope_bank=None)
+        assert (receipt["ok"], receipt["rows_dup"]) == (0, len(rows))
+        # Re-evaluate the saved request without a new trace.
+        reopen_and_refresh()
+        assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+        assert _step(client, cid, anchor) == {"direction": direction, "rule": "order_unknown", "status": "pending"}
     result = trace(client, cid, anchor, direction, x=1)
     assert not result["picked_ids"] and result["decision"]["rule"] == "order_unknown"
     _reopen(database)
     assert graph(client, cid)["tracked_ids"] == [int(anchor)]
     assert _step(client, cid, anchor) == {"direction": direction, "rule": "order_unknown", "status": "pending"}
     assert not _review(client, cid, ids[1], limit=1)["review"]["principal"]["target"]["targets"]
+    if excerpt:
+        assert withdraw(client, cid, receipt) == 200
+        reopen_and_refresh()
+        assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), int(peer)}
+        assert _step(client, cid, anchor)["proof"]["certain"] == "100.00"
 
 
 @pytest.mark.parametrize("copy", [(1,), (1, 2), (101, 102), (2, 1)])
