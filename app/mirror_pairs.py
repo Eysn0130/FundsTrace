@@ -83,7 +83,8 @@ from .table_import import _ISO_CURRENCIES
 # v36: check both endpoints, third-party and spelling rivals on the complete source clock.
 # v37: include posted card claims and default-currency competitors on every candidate book.
 # v38: own-card observations and explicit foreign rivals can refute a defaulted posting.
-POLICY = "ledger-mirror-pairs-v38"
+# v40: only an independently declared posting order can exclude another closing sequence.
+POLICY = "ledger-mirror-pairs-v40"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
