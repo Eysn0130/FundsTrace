@@ -17,7 +17,7 @@ from . import investigate, registry, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
-POLICY = "trace-counterparty-role-v9"
+POLICY = "trace-counterparty-role-v10"
 QUESTION = ("规则已按余额及完整账簿核定各笔份额。本行缺少可用对手账号，其他原列有候选号码，不能只凭同额或号码形态确定归属。"
             "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
             "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")

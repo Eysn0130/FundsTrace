@@ -59,7 +59,7 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
 # This review can suggest a value only. A 4B result cannot qualify a 9B answer.
-DIRECTION_HINT_VERSION = "direction-confirm-v11-investigated-qwen35-9b"
+DIRECTION_HINT_VERSION = "direction-confirm-v12-investigated-qwen35-9b"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -563,7 +563,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
                       region_fields=scope["region_fields"] if narrowed else None)
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
-               "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v6",
+               "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v7",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
 
