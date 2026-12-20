@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { setImmediate: flush } = require('node:timers/promises');
 
 function workbench() {
   const listeners = new Map(), signals = [];
@@ -30,7 +31,7 @@ function workbench() {
       && state.firstScreen.graph === state.lastGraph && state.firstScreen.stats === state.stats };
     window.FundsInvestigation = { waitForOpeningProjection: () => projection.promise };
   `, context);
-  return { context, signals, start: listeners.get('DOMContentLoaded') };
+  return { context, listeners, signals, start: listeners.get('DOMContentLoaded') };
 }
 
 test('workbench readiness waits for the first query instead of DOM or backend health alone', async () => {
@@ -48,6 +49,171 @@ test('workbench readiness waits for the first query instead of DOM or backend he
   assert.deepEqual(harness.signals, []);
   projection.resolve(); await starting;
   assert.deepEqual(harness.signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+});
+
+function switchingWorkbench() {
+  const h = workbench(), { context: c } = h;
+  const gate = c.gate = Promise.withResolvers(), pages = c.pages = [];
+  const select = { value: '0', selectedOptions: [{ textContent: 'Synthetic' }] };
+  c.document.querySelector = selector => selector === '#canvasSel' ? select : { style: {} };
+  c.document.addEventListener = () => {};
+  c.window.FundsCanvasWorkspace = {
+    createView: () => ({ attach() {} }),
+    create: () => ({ status: () => ({}), blocked: () => false, sync() {} }),
+  };
+  vm.runInContext(`
+    bindCanvases();
+    hasNodeDrafts = () => false;
+    selectCase = id => { state.caseId = id; state.caseGeneration++; state.canvasGeneration++; };
+    activateCanvas = id => { state.canvasId = id; state.canvasGeneration++; };
+    caseRequest = async () => ({ id: 7, snapshot: { nodes: [], edges: [] } });
+    loadGraph = async () => { if (state.caseId === 1 && !state.canvasId) await gate.promise; };
+    doSearch = () => {
+      pages.push([state.caseId, state.canvasId].join('/'));
+      state.firstScreen.graph = state.lastGraph; state.firstScreen.stats = state.stats;
+      return state.firstScreen.follow(Promise.resolve(true));
+    };
+  `, c);
+  c.projection = Promise.withResolvers();
+  return { ...h, gate, pages, select };
+}
+
+for (const target of ['case', 'canvas']) test(`early ${target} selection follows the original workbench readiness exactly once`, async () => {
+  const { context: c, gate, pages, signals, select, start } = switchingWorkbench();
+  const opening = start();
+  await flush();
+  if (target === 'canvas') {
+    gate.resolve();
+    await flush();
+    select.value = '7';
+  }
+  const change = target === 'case' ? c.openManagedCase(2, c.caseContext()) : select.onchange({ target: select });
+  await flush();
+  const pending = c.caseContext();
+  gate.resolve();
+  c.projection.resolve();
+  await Promise.all([opening, change]);
+  assert.equal(pending.caseId, 1);
+  assert.equal(pending.canvasId, 0);
+  assert.deepEqual(pages, ['1/0', target === 'case' ? '2/0' : '1/7']);
+  assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+});
+
+async function embeddedWorkbench() {
+  const h = switchingWorkbench(), { context: c, listeners } = h;
+  vm.runInContext("state.cases = [{ id: 1, name: 'A' }, { id: 2, name: 'B' }]", c);
+  const results = [], pending = [], events = {};
+  const frame = { contentDocument: {}, addEventListener(type, listener) { events[type] = listener; },
+    contentWindow: { postMessage(message) {
+      if (message.type === 'result') results.push([message.requestId, message.ok]);
+      if (message.type === 'context') pending.push(message.navigationPending);
+    } } };
+  const query = c.document.querySelector;
+  c.document.querySelector = selector => selector === '#casesFrame' ? frame : { ...query(selector), addEventListener() {}, classList: { toggle() {} } };
+  c.location = new URL(c.window.location.href);
+  c.window.FundsWorkspaceSession = { lastCanvas: () => 0, restore() {}, retainedCaseIds: () => [] };
+  c.caseRequest = async () => [{ id: 1, name: 'A' }, { id: 2, name: 'B' }];
+  c.window.FundsImportWorkflow = { restore() {}, canWrite: async () => true };
+  c.history = c.window.history;
+  c.requestAnimationFrame = () => {};
+  c.toast = () => {};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/app-navigation.js'), 'utf8'), c);
+  let instanceId = 'workspace-original';
+  const send = data => listeners.get('message')({ origin: c.location.origin, source: frame.contentWindow,
+    data: { channel: 'fundstrace:workspace', version: 1, instanceId, ...data } });
+  const request = (requestId, action = 'select-case') => send({ type: 'request', requestId, action,
+    caseId: '1', generation: 1, payload: action === 'select-case' ? { caseId: '2' } : { canvasId: '7' } });
+  const replace = async () => {
+    frame.contentDocument = {};
+    events.load();
+    instanceId = 'workspace-replacement';
+    await send({ type: 'ready' });
+  };
+  const opening = h.start();
+  await flush();
+  await send({ type: 'ready' });
+  return { ...h, opening, frame, send, request, replace, results, pending };
+}
+
+for (const phase of ['current', 'startup', 'list', 'permission', 'file', 'instance', 'document', 'window', 'canvas ABA']) test(
+  `embedded case selection keeps its initiating document and binding through ${phase}`, async () => {
+    const { context: c, gate, pages, signals, opening, request, replace, results, frame, send } = await embeddedWorkbench();
+    const held = Promise.withResolvers();
+    const read = c.caseRequest;
+    if (phase === 'permission') c.window.FundsImportWorkflow.canWrite = () => held.promise;
+    else if (phase === 'file') c.window.FundsAgentOutputs = { confirmFileClose: () => held.promise };
+    else c.caseRequest = async () => { await held.promise; return read(); };
+    const change = request('early');
+    if (phase === 'startup') await replace();
+    gate.resolve(); c.projection.resolve();
+    await opening; await flush();
+    if (phase === 'canvas ABA') { c.activateCanvas(7); c.activateCanvas(0); }
+    if (phase === 'document') frame.contentDocument = {};
+    if (phase === 'instance') await send({ type: 'ready', instanceId: 'another-instance' });
+    if (phase === 'window') frame.contentWindow = { ...frame.contentWindow };
+    if (['list', 'permission', 'file'].includes(phase)) await replace();
+    held.resolve(true);
+    await change;
+    assert.deepEqual(results, phase === 'current' ? [['early', true]] : phase === 'canvas ABA' ? [['early', false]] : []);
+    assert.deepEqual(pages, phase === 'current' ? ['1/0', '2/0'] : ['1/0']);
+    assert.equal(c.caseContext().caseId, phase === 'current' ? 2 : 1);
+    assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+  });
+
+test('a retired list cannot publish or release the next document’s selection', async () => {
+  const h = await embeddedWorkbench(), c = h.context;
+  const old = Promise.withResolvers(), next = Promise.withResolvers();
+  h.gate.resolve(); c.projection.resolve(); await h.opening;
+  c.caseRequest = () => old.promise;
+  const first = h.request('old');
+  await h.replace();
+  assert.equal(h.pending.at(-1), false);
+  await h.send({ type: 'request', action: 'select-case', requestId: 'old-instance', instanceId: 'workspace-original',
+    caseId: '1', generation: 1, payload: { caseId: '2' } });
+  assert.equal(h.pending.at(-1), false);
+  c.caseRequest = () => next.promise;
+  const second = h.request('new');
+  old.resolve([{ id: 2, name: 'old' }]); await first;
+  assert.equal(h.pending.at(-1), true);
+  assert.deepEqual(h.results, []);
+  assert.equal(c.caseContext().caseId, 1);
+  assert.equal(vm.runInContext('state.cases[1].name', c), 'B');
+  next.resolve([{ id: 2, name: 'new' }]); await second;
+  assert.deepEqual(h.results, [['new', true]]);
+  assert.deepEqual(h.pages, ['1/0', '2/0']);
+  assert.equal(h.pending.at(-1), false);
+});
+
+for (const phase of ['current', 'permission', 'snapshot', 'other activation']) test(`embedded open-canvas ownership at ${phase}`, async () => {
+  const h = await embeddedWorkbench(), c = h.context, gate = Promise.withResolvers();
+  h.gate.resolve(); c.projection.resolve(); await h.opening;
+  const reads = [];
+  if (phase === 'permission') c.window.FundsImportWorkflow.canWrite = () => gate.promise;
+  c.api = async path => { reads.push(path); await gate.promise; return { id: 7 }; };
+  const change = h.request('jump', 'open-canvas');
+  await flush();
+  if (phase === 'other activation') c.activateCanvas(7);
+  else if (phase !== 'current') await h.replace();
+  gate.resolve(true); await change;
+  assert.deepEqual(reads, phase === 'permission' ? [] : ['/api/canvases/7?case_id=1']);
+  assert.equal(c.caseContext().canvasGeneration, ['current', 'other activation'].includes(phase) ? 2 : 1);
+  assert.deepEqual(h.results, ['current', 'other activation'].includes(phase) ? [['jump', phase === 'current']] : []);
+  assert.deepEqual(h.pages, phase === 'current' ? ['1/0', '1/7'] : ['1/0']);
+});
+
+test('a real canvas rebind during startup rejects the opening and the waiting case switch', async () => {
+  const { context: c, gate, pages, signals, start } = switchingWorkbench();
+  const opening = start();
+  await flush();
+  const change = c.openManagedCase(2, c.caseContext());
+  c.activateCanvas(7); c.activateCanvas(0);
+  gate.resolve();
+  c.projection.resolve();
+  await assert.rejects(opening, /启动期间案件或画布已切换/);
+  assert.equal(await change, false);
+  assert.equal(c.caseContext().caseId, 1);
+  assert.deepEqual(pages, []);
+  assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'failed' }]);
 });
 
 test('initialization failure signals failure and never publishes a ready workbench', async () => {
