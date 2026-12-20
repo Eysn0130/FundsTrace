@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const { preferenceStore } = require('../preferences.cjs');
 const { expectedDefaultCaseSha256, resizePresentationWindow } = require('./installed-presentation-baseline.cjs');
 const { fixtureRuns, priorLibrary, restoredExpectation, assertRestored, canvasSnapshot,
-  fixtureCsv, verifyFlowSources } = require('./upgrade-data-smoke.cjs');
+  fixtureCsv, verifyCaseNames, verifyFlowSources } = require('./upgrade-data-smoke.cjs');
 const { expectedStartupBounds } = require('./installed-startup-journey.cjs');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -324,33 +324,102 @@ test('ordinary startup must move a real edge even when the prior resize was rest
   }
 });
 
+test('reentering any seeded case by name must select the original ID even after other cases are added', async t => {
+  const ready = { origin:'http://synthetic.invalid', token:'synthetic' };
+  const stored = { emptyCaseId:'3', original:{ caseId:'4' }, isolated:{ caseId:'5' } };
+  const items = [
+    { id:'5', name:'SYN prior compatibility isolated case' },
+    { id:'3', name:'SYN prior installer lifecycle case' },
+    { id:'4', name:'SYN prior compatibility populated case' },
+    { id:'8', name:'SYN prior compatibility populated case(导入1)' },
+  ];
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, ready.origin + '/api/v1/cases');
+    return Response.json({ items });
+  });
+  await verifyCaseNames(ready, stored);
+  for (const other of items.slice(0, 2)) {
+    [items[2].name, other.name] = [other.name, items[2].name];
+    await assert.rejects(verifyCaseNames(ready, stored), { code:'ERR_ASSERTION' });
+    [items[2].name, other.name] = [other.name, items[2].name];
+  }
+  items.push({ id:'6', name:items[2].name });
+  await assert.rejects(verifyCaseNames(ready, stored), { code:'ERR_ASSERTION' });
+});
+
 test('public source readback follows the new IDs but requires each original record and physical CSV row', async t => {
   let answers;
   const ready = { origin:'http://synthetic.invalid', token:'synthetic' };
-  t.mock.method(globalThis, 'fetch', async url => Response.json(answers.get(url)));
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(answers.has(url), url);
+    const body = answers.get(url);
+    return body === null ? new Response(null, { status:404 }) : Response.json(body);
+  });
   for (const [caseId, origin, isolated] of [['3','upload',false], ['4','upload',true], ['9','package',false]]) {
     const sourceId = caseId.repeat(32), sha256 = hash(fixtureCsv(isolated)), batchId = '53';
     const amounts = isolated ? ['777.77'] : ['9999999999999999.99','0.01','0.02','20.10','30.20'];
     const rows = amounts.map((amount, i) => ({ id:String(7+i), case_id:caseId, batch_id:batchId,
       trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), amount, balance:i ? null : '-0.01', currency:i<3?'CNY':'USD' }));
-    const routes = rows.map(row => ready.origin + '/api/v1/cases/' + caseId + '/flows/' + row.id + '/sources');
-    const run = async change => {
+    const base = ready.origin + '/api/v1/cases/' + caseId;
+    const routes = rows.map(row => base + '/flows/' + row.id + '/sources');
+    const profile = 'funds-trace-table-v69', filename = 'synthetic-prior-compatibility.csv';
+    const member = { member_path:'table.csv', role:'table', sha256, size_bytes:fixtureCsv(isolated).length,
+      encoding:'utf-8-sig', row_count:rows.length };
+    const details = i => ({ sheet:'', source_row:String(i+2) });
+    const run = async (change, changeReport, changeSession) => {
       answers = new Map(rows.map((row, i) => [routes[i], { case_id:caseId, flow_id:row.id, total:1,
         items:[{ source_id:sourceId, origin, source_available:origin==='upload', sha256, disposition:'imported',
+          row_kind:'table_record', parser_version:profile, sheet:'', filename, size_bytes:member.size_bytes,
+          record_details:details(i),
           source_row:i+1, member_path:'table.csv', member_row:i+2, observation_flow_id:row.id,
           observation_amount:row.amount, observation_balance:row.balance, observation_currency:row.currency }] }]));
       const item = answers.get(routes[isolated ? 0 : 1]);
       change?.(item, item.items[0]);
+      const report = { case_id:caseId, source_id:sourceId, source_available:origin==='upload', source_files:'not_included',
+        sha256, profile, filename, members:[{ ...member }], items:rows.map((row, i) => ({
+          record_no:i+1, flow_id:row.id, member_path:'table.csv', source_row:i+2, disposition:'imported',
+          record_key:hash(JSON.stringify(['funds-trace-table-v5','table.csv',sha256,i+2])), details:details(i),
+        })) };
+      changeReport?.(report, report.items.at(-1));
+      answers.set(base + '/sources/' + sourceId + '/report', changeReport === null ? null : report);
+      const sessions = { case_id:caseId, items:origin==='upload' ? [{
+        case_id:caseId, import_id:sourceId, surface:'v1', stage:'done', source_state:'retained',
+        filename, source_available:true, result:{ batch_id:batchId, source_id:sourceId,
+          table_summary:{ profile, members:[{ ...member }] } },
+      }] : [] };
+      changeSession?.(sessions, sessions.items[0]);
+      answers.set(base + '/imports?import_id=' + sourceId, sessions);
       return verifyFlowSources(ready, { caseId, rows }, origin, isolated);
     };
     assert.deepEqual(await run(), { caseId, sourceId, batchId, sha256 });
     for (const change of [
       item => { item.total = 0; item.items = []; }, item => { item.case_id = '1'; },
       (_, link) => { link.source_row = 999; }, (_, link) => { link.member_row = link.source_row; },
+      (_, link) => { link.row_kind = 'csv_record'; }, (_, link) => { link.parser_version = 'funds-trace-table-v70'; },
+      (_, link) => { link.record_details.sheet = 'other'; }, (_, link) => { link.size_bytes++; },
       (_, link) => { link.observation_flow_id = '2'; }, (_, link) => { link.sha256 = 'e'.repeat(64); },
       (_, link) => { link.observation_amount = '900.01'; }, (_, link) => { link.observation_currency = 'USD'; },
       (_, link) => { link.source_available = !link.source_available; }, (_, link) => { link.disposition = 'duplicate'; },
     ]) await assert.rejects(run(change), { code:'ERR_ASSERTION' });
+    for (const change of [
+      null, report => { report.case_id = '1'; }, report => { report.source_id = 'f'.repeat(32); },
+      report => { report.profile = 'funds-trace-table-v70'; }, report => { report.members[0].row_count++; },
+      report => { report.members[0].sha256 = 'b'.repeat(64); }, report => { report.items.pop(); },
+      (_, record) => { record.source_row--; }, (_, record) => { record.record_no++; },
+      (_, record) => { record.member_path = 'other.csv'; }, (_, record) => { record.flow_id = '2'; },
+      (_, record) => { record.record_key = 'c'.repeat(64); }, (_, record) => { record.disposition = 'removed'; },
+    ]) await assert.rejects(run(undefined, change), { code:'ERR_ASSERTION' });
+    if (origin === 'upload') {
+      for (const change of [
+        sessions => { sessions.items = []; }, (_, session) => { session.source_state = 'cleaned'; },
+        (_, session) => { session.stage = 'error'; }, (_, session) => { session.result.batch_id = '2'; },
+        (_, session) => { session.result.source_id = 'e'.repeat(32); },
+        (_, session) => { session.result.table_summary.profile = 'funds-trace-table-v70'; },
+        (_, session) => { session.result.table_summary.members = []; },
+      ]) await assert.rejects(run(undefined, undefined, change), { code:'ERR_ASSERTION' });
+    } else {
+      await assert.rejects(run(undefined, undefined, sessions => { sessions.items.push({}); }), { code:'ERR_ASSERTION' });
+    }
     if (!isolated) {
       await assert.rejects(run((_, link) => { link.source_id = 'f'.repeat(32); }), { code:'ERR_ASSERTION' });
       rows[1].batch_id = '7';

@@ -1330,7 +1330,15 @@ def verify():
     check("no-license", not (source / "license.dat").exists())
     connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
     try:
-        names = {row[0] for row in connection.execute("select name from cases").fetchall()}
+        cases = connection.execute("select id,name from cases").fetchall()
+        empty = int(fixture["emptyCaseId"])
+        for cid, name in [(empty, "SYN prior installer lifecycle case"),
+                          (int(fixture["original"]["caseId"]), "SYN prior compatibility populated case"),
+                          (int(fixture["isolated"]["caseId"]), "SYN prior compatibility isolated case")]:
+            check("case-identity", [row for row in cases if row[0] == cid or row[1] == name] == [(cid, name)])
+        check("empty-case", connection.execute("""select (select count(*) from flows where case_id=?),
+                 (select count(*) from batches where case_id=?)""", [empty, empty]).fetchone() == (0, 0))
+        names = {name for _, name in cases}
         restored = []
         if sys.argv[2] == "prior":
             check("prior-cases", names == {"默认案件", "SYN prior installer lifecycle case",
@@ -1370,6 +1378,30 @@ def verify():
             content = original.read_bytes()
             check("original-bytes", hashlib.sha256(content).hexdigest() == sha256)
             return content
+        def registration(cid, source_id, batch_id, package, sha, size, count):
+            filename, profile = "synthetic-prior-compatibility.csv", "funds-trace-table-v69"
+            key = [cid, source_id]
+            registered = connection.execute("""select origin,filename,sha256,size_bytes,row_kind,sheet,parser_version
+                from import_sources where case_id=? and source_id=?""", key).fetchall()
+            check("source-registration", registered == [
+                ("package" if package else "upload", filename, sha, size, "table_record", "", profile)])
+            members = connection.execute("""select member_path,role,sha256,size_bytes,encoding,row_count
+                from import_members where case_id=? and source_id=?""", key).fetchall()
+            check("source-member", members == [("table.csv", "table", sha, size, "utf-8-sig", count)])
+            sessions = connection.execute("""select surface,filename,suffix,sha256,size_bytes,stage,source_state,
+                json_extract_string(request_json,'$._table_profile'),result_json
+                from import_sessions where case_id=? and import_id=?""", key).fetchall()
+            if package:
+                check("package-session", not sessions)
+            else:
+                check("upload-session", len(sessions) == 1 and sessions[0][:-1] ==
+                      ("v1", filename, ".csv", sha, size, "done", "retained", profile))
+                receipt = json.loads(sessions[0][-1] or "{}")
+                summary = receipt.get("table_summary") or {}
+                check("upload-session", receipt.get("source_id") == source_id and receipt.get("batch_id") == batch_id
+                      and summary.get("profile") == profile and summary.get("members") == [
+                          dict(member_path="table.csv", role="table", sha256=sha, size_bytes=size,
+                               encoding="utf-8-sig", row_count=count)])
         seeds = {item["caseId"]: item for item in fixture["sources"]}
         check("original-cases", len(fixture["sources"]) == 2 and
               set(seeds) == {fixture["original"]["caseId"], fixture["isolated"]["caseId"]})
@@ -1398,22 +1430,35 @@ def verify():
             check("source-facts", [(row["trade_no"], row["amount"], row["balance"], row["currency"]) for row in rows] ==
                   [(row[0], row[6], row[7] or None, row[8]) for row in records])
             linked = connection.execute("""
-                select f.trade_no, s.sha256, x.source_row, x.disposition, s.origin,
-                       r.member_path, r.source_row, r.disposition, b.id, x.source_id
+                select f.trade_no, x.source_row, x.disposition, b.id, x.source_id
                 from flow_sources x left join flows f on x.case_id=f.case_id and x.flow_id=f.id
-                left join import_sources s on s.case_id=x.case_id and s.source_id=x.source_id
-                left join import_records r on r.case_id=x.case_id and r.source_id=x.source_id and r.record_no=x.source_row
                 left join import_source_operations o on o.case_id=x.case_id and o.source_id=x.source_id
                   and o.batch_id=f.batch_id and o.active
                 left join batches b on b.case_id=x.case_id and b.id=o.batch_id
                 where x.case_id=? order by f.trade_no""", [cid]).fetchall()
             check("package-sources" if package else "upload-sources",
                   len({row[-1] for row in linked}) == 1 and [row[:-1] for row in linked] == [
-                      (row[0], seed["sha256"], i, "imported", "package" if package else "upload",
-                       "table.csv", i + 1, "imported", int(after[row[0]]["batch_id"])) for i, row in enumerate(records, 1)])
+                      (row[0], i, "imported", int(after[row[0]]["batch_id"])) for i, row in enumerate(records, 1)])
             active_id = linked[0][-1]
+            batch_id = rows[0]["batch_id"]
+            active = connection.execute("""select source_id,cast(batch_id as varchar) from import_source_operations
+                where case_id=? and active""", [cid]).fetchall()
+            check("active-operation", active == [(active_id, batch_id)])
+            registration(cid, active_id, batch_id, package, seed["sha256"], len(content), len(records))
             if not package and active_id != seed["sourceId"]:
                 original_bytes(active_id, seed["sha256"])
+                # P5 retires the old operation, but keeps its original upload and receipt.
+                registration(cid, seed["sourceId"], previous["rows"][0]["batch_id"], False,
+                             seed["sha256"], len(content), len(records))
+            journal = connection.execute("""select record_no,member_path,source_row,disposition,record_key,
+                json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row')
+                from import_records where case_id=? and source_id=? order by record_no""", [cid, active_id]).fetchall()
+            check("source-journal", len(journal) == len(records))
+            for i, record in enumerate(journal, 1):
+                physical = i + 1
+                identity = json.dumps(["funds-trace-table-v5", "table.csv", seed["sha256"], physical], separators=(",", ":"))
+                check("source-journal", record == (i, "table.csv", physical, "imported",
+                      hashlib.sha256(identity.encode()).hexdigest(), "", str(physical)))
             new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
             trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
             trade_after = {row["id"]: row["trade_no"] for row in rows}
