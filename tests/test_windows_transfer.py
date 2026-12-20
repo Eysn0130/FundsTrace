@@ -66,7 +66,8 @@ def test_backend_resource_transfer_preserves_historical_manifest():
     assert set(checked) == set(files)
 
 
-@pytest.mark.parametrize("fault", [None, "omitted", "extra", "changed", "missing-entry", "missing-chunk", "unsafe"])
+@pytest.mark.parametrize("fault", [None, "omitted", "extra", "changed", "missing-entry", "missing-chunk", "unsafe",
+                                   "extra-chunk", "substitute"])
 def test_dual_entry_assets_match_the_packaged_payload(fault):
     files, _ = backend_resources(licenses=BACKEND_LICENSES)
     resources = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
@@ -79,9 +80,18 @@ def test_dual_entry_assets_match_the_packaged_payload(fault):
         assets.remove("assets/ImportDialog-CctpMhkp.js")
     if fault == "unsafe":
         assets.append("assets/private.txt")
+    if fault == "extra-chunk":
+        assets.append("assets/other-12345678.js")
+    if fault == "substitute":
+        assets[2] = "assets/main-not-the-entry-Crf-gG2X.css"
     frontend = {"frontend/dist/" + name: hashlib.sha256(name.encode()).hexdigest() for name in assets}
     resources.update(frontend)
-    packaged = {prefix + name: {"sha256": sha} for name, sha in frontend.items()}
+    packaged = {prefix + name: {"sha256": sha, "bytes": len(files.get(name, name))} for name, sha in resources.items()}
+    # Earlier dual-entry revisions did not yet ship the desk or review procedures.
+    def source_file(name):
+        if name == "scripts/build_desktop_backend.py":
+            return b'STATIC_NAMES = ("graph-selection.js",)\n'
+        return files[name]
     if fault == "omitted":
         del packaged[prefix + "frontend/dist/index.html"]
     if fault == "extra":
@@ -89,10 +99,10 @@ def test_dual_entry_assets_match_the_packaged_payload(fault):
     if fault == "changed":
         packaged[prefix + "frontend/dist/assets/import-entry.js"]["sha256"] = "a" * 64
     if fault is None:
-        assert transfer.verify_backend_resources(resources, files.__getitem__, packaged=packaged) == len(files)
+        assert transfer.verify_backend_resources(resources, source_file, packaged=packaged) == len(files)
     else:
         with pytest.raises(AssertionError):
-            transfer.verify_backend_resources(resources, files.__getitem__, packaged=packaged)
+            transfer.verify_backend_resources(resources, source_file, packaged=packaged)
 
 
 @pytest.mark.parametrize("fault", [None, "branch", "fork", "hash", "empty", "oversize"])

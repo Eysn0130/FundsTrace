@@ -12,6 +12,9 @@ import zipfile
 import pytest
 
 from scripts import transfer_windows_candidate as transfer
+from test_fresh_release_evidence import fresh_candidate
+from test_release_evidence import candidate, standard_contents
+from test_windows_transfer import STARTUP_CLOSE_CHECKS, startup_close_report
 
 
 TAG = "v0.1.6"
@@ -486,7 +489,7 @@ def test_standard_archive_is_identical_despite_mtime_and_creation_order(tmp_path
         assert all(info.external_attr >> 16 == 0o100644 for info in archive.infolist())
 
 
-def test_standard_archive_excludes_only_known_preparation_diagnostic(tmp_path):
+def test_standard_archive_excludes_known_preparation_diagnostic(tmp_path):
     folder = tmp_path / "standard-user"
     folder.mkdir()
     evidence = {"report.json": b'{"status":"passed"}', "window.png": b"\x89PNG\r\nsynthetic"}
@@ -498,6 +501,112 @@ def test_standard_archive_excludes_only_known_preparation_diagnostic(tmp_path):
     with zipfile.ZipFile(output) as archive:
         assert set(archive.namelist()) == set(evidence)
         assert {name: archive.read(name) for name in archive.namelist()} == evidence
+
+
+def startup_close_diagnostic():
+    return {"schemaVersion": 1, "status": "passed", "failedCheck": None,
+            "checks": dict.fromkeys((*STARTUP_CLOSE_CHECKS, "installedStartupCloseInstrumentation",
+                                     "ciSyntheticUser", "installedExecutableStarted",
+                                     "isolatedPresentationPreferencesRestored"), True),
+            "startupClose": {"businessRendererPausedBeforeScript": True, "backendOriginObserved": True,
+                             "keptPausedForNativeClose": True,
+                             "nativeCaption": {"schemaVersion": 1, "status": "passed",
+                                               "failedCheck": None, "processBound": True,
+                                               "interaction": {"CloseButtonClicked": True,
+                                                               "WindowClosedObserved": True}}},
+            "mainProcessErrorMarkers": {"objectDestroyed": False, "javascriptErrorInMainProcess": False,
+                                        "uncaughtException": False}}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("rendererFaults", [{"kind": "exception"}]), ("startupNativeFailure", {"action": "CaptionClose"}),
+    ("failure", "exception"), ("startupFailure", "failed"), ("failureDetail", "failure detail"),
+    ("mainProcessErrorMarkers", {}), ("instrumentationFailed", 0),
+    ("nativeCaption.failureCode", "NATIVE_CLOSE_FAILED"), ("nativeCaption.failureDetail", "bad state"),
+    ("nativeCaption.reason", "input unavailable"), ("nativeCaption.processBound", False),
+    ("nativeCaption.schemaVersion", True),
+])
+def test_startup_close_diagnostic_rejects_contradictory_success(field, value):
+    helper = startup_close_diagnostic()
+    target = helper["startupClose"]["nativeCaption"] if field.startswith("nativeCaption.") else helper
+    target[field.split(".")[-1]] = value
+    with pytest.raises(AssertionError):
+        transfer.verify_startup_close_diagnostic(helper)
+
+
+@pytest.mark.parametrize("account", ["standard-user", "fresh-standard-user"])
+@pytest.mark.parametrize("fault", [None, "unknown", "symlink", "directory", "failed", "partial", "wrong-type",
+                                   "duplicate", "substitute", "declared", "false-gate", "schema", "failed-check",
+                                   "main-process-error", "not-paused", "caption-failed", "still-open",
+                                   "instrumentation-error", "caption-failed-check"])
+def test_startup_close_diagnostic_never_enters_or_replaces_public_evidence(candidate, tmp_path, account, fault):
+    base, _, fresh = fresh_candidate(candidate, version="0.2.1")
+    files = standard_contents(base) if account == "standard-user" else fresh
+    app = json.loads(files["native-installed-app-smoke.json"])
+    select = transfer.standard_evidence_files if account == "standard-user" else transfer.fresh_evidence_files
+    members = select(transfer.data(base / "windows-candidate.json"), "v0.2.1", app)
+    assert members == set(files) and len(members) == 13
+    installer = json.loads(files["native-installer-smoke.json"])
+    gate = startup_close_report("0.2.1")
+    gate["checks"].update(installer["checks"])
+    files["native-installer-smoke.json"] = json.dumps({**installer, **gate}).encode()
+    folder = tmp_path / account
+    folder.mkdir()
+    for name, content in files.items():
+        (folder / name).write_bytes(content)
+    clean = tmp_path / "without-helper.zip"
+    transfer.standard_archive(folder, clean, members)
+    helper = startup_close_diagnostic()
+    diagnostic = folder / "startup-close.json"
+    if fault == "unknown":
+        diagnostic = folder / "startup-close-extra.json"
+    elif fault == "failed":
+        helper["status"] = "failed"
+    elif fault == "partial":
+        del helper["checks"][STARTUP_CLOSE_CHECKS[0]]
+    elif fault == "wrong-type":
+        helper["checks"][STARTUP_CLOSE_CHECKS[1]] = 1
+    elif fault == "schema":
+        helper["schemaVersion"] = True
+    elif fault == "failed-check":
+        helper["failedCheck"] = "noMainProcessErrors"
+    elif fault == "main-process-error":
+        helper["mainProcessErrorMarkers"]["uncaughtException"] = True
+    elif fault == "instrumentation-error":
+        helper["instrumentationFailed"] = True
+    elif fault == "caption-failed-check":
+        helper["startupClose"]["nativeCaption"]["failedCheck"] = "nativeCaptionInteraction"
+    elif fault == "not-paused":
+        helper["startupClose"]["keptPausedForNativeClose"] = False
+    elif fault == "caption-failed":
+        helper["startupClose"]["nativeCaption"]["status"] = "failed"
+    elif fault == "still-open":
+        helper["startupClose"]["nativeCaption"]["interaction"]["WindowClosedObserved"] = False
+    elif fault == "substitute":
+        (folder / "native-installer-smoke.json").unlink()
+    elif fault == "declared":
+        members.add(diagnostic.name)
+    elif fault == "false-gate":
+        gate["startupCloseChecks"][STARTUP_CLOSE_CHECKS[0]] = False
+        (folder / "native-installer-smoke.json").write_text(json.dumps({**installer, **gate}))
+    if fault == "symlink":
+        diagnostic.symlink_to(folder / "native-installer-smoke.json")
+    elif fault == "directory":
+        diagnostic.mkdir()
+    elif fault == "duplicate":
+        diagnostic.write_text('{"status":"failed",' + json.dumps(helper)[1:])
+    else:
+        diagnostic.write_text(json.dumps(helper))
+    output = tmp_path / "selected.zip"
+    if fault is None:
+        transfer.standard_archive(folder, output, members)
+        assert output.read_bytes() == clean.read_bytes()
+        with zipfile.ZipFile(output) as archive:
+            assert {name: archive.read(name) for name in archive.namelist()} == files
+    else:
+        with pytest.raises((AssertionError, ValueError)):
+            transfer.standard_archive(folder, output, members)
+        assert not output.exists()
 
 
 @pytest.mark.parametrize("change", ["missing", "unknown", "directory", "symlink"])
