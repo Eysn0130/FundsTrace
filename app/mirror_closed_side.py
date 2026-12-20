@@ -50,8 +50,9 @@ The proof reads registered observations only. A caller that adopts a model's
 conclusion also rereads the original cells of the pair it publishes.
 """
 from bisect import bisect_left, bisect_right
-from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from collections import defaultdict
+from datetime import datetime, time, timedelta
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -60,7 +61,7 @@ from typing import NamedTuple
 from . import account_keys, balance_chain, counterparty, db, mirror_pairs, time_precision
 
 
-POLICY = "mirror-closed-side-v4"
+POLICY = "mirror-closed-side-v5"
 # The widest booking delay the proof allows between the two sides of one transfer.
 HORIZON = mirror_pairs.RULE_DAYS
 # Any record that could compete within this range refuses the proof, closed or not.
@@ -117,8 +118,92 @@ def _precision(case_id, rows):
     return dated
 
 
+def _scan_windows(sample, low, high):
+    """From this ledger's wall window to the two possible comparison clocks.
+
+    Keep the ledger's own wall window for bare records too, even if a legacy
+    ledger offset is outside the supported range. Never assign a zone to them.
+    """
+    shift = mirror_pairs._clamped
+    if sample["trade_time_utc"] is None:
+        return {"unqualified": (low, high),
+                "utc": (shift(low, -mirror_pairs._BARE_AHEAD), shift(high, mirror_pairs._BARE_BEHIND))}
+    offset = sample["trade_time"] - sample["trade_time_utc"]
+    start, end = shift(low, -offset), shift(high, -offset)
+    return {"utc": (start, end),
+            "unqualified": (min(low, shift(start, -mirror_pairs._BARE_BEHIND)),
+                            max(high, shift(end, mirror_pairs._BARE_AHEAD)))}
+
+
+def _include(bounds, sample, low, high):
+    key = sample["self_account"], sample["currency"], sample["amount"]
+    for start, end in _scan_windows(sample, low, high).values():
+        first, last = bounds.get(key, (start, end))
+        bounds[key] = min(first, start), max(last, end)
+
+
+def _journal_reach(record, data):
+    """Use the retained transaction clock, including rows with only a balance-chain digest."""
+    from .table_import import _time
+
+    raw = data.get("row") or {}
+    utc, wall = raw.get("trade_time_utc"), raw.get("trade_time")
+    if not raw and not record["time_evidence_limited"]:
+        clocks = {(item["utc"], item["wall_clock"]) for item in json.loads(record["time_evidence"] or "{}").get("values", ())
+                  if item["role"] in {"transaction", "unspecified"}}
+        if len(clocks) == 1:
+            utc, wall = clocks.pop()
+    stamp = datetime.fromisoformat(utc).replace(tzinfo=None) if utc else _time(wall) if wall else None
+    if stamp is None or "conflicting_time" in data.get("issues", ()):
+        return "unqualified", datetime.min, datetime.max
+    if not utc and stamp.time() == time.min:
+        end = datetime.combine(stamp.date(), time.max)
+    elif not stamp.second and not stamp.microsecond and not time_precision.writes_seconds(record, stamp=stamp):
+        end = mirror_pairs._clamped(stamp, mirror_pairs._MINUTE)
+    else:
+        end = stamp if stamp.microsecond else mirror_pairs._clamped(stamp, mirror_pairs._SECOND)
+    return "utc" if utc else "unqualified", stamp, end
+
+
+def _journal_competitors(case_id, bounds, movements):
+    """The ten-day scan also needs amount, direction and peer, unlike a balance gap."""
+    accounts = {balance_chain.account_key(own): own for own, _, _ in bounds}
+    with db.raw_rows("""select
+            json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
+            json_extract_string(r.details_json,'$.balance_chain_row') facts,
+            json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+        from import_records r left join import_source_operations o
+          on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
+            [case_id]) as records:
+        for index, record in enumerate(records):
+            data = json.loads(record["evidence"] or "{}")
+            raw = data.get("row") or {}
+            if raw:
+                own, unit, amount = raw["self_account"], raw["currency"], abs(Decimal(raw["amount"]))
+            else:
+                key, entry = balance_chain.pending_entry(record["facts"])
+                if not key or key[0] not in accounts:
+                    continue
+                own, unit = accounts[key[0]], key[1]
+                amount = entry.movements[0] if entry.movements else None
+            if "invalid_currency" in data.get("issues", ()):
+                unit = ""
+            if (own, unit, amount) not in bounds and unit and amount is not None:
+                continue
+            basis, start, end = _journal_reach(record, data)
+            direction = data.get("direction")
+            peer = "payee" if direction == "out" else "payer"
+            other = data.get("counterparty") or {}
+            account = raw.get(peer + "_account") or other.get("account")
+            name = raw.get(peer + "_name") or other.get("name")
+            movements.setdefault((own, unit, amount), []).append(
+                (("journal", index), basis, start, end, direction, account, name))
+
+
 def _movements(case_id, bounds):
-    """Fetch from the start of the first day. Test exact overlap per group below."""
+    """Prefetch the union on comparison clocks, including the whole first day."""
     movements = {}
     if not bounds:
         return movements
@@ -128,55 +213,48 @@ def _movements(case_id, bounds):
                    cast(unnest(?::varchar[]) as decimal(18,2)) amount,
                    unnest(?::timestamp[]) low, unnest(?::timestamp[]) high)
         select f.id, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
-            f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time
+            f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time, f.trade_time_utc,
+            case when f.trade_time_utc is null then 'unqualified' else 'utc' end basis
         from {db.case_flows(case_id)} f join keys k on f.self_account=k.account and f.currency=k.currency
-          and f.amount=k.amount and (f.trade_time is null or f.trade_time between cast(k.low as date) and k.high)
+          and f.amount=k.amount and (f.trade_time is null or coalesce(f.trade_time_utc,f.trade_time)
+              between cast(k.low as date) and k.high)
         where f.case_id=?""",
             [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
              [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id])
     dated = _precision(case_id, rows)
     for row in rows:
-        # The scan bounds already use this ledger's wall clock, even for zoned records.
-        row["basis"] = "unqualified"
-        if row["trade_time"] is not None:
-            row["until"] = mirror_pairs._reach(row, dated)[1]
-        movements.setdefault((row["self_account"], row["currency"], row["amount"]), []).append(row)
-
-    # These journal rows have no flow ID. Keep each distinct from every posted
-    # observation; a missing time cannot put a matching movement outside the scan.
-    records = balance_chain.untimed_records(db.q_raw(balance_chain.UNTIMED_SQL, [case_id]))
-    for index, item in enumerate(records):
-        try:
-            amount = Decimal(str(item.get("amount")))
-        except InvalidOperation:
-            continue
-        key = item.get("self_account"), item.get("currency"), amount
-        if amount.is_finite() and key in bounds:
-            movements.setdefault(key, []).append({
-                **item, "id": ("untimed", index), "trade_time": None,
-                "raw_payer_account": item["payer_account"], "raw_payee_account": item["payee_account"]})
+        start, end = mirror_pairs._reach(row, dated) if row["trade_time"] is not None else (datetime.min, datetime.max)
+        key = row["self_account"], row["currency"], row["amount"]
+        for mover, peer, direction in (("payer", "payee", "out"), ("payee", "payer", "in")):
+            if row[mover + "_account"] == row["self_account"]:
+                account = row[peer + "_account"]
+                if row["raw_" + peer + "_account"] != account:
+                    account = None
+                movements.setdefault(key, []).append(
+                    (row["id"], row["basis"], start, end, direction, account, row[peer + "_name"]))
+    _journal_competitors(case_id, bounds, movements)
     return movements
 
 
 def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None):
-    """Records of `own`'s ledger in [low, high] that could be the other booking of a transfer between
-    these two accounts: the same movement, with a counterparty that is this peer or that the record
-    does not show to be someone else (blank, partial, a placeholder, or another number under the peer's name).
-    `snapshot` (`Snapshot`): the same records, read once for many groups."""
-    paying = sample["self_account"] == sample["payer_account"]
-    end = "payee" if paying else "payer"
-    mover = "payer_account" if paying else "payee_account"
-    key = own, sample["currency"], sample["amount"]
-    movements = snapshot.movements if snapshot is not None else _movements(case_id, {key: (low, high)})
+    """Same movement, with the given peer or one that cannot be distinguished from it."""
+    direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
+    windows = _scan_windows(sample, low, high)
+    if snapshot is None:
+        bounds = {}
+        _include(bounds, sample, low, high)
+        movements = _movements(case_id, bounds)
+    else:
+        movements = snapshot.movements
     found = set()
-    for row in movements.get(key, ()):
-        if row[mover] != own or (row["trade_time"] is not None and (row["trade_time"] > high or row["until"] < low)):
-            continue
-        account, name = row[end + "_account"], row[end + "_name"]
-        elsewhere = (_written(account) and row["raw_" + end + "_account"] == account != peer
-                     and not (name and name in names))
-        if not elsewhere:
-            found.add(row["id"])
+    for unit in (sample["currency"], ""):
+        for amount in (sample["amount"], None):
+            for key, basis, start, end, side, account, name in movements.get((own, unit, amount), ()):
+                left, right = windows[basis]
+                if start > right or end < left or side in ("in", "out") and side != direction:
+                    continue
+                if not (_written(account) and account != peer and not (name and name in names)):
+                    found.add(key)
     return found
 
 
@@ -220,10 +298,7 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
             continue
         windows = closure_spans(group, scan)
         for side, rows in (("payer", group.payers), ("payee", group.payees)):
-            own, currency, low, high = windows[side]
-            key = (own, currency, rows[0]["amount"])
-            known = bounds.get(key, (low, high))
-            bounds[key] = (min(low, known[0]), max(high, known[1]))
+            _include(bounds, rows[0], *windows[side][2:])
     return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds))
 
 
@@ -237,12 +312,31 @@ def _closures(case_id, groups, horizon):
     ledgers = {(own, currency) for own, currency, _, _ in spans}
     timelines, intervals, undated, withheld, reach = balance_chain._movement_index(case_id, ledgers)
 
+    # A wall-clock slice can skip a row from a different offset, even past
+    # its nearest bookend. Check its coverage on both bases independently.
+    periods = defaultdict(list)
+    for (own, unit), (_, ledger) in timelines.items():
+        account = balance_chain.account_key(own)
+        for row in ledger:
+            low, high = reach(row)
+            start = mirror_pairs._clock(row)
+            periods[account, unit, row["trade_time_utc"] is not None].append(
+                (start, mirror_pairs._clamped(start, high - low)))
+    posted = mirror_pairs._movement_counts(periods)
+    pending = mirror_pairs._unresolved_movements(case_id)
+
     def closes(span, members=None):
         own, currency, start, end = span
         key = own, currency
         clocks, ledger = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if key in undated:
+        if key in undated or first == last:
+            return False
+        sample = ledger[first]
+        offset = sample["trade_time"] - mirror_pairs._clock(sample)
+        window = (own, currency, sample["trade_time_utc"] is not None,
+                  mirror_pairs._clamped(start, -offset), mirror_pairs._clamped(end, -offset))
+        if pending(*window) or posted(*window) != last - first:
             return False
         if members is None:
             if first == 0 or last == len(clocks):
