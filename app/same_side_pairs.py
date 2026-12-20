@@ -993,11 +993,34 @@ def ledger_conflicts(case_id, legs):
             if key in seen:
                 blocked.add(leg)
             seen.add(key)
-    if not db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
+    if db.q_raw("select 1 from source_number_cells where case_id=? and kind='issued' limit 1", [case_id]):
+        blocked.update(_number_conflicts(case_id, legs))
+    # Check before account_identity borrows a leg's endpoints. A previous
+    # same_side_folds may itself contain ledger folds, so only use the
+    # independently resolved groups, never those old representatives.
+    from . import mirror_pairs
+    mirror = list(mirror_pairs.standing_constraints(case_id))
+    answered = db.q_raw("select 1 from same_side_decisions where case_id=? limit 1", [case_id])
+    if not mirror and not answered:
         return blocked
+    folds, apart = [], None
+    # An uninvolved record can connect two observations only through its
+    # leg ID, which is already shared by all members of the proposed leg.
+    involved = {flow for left, right, _ in mirror for flow in (left, right)}
+    if answered or db.q_raw("select 1 from same_side_folds where case_id=? limit 1", [case_id]):
+        classes, apart, _, _ = _resolve(case_id, *_groups(case_id))
+        folds = [(flow, root) for root, members in classes.sets.items() if len(members) > 1 for flow in members]
+        involved.update(classes.parent)
+        involved.update(flow for pair in apart.pairs for flow in pair)
+    eligible = [(flow, legs[flow]) for flow in involved if flow in legs and legs[flow] not in blocked]
+    _, conflicts = _ledger_components(folds, eligible, apart, mirror)
+    return blocked | {leg for flow, leg in eligible if flow in conflicts}
+
+
+def _number_conflicts(case_id, legs):
     # The mapped trade_no was compared by the ledger reader. These are the
     # additional original columns, by heading and role, never row ordinals.
-    numbers = {}
+    numbers, blocked = {}, set()
     ids = sorted(legs)
     for start in range(0, len(ids), 4096):
         for flow, records in _rows(case_id, ids[start:start + 4096]).items():
@@ -1009,20 +1032,13 @@ def ledger_conflicts(case_id, legs):
     return blocked
 
 
-def _with_ledger_legs(case_id, folds, apart=None):
-    """``folds`` with the records that state one leg of one ledger more than once (two exports of the
-    ledger, ``account_identity``): one payment for every reader of ``same_side_folds``, kept under the
-    record that states it most fully. A class that holds such a leg and records judged one here is one
-    class, kept under the record kept here (the user's answer or the rule), so that what was judged
-    shows as before."""
-    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
-        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
-        [case_id])]
-    if not legs:
-        return folds
-    separated = apart and (apart.pairs or apart.cliques)
-    if not folds and not separated:
-        return legs
+def _ledger_components(folds, legs, apart, mirror):
+    """Proposed same-side representatives and members of conflicting components.
+
+    Freeze the same-side representatives *before* connecting matching
+    records across books. The latter links carry constraints only: they
+    never turn a receipt into a same-side copy of a payment.
+    """
     parent = {}
 
     def find(flow_id):
@@ -1032,13 +1048,29 @@ def _with_ledger_legs(case_id, folds, apart=None):
 
     for flow_id, kept in (*folds, *legs):
         parent[find(flow_id)] = find(kept)
-    # Two otherwise legal joins can bridge a pair or group ruled separate.
-    # Reject the conflicting ledger component as a whole, keeping the original
-    # same-side decisions and their chosen representatives intact.
-    blocked = set()
-    if separated:
-        blocked = {find(left) for left, right in apart.pairs
-                   if left in parent and right in parent and find(left) == find(right)}
+    kept = {}
+    for flow_id, leg in (*folds, *legs):
+        kept.setdefault(find(flow_id), leg)
+    proposed = {flow: kept[find(flow)] for flow in parent}
+    # A fold must neither override a separation nor replace two distinct
+    # confirmed partners with just the later one. Both books can contain
+    # compatible copies of the same pair.
+    partners, conflicts, separated = {}, set(), []
+    for left, right, relation in mirror:
+        if relation == "separate":
+            separated.append((left, right))
+            continue
+        one, other = proposed.get(left, left), proposed.get(right, right)
+        for side, peer in ((one, other), (other, one)):
+            if side == peer or partners.setdefault(side, peer) != peer:
+                conflicts.add(side)
+        parent[find(left)] = find(right)
+    if apart:
+        separated.extend(apart.pairs)
+    blocked = {find(flow) for flow in conflicts}
+    blocked.update(find(left) for left, right in separated
+                   if left in parent and right in parent and find(left) == find(right))
+    if apart:
         for _, roots in apart.cliques:
             seen = {}
             for flow_id, original in roots.items():
@@ -1047,11 +1079,22 @@ def _with_ledger_legs(case_id, folds, apart=None):
                 root = find(flow_id)
                 if seen.setdefault(root, original) != original:
                     blocked.add(root)
-    kept = {}
-    for flow_id, leg in (*folds, *legs):
-        kept.setdefault(find(flow_id), leg)
-    return ([(flow, rep) for flow, rep in folds if find(flow) in blocked]
-            + [(flow, kept[find(flow)]) for flow in sorted(parent) if find(flow) not in blocked])
+    return proposed, {flow for flow in proposed if find(flow) in blocked}
+
+
+def _with_ledger_legs(case_id, folds, apart=None, mirror=()):
+    """Keep existing same-side representatives and reject conflicting ledger components as a whole."""
+    legs = [(row["flow_id"], row["leg"]) for row in db.q_raw(
+        "select flow_id,leg from standing_ledger_leg_folds where case_id=? and held is null order by leg,flow_id",
+        [case_id])]
+    if not legs:
+        return folds
+    mirror = list(mirror)
+    if not folds and not mirror and not (apart and (apart.pairs or apart.cliques)):
+        return legs
+    proposed, blocked = _ledger_components(folds, legs, apart, mirror)
+    return ([(flow, rep) for flow, rep in folds if flow in blocked]
+            + [(flow, proposed[flow]) for flow in sorted(proposed) if flow not in blocked])
 
 
 def rebuild(case_id):
@@ -1084,7 +1127,8 @@ def rebuild(case_id):
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
-    folds = _with_ledger_legs(case_id, folds, apart)
+    from . import mirror_pairs
+    folds = _with_ledger_legs(case_id, folds, apart, mirror_pairs.standing_constraints(case_id))
     before = (
         {(row["group_key"], row["flow_id"]) for row in db.q_raw(
             "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},
@@ -1521,10 +1565,8 @@ def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
     the user told apart, or that no pending group joins, are two payments.
     """
     from . import mirror_pairs
-    facts, _, _ = mirror_pairs._standing(case_id)
     same, told_apart = defaultdict(set), defaultdict(set)
-    for pair, (relation, _) in facts.items():
-        first, second = sorted(pair)
+    for first, second, relation in mirror_pairs.standing_constraints(case_id):
         target = same if relation == "same" else told_apart
         target[first].add(second)
         target[second].add(first)
@@ -1555,6 +1597,45 @@ def _named(case_id, decision_ids):
                            f"{row['created_at_utc'].isoformat(sep=' ', timespec='minutes')} UTC" for row in found[:4]) + "）"
 
 
+def _touches_ledger(case_id, named, previous_mirror):
+    """Follow the previous payment classes, including an answer just withdrawn.
+
+    A changed receipt can release a held debit on the other book. Use the
+    old representatives only to find affected legs, never as new evidence.
+    """
+    if not db.q_raw("select 1 from ledger_leg_folds where case_id=? limit 1", [case_id]):
+        return False
+    if previous_mirror is None:
+        from . import mirror_pairs
+        previous_mirror, _ = mirror_pairs._standing_facts(case_id)
+    connected = _Classes()
+    for pair, (relation, _) in previous_mirror.items():
+        if relation == "same":
+            connected.union(*pair)
+    involved = sorted(set(named) | connected.parent.keys())
+    for row in db.q_raw("""select flow_id,kept_id from same_side_folds
+            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, involved]):
+        connected.union(row["flow_id"], row["kept_id"])
+    roots = {connected.find(flow) for flow in named}
+    affected = {member for root in roots for member in connected.members(root)}
+    return bool(db.q_raw("""select 1 from ledger_leg_folds l left join same_side_folds s
+            on s.case_id=l.case_id and s.flow_id=l.flow_id
+            where l.case_id=? and coalesce(s.kept_id,l.flow_id) in (select unnest(?::bigint[])) limit 1""",
+                         [case_id, sorted(affected)]))
+
+
+def rebuild_after_decision(case_id, named, *, previous_mirror=None):
+    """An answer can invalidate or release a ledger fold even if no card alias changed."""
+    from . import account_identity, event_resolution, mirror_pairs
+    if _touches_ledger(case_id, named, previous_mirror):
+        account_identity.readings_changed(case_id)
+        event_resolution.rebuild(case_id, force_full=True)
+        return
+    if previous_mirror is None:
+        rebuild(case_id)
+    mirror_pairs.rebuild(case_id)
+
+
 def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope="pair", actor="user"):
     """Record one answer about two flows (or every pair) of a pending group and refresh the counts.
 
@@ -1570,7 +1651,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
     """
     from datetime import datetime, timezone
     from uuid import uuid4
-    from . import analysis_snapshot, mirror_pairs
+    from . import analysis_snapshot
     from .services.cases import ServiceError
     if verdict not in VERDICTS or scope not in ("pair", "group"):
         raise ServiceError(422, "same_side_pair_invalid", "认定只能是同一笔、不是同一笔或撤回认定")
@@ -1643,8 +1724,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
         dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
         if dormant is not None:
             raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
-        rebuild(case_id)
-        mirror_pairs.rebuild(case_id)
+        rebuild_after_decision(case_id, named)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}

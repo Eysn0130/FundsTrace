@@ -3991,6 +3991,19 @@ def _standing_facts(case_id):
     return facts, rows
 
 
+def standing_constraints(case_id):
+    """Pair constraints on current observations, before any proposed ledger fold.
+
+    Use the same replay as the review modal (including replacements and
+    re-bound sources). Projecting onto representatives first can erase a
+    separation when two different pairs then have the same key.
+    """
+    facts, _ = _standing_facts(case_id)
+    for pair, (relation, _) in facts.items():
+        left, right = sorted(pair)
+        yield left, right, relation
+
+
 def _applies(pair, fact, rows, decisions, classes=None):
     """The two records through which a standing fact applies now, else None.
 
@@ -4564,7 +4577,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from datetime import datetime, timezone
     from uuid import uuid4
     from fastapi import HTTPException
-    from . import analysis_snapshot
+    from . import analysis_snapshot, same_side_pairs
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -4676,7 +4689,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
-        rebuild(case_id)
+        same_side_pairs.rebuild_after_decision(case_id, named, previous_mirror=standing)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
