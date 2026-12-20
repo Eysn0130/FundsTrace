@@ -330,3 +330,68 @@ def test_package_drawings_wait_for_the_restored_ledger(client, database, make_ca
         assert db.q_raw("select unnest(drawn_ids::bigint[]) id from trace_requests where case_id=?", [case]) == (
             [{"id": int(out)}] if confirmed else [])
     assert trace(client, case, anchor)["picked_ids"] == ([out] if confirmed else [])
+
+
+@pytest.mark.parametrize("state", [None, "unread:memory", "ledger-identity-v5", account_identity.POLICY + "+taking-up"])
+def test_no_successful_reading_can_leave_a_stale_drawing(client, database, make_case, monkeypatch, state):
+    cid, _, anchor, _, manual, old = _joined_step(client, make_case)
+    # A pre-upgrade writer could save drawings without carrying the
+    # identities that justified them. Keep the requests and old revision.
+    if state is None:
+        db.x("delete from ledger_identity_state where case_id=?", [cid])
+    else:
+        db.x("update ledger_identity_state set policy=? where case_id=?", [state, cid])
+    monkeypatch.setattr(account_identity, "_coinciding", lambda case_id: {})
+    _reopen(database, monkeypatch, "on")
+    for phase in ("first", "refresh", "cold"):
+        if phase == "cold":
+            _reopen(database, monkeypatch, "on")
+        if phase != "first":
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(30)
+            client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+        view = graph(client, cid)
+        assert _export(client, cid, old).status_code == 409
+        assert set(view["tracked_ids"]) == {int(anchor), int(manual)}
+        assert view["analysis_revision"] == _stats(client, cid, 15, "1154.09")
+        _workbook(client, cid, view, 2, "142.03", 2)
+
+
+@pytest.mark.parametrize("rejoin", [True, False])
+def test_an_automatic_step_is_reported_only_after_restored_books_settle(client, make_case, monkeypatch, rejoin):
+    cid = make_case()
+    # The short identical-book rule cannot prove a pair with different
+    # tail rows. The common stretch independently meets the balance bar.
+    rows = _busy(100)
+    payee = "6222000033339876"
+    amount = Decimal("100.03")
+    balance = rows[-1][4]
+    credit = (datetime(2026, 1, 24, 23, 58, 20), COUNTERS[1], "贷", amount, balance + amount, "SYN-200")
+    debit = (datetime(2026, 1, 25, 0, 0, 11), payee, "借", amount, balance, "SYN-201")
+    for own, extra in ((ACCOUNT, credit), (THIRD, debit)):
+        source = register(client, cid, _book(own + ".csv", "本方账号", own, [*rows, extra]))
+        if own == ACCOUNT:
+            manual = source["rows"][2]["flow_id"]
+    assert account_identity.wait_idle(30)
+    for key in (ACCOUNT, payee):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": key}).raise_for_status()
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [int(manual)]}).raise_for_status()
+    _workbook(client, cid, graph(client, cid), 3, "242.06", 3)
+    package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+    if not rejoin:
+        monkeypatch.setattr(account_identity, "_coinciding", lambda case_id: {})
+    result = client.post("/api/cases/import", files={"file": ("auto.fundcase", package)}).raise_for_status().json()
+    assert "trace_withdrawn" not in result and account_identity.wait_idle(30)
+    case = result["case_id"]
+    anchor = rows_by(client, case)[COUNTERS[1], ACCOUNT, "100.03"]
+    for expected in (None if rejoin else {"steps": 1}, None):
+        response = client.post("/api/track/refresh", json={"case_id": case}).raise_for_status().json()
+        assert response.get("trace_withdrawn") == expected
+        [step] = review(client, case, anchor)["review"]["trace_steps"]
+        assert step["origin"] == "auto"
+        if rejoin:
+            assert "withdrawn" not in step
+            _workbook(client, case, graph(client, case), 3, "242.06", 3)
+        else:
+            assert step["withdrawn"] == step["basis"] == "no_record_after"
+            _workbook(client, case, graph(client, case), 1, "42.00", 1)

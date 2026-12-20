@@ -8,7 +8,7 @@ from datetime import time
 import json
 import re
 
-from . import db, table_import, table_time_formats, transaction_time
+from . import db, table_financial, table_import, table_time_formats, transaction_time
 
 CHUNK = 4096
 
@@ -29,6 +29,13 @@ def of(trade_time, locator):
     midnight = stamp.time() == time.min
     source_day = stamp.date().isoformat()
     unproved_clock = ("date_or_midnight", source_day) if midnight else (None, None)
+    if supports := locator.get("clock_supports"):
+        if locator["clock_conflict"]:
+            return unproved_clock
+        kinds = {of(stamp, item)[0] for item in supports}
+        if "time" in kinds:
+            return "time", None
+        return ("date", source_day) if "date" in kinds else unproved_clock
     if locator.get("time_evidence_limited"):
         return unproved_clock
     evidence = json.loads(locator.get("time_evidence") or "{}")
@@ -71,29 +78,65 @@ def unsettled(case_id, point, source_sql, params, end=None):
 _SECONDS = re.compile(r"\d{1,2}[:：时]\d{1,2}[:：分]\d{1,2}")
 
 
+def _conflict(supports):
+    """Intersect comparable source intervals. A date or minute cannot erase disjoint seconds.
+
+    The journal already fixes the posting start on import (also for duplicates).
+    Compare the retained literals in their own domain, never a receipt or a
+    posting date against a transaction. A separate clock uses its row's date.
+    """
+    intervals = {}
+    for locator in supports:
+        if locator.get("time_evidence_limited"):
+            continue
+        evidence = json.loads(locator.get("time_evidence") or "{}")
+        cells = [v for v in evidence.get("values", ()) if v["role"] in {"transaction", "unspecified"}]
+        days = [stamp for cell in cells if table_import._date_only(cell["raw"])
+                and (stamp := table_import._time(cell["wall_clock"])) is not None]
+        for cell in cells:
+            if cell["basis"] == "explicit_offset":
+                low = transaction_time.parsed(cell["utc"])
+            elif cell["basis"] == "source_wall_clock":
+                low = table_import._time(cell["wall_clock"], compact_dated_clock=True)
+                if low is None and days and (clock := table_financial.clock(cell["wall_clock"])) is not None:
+                    low = days[0].replace(hour=clock.hour, minute=clock.minute, second=clock.second,
+                                          microsecond=clock.microsecond)
+            else:
+                continue
+            if low is None:
+                continue
+            if table_import._date_only(cell["raw"]) or low.tzinfo is None and low.time() == time.min:
+                high = low.replace(hour=23, minute=59, second=59, microsecond=999999)
+            elif (not low.second and not low.microsecond and not _SECONDS.search(cell["wall_clock"])
+                  and not (len(cells) == 1 and writes_seconds(locator, stamp=low))):
+                high = low.replace(second=59, microsecond=999999)
+            else:
+                high = low if low.microsecond else low.replace(microsecond=999999)
+            start, end = intervals.get(cell["basis"], (low, high))
+            if max(start, low) > min(end, high):
+                return True
+            intervals[cell["basis"]] = max(start, low), min(end, high)
+    return False
+
+
 @db.read_lock()
 def evidence(case_id, ids):
-    """Choose each locator before projecting the original time cells.
-
-    The window ranks compact keys only. A join carrying all journal JSON
-    can exhaust memory during an upgrade even for a handful of selected IDs.
-    """
+    """All live supports of each observation. Read compact keys separately from journal JSON."""
     found = {}
     ids = sorted(set(map(int, ids)))
     for offset in range(0, len(ids), CHUNK):
-        chosen = db.q_raw("""
+        links = db.q_raw("""
             select fs.flow_id,fs.source_id,fs.source_row
             from flow_sources fs
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-            qualify row_number() over (partition by fs.flow_id order by
-                (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
+            left join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+              and r.disposition in ('imported','duplicate') and coalesce(op.active,true)""",
             [case_id, ids[offset:offset + CHUNK]])
         by_source = {}
-        for link in chosen:
+        for link in links:
             by_source.setdefault(link["source_id"], {})[link["source_row"]] = link["flow_id"]
         for source, positions in by_source.items():
             for row in db.q_raw("""
@@ -105,8 +148,10 @@ def evidence(case_id, ids):
                       and record_no in (select unnest(?::bigint[]))""",
                     [case_id, source, min(positions), max(positions), list(positions)]):
                 key = positions[row.pop("record_no")]
-                found[key] = {"flow_id": key, **row}
-    return found
+                found.setdefault(key, []).append({"flow_id": key, **row})
+    return {key: items[0] if len(items) == 1 else {
+        "flow_id": key, "clock_supports": items, "clock_conflict": _conflict(items)}
+        for key, items in found.items()}
 
 
 def writes_seconds(locator, *, stamp=None):
@@ -116,6 +161,8 @@ def writes_seconds(locator, *, stamp=None):
     recognize it in the selected original time role, matching the entire
     recorded wall clock. Without a stamp preserve the earlier reading.
     """
+    if supports := locator.get("clock_supports"):
+        return not locator["clock_conflict"] and any(writes_seconds(item, stamp=stamp) for item in supports)
     if locator.get("time_evidence_limited"):
         return False
     raw = locator.get("time_evidence") or "{}"
@@ -141,10 +188,15 @@ def writes_seconds(locator, *, stamp=None):
 def whole_minutes(case_id, stamps):
     """Keys of ``stamps`` (flow ID -> time, seconds zero) whose source cell writes no seconds: read as the
     whole minute (P0-M v21, external review 4: M7, T2)."""
-    candidates = {key: stamp for key, stamp in stamps.items() if stamp is not None
-                  and (parsed := transaction_time.parsed(stamp)) is not None and parsed.second == 0
-                  and parsed.microsecond == 0}
-    if not candidates:
-        return set()
-    found = evidence(case_id, candidates)
-    return {key for key in candidates if not writes_seconds(found.get(int(key)) or {}, stamp=stamps[key])}
+    return minute_precision(case_id, stamps, check_all=False)[0]
+
+
+def minute_precision(case_id, stamps, *, check_all=True):
+    """Minute-only clocks and observations with conflicting supports.
+    A ledger also asks about multiple supports away from a minute boundary."""
+    candidates = {key: wall for key, stamp in stamps.items()
+                  if (wall := transaction_time.parsed(stamp)) is not None and not wall.second and not wall.microsecond}
+    found = evidence(case_id, stamps if check_all else candidates)
+    conflicts = {key for key, item in found.items() if item.get("clock_conflict")}
+    minutes = {key for key, stamp in candidates.items() if not writes_seconds(found.get(int(key)) or {}, stamp=stamp)}
+    return minutes, conflicts

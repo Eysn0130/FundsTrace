@@ -244,32 +244,50 @@ def declared_references(case_id, flow_ids):
 
 
 def retire_ledger_folds(case_id):
-    """Withhold the old ledger's whole folded classes until rebuild. Removing
-    just the non-representative legs would leave transitive folds pointing at
-    a retired representative. Never remove the decisions that formed them.
+    """Detach dependent representatives without running the case-wide
+    comparison on the startup connection. Keep the original judgments.
+    The worker replays the split books before publishing new identities.
     """
-    # A judgment is a fact about the original observations. Whether it
-    # applies, including through a different same-side representative, is
-    # a property of the current endpoints. Replay the ordinary readers for
-    # affected groups before exposing the split. A partial DELETE cannot
-    # tell which members still have independent support.
-    if db.q_raw("""with marked as (
-            select member number from ledger_identities where case_id=$cid
-            union select ledger from ledger_identities where case_id=$cid
-            union select ledger from ledger_leg_folds where case_id=$cid and held is null)
-        select 1 from retiring_ledger_keys($cid) k where
-            k.self_account in (select number from marked)
-            or k.payer_account in (select number from marked)
-            or k.payee_account in (select number from marked)
-            or k.id in (select flow_id from ledger_leg_folds where case_id=$cid and held is null)
-        limit 1""", {"cid": case_id}):
-        rebuild(case_id, force_full=True, ledgers_read=True)
-        return
-    # A class of ledger copies alone has no dependent verdict to replay.
-    db.x("""delete from same_side_folds where case_id=? and kept_id in (
+    # Only an endpoint previously translated from another member or
+    # supplied by a folded posting changes on the split. A payment on the
+    # surviving key can have its own, independent two-sided proof.
+    affected = {row["id"] for row in db.q_raw("""
+        with displaced as (select member from ledger_identities where case_id=$cid)
+        select id from retiring_ledger_keys($cid) k where
+            k.self_account in (select member from displaced)
+            or k.payer_account in (select member from displaced)
+            or k.payee_account in (select member from displaced)
+            or k.id in (select flow_id from ledger_leg_folds where case_id=$cid and held is null)""",
+        {"cid": case_id})}
+    # A same-side class can include a second, independently judged
+    # equivalence. Replay that reader only for overlapping classes. Pure
+    # ledger copies can be detached directly.
+    removed = db.q_raw("""delete from same_side_folds where case_id=? and kept_id in (
             select s.kept_id from same_side_folds s join ledger_leg_folds l
               on l.case_id=s.case_id and l.flow_id=s.flow_id
-            where s.case_id=? and l.held is null)""", [case_id, case_id])
+            where s.case_id=? and l.held is null) returning flow_id""", [case_id, case_id])
+    if not affected:
+        return
+    affected.update(row["flow_id"] for row in removed)
+    ids = sorted(affected)
+    if db.q_raw("""select 1 from event_members where case_id=? and flow_id in
+            (select unnest(?::bigint[])) limit 1""", [case_id, ids]):
+        _rebuild_events(case_id, force_full=True)
+    if removed and db.q_raw("""select 1 from same_side_group_members where case_id=?
+            and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, [r["flow_id"] for r in removed]]):
+        from . import same_side_pairs
+        same_side_pairs.rebuild(case_id)
+    # Drop whole pairs and their actionable groups, including decided_same.
+    # Independent payments on other books and the decisions themselves stay.
+    db.x("""delete from mirror_pairs where case_id=$cid and
+          (flow_id in (select unnest($ids::bigint[])) or peer_id in (select unnest($ids::bigint[])))""",
+         {"cid": case_id, "ids": ids})
+    groups = [row["group_key"] for row in db.q_raw("""select distinct group_key from mirror_group_members
+        where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])]
+    if groups:
+        for table in ("mirror_group_members", "mirror_groups"):
+            db.x(f"delete from {table} where case_id=? and group_key in (select unnest(?::varchar[]))",
+                 [case_id, groups])
 
 
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):

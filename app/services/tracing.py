@@ -719,16 +719,23 @@ def _refresh(case_id):
     keeps waiting. Interrupted, the case keeps waiting too, and the next
     refresh does it all again: the result is that of one complete pass.
     Returns whether the case is current. Call it outside a transaction."""
+    from app import account_identity
+
+    def waiting_for_ledger():
+        # Ownership survives a temporary split so a legitimate rejoin
+        # cannot produce a withdrawal. Recheck on every change of epoch.
+        return account_identity.unread(case_id) and suspended_auto(case_id)
+
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).
     while True:
         with db.transaction():
-            if not _exists(case_id):
+            if not _exists(case_id) or waiting_for_ledger():
                 return False
             if not _owed_drawing(case_id):
                 break
     for _ in range(REFRESH_ATTEMPTS):
         with db.transaction():
-            if not _exists(case_id):
+            if not _exists(case_id) or waiting_for_ledger():
                 return False
             if not _decided_by_another(case_id):
                 return not needs_refresh(case_id)
@@ -746,6 +753,7 @@ def _refresh(case_id):
                [("step", steps[index:index + REFRESH_CHUNK]) for index in range(0, len(steps), REFRESH_CHUNK)]
         changed = False
         for kind, chunk in work:
+            withdrawn = 0
             with db.transaction():
                 if not _exists(case_id):
                     return False
@@ -755,8 +763,10 @@ def _refresh(case_id):
                 if kind == "dot":
                     rejudge(case_id, chunk)
                 else:
-                    _withdrew(case_id, rederive(case_id, {step[3] for step in chunk}, only={step[:3] for step in chunk}))
+                    withdrawn = rederive(case_id, {step[3] for step in chunk}, only={step[:3] for step in chunk})
                 epoch = _epoch(case_id)
+            # A rollback must not leave a notification behind.
+            _withdrew(case_id, withdrawn)
         if changed:
             continue
         with db.transaction():
@@ -1258,6 +1268,15 @@ def restore_requests(con, case_id, path, flow_mapping, canvas_mapping):
                                            str(withdrawn)[:64] if origin == "auto" and withdrawn else None])
 
 
+def suspended_auto(case_id):
+    """An automatic step still owns a record withheld during ledger review."""
+    return bool(db.q_raw("""select 1 from (
+        select canvas_id,unnest(drawn_ids::bigint[]) id from trace_requests
+        where case_id=? and origin='auto') d
+        where not exists(select 1 from tracked_flows t where t.case_id=?
+            and t.canvas_id=d.canvas_id and t.flow_id=d.id) limit 1""", [case_id, case_id]))
+
+
 def retire_restored_drawings(case_id):
     """The package carries requests, not the ledger identities behind them.
 
@@ -1277,12 +1296,14 @@ def retire_restored_drawings(case_id):
     judgments = _judgments(case_id, anchors)
     mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
     current = not needs_refresh(case_id)
-    retired = False
+    retired = []
+    keep = set()
     for request in requests:
         canvas, key, direction = request["canvas_id"], request["anchor_id"], request["direction"]
         drawn = set(json.loads(request["drawn_ids"]))
         judgment = judgments.get((key, direction))
         if judgment and judgment["state"] == "active" and drawn <= set(judgment["chosen"]) | {key}:
+            keep.update((canvas, flow) for flow in drawn)
             continue
         anchor = anchors.get(key)
         account = anchor and anchor["payee_account" if direction == "target" else "payer_account"]
@@ -1300,13 +1321,25 @@ def retire_restored_drawings(case_id):
         if request["origin"] == "auto" and decision["status"] in ("proven", "judged"):
             allowed.add(key)
         if drawn <= allowed:
-            continue
-        requested(case_id, canvas, key, direction, {"status": "none", "rule": "destination_withdrawn", "rows": []},
-                  origin=request["origin"])
-        retired = True
+            keep.update((canvas, flow) for flow in drawn)
+        else:
+            retired.append(request)
+    # Hide the invalid selection now. Keep automatic ownership until
+    # rederive() can compare the final decision with the previous one,
+    # including when both books legitimately join again after commit.
+    for request in retired:
+        canvas, key, direction = request["canvas_id"], request["anchor_id"], request["direction"]
+        if request["origin"] == "user":
+            requested(case_id, canvas, key, direction, {"status": "none", "rows": []})
+        else:
+            remove = [flow for flow in json.loads(request["drawn_ids"]) if (canvas, flow) not in keep]
+            db.x("""delete from tracked_flows where case_id=? and canvas_id=?
+                and flow_id in (select unnest(?::bigint[])) and flow_id not in (
+                    select anchor_id from trace_requests where case_id=? and canvas_id=? and origin='user')""",
+                 [case_id, canvas, remove, case_id, canvas])
     if retired:
         mark_stale(case_id)
-    return retired and current
+    return bool(retired) and current
 
 
 def packaged_status(case_id):

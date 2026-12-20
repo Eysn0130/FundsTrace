@@ -280,3 +280,97 @@ def test_a_stored_conflicting_spelling_is_retired_before_first_read(client, data
     assert graph()["analysis_revision"] == revision
     assert _check(client, other, 6, 12, "427.00") == intact
     assert graph(other)["analysis_revision"] == intact_revision
+
+
+@pytest.mark.parametrize("minute_first", [True, False])
+def test_source_precision_follows_all_remaining_supports(client, database, make_case, minute_first):
+    from test_cross_source_support import supports
+
+    cid = make_case()
+    rows = _busy(121)
+    stamp, peer, side, amount, balance, number = rows[59]
+    assert stamp.second == 0
+    full = _book("second.csv", "本方账号", ACCOUNT, rows[:60])
+    prefix = str(stamp)[:-3].encode()
+    minute = "minute.csv", full[1].replace(str(stamp).encode(), prefix)
+    right = [(stamp + timedelta(seconds=1), peer, side, amount, balance, number), *rows[60:]]
+    rows[59] = stamp, "", side, amount, balance, ""
+    name, middle = _book("middle.csv", "本方账号", CARD, rows)
+    sources = {book[0]: register(client, cid, book) for book in ((minute, full) if minute_first else (full, minute))}
+    register(client, cid, _book("right.csv", "本方账号", THIRD, right))
+    register(client, cid, (name, middle.replace(str(stamp).encode(), prefix)))
+    key = sources[full[0]]["rows"][61]["flow_id"]
+    assert key == sources[minute[0]]["rows"][61]["flow_id"] and supports(client, cid, key) == 2
+    before = _check(client, cid, 243, 243, "25083.00")
+    cold_reopen(database)
+    account_identity.ensure_all()
+    assert _check(client, cid, 243, 243, "25083.00") == before
+    package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+    restored = client.post("/api/cases/import", files={"file": ("clock.fundcase", package)}).raise_for_status()
+    _check(client, restored.json()["case_id"], 243, 243, "25083.00")
+    assert withdraw(client, cid, sources[full[0]]) == 200
+    assert supports(client, cid, key) == 1
+    _check(client, cid, 121, 243, "12497.00")
+    register(client, cid, full)
+    assert _check(client, cid, 243, 243, "25083.00") == before
+    assert withdraw(client, cid, sources[minute[0]]) == 200
+    _check(client, cid, 243, 243, "25083.00")
+
+
+@pytest.mark.parametrize("usd,reverse", [("different", False), ("different", True), ("same", False), (None, False)])
+def test_currency_proof_cannot_cross_a_book_without_that_currency(client, database, make_case, tmp_path, usd, reverse):
+    from test_ledger_identity import START
+    from test_ledger_identity_readers import _canvas
+
+    cid = make_case()
+    entries = [(START + timedelta(days=i // 6, minutes=i), *row[1:]) for i, row in enumerate(_busy(12))]
+    books = [(ACCOUNT, entries[:6]), (THIRD, entries[6:]), (CARD, entries)]
+    for own, rows in books[::-1] if reverse else books:
+        other = COUNTERS[4] if own == THIRD and usd == "different" else COUNTERS[3]
+        extra = [(START + timedelta(days=3), other, "借", 100, 900, "SYN-USD-999")] if usd and own != CARD else []
+        name, data = _book(own + ".csv", "本方账号", own, [*rows, *extra])
+        head, *lines = data.decode().splitlines()
+        output = [head + ",交易币种", *(line + (",USD" if i >= len(rows) else ",CNY") for i, line in enumerate(lines))]
+        source = register(client, cid, (name, "\n".join([*output, ""]).encode()))
+        if own == CARD:
+            bridge = source
+    for stage in ("import", "cold", "withdraw"):
+        if stage == "cold":
+            cold_reopen(database)
+            account_identity.ensure_all()
+        if stage == "withdraw":
+            assert withdraw(client, cid, bridge) == 200
+        assert account_identity.wait_idle(30)
+        both = stage != "withdraw"
+        expected = (26 if both else 14) if usd else 12
+        totals = {"CNY": "2348.00" if usd and both else "1174.00"}
+        if usd:
+            totals["USD"] = "200.00"
+        stats = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()
+        assert stats["flows"] == expected and stats["funds"]["observation_count"] == (24 if both else 12) + (2 if usd else 0)
+        assert {r["currency"]: r["amount"] for r in stats["amount_totals"]} == totals
+        assert sum(edge[2] for edge in _canvas(client, cid)["edges"]) == expected
+        sheets = _sheets(_export(client, cid, graph(client, cid)), tmp_path / (stage + ".xlsx"))
+        header, *posted = sheets["追踪流水"]
+        assert len(posted) == expected
+        if usd:
+            assert sorted(row[header.index("收款账号")] for row in posted if row[header.index("币种")] == "USD") == [
+                COUNTERS[3], COUNTERS[4 if usd == "different" else 3]]
+
+
+def test_same_currency_movement_without_a_direct_link_keeps_its_two_payees(client, make_case):
+    cid = make_case()
+    rows = _busy(120)
+    stamp = rows[-1][0] + timedelta(days=1)
+    # Each half independently meets the balance bar against the middle.
+    # The last debit is outside its dates, and shares no full leg across
+    # the two outer books. The serial and holder alone cannot name its payee.
+    for own, half, peer in ((ACCOUNT, rows[:60], COUNTERS[3]), (THIRD, rows[60:], COUNTERS[4])):
+        debit = stamp, peer, "借", Decimal("100"), rows[-1][4] - 100, "SYN-SAME-999"
+        register(client, cid, _book(own + ".csv", "本方账号", own, [*half, debit]))
+    register(client, cid, _book("middle.csv", "本方账号", CARD, rows))
+    total = sum(row[3] for row in rows) * 2 + 200
+    _check(client, cid, 242, 242, f"{total:.2f}")
+    assert {r["verdict"] for r in db.q_raw(
+        "select verdict from standing_ledger_identity_pairs where case_id=?", [cid])} == {"class_counterparty_differs"}
+    assert {row[3] for row in _exported(client, cid) if row[1] == "SYN-SAME-999"} == set(COUNTERS[3:5])

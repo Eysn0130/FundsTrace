@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v5``).
+"""Which identifiers name one ledger (``ledger-identity-v6``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -44,7 +44,8 @@ from . import balance_chain, counterparty
 # v3: retain separate judgments, original serial roles, competing postings and independent holder evidence.
 # v4: recheck previously stored v3 comparisons, including formerly folded legs.
 # v5: recheck bank ID conflicts and postings linked through partial exports.
-POLICY = "ledger-identity-v5"
+# v6: intersect all active clock supports and require proof throughout each currency book.
+POLICY = "ledger-identity-v6"
 
 
 class Bar(NamedTuple):
@@ -584,7 +585,7 @@ def copies(left, right, *, bar=BAR, issued=None):
 # such a pair is dissolved.
 CLASHES = frozenset({"copy_union_open", "copy_serial_differs", "copy_twin_serials", "names_differ", "members_transact",
                      "voucher_differs", "number_differs", "ledger_scope_differs", "copy_currency_unproved",
-                     "balance_withheld", "copy_clock_basis",
+                     "balance_withheld", "copy_clock_basis", "clock_differs",
                      "counter_posts_twice"})
 # Checks a pair the rule joins must also pass, each ``(left legs, right legs) -> reason or None``: a
 # reason keeps the two keys apart, and their class with them, and the nodes are marked as possibly
@@ -846,6 +847,18 @@ def _serial_conflict(left, right, issued):
     return any(a[leg] != b[leg] for leg in a.keys() & b.keys())
 
 
+def _currency_connected(members, inside, slots):
+    """A successful pair proves every book the pair shares. Only edges
+    carrying that currency can connect its holders through a third export."""
+    for books in slots.values():
+        holders = members.intersection(books)
+        if 1 < len(holders) < len(members):
+            components = _linked_groups((), ((a, b) for a, b in inside if a in holders and b in holders))
+            if not any(len(group) == len(holders) for group in components):
+                return False
+    return True
+
+
 def _linked_clash(links, members, flows, minutes, issued, references):
     """A missing field can agree with two mutually exclusive observations.
 
@@ -856,18 +869,29 @@ def _linked_clash(links, members, flows, minutes, issued, references):
     from .services.import_posting_overlap import _number_reading
 
     tied = {flow for left, right, _ in links for flow in (left, right)}
-    movements = {leg._replace(counter="") for member in members for leg, ids in flows[member].items()
-                 if not tied.isdisjoint(ids)}
-    originals, first, repeated = {}, {}, []
+    movements = {}
     for member in members:
         for leg, ids in flows[member].items():
-            movement = leg._replace(counter="")
-            if movement not in movements:
-                continue
-            for flow in ids:
-                originals[flow] = leg._replace(to_second=flow not in minutes)
-                if flow != first.setdefault(movement, flow):
-                    repeated.append((flow, first[movement]))
+            if leg.balance is not None and leg.amount > 0:
+                movements.setdefault(leg._replace(counter=""), {}).setdefault(member, {})[leg] = ids
+    originals, repeated = {}, []
+    for by_member in movements.values():
+        # Identical sets of repeated prints within the same statements
+        # still need their own before/after proof in _leg_folds. A movement
+        # appearing with different endpoints across books is a class check
+        # even if no pair needed an explicit "written two ways" link.
+        if (len({frozenset(legs) for legs in by_member.values()}) == 1
+                and all(tied.isdisjoint(ids) for legs in by_member.values() for ids in legs.values())):
+            continue
+        first = None
+        for legs in by_member.values():
+            for leg, ids in legs.items():
+                for flow in ids:
+                    originals[flow] = leg._replace(to_second=flow not in minutes)
+                    if first is None:
+                        first = flow
+                    else:
+                        repeated.append((flow, first))
     for ids in _linked_groups(repeated, links):
         if len({_number_reading(originals[flow].serial) for flow in ids if flow in issued}) > 1:
             return "number_differs"
@@ -882,12 +906,23 @@ def _linked_clash(links, members, flows, minutes, issued, references):
     return None
 
 
+def _ledger_clocks(case_id, own, params, scope, keys):
+    from . import time_precision
+    # Multiple supports may disagree even away from a minute boundary.
+    stamps = {row["id"]: row["trade_time"] for row in _query(f"""
+        select id,trade_time from ({own}) where {scope} and trade_time is not null
+          and (date_part('microsecond',trade_time)=0 or id in (
+            select flow_id from flow_sources where case_id=? group by flow_id having count(*)>1))""",
+        [*params, keys, case_id])}
+    return time_precision.minute_precision(case_id, stamps)
+
+
 def _joined(case_id, withheld):
     """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
     the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
     joins it, and the records of joined keys that are one posting the exports do not write alike, with
     the one of the two whose time the ledger is not read by (or None)."""
-    from . import db, time_precision
+    from . import db
     pairs = _coinciding(case_id)
     if not pairs:
         return {}, {}, []
@@ -944,14 +979,16 @@ def _joined(case_id, withheld):
 
     def settle(legs, names, unread, compared, flows):
         """One component of coinciding keys: its classes into ``found``, each of its pairs into ``held``."""
-        slots, blocked, debits = {}, set(), {}
+        slots, blocked, debits = {}, {}, {}
         for key, side in flows.items():
             debits[key] = set()
             for leg, records in side.items():
                 slots.setdefault(leg.currency, {}).setdefault(key, set()).add(
                     (leg.clock, leg.amount, leg.balance, leg.direction))
                 if not withheld.isdisjoint(records):
-                    blocked.add((key, leg.currency))
+                    blocked[key, leg.currency] = "balance_withheld"
+                if not conflicts.isdisjoint(records):
+                    blocked[key, leg.currency] = "clock_differs"
                 if leg.direction < 0 and not issued.isdisjoint(records):
                     debits[key].add((leg.currency, leg.serial))
         numbered = {key: Counter((leg.currency, leg.serial) for leg in side if (leg.currency, leg.serial) in posted)
@@ -965,9 +1002,10 @@ def _joined(case_id, withheld):
             if (any(item["kind"] not in ("account", "card") or item["status"] == "conflict" for item in typed)
                     or len(issuers.get(left, set()) | issuers.get(right, set())) > 1):
                 return "ledger_scope_differs"
-            if any((key, unit) in blocked and other in slots[unit]
-                   for key, other in ((left, right), (right, left)) for unit in slots):
-                return "balance_withheld"
+            for key, other in ((left, right), (right, left)):
+                for unit in slots:
+                    if (key, unit) in blocked and other in slots[unit]:
+                        return blocked[key, unit]
             if _holder_conflict(names.get(left, set()) | names.get(right, set())):
                 return "names_differ"
             for unit, entries in between.get(frozenset((left, right)), {}).items():
@@ -1018,6 +1056,8 @@ def _joined(case_id, withheld):
                           for reason in [verdicts[left, right][0] if (left, right) in verdicts else apart(left, right)]
                           if reason in CLASHES or (reason or "").startswith(_SET_APART)), None)
             inside = [pair for pair, verdict in verdicts.items() if verdict[0] is None and pair[0] in members]
+            if not clash and not _currency_connected(members, inside, slots):
+                clash = "copy_currency_unproved"
             proposed = []
             for pair in inside:
                 # Equal legs of one key are taken in the order of their records.
@@ -1030,7 +1070,7 @@ def _joined(case_id, withheld):
                         link.append(stated[turn[side, posting] % len(stated)])
                         turn[side, posting] += 1
                     proposed.append((*link, None if aside is None else link[aside]))
-            if proposed and not clash:
+            if not clash:
                 clash = _linked_clash(proposed, members, flows, minutes, issued, references)
             if clash:
                 for pair in inside:
@@ -1058,11 +1098,7 @@ def _joined(case_id, withheld):
     for pair in pairs:
         compared.setdefault(parts[find(pair[0])], []).append(pair)
     # Read the original clock before entering the streaming cursor.
-    whole = {row["id"]: row["trade_time"] for row in _query(f"""select id,trade_time from ({_OWN})
-        where k in (select unnest(?::varchar[])) and date_part('microsecond',trade_time)=0
-        and dir is not null""", [case_id, keys])}
-    minutes = time_precision.whole_minutes(case_id, whole)
-    del whole
+    minutes, conflicts = _ledger_clocks(case_id, _OWN, [case_id], "k in (select unnest(?::varchar[]))", keys)
     # One pass reads the records of every coinciding key, a component at a time.
     with db.raw_rows(f"""select o.* exclude(payer,payee),c.part from ({_OWN}) o
             join (select unnest(?::varchar[]) k,unnest(?::integer[]) part) c using (k)
@@ -1146,7 +1182,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     First find repeated legs. Read original minute precision only on the
     affected books, then stream them one ledger and currency at a time.
     """
-    from . import db, same_side_pairs, time_precision
+    from . import db, same_side_pairs
     members = sorted(joined)
     own = f"""select o.* replace(coalesce(l.ledger,o.k) as k),o.k member from ({_OWN}) o
         left join (select unnest(?::varchar[]) member,unnest(?::varchar[]) ledger) l on l.member=o.k"""
@@ -1243,11 +1279,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     aside = {aside for *_, aside in links if aside is not None}
     linked = sorted({flow_id for one, other, _ in links for flow_id in (one, other)})
     books = sorted({row["book"] for row in repeated})
-    whole = {row["id"]: row["trade_time"] for row in _query(f"""
-        select id,trade_time from ({own}) where hash(k,currency) in (select unnest(?::ubigint[]))
-        and date_part('microsecond',trade_time)=0""", [*scope, books])}
-    minutes = time_precision.whole_minutes(case_id, whole)
-    ambiguous = set()
+    minutes, ambiguous = _ledger_clocks(case_id, own, scope, "hash(k,currency) in (select unnest(?::ubigint[]))", books)
     written, stands, peers, holders = {}, {}, {}, {}
     with db.raw_rows(f"""select k,currency,trade_time,balance,dir,amount,hit,id,member mem,
             serial,trade_time_utc as utc,own_name,
@@ -1283,7 +1315,7 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
                 end = stamp if stamp.microsecond else stamp.replace(microsecond=999999)
             if through is None or stamp > through:
                 block = through = stamp
-            if row["id"] in withheld:
+            if row["id"] in withheld or row["id"] in ambiguous:
                 unavailable.add(block)
             leg = _Movement(row["amount"], row["balance"], row["dir"], stamp, end, row["serial"],
                             (row["trade_time"], row["utc"]))
@@ -1744,38 +1776,33 @@ def retire_obsolete():
             _expire_traces(case_id, startup=True)
             analysis_snapshot.invalidate(case_id, refresh_source_index=False)
     reading = _reading()
-    rows = db.q_raw("""select case_id,policy from ledger_identity_state
-        where starts_with(policy,'ledger-identity-') and policy not in (?,?)""",
-        [reading, reading + _RETIRING])
+    # A package restored under an earlier reader can have drawn ownership
+    # but no comparison row at all (off, interrupted or failed). Include
+    # those cases even when there is no ledger pair left to find.
+    rows = db.q_raw("""select c.id case_id,s.policy,s.recheck,s.print
+        from cases c left join ledger_identity_state s on s.case_id=c.id
+        where (coalesce(s.policy,'')<>? or s.recheck is not null)
+          and coalesce(s.policy,'')<>?""", [reading, reading + _RETIRING])
     if not rows:
         return
-    # The new checks concern existing comparisons and repeated legs. An
-    # empty completed reading has no evidence to apply or to withdraw,
-    # except that earlier builds could restore a package's old drawings
-    # even without finding a pair.
-    empty = db.q_raw("""update ledger_identity_state s set policy=?
-        where policy<>? and policy in (?,?,?,?,?) and recheck is null and print='0:None'
-        and not exists(select 1 from ledger_identity_pairs p where p.case_id=s.case_id)
-        and not exists(select 1 from ledger_identities i where i.case_id=s.case_id)
-        and not exists(select 1 from ledger_leg_folds l where l.case_id=s.case_id)
-        and (policy not in (?,?) or not exists(select 1 from trace_requests t where t.case_id=s.case_id))
-        returning case_id""", [reading, reading, "ledger-identity-v3", "ledger-identity-v4",
-                               POLICY, POLICY + "+off", POLICY + "+shadow", "ledger-identity-v3", "ledger-identity-v4"])
-    unchanged = {row["case_id"] for row in empty}
+    drawings = {r["case_id"] for r in db.q_raw("select distinct case_id from trace_requests where drawn_ids<>'[]'")}
+    compared = {r["case_id"] for r in db.q_raw("""select case_id from ledger_identity_pairs
+        union select case_id from ledger_identities union select case_id from ledger_leg_folds""")}
     for row in rows:
         case_id, previous = row["case_id"], row["policy"]
-        if case_id in unchanged:
+        if case_id not in drawings and case_id not in compared:
+            # A completed empty reading has nothing to retire. Preserve
+            # unrelated revisions and failure/retry marks.
+            if previous and previous.startswith("ledger-identity-") and row["print"] == "0:None" and not row["recheck"]:
+                db.x("update ledger_identity_state set policy=? where case_id=?", [reading, case_id])
             continue
         with db.case_headroom("ledger_retirement", case_id), db.import_transaction(single_thread=True):
-            # Old shadow builds could still have live folds. An inactive
-            # reading of this build, in contrast, never went into the counts.
-            if previous in (POLICY + "+off", POLICY + "+shadow", POLICY + _TAKING_UP):
-                db.x("delete from ledger_identity_state where case_id=?", [case_id])
-            else:
-                db.x("update ledger_identity_state set policy=?,recheck=null where case_id=?",
-                     [reading + _RETIRING, case_id])
+            db.x("""insert into ledger_identity_state(case_id,policy) values (?,?)
+                on conflict(case_id) do update set policy=excluded.policy,recheck=null""",
+                 [case_id, reading + _RETIRING])
+            if case_id in compared:
                 event_resolution.retire_ledger_folds(case_id)
-                _expire_traces(case_id, startup=True)
+            _expire_traces(case_id, startup=True)
             analysis_snapshot.invalidate(case_id, refresh_source_index=False)
 
 
@@ -1858,6 +1885,12 @@ def _read(case_id):
             _step()
             if _taking_up(case_id):
                 _take_up(case_id)
+                # A negative or empty comparison has no identities to
+                # publish, but a suspended automatic step still has to
+                # settle. The initial startup refresh may have deferred it.
+                from .services import tracing
+                if tracing.needs_refresh(case_id) and tracing.suspended_auto(case_id):
+                    tracing.refresh_later(case_id)
 
 
 def _superseded(case_id, begun):
