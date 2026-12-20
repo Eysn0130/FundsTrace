@@ -399,6 +399,7 @@ def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(c
     source.write_bytes(raw[:-2] + b"X!")
     stale = staged(client, case, view).raise_for_status().json()
     assert not stale["questions"] and [x["status"] for x in stale["decisions"]] == ["superseded"]
+    assert stale["source_issue"] == "source_changed"
     source.write_bytes(raw)
     binding = import_queue._region_binding(case, view["import_id"], row["scope"])
     with pytest.raises(evidence_import.Unavailable, match="stale"):
@@ -698,3 +699,27 @@ def test_withdrawal_revokes_the_original_retryable_cell_and_commit(client, make_
     assert import_queue.settle(client.app, 10) and len(models[0]) == before
     assert staged(client, case, untouched).status_code == 200
     assert client.get(base + "/flows").json()["total"] == 0
+
+@pytest.mark.parametrize("width", [13, 14])
+def test_repeated_header_marker_is_not_a_column_count(client, database, make_case, models, monkeypatch, width):
+    from test_cross_source_support import cold_reopen
+
+    case = make_case()
+    filler = ["附加" + str(n) for n in range(width - 7)]
+    header = ",".join(["交易日期", "交易金额", "借贷标志", "本方账号", "对方账号", "对方户名", *filler, "业务附言"])
+    def line(i):
+        return ",".join([f"2026-01-0{i}", "100.25", "借", "SYN-A", "SYN-B", "合成乙", *[""] * len(filler), "合成附言"])
+    raw = "\n".join([header, line(1), line(2), header, line(3), line(4)]) + "\n"
+    view = preview(client, case, raw.encode())
+    assert import_queue.settle(client.app, 15)
+    [doc] = view["table_summary"]["documents"]
+    assert doc["region_columns"] == {"4": "same_as_first"}
+    before = staged(client, case, view).raise_for_status().json()
+    assert any(q["header_row"] == 4 and q.get("column") == width and q["state"] == "undecided"
+               for q in before["questions"])
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    cold_reopen(database)
+    for _ in range(2):
+        assert staged(client, case, view).raise_for_status().json() == before
+    assert not import_queue._plans

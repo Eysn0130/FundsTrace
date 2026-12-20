@@ -504,3 +504,19 @@ it('reads the original ready positions without repreviewing or asking again', as
   fireEvent.click(screen.getByRole('button', { name: /继续导入/ }));
   expect(open).toHaveBeenCalledWith(ready);
 });
+
+
+it.each(['source_changed', 'source_missing'] as const)('retires a ready history action on %s even with a superseded offer', async reason => {
+  const client = clientFor([{ planned: true, source_issue: reason,
+    decisions: [{ ...decision('model_header_choice'), status: 'superseded' }], questions: [] }]);
+  const ready = { ...preview, surface: 'v1', stage: 'ready', source_available: true, request: { ready_revision: revision } };
+  client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
+  const open = vi.fn();
+  render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
+    client={client} onClose={vi.fn()} onOpen={open} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
+  expect(await screen.findByText(/原件已变化或无法读取/)).toBeTruthy();
+  expect(screen.queryByText(/没有待确认或待核/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /继续导入/ })).toBeNull();
+  expect(open).not.toHaveBeenCalled();
+});

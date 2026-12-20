@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RESUMED_LINE } from './resumed-import';
 import { UpgradeRereadPanel } from './UpgradeRereadPanel';
 import { fieldNames } from './import-fields';
@@ -11,7 +11,8 @@ import { linkAbortSignal } from '../panel/cancellation';
 const stages = { ready: '等待确认', parsing: '正在解析', importing: '正在写入', done: '已完成', error: '未完成' };
 
 // Inspect the saved revision without creating a new preview or scheduling any work.
-function ReadyFields({ client, signal, importId, revision }: {
+function ReadyFields({ client, signal, importId, revision, onCheck }: {
+  onCheck: (id: string, valid: boolean) => void;
   client: FundsCaseClientV1; signal: AbortSignal; importId: string; revision: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -26,10 +27,19 @@ function ReadyFields({ client, signal, importId, revision }: {
       if (value.revision !== revision || value.decisions.some(row =>
         row.status === 'suggested' && row.scope.preview_revision !== revision)) {
         setError('预览已更新，请刷新记录。');
-      } else setStatus(value);
-    }, () => { if (!controller.signal.aborted) setError('暂时无法核对这次预览，请刷新记录。'); });
+      } else {
+        onCheck(importId, !value.source_issue);
+        if (value.source_issue) setError('原件已变化或无法读取，请核对原件后重新预览。');
+        else setStatus(value);
+      }
+    }, failure => {
+      if (controller.signal.aborted) return;
+      const invalid = ['source_changed', 'source_missing'].includes(failure?.code);
+      if (invalid) onCheck(importId, false);
+      setError(invalid ? '原件已变化或无法读取，请核对原件后重新预览。' : '暂时无法核对这次预览，请刷新记录。');
+    });
     return () => { unlink(); controller.abort(); };
-  }, [client, signal, open, importId, revision]);
+  }, [client, signal, open, importId, revision, onCheck]);
   const offers = status?.decisions.filter(row => row.status === 'suggested') ?? [];
   const questions = status?.questions?.filter(cell => cell.state !== 'decided'
     && !offers.some(row => row.position === cell.position)) ?? [];
@@ -50,6 +60,10 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
   target: FundsCaseContextV1; client: FundsCaseClientV1; scopeSignal: AbortSignal; importId?: string; actions?: FundsHostActionsV1; onClose: () => void; onOpen: (session: ImportSession) => void; onShowAll?: () => void;
 }) {
   const [items, setItems] = useState<ImportSession[]>([]);
+  const [unavailable, setUnavailable] = useState<Record<string, boolean>>({});
+  const checked = useCallback((id: string, valid: boolean) => {
+    setUnavailable(previous => ({ ...previous, [id]: !valid }));
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -124,12 +138,12 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
           {!item.source_available && <p className="source-note">{item.source_state === 'cleaned' ? '原始上传已清理' : '原始上传不可用'}</p>}
           {item.stage === 'error' && <p className="source-note">{item.recoverable ? '任务未完成，原始文件可用于重新预览。' : '任务未完成，当前无法继续；请检查原始文件。'}</p>}
           {item.surface === 'v1' && item.stage === 'ready' && item.source_available && item.request?.ready_revision && client.columnDecisions &&
-            <ReadyFields key={item.request.ready_revision} client={client} signal={scopeSignal} importId={item.import_id} revision={item.request.ready_revision} />}
+            <ReadyFields onCheck={checked} key={item.request.ready_revision} client={client} signal={scopeSignal} importId={item.import_id} revision={item.request.ready_revision} />}
         </div><div className="history-action">
           {item.surface === 'legacy' ? <div><button className="button secondary" disabled={!actions?.openLegacyImport || actionBusy === item.import_id} onClick={() => void openLegacy(item.import_id)}>在 G6 工作区查看 <span aria-hidden="true">↗</span></button>{!actions?.openLegacyImport && <p className="source-note">宿主未提供旧版工作区导航。</p>}</div>
             : item.stage === 'done' ? <button className="button secondary" onClick={() => onOpen(item)}>查看回执</button>
               : item.stage === 'parsing' || item.stage === 'importing' ? <button className="button secondary" onClick={() => onOpen(item)}>查看进度</button>
-                : item.source_available && (item.stage === 'ready' || item.recoverable) ? <button className="button secondary" aria-label={`继续导入 ${item.filename}`} onClick={() => onOpen(item)}>继续导入</button> : <span className="muted">无法继续</span>}
+                : item.source_available && !unavailable[item.import_id] && (item.stage === 'ready' || item.recoverable) ? <button className="button secondary" aria-label={`继续导入 ${item.filename}`} onClick={() => onOpen(item)}>继续导入</button> : <span className="muted">无法继续</span>}
         </div>
       </article>)}
     </div>
