@@ -463,7 +463,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
            amount_sign=None, structure_reading=True, source_name="", cell_reading=True, balance_reading=True,
-           long_numbers=True, bank_endpoints=True):
+           long_numbers=True, bank_endpoints=table_import.BANK_ENDPOINT_VERSION):
     if not balance_reading:
         # The former balance reading, for the reading gate's comparison.
         with table_import.historical_balance_reading():
@@ -589,6 +589,7 @@ def _parse_read(source, mode=None, mapping=None, *, suffix=None, feedback_profil
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
                                             structure_reading=structure_reading, long_numbers=long_numbers,
+                                            bank_endpoints=bank_endpoints,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -2669,7 +2670,8 @@ def _unit_version(request):
 
 
 def _bank_endpoints(request):
-    return _session_reading(request, table_import.BANK_ENDPOINT_KEY) == table_import.BANK_ENDPOINT_VERSION
+    saved = _session_reading(request, table_import.BANK_ENDPOINT_KEY)
+    return saved if type(saved) is int and saved in (1, table_import.BANK_ENDPOINT_VERSION) else False
 
 
 def _reading_options(session, request):
@@ -3285,7 +3287,7 @@ _READING_GATES = {
 _OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
                               "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
 _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
-_READING_DETAILS[table_import.BANK_ENDPOINT_KEY] = _OUTCOME_DETAILS | {"source_ledger_evidence"}
+_READING_DETAILS[table_import.BANK_ENDPOINT_KEY] = _OUTCOME_DETAILS | {"source_ledger_evidence", evidence_resolution.DETAIL_FIELD}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
@@ -3315,7 +3317,7 @@ def _reading_off(name, request):
     compared (_refuse_changed_readings).
     """
     if name == table_import.BANK_ENDPOINT_KEY:
-        return {"bank_endpoints": False}
+        return {"bank_endpoints": _bank_endpoints(request)}
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
     if name == table_amount_sign.RECEIPT_KEY:
@@ -3374,7 +3376,7 @@ def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
     return [name for name, (version, _code) in _READING_GATES.items()
             if (saved := _session_reading(request, name)) != version
-            or (name == table_amount_sign.RECEIPT_KEY and type(saved) is not int)]
+            or (name in (table_amount_sign.RECEIPT_KEY, table_import.BANK_ENDPOINT_KEY) and type(saved) is not int)]
 
 
 def _refuse_changed_readings(parsed, request, pending, former, import_id):
@@ -3404,8 +3406,12 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     for name in pending:
         if name == same_ledger_repeat.RECEIPT_KEY:
             continue  # Read while binding: _refuse_same_ledger_repeats.
-        if name == table_import.BANK_ENDPOINT_KEY and not (plan or {}).get(table_import.BANK_ENDPOINT_KEY):
-            continue
+        if name == table_import.BANK_ENDPOINT_KEY:
+            if not (plan or {}).get(name):
+                continue
+            if _session_reading(request, name) is not None and not _bank_endpoints(request):
+                changed.append(name)  # No known historical reading to compare.
+                continue
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
         if name == table_amount_sign.RECEIPT_KEY:
@@ -3538,6 +3544,9 @@ def _parse_committed(session, request):
                     # those fail too. Which pending reading fails cannot
                     # be told, so several are named together (review of
                     # 26da7f0).
+                    # Bank endpoints can reject an explicit selection or
+                    # confirmed layout. With an automatic map they only
+                    # change individual row outcomes, compared below.
                     # The amount-sign reading only reinterprets rows a
                     # parse read; it never makes a source unreadable.
                     # Nor do the balance and long-number readings (T3).
@@ -3549,7 +3558,7 @@ def _parse_committed(session, request):
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
                                  same_ledger_repeat.RECEIPT_KEY} and (
                                  name != table_import.BANK_ENDPOINT_KEY
-                                 or profile in table_import.BANK_ENDPOINT_PROFILES) and (
+                                 or profile in table_import.BANK_ENDPOINT_PROFILES and (overrides or layout)) and (
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY

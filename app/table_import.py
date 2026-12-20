@@ -461,9 +461,18 @@ FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
 BANK_ENDPOINT_KEY = "bank_endpoints"
-BANK_ENDPOINT_VERSION = 1
-BANK_ENDPOINT_READING = "bank-endpoints-v1"
-BANK_ENDPOINT_PROFILES = STRUCTURE_PROFILES | {VOUCHER_REFERENCE_EVIDENCE_PROFILE}
+BANK_ENDPOINT_VERSION = 2
+# A session records the version available when it was prepared. The source
+# records the reading actually used by its profile. In generation 30 even
+# archives carried a session switch of 1, but did not read endpoints.
+BANK_ENDPOINT_V1_PROFILES = STRUCTURE_PROFILES | {VOUCHER_REFERENCE_EVIDENCE_PROFILE}
+BANK_ENDPOINT_V2_PROFILES = (
+    ARCHIVE_STRUCTURE_PROFILES | {TRIAL_MEMBER_ARCHIVE_PROFILE}
+    | frozenset(CLOSED_BANK_SUCCESSORS.values()) | UNIFORM37_WORKBOOK_PROFILES
+    | TIERED_PROFILES | {table_direction_recheck.PROFILE} | TRIAL_TABLE_PROFILES
+    | DEPOSIT_CSV_TRIAL_PROFILES | (CSV_TAIL_FINANCIAL_PROFILES - ORIGINAL_AMOUNT_TAB_PROFILES)
+)
+BANK_ENDPOINT_PROFILES = BANK_ENDPOINT_V1_PROFILES | BANK_ENDPOINT_V2_PROFILES
 COUNTER_BANK_NAME_POLICY_KEY = "_counter_bank_name_policy"
 COUNTER_BANK_NAME_POLICY = "reported-counter-bank-name-v1"
 ORDINARY_COUNTER_BANK_ROLE_PROFILES = (REFERENCE_ROLE_PROFILES & SUPPORTED_PROFILES) - TRIAL_TABLE_PROFILES
@@ -4905,6 +4914,14 @@ def historical_balance_reading(off=True):
         _BALANCE_READING_OFF.reset(token)
 
 
+def bank_endpoint_reading(profile, version=BANK_ENDPOINT_VERSION):
+    if version and profile in BANK_ENDPOINT_V1_PROFILES:
+        return "bank-endpoints-v1"
+    if version == BANK_ENDPOINT_VERSION and profile in BANK_ENDPOINT_V2_PROFILES:
+        return "bank-endpoints-v2"
+    return None
+
+
 def source_readings(plan):
     """The session-level readings a parsed plan was read by, as a source records them (name -> version).
 
@@ -4917,7 +4934,7 @@ def source_readings(plan):
     """
     readings = dict(table_structure_reading.readings_of(plan))
     if plan.get(BANK_ENDPOINT_KEY):
-        readings[BANK_ENDPOINT_KEY] = BANK_ENDPOINT_READING
+        readings[BANK_ENDPOINT_KEY] = plan[BANK_ENDPOINT_KEY]
     if plan.get(BALANCE_AFFECTED):
         readings[BALANCE_READING_RECEIPT_KEY] = BALANCE_READING
     from .services import trial_trace_decision
@@ -5460,6 +5477,21 @@ def _identity_pair_plain(row, candidates, field, issues, trace=None):
     accounts, cards = _identity_columns(candidates, field)
     return (_field(row, {field: accounts}, field, issues),
             _field(row, {field: cards}, field, issues))
+
+
+def _bank_identity_proof(row, candidates, adopted, cells):
+    """Keep a withheld card out of resolution and use the posting's number format."""
+    proof = dict(candidates)
+    for field in ("counter_account", "counter_card"):
+        if field in candidates:
+            proof[field] = adopted.get(field, ())
+    for field in ACCOUNT_CARD_FIELDS & proof.keys():
+        for item in proof[field]:
+            index = item.get("index")
+            if (index is not None and index < len(cells) and isinstance(row[index], _WorkbookValue)
+                    and isinstance(cells[index], (int, float))):
+                cells[index] = _field(row, {field: [item]}, field, [])
+    return proof
 
 
 def _identity_proof_candidates(candidates, own_side):
@@ -7974,6 +8006,13 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         if bank_names:
             candidates["counter_bank_name"] = bank_names
             candidates["counter_bank"] = [item for item in candidates["counter_bank"] if item not in bank_names]
+    # A dedicated layout can select the parser for the whole workbook.
+    # Its siblings are still ordinary regions. Never reinterpret a fixed
+    # feedback layout or the parent/leaf binding of a tiered region.
+    if bank_endpoints and profile in BANK_ENDPOINT_V2_PROFILES:
+        bank_endpoints = not (tiered_proof or closed_bank31 or coded_bank_csv
+                              or _registered_feedback_layout(headers, profile)
+                              or profile in BANK_SPLIT_LEDGER_PROFILES and is_bank_split_ledger(header_names, candidates))
     counter_columns = False
     original_counter = candidates.get("counter_account", ())
     if profile in ENDPOINT_COLUMN_PROFILES:
@@ -9503,6 +9542,10 @@ def _reported_endpoint_scope(rows):
                if not (table_structure_reading.active() and _closing_note(row) is not None) for groups in sides)
 
 
+class _MultipleEndpointRegions(TableImportError):
+    """The single-header endpoint proof does not span multiple regions."""
+
+
 def _checked_endpoint_profile(rows):
     header, _, _ = _locate_header(rows, VOUCHER_REFERENCE_PROFILE)
     if header is None:
@@ -9516,7 +9559,7 @@ def _checked_endpoint_profile(rows):
         # into the old path and silently write a placeholder instead.
         raise TableImportError("端点说明与实际表头的适用范围尚未核准，不能按首行表头办理")
     if _locate_header(section[1:], VOUCHER_REFERENCE_PROFILE)[0] is not None:
-        raise TableImportError("同一来源有多个流水表区，不能跨区确认同一组端点列")
+        raise _MultipleEndpointRegions("同一来源有多个流水表区，不能跨区确认同一组端点列")
     layout = reported_endpoint_columns(rows[0])
     if any(_has_compact_dated_clock(row, layout) for row in rows[1:]):
         raise TableImportError("当前端点证明尚未绑定紧凑时钟版本，请核对各原位")
@@ -9524,12 +9567,43 @@ def _checked_endpoint_profile(rows):
     return SPLIT_AMOUNT_ENDPOINT_PROFILE if _declared_deposit_statement(rows) else TYPED_ENDPOINT_PROFILE
 
 
+def _endpoint_profile(rows, version):
+    try:
+        return _checked_endpoint_profile(rows)
+    except _MultipleEndpointRegions:
+        if version != BANK_ENDPOINT_VERSION:
+            raise
+        # Only the ordinary counterparty check is region-local. A scoped
+        # note, competing own instruments or an ambiguous boundary still
+        # requires the single-header contract. Use the posting parser's
+        # boundaries, never carry a physical column across headers.
+        starts = []
+        for start, headers, candidates, _ in _financial_regions(
+                [{"rows": rows, "path": "table.csv"}], VOUCHER_REFERENCE_PROFILE, {},
+                include_unshaped=True, include_ambiguous=True):
+            if (not _shape(candidates, VOUCHER_REFERENCE_PROFILE)
+                    or any(_text(header) == _ENDPOINT_NOTE_HEADER for header in headers)):
+                raise
+            starts.append(start)
+        if len(starts) < 2 or starts[0] != 0:
+            raise
+        for start, end in zip(starts, [*starts[1:], len(rows)]):
+            if not _reported_endpoint_scope(rows[start:end]):
+                continue
+            headers = rows[start]
+            candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
+            if (len(candidates.get("self_account", ())) != 1 or candidates.get("self_card")
+                    or not _ordinary_counter_columns(candidates, headers)):
+                raise
+        return None
+
+
 def reported_endpoint_repreview_profile(original, suffix, *, structure_reading=False):
     # The import service owns the verified, retained source snapshot; the
     # session's structure reading decides the endpoint scope as its preview did.
     with table_structure_reading.reading(structure_reading):
         rows = _csv(_bytes(original), suffix, VOUCHER_REFERENCE_PROFILE)[0]["rows"]
-        return _checked_endpoint_profile(rows)
+        return _endpoint_profile(rows, BANK_ENDPOINT_VERSION)
 
 
 # A note can only withhold an endpoint. Narrowing the set of affected rows
@@ -9826,7 +9900,7 @@ def _confirmed_mapping(headers, region, profile, *, bank_endpoints=False):
     ):
         raise TableImportError("正式映射的物理列为空、越界或重复")
     known = _candidates(headers, profile)
-    if bank_endpoints and profile in BANK_ENDPOINT_PROFILES and region["mode"] == "B":
+    if bank_endpoint_reading(profile, bank_endpoints) and region["mode"] == "B":
         _ordinary_counter_columns(known, headers)
     for field, column in positions.items():
         heading = headers[column - 1]
@@ -10526,8 +10600,11 @@ def _interpret_table_row(row, candidates, mode, profile, reference_policy, sourc
         # Raw strings, including independently reported cards, remain at
         # their original coordinates. The financial projection is separate.
         details["reason"] = details.get("reason", REASONS[reason]) + " 原行：" + evidence
+        # Direction retries and resolution must use the same admitted
+        # instruments. Keep the full set in the original cell journal.
+        adopted = verified if profile in BANK_ENDPOINT_V2_PROFILES and not competition else row_candidates
         return (_with_identity_cells(row, row_candidates, (result, disposition, reason, details)),
-                row_candidates, row_reference_policy, interpreter, options)
+                adopted, row_reference_policy, interpreter, options)
     return (_with_identity_cells(row, row_candidates, interpreter(row, row_candidates, mode, **options)),
             row_candidates, row_reference_policy, interpreter, options)
 
@@ -11038,7 +11115,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     pinned_endpoints = profile in REPORTED_ENDPOINT_PROFILES
     if pinned_endpoints or (auto_event_profile and profile in {VOUCHER_REFERENCE_PROFILE, DEPOSIT_AMOUNT_PROFILE}
                             and not trial_csv and not archive_member):
-        selected = (_checked_endpoint_profile(sheets[0]["rows"])
+        selected = (_endpoint_profile(sheets[0]["rows"], bank_endpoints)
                     if suffix in {".csv", ".tsv", ".txt"} else None)
         if pinned_endpoints:
             if selected is None or selected != profile:
@@ -11069,9 +11146,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                               and suffix in {".csv", ".tsv", ".txt"} and not confirmed_layout and not trial_csv)
     independent_direction_postings = None
     plan = {"profile": profile, "mode": "B", "mapping": {}, "columns": [], "sheet": "workbook" if suffix in {".xlsx", ".xls"} else "", "rows": [], "records": [], "members": [], "documents": [], "mapping_evidence": []}
-    bank_endpoints = bank_endpoints and profile in BANK_ENDPOINT_PROFILES
+    bank_endpoints = bank_endpoint_reading(profile, bank_endpoints)
     if bank_endpoints:
-        plan[BANK_ENDPOINT_KEY] = True
+        plan[BANK_ENDPOINT_KEY] = bank_endpoints
     if retain_csv_format:
         # The envelope's cancellation pass may replay this already validated
         # CSV with the exact selected format, without materializing cells again.
@@ -11396,7 +11473,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     headers, mode, mapping, strict=False, reference_policy=reference_policy,
                     voucher_reference=voucher_reference, profile=profile, tiered_proof=tier_boundary,
                     manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
-                    reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+                    reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
+                    bank_endpoints=bank_endpoints)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -12024,10 +12102,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     details[evidence_resolution.DETAIL_FIELD] = evidence_resolution.feedback_evidence(
                         source_cells, identity_result, ("", "", feedback_direction), include_counter=include_counter)
                 else:
-                    proof_columns, fallback_roles = (_identity_proof_candidates(candidates, own_side)
-                                                     if manual_mapping_evidence else (candidates, ()))
+                    adopted_cells = _adopted_cells(row, candidates)
+                    cells = [_evidence_value(v, profile) for v in adopted_cells]
+                    proof_columns = candidates
+                    if (bank_endpoints and profile in BANK_ENDPOINT_V2_PROFILES
+                            and actual_mode == "B" and not fixed_layout):
+                        proof_columns = _bank_identity_proof(adopted_cells, candidates, row_candidates, cells)
+                    fallback_roles = ()
+                    if manual_mapping_evidence:
+                        proof_columns, fallback_roles = _identity_proof_candidates(proof_columns, own_side)
                     identity_evidence = evidence_resolution.transaction_evidence(
-                        header_names, [_evidence_value(v, profile) for v in _adopted_cells(row, candidates)], proof_columns, identity_result, _identity_pair,
+                        header_names, cells, proof_columns, identity_result, _identity_pair,
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:
                         details[evidence_resolution.DETAIL_FIELD] = identity_evidence

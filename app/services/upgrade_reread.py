@@ -131,13 +131,15 @@ from .cases import ServiceError
 #      An unreadable posting cannot be replaced by the transaction amount.
 #  30  bank-endpoints-v1: check competing counterparty account and card
 #      columns against each physical row, including ordinary workbooks.
-REREAD_GENERATION = 30
+#  31  bank-endpoints-v2: check each ordinary region in current archive
+#      members and mixed layouts. Ordinary standalone tables keep v1.
+REREAD_GENERATION = 31
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {30: "e6f187bfa984de43b578648131b914d9"}
+READINGS_PINNED = {31: "d4ec2e6b620466b3026f255a72e4c711"}
 
 
 def readings_digest():
@@ -179,8 +181,8 @@ def current_readings(parser_version, *, amount_sign=None):
     from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
-    if parser_version in table_import.BANK_ENDPOINT_PROFILES:
-        readings[table_import.BANK_ENDPOINT_KEY] = table_import.BANK_ENDPOINT_READING
+    if endpoints := table_import.bank_endpoint_reading(parser_version):
+        readings[table_import.BANK_ENDPOINT_KEY] = endpoints
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):
