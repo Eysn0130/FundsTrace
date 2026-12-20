@@ -186,3 +186,24 @@ def test_decimal_is_not_a_card_group_or_a_reason_to_drop_an_adjacent_account():
         assert text[found[0]:found[1]] == number
     for text in ("**** " + number + " 20.01元", "12345678.00", "12345678元", "20260430 20.01元"):
         assert not numbers.runs(text)
+
+
+def test_compound_amounts_preserve_the_complete_physical_account_span():
+    account = "６２２２　００００　５０００　０００５"
+    for amount in ("20元01分", "２０元０角１分", "20 元 01 分", "20元01分转出"):
+        for text in (f"汇给 {account} {amount}", f"{amount} {account}"):
+            assert [(text[left:right], key) for left, right, _, key in numbers.runs(text)] == [
+                (account, "6222000050000005")]
+
+
+def test_a_word_starting_with_a_currency_unit_does_not_erase_the_preceding_account():
+    number = "6222000050000005"
+    for text in (number + " 分红", number + " 元旦转入"):
+        assert [key for _, _, _, key in numbers.runs(text)] == [number]
+
+
+def test_joined_amount_veto_covers_both_written_roles_but_not_a_stated_balance():
+    value = "622200005000000520.01元"
+    for prefix in ("转 账 给 ", "转至：", "汇给", "来自 ", "转自", "付款人", "收款方卡号："):
+        assert numbers.ambiguous_amount(prefix + value, account_column=False)
+    assert not numbers.ambiguous_amount("余额 " + value, account_column=False)

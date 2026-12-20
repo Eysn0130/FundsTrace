@@ -129,10 +129,6 @@ def _compact(text):
 
 _AGENT = re.compile("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|撤销|失败|代為|代为")
 _OTHER = re.compile("订单|单号|流水|凭证|批次|终端|参考|商户号|证件|身份证|手机|电话|编号|序号")
-_ROLE = {
-    "out": re.compile(r"(?:转账给|转给|转至|汇给|收款(?:方|人)(?:账号|账户|卡号)?|收款(?:账号|账户|卡号)):?"),
-    "in": re.compile(r"(?:转自|来自|付款(?:方|人)(?:账号|账户|卡号)?|付款(?:账号|账户|卡号)):?"),
-}
 
 
 def _role(row, cells):
@@ -145,16 +141,10 @@ def _role(row, cells):
     if (_OTHER.search(_compact(heading) + _compact(value))
             or any(_OTHER.search(_compact(h)) and evidence_trace._contains(v, key) for _, h, v in row.cells)):
         raise evidence.Unavailable("not_account")
-    # Spaces/hyphens are legal inside a card. Two full runs, or a span longer than a single
-    # card with a possible break into complete numbers, must not be joined into one account.
-    if (sum(bool(account_keys.identifier_shape(part)) for part in numbers.SEPARATORS.split(text)) > 1
-            or len(key) > 19 and any(account_keys.ACCOUNT_DIGITS <= i <= len(key) - account_keys.ACCOUNT_DIGITS
-                                     for i in account_keys._splits(text))):
-        raise evidence.Unavailable("number_not_unique")
     before, after = _compact(value[:row.start]), _compact(value[row.end:])
-    if _ROLE["in" if row.way == "out" else "out"].fullmatch(before):
+    if numbers.ROLE["in" if row.way == "out" else "out"].fullmatch(before):
         raise evidence.Unavailable("opposite_role")
-    return (not after and _ROLE[row.way].fullmatch(before) is not None
+    return (not after and numbers.ROLE[row.way].fullmatch(before) is not None
             and not re.fullmatch("1[3-9][0-9]{9}", key)
             and cells[row.candidate - 1]["fields"] in (["summary"], ["remarks"]))
 
@@ -163,7 +153,12 @@ def _excludes_own(value, own):
     """A composite counterparty cell may name us even if the whole string differs."""
     if account_keys.unusable_identifier(value) or numbers.ambiguous_amount(value, account_column=True):
         return False
-    candidates = {value, *(value[start:end] for start, end, _, _ in numbers.runs(value, identity_cards=False))}
+    candidates = {value}
+    for start, end, _, _ in numbers.runs(value, identity_cards=False):
+        span = value[start:end]
+        if numbers.multiple_accounts(span):
+            return False
+        candidates.add(span)
     return all(trace_review._identifier_match(candidate, alias) == "other" for candidate in candidates for alias in own)
 
 
@@ -242,6 +237,8 @@ def _prepare(case_id, anchor_id, revision):
         record.way, record.amount, record.currency, evidence_pair._when(record))
     text = evidence_trace._asked_text(row)
     key = account_keys.spelling_key(text)
+    if numbers.multiple_accounts(text):
+        return Prepared("number_not_unique")
     # A failed exact lookup is not evidence against own:self. In particular,
     # spreadsheet formatting may add or drop leading zeros on any alias.
     if (not key or not own or account_keys.unusable_identifier(row.own_number)

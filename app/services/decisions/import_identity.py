@@ -29,21 +29,27 @@ _LABELS = frozenset(table_import._norm(label) for label in (
     *(name for field in ROLES for name in table_import._ALIASES.get(field, ())),
 ))
 
+# A party can be qualified by the kind of holder and the language of
+# the name. Keep those qualifications between the role and its attribute.
+_PARTY_NAME = re.compile(
+    r"(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
+    r"|^单位|[收付]单位|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])"
+    r"(?:个人|单位|机构|中文|英文|中英文)*(?:名称|全称|全名|名字|名)"
+    r"|(?:payer|payee|customer|counterparty|cpty|sender|recipient|beneficiary|holder)s?"
+    r"(?:individual|company|corporate|legal|english|chinese|full)*name")
+
 # Compound, annotated and split labels need not be valid mapping candidates.
 # Match an identity attribute, not just a side or the word 名称 (渠道名称,
 # 币种名称), 账户 (账户余额) or 客户 (客户附言).
 _ATTRIBUTE = re.compile(
     r"[账帐](?:户|卡)?号|[账帐]户(?:中文|英文)?(?:名称|全称|名|编号|标识|$)|卡号|户名|姓名|户主|持卡人|持有人"
     r"|身份证|证件(?:号|编号)|证照号|(?:客户|商户)(?:编号|代码|号|id)"
-    r"|(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
-    r"|(?:^|本端|本方|我方|对端|对方|对手方?|[收付]款?方?)单位"
-    r"|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])(?:中文|英文)?(?:名称|全称|名字|名)"
     r"|(?:本端|本方|对端|对方|对手方?|付款人|收款人)$"
     r"|(?:银行|网点|机构|支行|分行|营业部|交易行|开户行)(?:名称|全称|名$)"
     r"|地址|住址|开户人|电子邮箱|手机号|联系电话"
     r"|(?:设备|终端|机器)(?:标识|识别号|编号|序列号|ip$|mac$)|(?:ip|mac)address|device(?:id|number)"
     r"|merchant(?:id|no(?![a-z])|number|name)|(?:account|acct)(?:id|no(?![a-z])|number|name|holder|$)"
-    r"|card(?:no(?![a-z])|number|holder|$)|(?:payer|payee|customer|counterparty|cpty|sender|recipient|holder)(?:full)?name")
+    r"|card(?:no(?![a-z])|number|holder|$)")
 
 
 def private(heading, roles=()):
@@ -54,7 +60,7 @@ def private(heading, roles=()):
     # A trailing qualification does not make a registered party name public.
     bare = re.sub(r"(?:\([^()]*\)|\[[^\[\]]*\])$", "", name)
     compact = re.sub(r"[\W_]+", "", name)
-    return bool(_ATTRIBUTE.search(compact) or any(
+    return bool(_PARTY_NAME.search(compact) or _ATTRIBUTE.search(compact) or any(
         label in _LABELS or table_mapping.identity_field(label) in ROLES
         or table_mapping.reported_instrument_field(label) or table_mapping.document_number_header(label)
         or table_mapping.counter_instrument_role(label) in {"query", "history"}

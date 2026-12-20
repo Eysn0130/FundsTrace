@@ -39,8 +39,17 @@ SEPARATORS = re.compile(r"[\s'＇－-]+")
 _RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
                   rf"(?:(?:{SEPARATORS.pattern})?[0-9０-９])+"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
-_AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?[0-9０-９]+(?:[.．][0-9０-９]+|(?=\s*[元分](?!\w)))")
-_ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号)\s*[:：]?\s*$")
+# A unit may end a token or introduce another component (20元01分).
+# A word such as 分红 after an account is not a currency unit.
+_AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?[0-9０-９]+"
+                     r"(?:[.．][0-9０-９]+|(?=\s*(?:[元圆角分](?!\w)|[元圆角]\s*[0-9０-９]+\s*[角分])))")
+_ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号):?$")
+# The same role statement that can support a number must also veto
+# exclusion when an adjacent amount makes the end of that number unclear.
+ROLE = {
+    "out": re.compile(r"(?:转账给|转给|转至|汇给|收款(?:方|人)(?:账号|账户|卡号)?|收款(?:账号|账户|卡号)):?$"),
+    "in": re.compile(r"(?:转自|来自|付款(?:方|人)(?:账号|账户|卡号)?|付款(?:账号|账户|卡号)):?$"),
+}
 _DATES = {8: "%Y%m%d", 14: "%Y%m%d%H%M%S"}
 _NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _WIDE = "".join(chr(ord(character) + 0xFEE0) for character in _NARROW)
@@ -103,7 +112,10 @@ def ambiguous_amount(text, *, account_column):
     number. With no boundary, neither invent a split nor certify absence."""
     for match in _AMOUNT.finditer(text or ""):
         whole = re.split(r"[.．]", match[0])[0].lstrip("+＋－-")
-        if len(whole) >= account_keys.ACCOUNT_DIGITS and (account_column or _ACCOUNT_LABEL.search(text, 0, match.start())):
+        if len(whole) < account_keys.ACCOUNT_DIGITS:
+            continue
+        prefix = "".join(account_keys._unwrapped(text[:match.start()]).split())
+        if account_column or _ACCOUNT_LABEL.search(prefix) or any(pattern.search(prefix) for pattern in ROLE.values()):
             return True
     return False
 
@@ -130,6 +142,14 @@ def runs(text, identity_cards=True):
         if kind and key and not _dated(key) and not (identity_cards and _identity_card(key)):
             found.append((match.start(), match.end(), kind, key))
     return found
+
+
+def multiple_accounts(text):
+    """A long span may contain two complete numbers instead of one grouped card."""
+    key = _key(text)
+    return (sum(bool(account_keys.identifier_shape(part)) for part in SEPARATORS.split(text)) > 1
+            or len(key) > 19 and any(account_keys.ACCOUNT_DIGITS <= i <= len(key) - account_keys.ACCOUNT_DIGITS
+                                     for i in account_keys._splits(text)))
 
 
 NUMBER_COLUMN, TEXT_COLUMN = "number", "text"

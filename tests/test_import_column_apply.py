@@ -453,12 +453,12 @@ def test_prior_identity_suggestion_cannot_be_confirmed_or_replace_a_source(
     assert not manual["committed"] and active_sources(case) == [source]
 
 
-def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make_case, models, monkeypatch):
+@pytest.mark.parametrize("heading", ["汇款人全称", "收款人（单位）全称", "Beneficiary Name"])
+def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make_case, models, monkeypatch, heading):
     from test_decisions_import_queue import NO_DIRECTION
 
     case = make_case()
     models[1]["answer"] = lambda *_: ("direction", .97)
-    heading = "汇款人全称"
     private = import_queue._private_identity
     with monkeypatch.context() as prior:
         prior.setattr(import_queue, "_private_identity",

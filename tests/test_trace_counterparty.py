@@ -344,3 +344,46 @@ def test_a_standalone_amount_in_a_memo_creates_no_new_account(client, make_case)
     revision = analysis_snapshot.revision(cid)
     prepared = role.prepare(cid, anchor, revision)
     assert not prepared.reason and role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+
+
+@pytest.mark.parametrize("where", ["transfer", "ledger", "padded-ledger", "two-accounts"])
+def test_role_requires_unambiguous_number_boundaries(client, make_case, where):
+    memo = "转账给 " + E + "20.01元" if where == "transfer" else None
+    cid, anchor, _ = _book(client, make_case, remarks=memo)
+    if not memo:
+        raw = statement(E, ("2026-04-30 13:00:00", A, "进", "20.01"))
+        written = ("0" if where == "padded-ledger" else "") + A + " 20元01分"
+        if where == "two-accounts":
+            written = A + " " + B
+        result = imported(client, cid, raw.replace(A.encode(), written.encode()), "peer.csv")["result"]
+        [row] = db.q_raw("select raw_payer_account,payer_account from effective_flows where case_id=? "
+                         "and self_account=? and amount=20.01", [cid, E])
+        assert row == {"raw_payer_account": written, "payer_account": written}
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    verdict = role.verify(cid, anchor, revision, prepared.digest, "YES")
+    reason = "number_ambiguous" if memo else "competing_ledger"
+    assert (prepared.reason, verdict.supported, verdict.exclusions) == (reason, False, ())
+    assert not prepared.dossier and not trace(client, cid, anchor, x=1)["picked_ids"]
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    if not memo:
+        if where == "two-accounts":
+            assert not evidence_trace.number_occurrences(cid, A + B)
+        client.delete(f"/api/v1/cases/{cid}/sources/{result['source_id']}/operation",
+                      params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+        revision = analysis_snapshot.revision(cid)
+        restored = role.prepare(cid, anchor, revision)
+        assert restored.row.cells[9] == [10, "摘要", "转账给 " + C]
+        assert role.verify(cid, anchor, revision, restored.digest, "YES").supported
+
+
+def test_amount_components_never_extend_an_account_in_number_lookups(client, make_case):
+    cid, _, _ = _book(client, make_case, "转给 " + C + " 20元01分")
+    raw = statement(E, ("2026-04-30 13:00:00", A, "进", "20.01"))
+    result = imported(client, cid, raw.replace(A.encode(), (A + " 20元01分").encode()), "peer.csv")["result"]
+    occurrences = evidence_trace.number_occurrences(cid, A)
+    seen = [place[0] for place, group in occurrences if group == "end"]
+    assert (evidence_trace.number_places(cid, C).numbers["as_text"],
+            evidence_trace.number_places(cid, C + "20").numbers["places"],
+            result["source_id"] in seen) == (1, 0, True)
