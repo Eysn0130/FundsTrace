@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../static/app-navigation.js', import.meta.url), 'utf8');
+const imports = readFileSync(new URL('../static/import-workflow.js', import.meta.url), 'utf8');
 const plain = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -57,7 +58,7 @@ function harness(startup = {}) {
       selector === '#analysisLink,[data-analysis-algorithm]' ? [algorithm, element('analysisLink')] : [],
   };
   const location = { origin, href: origin + '/' };
-  const sandbox = { state, document, location, URL, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout, requestAnimationFrame: callback => callback(),
+  const sandbox = { state, document, location, URL, AbortController, setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout, requestAnimationFrame: callback => callback(),
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     history: { replaceState(_state, _unused, url) { location.href = String(url); } },
     window: { ...startup, addEventListener(type, callback) { const list = callbacks.get(type) || []; list.push(callback); callbacks.set(type, list); },
@@ -548,6 +549,138 @@ test('case binding changes clear both retained modal states and reject old-case 
   assert.equal(h.calls.feedback.length, 0);
   await h.receive(feedbackMessage(h, workspaceId)); assert.equal(h.calls.feedback.length, 1);
   await h.emit('pagehide'); assert.equal(h.calls.feedbackDispose, 1);
+});
+
+async function importHost(surface = 'v1') {
+  const h = harness(), id = '0123456789ab', instanceId = 'workspace-import-document';
+  const session = { case_id: '1', import_id: id, stage: 'ready', attempt: 0, surface };
+  const reads = [];
+  h.sandbox.fetch = async path => {
+    reads.push(path);
+    const result = path.includes('/imports?') ? { case_id: '1', items: [session] } : session;
+    return { ok: true, json: async () => plain(result) };
+  };
+  vm.runInNewContext(imports, h.sandbox, { filename: 'import-workflow.js' });
+  h.navigation.show('cases'); await h.ready(instanceId);
+  let sequence = 0;
+  async function request(action = 'import-acquire', payload = {}, documentId = instanceId) {
+    const requestId = 'import-' + ++sequence;
+    await h.receive(h.request({ requestId, instanceId: documentId, action, payload: { importId: id, ...payload } }));
+    return h.posts.find(item => item.message.type === 'result' && item.message.requestId === requestId).message;
+  }
+  return { ...h, id, instanceId, session, reads, requestImport: request,
+    workflow: h.sandbox.window.FundsImportWorkflow, binding: h.sandbox.caseContext() };
+}
+
+test('the case panel and both canvas import surfaces share the workbench write boundary', async () => {
+  for (const surface of ['v1', 'legacy']) {
+    const h = await importHost(surface);
+    for (const phase of ['firstScreen', 'screenFailed']) {
+      h.state[phase] = true;
+      const reason = h.navigation.importBlocker(h.binding);
+      assert.match(reason, phase === 'screenFailed' ? /只读/ : /载入/);
+      const reply = await h.requestImport();
+      assert.equal(reply.ok, false); assert.equal(reply.error, reason);
+      await assert.rejects(h.workflow.acquireExternal(h.binding, h.id, surface), { message: reason });
+      assert.equal(h.reads.length, 0);
+      assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+      delete h.state[phase];
+    }
+    await h.workflow.acquireExternal(h.binding, h.id, surface);
+    assert.equal(h.workflow.externalStatus(h.binding).length, 1);
+    await h.workflow.releaseExternal(h.binding, h.id, undefined, true);
+    assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+  }
+});
+
+test('a closed workbench or dialog cannot start another import until reopened', async () => {
+  const h = await importHost();
+  h.sandbox.window.closed = true;
+  await assert.rejects(h.workflow.acquireExternal(h.binding, h.id), /关闭/);
+  assert.equal((await h.requestImport()).ok, false);
+  h.sandbox.window.closed = false;
+  await h.receive(modalMessage(h, h.instanceId, true));
+  await h.receive(modalMessage(h, h.instanceId, false));
+  assert.equal((await h.requestImport()).ok, false);
+  await h.emit('funds:feedback-modal', { detail: { open: true } });
+  await h.emit('funds:feedback-modal', { detail: { open: false } });
+  await assert.rejects(h.workflow.acquireExternal(h.binding, h.id));
+  assert.equal(h.reads.length, 0);
+  assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+  await h.emit('funds:feedback-modal', { detail: { open: true } });
+  await h.workflow.acquireExternal(h.binding, h.id);
+  await h.workflow.releaseExternal(h.binding, h.id, undefined, true);
+  await h.receive(modalMessage(h, h.instanceId, true));
+  assert.equal((await h.requestImport()).ok, true);
+  assert.equal((await h.requestImport('import-release', { rejected: true })).ok, true);
+});
+
+for (const change of ['failed', 'pagehide', 'switch', 'reload', 'dialog']) test(
+  'an unsent case-panel import cannot outlive its preflight: ' + change, async () => {
+    const h = await importHost(), gate = deferred(), read = h.sandbox.fetch;
+    h.sandbox.fetch = async path => { await gate.promise; return read(path); };
+    await h.receive(modalMessage(h, h.instanceId, true));
+    const pending = h.requestImport(); await flush();
+    assert.equal(h.workflow.externalStatus(h.binding).length, 1);
+    if (change === 'failed') h.state.screenFailed = true;
+    if (change === 'pagehide') {
+      await h.emit('pagehide');
+      assert.match(h.navigation.importBlocker(), /关闭/);
+      await h.emit('pageshow', { persisted: true });
+    }
+    if (change === 'switch') { h.navigation.show('home'); h.navigation.show('cases'); }
+    if (change === 'reload') { await h.frame.fire('load'); await h.ready('workspace-next-document'); }
+    if (change === 'dialog') {
+      await h.receive(modalMessage(h, h.instanceId, false));
+      await h.receive(modalMessage(h, h.instanceId, true));
+    }
+    gate.resolve();
+    assert.equal((await pending).ok, false);
+    assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+    if (change === 'reload') assert.equal((await h.requestImport()).ok, false);
+    delete h.state.screenFailed;
+    const instance = change === 'reload' ? 'workspace-next-document' : h.instanceId;
+    assert.equal((await h.requestImport('import-acquire', {}, instance)).ok, true);
+    assert.equal((await h.requestImport('import-release', { rejected: true }, instance)).ok, true);
+    assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+  });
+
+test('reopening does not wait for a closed panel’s unanswered record read or lose its own reservation', async () => {
+  const h = await importHost(), gate = deferred(), read = h.sandbox.fetch;
+  h.sandbox.fetch = async path => { await gate.promise; return read(path); };
+  await h.receive(modalMessage(h, h.instanceId, true));
+  const old = h.requestImport(); await flush();
+  await h.receive(modalMessage(h, h.instanceId, false));
+  await h.receive(modalMessage(h, h.instanceId, true));
+  h.sandbox.fetch = read;
+  const next = await h.requestImport();
+  gate.resolve();
+  assert.equal((await old).ok, false);
+  assert.equal(next.ok, true);
+  assert.equal(h.workflow.externalStatus(h.binding).length, 1);
+  assert.equal((await h.requestImport('import-release', { rejected: true })).ok, true);
+});
+
+test('closing the canvas dialog retires its in-flight check, but a submitted task still settles in its original case', async () => {
+  const h = await importHost(), gate = deferred(), read = h.sandbox.fetch;
+  h.sandbox.fetch = async path => { await gate.promise; return read(path); };
+  await h.emit('funds:feedback-modal', { detail: { open: true } });
+  const pending = h.workflow.acquireExternal(h.binding, h.id); await flush();
+  await h.emit('funds:feedback-modal', { detail: { open: false } });
+  await h.emit('funds:feedback-modal', { detail: { open: true } });
+  gate.resolve(); await assert.rejects(pending);
+  assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+  assert.equal((await h.requestImport()).ok, true);
+  h.session.stage = 'importing'; h.session.attempt = 1;
+  h.state.screenFailed = true; await h.emit('pagehide');
+  await assert.rejects(h.workflow.releaseExternal(h.binding, h.id, h.id));
+  assert.equal(h.workflow.externalStatus(h.binding).length, 1);
+  h.state.caseId = 2; h.state.caseGeneration++;
+  assert.equal(h.workflow.externalStatus(h.sandbox.caseContext()).length, 0);
+  h.session.stage = 'done';
+  await h.workflow.releaseExternal(h.binding, h.id, h.id);
+  assert.equal(h.workflow.externalStatus(h.binding).length, 0);
+  assert.ok(h.reads.every(path => path.startsWith('/api/v1/cases/1/')));
 });
 
 test('opening an import from tasks queues the first workspace visit until ready publishes its current context', async () => {
