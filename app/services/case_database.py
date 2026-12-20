@@ -297,6 +297,38 @@ def _documents(case_id):
     return docs
 
 
+def _clock_columns(entries, document, header, profile):
+    """Reproduce the registered reader's priority without changing the retained cells."""
+    bound = []
+    for entry in entries:
+        if entry["role"] not in ("transaction", "unspecified"):
+            continue
+        bindings = document["clocks"].get((header, str(entry["column_index"])), ())
+        if len(bindings) != 1:
+            return []
+        bound.append((entry, bindings[0]))
+
+    # A date or time part alone does not displace the other part. As in
+    # table_import._interpret, only a full transaction clock takes priority.
+    if not any(e["role"] == "unspecified" for e, _ in bound):
+        return bound
+    if any(b.get("source_role") == "transaction_time" for _, b in bound):
+        return [(e, b) for e, b in bound if e["role"] == "transaction"]
+    compact = profile == table_import.COMPACT_DATED_CLOCK_PROFILE
+    explicit = any(e["role"] == "transaction" and b["field"] == "trade_time" and (
+        e["basis"] == "explicit_offset" or not table_import._date_only(e["raw"])
+        and table_import._time(e["raw"], compact_dated_clock=compact and not b.get("time_format")) is not None)
+        for e, b in bound)
+    if not explicit:
+        return bound
+    # Ask the registered parser which generic headers can corroborate the
+    # transaction. Keep the journal's physical role even for manual mappings.
+    candidates = table_import._candidates([e["column"] for e, _ in bound], profile)
+    corroborating = {item["index"] for field in ("trade_time", "time_part")
+                     for item in candidates.get(field, ()) if item.get("time_corroborates")}
+    return [(e, b) for i, (e, b) in enumerate(bound) if e["role"] == "transaction" or i in corroborating]
+
+
 def _registered_clock(locator, document, header, stamp, profile):
     """Check this support's own clock against its registered time. Never parse a loose cell as a date."""
     raw = locator["time_evidence"]
@@ -304,16 +336,13 @@ def _registered_clock(locator, document, header, stamp, profile):
         return
     proof = json.loads(raw)
     role = proof["ordinary_time_role"]
-    if not role or not any(entry["role"] == role for entry in proof["values"]):
+    selected = _clock_columns(proof["values"], document, header, profile)
+    if not role or not any(entry["role"] == role for entry, _ in selected):
         return
     values, candidates, parts, issues = [], {"trade_time": [], "time_part": []}, {}, []
-    for entry in proof["values"]:
-        if entry["role"] not in ("transaction", "unspecified"):
-            continue
-        bindings = document["clocks"].get((header, str(entry["column_index"])), ())
-        if len(bindings) != 1 or entry["basis"] not in ("source_wall_clock", "explicit_offset"):
+    for entry, binding in selected:
+        if entry["basis"] not in ("source_wall_clock", "explicit_offset"):
             return
-        binding = bindings[0]
         # The reader takes the registered date and clock roles, including
         # manually confirmed split columns. Never infer them from the text.
         candidates[binding["field"]].append({
@@ -326,17 +355,24 @@ def _registered_clock(locator, document, header, stamp, profile):
         corroboration_notes={} if profile == table_import.TRADE_CLOCK_PRECISION_TRIAL_PROFILE else None)
     if issues or set(times) != {stamp}:
         return
-    precision, _ = time_precision.of(stamp, locator)
+    # Day/offset and second checks must see exactly the cells that established
+    # this row's value. A neighbouring business timestamp cannot lend its zone.
+    if len(selected) != len(proof["values"]):
+        raw = json.dumps({**proof, "values": [e for e, _ in selected]}, ensure_ascii=False)
+    source = {**locator, "time_evidence": raw, "profile": profile, "registered_time": stamp}
+    precision, _ = time_precision.of(stamp, source)
     if precision != "time":
         return precision
-    digits = []
-    for items in candidates.values():
-        for item in items:
-            index = item["index"]
-            if parts[index][0] != "date":
-                literal = table_time_formats.plain_time(values[index]) or values[index]
-                digits.append(import_row_clock._clock_digits(literal, item))
-    return import_row_clock._resolution(max(digits)) if digits else None
+    clocks = [item for items in candidates.values() for item in items if parts[item["index"]][0] != "date"]
+    if len(clocks) == 1:
+        # A split date and HHMMSS have one validated clock literal.
+        item = clocks[0]
+        value = values[item["index"]]
+        literal = table_time_formats.plain_time(value) or value
+        return import_row_clock._resolution(import_row_clock._clock_digits(literal, item))
+    if stamp.microsecond:
+        return "fraction"
+    return "second" if stamp.second or time_precision.writes_seconds(source, stamp=stamp) else "minute"
 
 
 def _source_record(row, documents):
