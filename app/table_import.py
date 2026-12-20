@@ -5596,6 +5596,9 @@ def _balance_field(row, candidates, name, notes, issues=None):
         if len(set(found)) > 1:
             issues.append("invalid_balance")
         return found[0] if found else None
+    if any(item.get(table_amount_sign.FLAG_BALANCE_VETO) for item in candidates.get(name, ())):
+        notes["balance_reading"] = "同一账簿有其他可能的账后余额，本行余额留空，原格保留可查"
+        return None
     found, unread = [], []
     for candidate in candidates.get(name, []):
         value = _value(row, candidate)
@@ -7424,7 +7427,8 @@ def _balance_role(name):
     """A pre-entry declaration must never qualify the post-entry column, or vice versa."""
     if match := _BOOK_BALANCE_ROLE.fullmatch(name):
         return "balance_before" if match["phase"] == "前" else "balance"
-    if name.isalpha() and (balance_chain.eligible_heading(name) or _MODEL_CONFIRM_HEADINGS["balance"].fullmatch(name)):
+    if name.isalpha() and (balance_chain.eligible_heading(name) or name in {"账后结余", "交易后结余"}
+                           or _MODEL_CONFIRM_HEADINGS["balance"].fullmatch(name)):
         return "balance"
     return None
 
@@ -7439,7 +7443,7 @@ def _balance_declarations(headers, *, units):
     names = [_norm(_money_label(_text(header))) for header in headers]
     roles = {}
     for index, name in enumerate(names):
-        if "余额" in name:
+        if "余额" in name or "结余" in name or "balance" in name:
             roles.setdefault(_money_base(name), set()).add(index)
     for i, name in enumerate(names):
         if units and name.endswith("单位"):
@@ -7491,6 +7495,118 @@ def _balance_currency_conflict(row, columns, candidates, currency):
                    for item in candidates.get(field, ()))
                and (i >= len(row) or _source_currency(_text(row[i])) != currency)
                for field, i, targets in columns)
+
+
+def _balance_rivals(headers, candidates, profile, currencies):
+    """Other physical post-book columns can veto a reading, never fill a field.
+
+    Keep their own declarations separate from the selected column's. The
+    mapping and the source contract remain those of the original region.
+    """
+    from .services.decisions.import_balance import _OTHER_BOOK
+    from .table_movement_units import MINOR_UNITS
+
+    selected = {item["index"] for item in candidates.get("balance", ())}
+    if not selected:
+        return ()
+    items = []
+    for index, cell in enumerate(headers):
+        heading = _text(_header_value(cell, profile))
+        name = _norm(_money_label(heading))
+        if (not any(word in name for word in ("余额", "结余", "balance"))
+                or _OTHER_BOOK.search(name) or table_source_roles.query_condition(heading)):
+            continue
+        base, factor, unit = _proof_money_parts(heading, profile)
+        if _balance_role(base) != "balance":
+            continue
+        currency = "CNY" if unit in {"人民币元", "cny"} else ""
+        if unit in MINOR_UNITS:
+            currency, factor = MINOR_UNITS[unit]
+        elif factor is None and (code := _source_currency(unit)) in _ISO_CURRENCIES:
+            currency, factor = code, Decimal(1)
+        items.append({"index": index, "source_name": heading, "factor": factor, "unit": unit,
+                      "unit_currency": currency})
+    # A hand-mapped available balance, for instance, remains displayable
+    # and is not a competing post-book reading. Two mapped aliases, on
+    # the other hand, may have disagreed before the direction pass.
+    if len(items) < 2 or not selected <= {item["index"] for item in items}:
+        return ()
+    if len(selected) == 1:
+        items = [item for item in items if item["index"] not in selected]
+    # Keep registered generic units (including Balance Unit) and the
+    # original physical targets of any already-bound named unit.
+    all_rivals = {"balance": items, "balance_unit": [dict(unit) for unit in candidates.get("balance_unit", ())]}
+    _bind_balance_units(headers, all_rivals)
+    rivals = []
+    for item in items:
+        index = item["index"]
+        scoped = {"balance": [item], "balance_unit": all_rivals.get("balance_unit", ())}
+        codes = [i for field, i, targets in currencies if field == "balance" and (not targets or index in targets)]
+        rivals.append((scoped, codes))
+    return rivals
+
+
+def _rival_units(claims, header, number, row, candidates, rivals):
+    """Route a documentary scale only when it names one unselected rival.
+
+    Keep all other claims, including invalid or ambiguous declarations,
+    under the ordinary movement-unit checks on the main reading.
+    """
+    from . import table_movement_units
+
+    selected = {_norm(item["source_name"]) for item in candidates.get("balance", ())}
+    remaining, by_column = [], defaultdict(list)
+    for claim in (*claims.get((header, 0), ()), *claims.get((header, number), ())):
+        subject = claim[3]
+        matches = [i for i, (scoped, _) in enumerate(rivals)
+                   if subject == _norm(scoped["balance"][0]["source_name"])]
+        if subject not in selected and len(matches) == 1:
+            by_column[matches[0]].append(claim)
+        else:
+            remaining.append(claim)
+    if not by_column:
+        return claims, rivals
+    resolved = list(rivals)
+    for i, statements in by_column.items():
+        scoped, codes = rivals[i]
+        current, issue, _ = table_movement_units.apply({(header, number): statements}, header, number, row, scoped)
+        if issue:
+            return claims, rivals
+        resolved[i] = current, codes
+    return {(header, number): remaining}, resolved
+
+
+def _rival_balances(row, rivals, currency):
+    """Column -> exact balance or an unknown reading. Blank and known other
+    currencies cannot be rival values on this posting."""
+    values = {}
+    for scoped, codes in rivals:
+        item = scoped["balance"][0]
+        index = item["index"]
+        cell = _value(row, item)
+        if isinstance(cell, _WorkbookValue) and cell.formula:
+            if cell.stored is None:
+                values[index] = None
+                continue
+            cell = cell.stored
+        if not _text(cell):
+            continue
+        current, issues = _financial_candidates(row, scoped)
+        item = current["balance"][0]
+        stated = {_source_currency(_text(row[i])) if i < len(row) else "" for i in codes}
+        if item.get("unit_currency"):
+            stated.add(item["unit_currency"])
+        if _written_cny(cell):
+            stated.add("CNY")
+        if "currency_unit_conflict" in issues or stated and (len(stated) != 1 or not stated <= _ISO_CURRENCIES):
+            values[index] = None
+        elif not stated or currency in stated:
+            value, error = _balance_money(cell, item)
+            if issues or error:
+                values[index] = None
+            elif value is not None:
+                values[index] = value
+    return values
 
 
 def _posting_money(row, columns, declared, *, balances=None):
@@ -10989,7 +11105,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
           withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None,
           amount_sign=False, amount_sign_overrides=None, strict_pairing=frozenset(), chain_amounts=None,
-          chain_readings=None, chain_carry=None, own_fills=None):
+          chain_readings=None, chain_carry=None, own_fills=None, balance_disputes=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -11006,6 +11122,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     the chain changes; everything after a reading is replayed as before.
     chain_carry holds the first pass's unit declarations and later-header
     checks, which the second pass, reading the same rows, finds again.
+    balance_disputes marks only the physical rows where the selected
+    balance could not be distinguished from a rival on the same book.
     """
     arguments = dict(locals())
     day_month_proofs = {}
@@ -11447,6 +11565,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     current_posting = sign_reading and (amount_sign is True or amount_sign == 8)
     check_posting = current_posting or (sign_reading and amount_sign == 7)
     posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
+    compare_balances = sign_reading and amount_sign is True and balance_disputes is None and chain_amounts is None
+    balance_rivals = ()
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
@@ -11909,8 +12029,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     profile = plan["profile"] = COMPACT_DATED_CLOCK_PROFILE
                     discover_compact_clock = False
                 check_direction_declaration = bool(declarations) and actual_mode == "B"
+                if check_posting and posting_headers is not headers:
+                    posting_headers = headers
+                    posting_columns = (_posting_columns(headers, candidates if current_posting else None)
+                                       if candidates.get("amount") else None)
+                    balance_currencies = _balance_currency_columns(headers) if current_posting else ()
+                    balance_rivals = (_balance_rivals(headers, candidates, profile, balance_currencies)
+                                      if amount_sign is True and actual_mode == "B" else ())
+                claims, rivals = movement_units, balance_rivals
+                if claims and rivals:
+                    claims, rivals = _rival_units(claims, document["header_rows"][-1], index, row, candidates, rivals)
                 row_money_candidates, money_problem, unit_origin = table_movement_units.apply(
-                    movement_units, document["header_rows"][-1], index, row, candidates)
+                    claims, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
@@ -11933,11 +12063,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 booked = blocked_currency = None
                 if check_posting:
-                    if posting_headers is not headers:
-                        posting_headers = headers
-                        posting_columns = (_posting_columns(headers, row_money_candidates if current_posting else None)
-                                           if row_money_candidates.get("amount") else None)
-                        balance_currencies = _balance_currency_columns(headers) if current_posting else ()
                     if posting_columns:
                         balances = _financial_candidates(row, row_money_candidates)[0] if current_posting else None
                         value, currency, problem = _posting_money(
@@ -11958,6 +12083,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             unit_origin = "余额币种与入账账簿不一致，未计入资金统计"
                 elif amount_sign == 6 and sign_reading:
                     booked = _booked_amount(row, headers, row_money_candidates, declared_account_currency)
+                veto = balance_disputes and balance_disputes.get((sheet["path"], index))
+                if veto:
+                    row_money_candidates = {**row_money_candidates, "balance": [
+                        {**item, table_amount_sign.FLAG_BALANCE_VETO: veto}
+                        for item in row_money_candidates["balance"]]}
                 sign_options = ({"off": sign_off, "card": sign_card,
                                  "posting_facts": posting_facts, "booked": booked,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
@@ -12259,6 +12389,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
                                 # Only the ordinary balance vocabulary feeds the chain.
                                 "chain_balance": _chain_columns(candidates, headers)}
+                        if veto:
+                            fact[table_amount_sign.FLAG_BALANCE_VETO] = veto
+                        elif compare_balances and rivals:
+                            fact["balance_rivals"] = _rival_balances(row, rivals, fact["currency"])
                         sign_facts.append(fact)
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
@@ -12535,6 +12669,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
     if sign_reading:
+        if compare_balances and (disputes := table_amount_sign.balance_disputes(
+                sign_facts, sign_unlocated, precision_candidates)):
+            # Read again before D4, F13 or a same-entry witness can rely on
+            # a disputed cell. Rebuild the source observation and digest too.
+            plan["rows"].clear()
+            plan["records"].clear()
+            note_rows.clear()
+            sign_facts.clear()
+            chain_rows.clear()
+            precision_candidates.clear()
+            kept_readings.clear()
+            for sheet in sheets:
+                sheet["rows"] = []
+            decoded = (None if arguments["decoded_csv"] is None
+                       else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "balance_disputes": disputes})
         overrides = amount_sign_overrides
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated, reading=amount_sign)

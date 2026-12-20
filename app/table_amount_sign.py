@@ -823,6 +823,116 @@ def _ordered_steps(facts, gaps, precise, rivals):
         yield fact, tied, blocked, agrees
 
 
+def _posting_books(members):
+    """Group one physical region by the same F15 identities for both checks."""
+    names = defaultdict(set)
+    for fact in members:
+        names[fact["own"], fact["currency"], fact.get("card") or ""].add(fact.get("own_name"))
+    books, unassigned, uncertain = _book_keys(names)
+    located, missing = defaultdict(list), defaultdict(list)
+    for fact in members:
+        key = fact["own"], fact["currency"], fact.get("card") or ""
+        if key in unassigned:
+            missing[unassigned[key]].append(fact)
+        else:
+            located[books[key]].append(fact)
+    return located, missing, uncertain
+
+
+def _gap_times(times):
+    return sorted(start for start, _ in times), sorted(end for _, end in times)
+
+
+def _flag_only(fact):
+    return (fact["status"] == DECIDED and fact["flag"] and fact["direction"] == fact["flag"]
+            and not fact["column"] and fact.get("code") is None and not fact.get("coded")
+            and not fact.get("sign_read") and not fact.get("declared") and not fact.get("signed_heading")
+            and fact.get("reason") in (None, "unknown_status")
+            and fact.get("chain_balance") and fact.get("amount") is not None)
+
+
+def balance_disputes(facts, unlocated, precision_candidates):
+    """Veto only disagreeing cells of a still possible closing balance.
+
+    A different opening level is a competing reading even if all subsequent
+    differences agree. Eliminate a physical column only on an impossible
+    step of this very book. Missing cells, a tied clock or a possible card
+    posting cannot prove a contradiction. No rival supplies a movement.
+    """
+    regions = defaultdict(list)
+    for fact in facts:
+        if "balance_rivals" in fact:
+            regions[fact["path"], fact["header"]].append(fact)
+    disputed = {}
+
+    def compare(rows, excluded):
+        for row in rows:
+            # A conflict between two mapped aliases may already have
+            # cleared the chosen value. It can still veto the whole book.
+            values = {value for column, value in row["balance_rivals"].items() if column not in excluded}
+            if row.get("balance") is not None:
+                values.add(Decimal(row["balance"]))
+            if len(values) > 1:
+                disputed[row["path"], row["row"]] = "ambiguous" if None in values else "conflict"
+
+    for region, members in regions.items():
+        if region in unlocated or any(not row.get("time") for row in members):
+            compare(members, ())
+            continue
+        books, missing, uncertain = _posting_books(members)
+        gaps = {}
+        for scope, rows in missing.items():
+            compare(rows, ())
+            gaps[scope] = _gap_times([_interval(row, True) for row in rows])
+        for book, rows in books.items():
+            scopes = _gap_scopes(book)
+            clocks = {bool(row.get("utc")) for row in rows}
+            if (book in uncertain or None in missing or len(clocks) > 1
+                    or any(bool(row.get("utc")) not in clocks for scope in scopes for row in missing.get(scope, ()))):
+                compare(rows, ())
+                continue
+            obstacles = [gaps[scope] for scope in scopes if scope in gaps]
+            excluded, agrees, previous = set(), {}, None
+            for row, tied, blocked, _ in _ordered_steps(rows, obstacles, True, ()):
+                if tied or row.get("held") or row.get("reversal") or row.get("status_unknown"):
+                    previous = None
+                    continue
+                if blocked:
+                    previous = None
+                values = row["balance_rivals"]
+                candidate = precision_candidates.get((row["path"], row["row"]))
+                amounts = ({abs(m) for m in candidate["movements"]} if candidate else
+                           {abs(Decimal(row["amount"]))} if row.get("amount") is not None else set())
+                if not amounts:
+                    previous = None
+                    continue
+                opening = (Decimal(row["before_balance"]) if row.get("witness")
+                           and row.get("before_balance") is not None else None)
+                for column, value in values.items():
+                    prior = opening
+                    if prior is None and previous is not None:
+                        prior = previous["balance_rivals"].get(column)
+                    if prior is None or value is None:
+                        continue
+                    delta = value - prior
+                    if abs(delta) not in amounts:
+                        excluded.add(column)
+                    elif (delta and previous is not None and _flag_only(row) and _flag_only(previous)
+                          and (delta > 0) == (row["flag"] == "in")):
+                        # Equal wherever both are written is insufficient:
+                        # the rival can refute the flag inversion at a blank
+                        # endpoint, but cannot fill that endpoint itself.
+                        gap = row if row.get("balance") is None else previous
+                        if gap.get("balance") is None:
+                            agrees[column] = gap["path"], gap["row"]
+                previous = row
+            compare(rows, excluded)
+            for column, key in agrees.items():
+                if column not in excluded:
+                    disputed[key] = "conflict"
+    return disputed
+
+
 def flag_inverted_segments(members, breaks=(), version=VERSION):
     """Directions established against a flag-only column, by original row.
 
@@ -832,13 +942,6 @@ def flag_inverted_segments(members, breaks=(), version=VERSION):
     step. A pending status or reversal never votes, but it too may need
     its own independently proven direction once the flags are disproved.
     """
-    def flag_only(fact):
-        return (fact["status"] == DECIDED and fact["flag"] and fact["direction"] == fact["flag"]
-                and not fact["column"] and fact.get("code") is None and not fact.get("coded")
-                and not fact.get("sign_read") and not fact.get("declared") and not fact.get("signed_heading")
-                and fact.get("reason") in (None, "unknown_status")
-                and fact.get("chain_balance") and fact.get("amount") is not None)
-
     def held(fact):
         return (fact.get("held") or fact.get("reversal") or fact.get("status_unknown")
                 or (fact["path"], fact["row"]) in breaks)
@@ -848,47 +951,34 @@ def flag_inverted_segments(members, breaks=(), version=VERSION):
 
     current = version is True or version >= 9
     precise = current or version == 8
-    segments = defaultdict(list)
-    names = defaultdict(set)
-    for fact in members:
-        if not fact.get("own") or not fact.get("currency") or not fact.get("time"):
-            return {}  # Cannot place this row relative to the others.
-        key = fact["own"], fact["currency"], (fact.get("card") or "") if current else fact.get("card")
-        segments[key].append(fact)
-        if current:
-            names[key].add(fact.get("own_name"))
-
-    missing = defaultdict(list)
-    uncertain = set()
+    if any(not fact.get("own") or not fact.get("currency") or not fact.get("time") for fact in members):
+        return {}  # Cannot place this row relative to the others.
     if current:
-        books, unassigned, uncertain = _book_keys(names)
-        located = defaultdict(list)
-        for key, rows in segments.items():
-            if key in unassigned:
-                if unassigned[key] is None:
-                    return {}
-                missing[unassigned[key]].extend(rows)
-            else:
-                located[books[key]].extend(rows)
-        segments = located
-    elif precise:
-        for key in _unassigned_cards(segments):
-            missing[key[:2]].extend(segments.pop(key))
+        segments, missing, uncertain = _posting_books(members)
+        if None in missing:
+            return {}
+    else:
+        segments, missing, uncertain = defaultdict(list), defaultdict(list), set()
+        for fact in members:
+            segments[fact["own"], fact["currency"], fact.get("card")].append(fact)
+        if precise:
+            for key in _unassigned_cards(segments):
+                missing[key[:2]].extend(segments.pop(key))
     gaps, gap_clocks, vetoed, rivals = {}, {}, set(), {}
     for scope, rows in missing.items():
         # An unassigned posting cannot vote for any card, but its independent
         # before/after balances can still contradict the proposed inversion.
         if any(row.get("midnight") or (current and row.get(FLAG_BALANCE_VETO))
-               or (flag_only(row) and not held(row) and refutes(row)) for row in rows):
+               or (_flag_only(row) and not held(row) and refutes(row)) for row in rows):
             vetoed.add(scope)
             continue
         gap_clocks[scope] = {bool(row.get("utc")) for row in rows}
         times = [_interval(row, precise) for row in rows]
-        gaps[scope] = sorted(start for start, _ in times), sorted(end for _, end in times)
+        gaps[scope] = _gap_times(times)
         if current:
             openings, closings = defaultdict(list), defaultdict(list)
             for row, (start, end) in zip(rows, times):
-                if flag_only(row) and not held(row) and row.get("balance") is not None:
+                if _flag_only(row) and not held(row) and row.get("balance") is not None:
                     openings[_flag_opening(row)].append(start)
                     closings[Decimal(row["balance"])].append(end)
             for stamps in (*openings.values(), *closings.values()):
@@ -908,7 +998,7 @@ def flag_inverted_segments(members, breaks=(), version=VERSION):
         moved = {}
         previous = None
         for fact, tied, blocked, agrees in _ordered_steps(facts, obstacles, precise, possible):
-            if not flag_only(fact):
+            if not _flag_only(fact):
                 previous = None
                 continue
             key = fact["path"], fact["row"]
