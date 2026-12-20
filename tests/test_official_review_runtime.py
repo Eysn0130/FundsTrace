@@ -25,6 +25,7 @@ from app.services import desktop_model_trial as models, official_review_host as 
 from app.services import official_review_runtime as runtime, official_review_wire as wire
 from app.services import review_isolation_win as isolation
 from app.services.official_review_gateway import OfficialReviewProvider
+from app.services.decisions import review
 from test_decisions_import_queue import models as import_models  # noqa: F401
 import test_official_review_mcp as gate
 
@@ -157,13 +158,16 @@ def _review(files, replies, *, offers=ONE_PAGE, before=None, rows=gate.ROWS, rat
         if before is not None:
             before(provider, review_host)
         started = time.monotonic()
+        reason = None
         try:
             answer = provider.review_counterparty(gate.PROMPT, offers, source.read if offers else None,
                                                   lambda: None, gate.BINDING, **options)
-        except models.ProviderError:
+        except models.ProviderError as error:
             answer = None
+            reason = review.failure_reason(provider, error)
         seconds = time.monotonic() - started
     return SimpleNamespace(answer=answer, receipt=provider.official_review_receipt, seconds=seconds,
+                           reason=reason, deadline_reached=provider.last_review_deadline_reached,
                            stage=provider.last_review_stage, seen=seen, reads=source.reads, host=review_host)
 
 
@@ -465,7 +469,11 @@ def test_real_harness_is_ended_at_the_deadline(subset):
 
     done = _review(subset, None, before=soon)
 
-    assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
+    # The host watchdog and the in-flight HTTP request share a deadline.
+    # Which stops first is scheduler-dependent. The queue must see a timeout
+    # and the host must already have released its process in either order.
+    assert (done.answer, done.receipt, done.reason) == (None, None, "review_timeout")
+    assert done.deadline_reached is True and done.host._running is None
     assert WAIT - 1 < done.seconds < WAIT + 10
     # The Harness was running and waiting for the model when its time ended.
     assert len(done.seen) == 1
@@ -479,6 +487,7 @@ def test_cancel_ends_a_running_review_and_refuses_the_next(subset):
     done = _review(subset, None, before=later)
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "review_interrupted")
+    assert done.reason == "review_interrupted" and not done.deadline_reached
     if not (WAIT - 1 < done.seconds < WAIT + 10 and len(done.seen) == 1):
         pytest.fail(f"cancel took {done.seconds:.1f}s; host facts " + json.dumps(done.host.facts))
     assert done.host.available() == host.UNAVAILABLE
