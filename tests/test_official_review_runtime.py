@@ -970,6 +970,13 @@ def windows_container(monkeypatch, tmp_path):
     monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "synthetic-cli")
     kernel = SimpleNamespace(TerminateJobObject=lambda job, code: ended.append(job), CloseHandle=lambda job: None)
     monkeypatch.setattr(isolation, "_api", lambda: SimpleNamespace(k32=kernel))
+
+    def workspace(parent):
+        path = parent / "r"
+        path.mkdir()
+        return path
+
+    monkeypatch.setattr(isolation, "private_workspace", workspace)
     monkeypatch.setattr(isolation, "container_sid", lambda name: (1, "synthetic"))
     monkeypatch.setattr(isolation, "grant", lambda *args, **kwargs: None)
     targets = [{"host": name, "port": 8090} for name in ("127.0.0.1", "127.0.0.2", "::1")]
