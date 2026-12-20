@@ -7,7 +7,7 @@ may do that, after checking the whole registration again.
 from collections import defaultdict
 import json
 
-from .. import analysis_snapshot, db, event_resolution, evidence_resolution, importer, same_side_pairs
+from .. import analysis_snapshot, db, event_resolution, evidence_resolution, importer, import_validation, same_side_pairs
 from . import import_posting_overlap as overlap
 
 
@@ -22,9 +22,13 @@ def _old_sources(case_id=None):
     for row in db.q_raw("""select s.case_id,s.source_id,s.readings_json from import_sources s
             join import_source_operations o using(case_id,source_id)
             where o.active and s.row_kind='table_record' and (?::integer is null or s.case_id=?)
-              and exists (select 1 from flow_sources f where f.case_id=s.case_id
-                          and f.source_id=s.source_id and f.disposition='duplicate')""",
-            [case_id, case_id]):
+              and (exists (select 1 from flow_sources f where f.case_id=s.case_id
+                           and f.source_id=s.source_id and f.disposition='duplicate')
+                   or exists (select 1 from retired_duplicate_support h join import_records r
+                              using(case_id,source_id,record_no)
+                              where h.case_id=s.case_id and h.source_id=s.source_id
+                                and r.disposition='unresolved' and r.reason_code=?))""",
+            [case_id, case_id, overlap.UNREADABLE_REASON]):
         # v12 checked local serial collisions; v13 also checks citations
         # on the previously registered side of independent support.
         version = overlap.posting_identity_version(row["readings_json"])
@@ -130,43 +134,70 @@ def _retirement_reason(row, fid, ids, origins):
     return None
 
 
-def _cited_support(case_id, sources):
-    """Reopen just the earlier independent-support proofs, never ordinary copies.
+def _citation_claims(case_id, sources):
+    """Only an imported row can be the root of a cross-registration claim.
 
-    The archive receipt identifies an independent-support proof. Plain
-    tables also had an equal-row shortcut with no note. In either case,
-    verify both complete regions, including rows outside the excerpt.
+    Both ordinary tables and archive members could join without SUPPORT_NOTE.
+    A re-upload of an excerpt must prove the link to the actual posting too.
+    Include previously unreadable claims only to clarify their pending reason
+    when the originals return, never to reinstate a link.
     """
+    links = db.q_raw(f"""with claims as materialized (
+        select case_id,flow_id,source_id,source_row record_no,disposition
+        from flow_sources where case_id=? and disposition='duplicate'
+          and source_id in (select unnest(?::varchar[]))
+        union all
+        select h.case_id,h.flow_id,h.source_id,h.record_no,r.disposition
+        from retired_duplicate_support h join import_records r using(case_id,source_id,record_no)
+        where h.case_id=? and h.source_id in (select unnest(?::varchar[]))
+          and r.disposition='unresolved' and r.reason_code=?
+    ), selected as (
+        select * from claims
+        union all
+        select case_id,flow_id,source_id,source_row,disposition from flow_sources
+        where case_id=? and disposition='imported' and flow_id in (select flow_id from claims)
+    )
+    select f.source_id,r.record_no,r.member_path,r.source_row,m.sha256,f.flow_id,f.disposition,
+           s.parser_version,t.trade_no,
+           json_exists(r.details_json,'$.{overlap.table.VERIFIED_REFERENCE_OCCURRENCE}') verified,
+           json_extract_string(r.details_json,'$.trade_no_basis') as basis,
+           json_extract_string(coalesce(h.details_json,r.details_json),'$.flow_sha256') as digest,
+           contains(json_extract_string(coalesce(h.details_json,r.details_json),'$.reason'), ?) as independent
+    from selected f join import_records r using(case_id,source_id,record_no)
+    join import_sources s using(case_id,source_id)
+    join import_members m using(case_id,source_id,member_path)
+    join import_source_operations o using(case_id,source_id)
+    join flows t on t.case_id=f.case_id and t.id=f.flow_id
+    left join retired_duplicate_support h on h.case_id=f.case_id and h.source_id=f.source_id and h.record_no=f.record_no
+    where o.active""", [case_id, sorted(sources), case_id, sorted(sources), overlap.UNREADABLE_REASON,
+                         case_id, overlap.SUPPORT_NOTE])
+    origins = defaultdict(list)
+    for row in links:
+        if row["disposition"] == "imported":
+            origins[row["flow_id"]].append(row)
+    for row in links:
+        owners = origins[row["flow_id"]]
+        if row["disposition"] == "imported" or not owners:
+            continue
+        if any(o["source_id"] == row["source_id"] or
+               (o["sha256"], o["source_row"]) == (row["sha256"], row["source_row"]) for o in owners):
+            continue
+        if not row["independent"] and (not overlap.pending_kind(row["parser_version"])
+                or not overlap.stated_trade_no(row) or row["verified"]
+                or row["basis"] in ("none", "legacy_voucher_fallback")):
+            continue
+        yield row, owners
+
+
+def _citation_originals(case_id, claims):
     from . import imports
 
-    links = db.q_raw("""with claims as (
-        select f.flow_id,f.source_id,f.source_row record_no
-        from flow_sources f join import_records r on r.case_id=f.case_id
-          and r.source_id=f.source_id and r.record_no=f.source_row
-        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
-        where f.case_id=? and f.disposition='duplicate'
-          and f.source_id in (select unnest(?::varchar[]))
-          and (contains(json_extract_string(r.details_json,'$.reason'), ?)
-               or s.parser_version in (select unnest(?::varchar[])))
-    )
-    select f.source_id,r.record_no,r.member_path,r.source_row,m.sha256,
-           f.flow_id,f.disposition, contains(json_extract_string(r.details_json,'$.reason'), ?) as independent
-    from flow_sources f join import_records r on r.case_id=f.case_id
-      and r.source_id=f.source_id and r.record_no=f.source_row
-    join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-    join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
-    where f.case_id=? and o.active and f.flow_id in (select flow_id from claims)
-      and (f.disposition='imported' or (f.source_id,f.source_row) in (select source_id,record_no from claims))""",
-        [case_id, sorted(sources), overlap.SUPPORT_NOTE, sorted(overlap.table.SUPPORTED_PROFILES),
-         overlap.SUPPORT_NOTE, case_id])
-    origins = defaultdict(list)
     members, wanted = defaultdict(dict), defaultdict(lambda: defaultdict(set))
-    for r in links:
-        sid, member = r["source_id"], r["member_path"]
-        members[sid][member] = r["sha256"]
-        wanted[sid][member].add(r["source_row"])
-        if r["disposition"] == "imported":
-            origins[r["flow_id"]].append(r)
+    for row, owners in claims:
+        for r in (row, *owners):
+            sid, member = r["source_id"], r["member_path"]
+            members[sid][member] = r["sha256"]
+            wanted[sid][member].add(r["source_row"])
     proof = {}
     for sid, positions in wanted.items():
         saved = db.q_raw("""select u.*,s.parser_version from import_sessions u join import_sources s
@@ -177,34 +208,64 @@ def _cited_support(case_id, sources):
             continue
         session = saved[0]
         docs = (json.loads(session["result_json"] or "{}").get("table_summary") or {}).get("documents", ())
-        rows = overlap._original_rows(session, members[sid], {d["member_path"]: d for d in docs},
-                                      positions, session["parser_version"], imports._source, exclusivity=True,
-                                      merged=overlap.source_merged_columns(case_id, sid))
-        for (member, number), original in rows.items():
-            proof[sid, member, number] = original
+        proof[sid] = overlap._original_rows(
+            session, members[sid], {d["member_path"]: d for d in docs}, positions, session["parser_version"],
+            imports._source, exclusivity=True, merged=overlap.source_merged_columns(case_id, sid))
+    return proof
+
+
+def _cited_support(case_id, sources):
+    """Apply the live two-sided citation and whole-region tests to historical links."""
+    claims = list(_citation_claims(case_id, sources))
+    proof = _citation_originals(case_id, claims)
+
+    # Only load the posting itself for differing digests. An offset clock
+    # may legitimately use T in one export and a space in the other.
+    differing = {row["flow_id"] for row, owners in claims if any(row["digest"] != o["digest"] for o in owners)}
+    postings = {f["id"]: f for f in db.q_raw(
+        "select * from flows where case_id=? and id in (select unnest(?::bigint[]))",
+        [case_id, sorted(differing)])} if differing else {}
 
     def evidence(r):
-        return proof.get((r["source_id"], r["member_path"], r["source_row"]))
+        return proof.get(r["source_id"], {}).get((r["member_path"], r["source_row"]))
 
-    for row in links:
-        owners = origins[row["flow_id"]]
-        if row["disposition"] != "duplicate" or not owners:
-            continue
-        if any(o["source_id"] == row["source_id"] or
-               (o["sha256"], o["source_row"]) == (row["sha256"], row["source_row"]) for o in owners):
-            continue
+    groups = defaultdict(list)
+    for row, owners in claims:
         own = evidence(row)
-        if not row["independent"]:
-            # A plain table could skip the reference check only on the
-            # same physical columns, header row and cell contents.
-            owners = [o for o in owners if o["member_path"] == row["member_path"] and
-                      (other := evidence(o)) and own and own[0] == other[0] and own[2] is not None
-                      and own[2] == other[2] and (own[3] or other[3])]
-            if not owners:
-                continue
-        states = {overlap.citation_status(evidence(r)) for r in (row, *owners)}
-        if states - {"exclusive", "column_repeat"}:
-            yield row, (overlap.UNREADABLE_REASON if "original_unreadable" in states else "conflicting_field")
+        originals = [own, *(evidence(o) for o in owners)]
+        states = {overlap.citation_status(original) for original in originals}
+        unread = "original_unreadable" in states
+        if not row["independent"] and not unread and not any(original[3] for original in originals):
+            # No primary transaction reference was used (e.g. a voucher alone).
+            continue
+        if not own or not own[9]:
+            if not unread or row["disposition"] == "duplicate":
+                yield row, overlap.UNREADABLE_REASON if unread else "conflicting_field"
+            continue
+        # The region object belongs to one source, member and physical header.
+        # Counts alone cannot detect two links swapped within the same group.
+        fid = row["flow_id"]
+        valid = states <= {"exclusive", "column_repeat"} and all(
+            row["digest"] == o["digest"] or import_validation.duplicate_digest_matches(row["digest"], postings[fid])
+            for o in owners)
+        competitors = [(fid, None, o["source_id"], o["member_path"], o["sha256"], o["source_row"], None)
+                       for o in owners]
+        member = (row["record_no"], fid, row["source_row"], competitors)
+        groups[own[9]].append((row, member, valid, unread))
+
+    for key, group in groups.items():
+        # A missing counterpart suspends the dependent group, not just the
+        # one row we could not read. A retired link cannot complete a group.
+        missing = any(unread for _, _, _, unread in group)
+        members = [member for _, member, valid, _ in group if valid]
+        conflict = not missing and (len(members) != len(group) or not overlap._group_bijection(*key, members, proof))
+        if conflict:
+            for row, *_ in group:
+                yield row, "conflicting_field"
+        elif missing or any(row["disposition"] == "unresolved" for row, *_ in group):
+            for row, *_ in group:
+                if row["disposition"] == "duplicate":
+                    yield row, overlap.UNREADABLE_REASON
 
 
 _REASONS = {
@@ -231,8 +292,8 @@ def retire(case_id, sources=None):
         cited[code].append((row["source_id"], row["record_no"]))
     for code, rows in cited.items():
         _retire_rows(case_id, code, rows, reason=(
-            overlap.HOLD_TEXTS[code] if code == overlap.UNREADABLE_REASON else
-            "交易编号在原表区另有引用或不能单独核实，原重复关联已停用，请核对两份原件。"))
+            "核对旧重复关联时未能读全原件，原关联已停用。请补齐原件后重新预览核对。" if code == overlap.UNREADABLE_REASON else
+            "交易编号在原表区另有引用，或两份原件中的同号行不能逐笔对应。原重复关联已停用，请核对两份原件。"))
     return bool(groups or cited)
 
 
@@ -253,8 +314,9 @@ def _retire_rows(case_id, code, rows, *, reason=None):
             from retired_duplicate_support h join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k
               using(source_id,record_no)
             where r.case_id=? and r.case_id=h.case_id
-            and r.source_id=h.source_id and r.record_no=h.record_no and r.disposition='duplicate'""",
-         [code, held, sources, numbers, case_id])
+            and r.source_id=h.source_id and r.record_no=h.record_no
+            and (r.disposition='duplicate' or (r.disposition='unresolved' and r.reason_code=?))""",
+         [code, held, sources, numbers, case_id, overlap.UNREADABLE_REASON])
     db.x("""delete from flow_sources f using retired_duplicate_support h
             join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k using(source_id,record_no)
             where f.case_id=? and f.case_id=h.case_id and f.source_id=h.source_id and f.source_row=h.record_no
