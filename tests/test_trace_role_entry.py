@@ -49,6 +49,39 @@ def test_only_the_verified_share_can_ask_for_a_missing_role(client, make_case, l
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
+@pytest.mark.parametrize("tail", ["", "，金额：20.01元"], ids=["complete", "separate"])
+def test_explicit_long_payer_keeps_its_endpoint_and_the_original_role_question(client, make_case, local, tail):
+    from test_trace_counterparty import E, _GROUPED_A
+
+    cid, anchor, _ = _book(client, make_case)
+    written = "付款账号：" + _GROUPED_A + "20" + tail
+    peer = statement(E, ("2026-04-30 13:00:00", written, "进", "20.01"))
+    source = imported(client, cid, peer, "peer.csv")["result"]
+    revision = analysis_snapshot.revision(cid)
+    prepared = trace_counterparty.prepare(cid, anchor, revision)
+    found = evidence_trace.number_places(cid, A + "20", aliases={A})
+    assert found.numbers["as_end"] == 1
+    assert [(p[0], p[2]) for p in found.cited] == [(source["source_id"], "付方账号")]
+    assert not prepared.reason and source["source_id"] in {s[0] for s in prepared.sources}
+    assert trace_counterparty.verify(cid, anchor, revision, prepared.digest, "YES").supported
+    runtime = local()
+    runtime.response = "YES"
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    assert queue.for_app(client.app).wait_idle(30)
+    assert sorted(tag for tag, _, _ in runtime.seen) == ["d1-2b", "d3-nano"]
+    assert all(body == prepared.dossier.text and json.loads(body)["标出的号码"] == C for _, body, _ in runtime.seen)
+    [step] = review(client, cid, anchor, x=1)["review"]["trace_steps"]
+    assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+    assert not tracing.route_receipt(cid, 0, anchor)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    client.delete(f"/api/v1/cases/{cid}/sources/{source['source_id']}/operation",
+                  params={"expected_batch_id": source["batch_id"]}).raise_for_status()
+    assert not evidence_trace.number_places(cid, A + "20", aliases={A}).cited
+    revision = analysis_snapshot.revision(cid)
+    restored = trace_counterparty.prepare(cid, anchor, revision)
+    assert trace_counterparty.verify(cid, anchor, revision, restored.digest, "YES").supported
+
+
 def test_ambiguous_payer_cannot_be_excluded_by_a_yes_vote(client, make_case, local):
     from test_trace_counterparty import E, _GROUPED_A
 

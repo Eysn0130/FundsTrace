@@ -119,7 +119,7 @@ test.each(['direction', 'self_account', 'self_name', 'counter_account', 'counter
 
 function summaryResult() {
   const row = { ...suggestion('summary'), basis: 'model_header_choice', admission: 'auto',
-    gate: { material_version: 'import-column-use-v9', threshold_basis: 'summary_column_holdout',
+    gate: { material_version: 'import-column-use-v10', threshold_basis: 'summary_column_holdout',
       measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
     proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
   return { planned: true, pending: 0, decisions: [row], questions: [
@@ -424,7 +424,7 @@ test('the historical receipt does not authorize review before the job reports wi
   } finally { flow.dispose(); }
 });
 
-test.each(['v3', 'v4', 'v5', 'v6', 'v7', 'v8'])('a historical %s suggestion has no automatic authority', async version => {
+test.each(['v3', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9'])('a historical %s suggestion has no automatic authority', async version => {
   const result = summaryResult();
   result.decisions[0].gate.material_version = 'import-column-use-' + version;
   const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) }, answers: [result] });

@@ -24,6 +24,7 @@ from collections import defaultdict
 from datetime import datetime
 import re
 from typing import NamedTuple
+import unicodedata
 
 from ... import account_identity, account_keys
 
@@ -149,6 +150,21 @@ def _unit_boundary(text, end, unit):
             or text.startswith(tuple(table_import._IN | table_import._OUT), end))
 
 
+def _separate_amount(prefix, tail):
+    """Both adjacent declarations must be explicit. A label suffix
+    (e.g. 非付款账号) or punctuation alone cannot settle the number."""
+    from ... import table_import
+
+    label = re.split("[,;]", prefix)[-1]
+    if not (_ACCOUNT_LABEL.fullmatch(label) or any(role.fullmatch(label) for role in ROLE.values())):
+        return False
+    entry = re.match(r"(?:\s*[,;]|\s)([^,;:=]+)[:=]([^,;]+)", unicodedata.normalize("NFKC", tail))
+    if not entry or table_import._norm(entry[1]) not in table_import._ALIASES["amount"]:
+        return False
+    value = entry[2].strip()
+    return table_import._money_cell(table_import._plain_amount(value) or value)
+
+
 def _disputed_extensions(text, own):
     """An own spelling inside a longer run vetoes both readings unless
     the whole number stands alone or completes an explicit party label.
@@ -158,9 +174,13 @@ def _disputed_extensions(text, own):
         key = _key(span["digits"])
         if not _alias_prefix(key.lstrip("0"), own):
             continue
-        if not span["fraction"] and not text[span.end():].strip():
+        if not span["fraction"]:
             prefix = "".join(account_keys._unwrapped(text[:span.start()]).split())
-            if not prefix or _ACCOUNT_LABEL.search(prefix) or any(role.search(prefix) for role in ROLE.values()):
+            tail = text[span.end():]
+            if tail.strip():
+                if _separate_amount(prefix, tail):
+                    continue
+            elif not prefix or _ACCOUNT_LABEL.search(prefix) or any(role.search(prefix) for role in ROLE.values()):
                 continue
         if _key(text) != key:
             yield span
