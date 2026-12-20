@@ -86,7 +86,9 @@ def test_old_match_cannot_be_exported_before_or_after_its_removal(client, make_c
     old["membership_digest"] = current["membership_digest"]
     assert client.post("/api/export/graph.html", json=old).status_code == 409
     restored = _files(client, cid, current, bound=False)
-    assert all(r.status_code == 200 for r in restored.values())
+    # The server can re-read legacy HTML and produce a fresh workbook.
+    # A bitmap without a revision cannot show which money decision it depicts.
+    assert {k: r.status_code for k, r in restored.items()} == {"html": 200, "xlsx": 200, "png": 409, "pdf": 409}
     [edge] = models_handed_to_g6(restored["html"].text)["edges"]
     assert [str(value) for value in edge["data"]["ids"]] == [str(anchor)]
     _usable(client, cid, current, 1)
@@ -146,3 +148,54 @@ def test_a_source_only_edge_must_belong_to_this_live_canvas(client, make_case, s
     assert export(cid, None, current).status_code == 409
     edge.get("data", edge)["ids"] = []
     assert export(cid, 0, current).status_code == 409  # the source record itself remains visible
+
+
+@pytest.mark.parametrize("shape", ["raw", "g6"])
+def test_unversioned_amounts_are_rechecked_even_when_every_member_is_unchanged(client, make_case, shape):
+    from test_export_pending_note import canvas_snapshot, pending_case
+    from test_mirror_pending_groups import decide
+
+    cid = pending_case(client, make_case, "SYN membership unchanged")
+    initial = graph(client, cid)
+    build = raw_graph_snapshot if shape == "raw" else canvas_snapshot
+    snapshot = build(cid, initial)
+    del snapshot["view"]
+    snapshot["membership_digest"] = initial["membership_digest"]
+    assert client.post("/api/export/graph.html", json=snapshot).status_code == 200
+    assert decide(client, cid, initial["mirror_pending"][0], "same").status_code == 200
+    current = graph(client, cid)
+    assert current["analysis_revision"] != initial["analysis_revision"]
+    assert current["membership_digest"] == initial["membership_digest"]
+    assert client.post("/api/export/graph.html", json=snapshot).status_code == 409
+    del snapshot["membership_digest"]
+    assert client.post("/api/export/graph.html", json=snapshot).status_code == 409
+    fresh = raw_graph_snapshot(cid, current)
+    del fresh["view"]
+    file = client.post("/api/export/graph.html", json=fresh).raise_for_status()
+    [edge] = models_handed_to_g6(file.text)["edges"]
+    assert (edge["data"]["cnt"], edge["data"]["total"]) == (1, "100.00")
+
+
+@pytest.mark.usefixtures("former_amount_sign_reading")
+def test_image_scope_requires_the_visually_present_source_observation(client, make_case):
+    from test_source_ledger import imported as ledger
+    from test_graph_image_export import read_pdf_info
+    from PIL import Image
+
+    cid, _, _ = ledger(client, make_case)
+    flows = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()["rows"]
+    [negative] = [int(row["id"]) for row in flows if row["amount"] == "-5.00"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [negative]}).raise_for_status()
+    initial = graph(client, cid)
+    body = {"case_id": cid, "canvas_id": 0, "flow_ids": [str(negative)], "image": image_url(synthetic_image()),
+            "description": "SYN source row", "expected_revision": initial["analysis_revision"]}
+    png = client.post("/api/export/graph.png", json=body).raise_for_status()
+    with Image.open(io.BytesIO(png.content)) as picture:
+        assert picture.info["Description"] == body["description"]
+    pdf = client.post("/api/export/graph.pdf", json=body).raise_for_status()
+    assert read_pdf_info(pdf.content)["Subject"] == body["description"]
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [negative]}).raise_for_status()
+    assert graph(client, cid)["analysis_revision"] == initial["analysis_revision"]
+    for ext in ("png", "pdf"):
+        for ids in ([], [negative]):
+            assert client.post(f"/api/export/graph.{ext}", json={**body, "flow_ids": ids}).status_code == 409

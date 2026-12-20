@@ -619,14 +619,14 @@ function graphImageExportLines() {
   const temporal=window.FundsInvestigation?.description?.();if(temporal)lines.push(temporal);
   return lines;
 }
-/* Records behind the relations in the picture: the scope of an image export's
- * undecided same-pair note. The picture draws no dot; the server writes the
- * note for exactly these records into the PNG and PDF metadata. */
+/* Include every visual member for revalidation. Source-only observations
+ * do not count as money in the server's separate same-pair note. */
 function graphImageExportFlowIds() {
   const ids=new Set();
   for(const item of state.graph?.getEdges?.()||[]) {
     const model=item.getModel(),data=model.data||model;
-    if(data.kind!=='source_ledger')for(const id of data.ids||[])ids.add(String(id));
+    for(const id of data.ids||[])ids.add(String(id));
+    for(const row of data.source_ledger?.records||[])if(row.id!=null)ids.add(String(row.id));
   }
   return [...ids];
 }

@@ -1591,15 +1591,12 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
             return value
         card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
                                  product=decisions.product_cards(app.state))
-        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
-        from .services import tracing
         if decisions.runtime_present(app.state):
             from .services.decisions import card_queue
             if previous_review is None and card_queue.apply_pair_rule(case_id, canvas_id, flow_id, card):
                 trace_review.revoke(card["review"]["token"], case_id, canvas_id)
                 value = _context(flow_id, x, side, case_id, for_review=True)
                 card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context, product=True)
-        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
         if previous_review is not None:
             # Only a receipt of this very review can bridge a revision change.
             if receipt := trace_review.pair_receipt(previous_review, case_id, canvas_id, flow_id, card):
@@ -2773,16 +2770,36 @@ def _check_snapshot_edges(case_id, canvas_id, edges):
     # One lookup of the exact visible subset, including source postings
     # excluded from the ordinary financial projection and same-pair note.
     ids, sources, targets = map(list, zip(*refs))
-    [row] = db.q_raw("""with shown as (
+    # Use the graph's name-only endpoint keys as well as account numbers.
+    visible = _name_leaf_source("select * from effective_visible_flows")
+    [row] = db.q_raw(f"""with shown as (
                 select unnest(?::bigint[]) id, unnest(?::varchar[]) src, unnest(?::varchar[]) dst)
             select count(*) n from shown s
-            where exists (select 1 from tracked_flows t join effective_visible_flows f
+            where exists (select 1 from tracked_flows t join ({visible}) f
                 on f.case_id=t.case_id and f.id=t.flow_id
                 where t.case_id=? and t.canvas_id=? and t.flow_id=s.id
                   and f.payer_account=s.src and f.payee_account=s.dst)""",
                      [ids, sources, targets, case_id, canvas_id])
     if row["n"] != len(refs):
         raise HTTPException(409, "图谱含当前画布范围外的关系，请刷新画布后再导出")
+
+
+def _check_unversioned_relations(case_id, canvas_id, edges):
+    """A fold changes amounts without removing either member. Check the legacy rendering against today's facts."""
+    if not edges:
+        return
+    current = {(row["source"], row["target"]): row for row in _graph(case_id, canvas_id)["edges"]}
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) else None
+        source, target = (edge.get("source"), edge.get("target")) if isinstance(edge, dict) else (None, None)
+        row = current.get((source, target)) if isinstance(source, str) and isinstance(target, str) else None
+        # A visible subset may omit whole relations. With no revision the
+        # producer must at least name all observations of each shown edge.
+        if (not row or not isinstance(data, dict) or not isinstance(data.get("ids"), list)
+                or not row.get("ids") or {_record_id(i) for i in data["ids"]} != set(map(int, row["ids"]))
+                or type(data.get("cnt")) is not int or not {"total", "amount_totals"} & data.keys()
+                or any(data[key] != row.get(key) for key in _HTML_EDGE_FACTS if key in data and key != "ids")):
+            raise HTTPException(409, "无法按当前画布核实图谱金额，请刷新后重新导出")
 
 
 def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None, *, edges=None):
@@ -2831,14 +2848,25 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids, edges=edges)
+        if edges is not None and expected is None:
+            _check_unversioned_relations(case_id, canvas_id or 0, edges)
+        if edges is None and (expected is None or (membership is None and not flow_ids)):
+            # The server cannot derive a bitmap's revision or selection from
+            # its pixels. A bound empty selection therefore needs its digest.
+            raise HTTPException(409, "图谱图片缺少可核实的修订或成员，请刷新画布后再导出")
         if not note:
             return ""
+        money_ids = flow_ids
+        if flow_ids:
+            source_ids = {r["flow_id"] for r in db.q_raw("""select flow_id from source_ledger_index
+                where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, list(flow_ids)])}
+            money_ids = [key for key in flow_ids if key not in source_ids]
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
-            mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
-            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
-                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
+            mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, money_ids)),
+            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, money_ids),
+                                 same_side_pairs.outside_count(case_id, canvas_id, money_ids)),
             source_ledger.direction_question_export_note(
                 source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
                 source_ledger.question_counts(case_id))) if text)

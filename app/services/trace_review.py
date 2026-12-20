@@ -1256,6 +1256,39 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
     return {"recorded_destination_absence": scope}
 
 
+def _include_mirror_proof(case_id, anchor, steps, rows, roles):
+    """A remote posting's clock can put the verified step outside both visible neighborhoods.
+
+    Include the exact witnesses before issuing the card. The original click still
+    owns it. This does not confer a principal source or broaden a proposed step.
+    """
+    for step in steps:
+        if step.get("withdrawn") or not step.get("proof") or not step.get("row_ids"):
+            continue
+        direction = step["direction"]
+        reverse = direction == "source"
+        account = anchor["payer_account" if reverse else "payee_account"]
+        posting = ledger_navigation.trace_anchor(case_id, account, anchor, direction)
+        if posting["id"] == anchor["id"]:
+            continue
+        ids = {int(i) for i in step["row_ids"]}
+        witness = int(posting["id"])
+        needed = (ids | {witness}) - rows.keys()
+        if needed:
+            extra = db.q("""select * from effective_flows where case_id=?
+                            and id in (select unnest(?::bigint[]))""", [case_id, sorted(needed)])
+            if {row["id"] for row in extra} != needed:
+                continue
+            for row in extra:
+                if row.get("trade_time_original"):
+                    row.update(transaction_time.public(row))
+                row["context_relation"] = "same_transaction" if row["id"] == witness else "before" if reverse else "after"
+                rows[row["id"]] = row
+        for key in ids:
+            if direction not in roles.setdefault(key, []):
+                roles[key].append(direction)
+
+
 def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overview_reference=False, product=False):
     from . import book_scope
 
@@ -1316,6 +1349,10 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
     if overview_reference:
         return suggestions
 
+    from . import tracing
+    steps = tracing.traced_steps(case_id, canvas_id, anchor_id)
+    if steps and not tracing.needs_refresh(case_id):
+        _include_mirror_proof(case_id, anchor, steps, rows, roles)
     journals = {}
     pair = pair_review(case_id, anchor, product=product, source_cache=journals)
     additional = [int(key) for key in pair["candidate_ids"] if int(key) not in rows]
@@ -1370,6 +1407,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
             "suggestions": _public_clues(suggestions),
             "mirror_groups": mirror_groups, "same_side_groups": same_side_groups,
             "review": {"token": token, "directional_funds": directional_funds, "pair": pair, "principal": principal,
+                       "trace_steps": steps,
                        "cards": cards, **({"recorded_destination": destination} if destination else {}),
                        **recorded_scope}}
 
