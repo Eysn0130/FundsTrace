@@ -461,8 +461,10 @@ FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
 BANK_ENDPOINT_KEY = "bank_endpoints"
-BANK_ENDPOINT_VERSION = 3
+BANK_ENDPOINT_VERSION = 4
 BANK_ENDPOINT_V3 = "bank-endpoints-v3"
+BANK_ENDPOINT_V4 = "bank-endpoints-v4"
+BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4}
 _TRIAL_ENDPOINTS = object()
 # A session records the version available when it was prepared. The source
 # records the reading actually used by its profile. In generation 30 even
@@ -4966,8 +4968,8 @@ def historical_balance_reading(off=True):
 
 
 def bank_endpoint_reading(profile, version=BANK_ENDPOINT_VERSION):
-    if version == 3 and profile in BANK_ENDPOINT_PROFILES:
-        return BANK_ENDPOINT_V3
+    if version in BANK_ENDPOINT_ROLES and profile in BANK_ENDPOINT_PROFILES:
+        return BANK_ENDPOINT_ROLES[version]
     if version in (1, 2) and profile in BANK_ENDPOINT_V1_PROFILES:
         return "bank-endpoints-v1"
     if version == 2 and profile in BANK_ENDPOINT_V2_PROFILES:
@@ -5501,12 +5503,17 @@ def _identity_pair(row, candidates, field, issues, trace=None):
             return account, card
         # The shape only labels the value (card or not); it is never evidence
         # that a card belongs to an account (identity rules decide that).
+        compare = all(item.get("compare_own_kind") for item in mixed)
         if _identifier_shape(value) == "card":
+            if compare and card and not _same_identity(card, value):
+                issues.append("conflicting_field")
             card = card or value
         elif hold := _own_mixed_hold(value):
             issues.append(hold)
         else:
             # Any other written key with a digit (a short or lettered number) keys the row, as an account.
+            if compare and account and not _same_identity(account, value):
+                issues.append("conflicting_field")
             account = account or value
         return account, card
     pair = _identity_pair_plain(row, candidates, field, issues, trace)
@@ -8222,8 +8229,8 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         # from a parse without a registered reading keeps the old fallback.
         trial = bank_endpoints is _TRIAL_ENDPOINTS
         bank_endpoints = manual_mapping_evidence or bool(model_columns)
-        if trial and bank_endpoints and BANK_ENDPOINT_VERSION == 3 and profile in BANK_ENDPOINT_PROFILES:
-            bank_endpoints = BANK_ENDPOINT_V3
+        if trial and bank_endpoints and profile in BANK_ENDPOINT_PROFILES:
+            bank_endpoints = bank_endpoint_reading(profile)
     if tiered_proof is not None:
         headers = ["" if isinstance(header, _XlsxError) else header for header in headers]
     candidates = _candidates(headers, profile, region_rows=region_rows)
@@ -8380,7 +8387,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
         if (tiered_proof or closed_bank31 or coded_bank_csv or _registered_feedback_layout(headers, profile)
                 or profile in BANK_SPLIT_LEDGER_PROFILES and is_bank_split_ledger(header_names, candidates)):
             bank_endpoints = None
-    current_endpoints = bank_endpoints == BANK_ENDPOINT_V3
+    current_endpoints = bank_endpoints in BANK_ENDPOINT_ROLES.values()
     counter_columns = False
     original_counter = candidates.get("counter_account", ())
     if profile in ENDPOINT_COLUMN_PROFILES:
@@ -8607,6 +8614,10 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
             candidates[field] = [explicit]
     if identity_remapped:
         _explicit_identity(candidates, identity_shown, identity_remapped)
+    if bank_endpoints == BANK_ENDPOINT_V4:
+        for item in candidates.get("self_account", ()):
+            if item.get("own_mixed"):
+                item["compare_own_kind"] = True
     if bank_endpoints and profile in BANK_ENDPOINT_PROFILES:
         for item in candidates.get("counter_bank", ()):
             if bank_fields(contract_names[item["index"]]) == {"counter_bank"}:
@@ -10036,14 +10047,13 @@ def _checked_endpoint_profile(rows, *, current=False):
 
 def _endpoint_profile(rows, version):
     try:
-        return _checked_endpoint_profile(rows, current=version == 3)
+        return _checked_endpoint_profile(rows, current=version in BANK_ENDPOINT_ROLES)
     except _MultipleEndpointRegions:
-        if version not in (2, 3):
+        if version not in (2, *BANK_ENDPOINT_ROLES):
             raise
-        # Only the ordinary counterparty check is region-local. A scoped
-        # note, competing own instruments or an ambiguous boundary still
-        # requires the single-header contract. Use the posting parser's
-        # boundaries, never carry a physical column across headers.
+        # Use the posting parser's actual boundaries. Scoped notes and
+        # competing instruments without a regional reading still need a
+        # single header. A joined own value is read afresh on each row.
         starts = []
         for start, headers, candidates, _ in _financial_regions(
                 [{"rows": rows, "path": "table.csv"}], VOUCHER_REFERENCE_PROFILE, {},
@@ -10055,12 +10065,20 @@ def _endpoint_profile(rows, version):
         if len(starts) < 2 or starts[0] != 0:
             raise
         for start, end in zip(starts, [*starts[1:], len(rows)]):
-            if not _reported_endpoint_scope(rows[start:end], current=version == 3):
+            if not _reported_endpoint_scope(rows[start:end], current=version in BANK_ENDPOINT_ROLES):
                 continue
             headers = rows[start]
             candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
-            if (len(candidates.get("self_account", ())) != 1 or candidates.get("self_card")
-                    or not _ordinary_counter_columns(candidates, headers, current=version == 3)):
+            own = candidates.get("self_account", ())
+            joined = (version == 4 and len(own) == 2 and sum(bool(item.get("own_mixed")) for item in own) == 1
+                      and any(_IDENTITY_TIERS.get(_norm(_text(headers[item["index"]]))) == ("account", 1)
+                              for item in own if not item.get("own_mixed")))
+            if candidates.get("self_card") or len(own) != 1 and not joined:
+                raise
+            current = version in BANK_ENDPOINT_ROLES
+            if not _ordinary_counter_columns(candidates, headers, current=current) and (
+                    not joined or {"possible", "query", "history", "check"}.intersection(
+                        _counter_scope(candidates, headers, current=current))):
                 raise
         return None
 
@@ -10303,9 +10321,15 @@ def _row_endpoints(row, candidates, endpoint_notes=(), *, counter_scope=None):
         if disagreements[primary]:
             conflicts.extend(item["index"] + 1 for item in groups[primary])
         if primary == "银行账号" and reported.get("账卡号") and reported["账卡号"] != reported[primary]:
-            # The second heading does not say which kind of instrument it
-            # names. It cannot independently dismiss a competing account.
-            conflicts.extend(item["index"] + 1 for role in ("银行账号", "账卡号") for item in groups[role])
+            # Only the explicitly joined own field has the per-row kind
+            # reading. Keep the bank number as the endpoint, and the joined
+            # card solely as an original cell. Its shape never links the two.
+            independent_card = (side == "self" and usable[primary] and len(reported["账卡号"]) == 1
+                                and all(item.get("compare_own_kind") for item in groups["账卡号"])
+                                and _identifier_shape(next(iter(reported["账卡号"]))) == "card"
+                                and (not reported.get("卡号") or reported["卡号"] == reported["账卡号"]))
+            if not independent_card:
+                conflicts.extend(item["index"] + 1 for role in ("银行账号", "账卡号") for item in groups[role])
         selected = usable[primary]
         # v6 (P1): a row whose account cell is not given keys its endpoint by
         # the independently reported card, as a card-only table does. A
@@ -10377,7 +10401,7 @@ def _confirmed_mapping(headers, region, profile, *, bank_endpoints=False):
         raise TableImportError("正式映射的物理列为空、越界或重复")
     known = _candidates(headers, profile)
     if bank_endpoint_reading(profile, bank_endpoints) and region["mode"] == "B":
-        _ordinary_counter_columns(known, headers, current=bank_endpoints == 3)
+        _ordinary_counter_columns(known, headers, current=bank_endpoints in BANK_ENDPOINT_ROLES)
     for field, column in positions.items():
         heading = headers[column - 1]
         normalized = _norm(heading)
@@ -11611,9 +11635,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header = sheets[0]["rows"][0]
             original_columns = _columns(header, profile)
             native = _candidates(header, profile, region_rows=(sheets[0]["rows"], 1))
-            _partition_endpoint_columns(native, header, current=bank_endpoints == 3)
+            _partition_endpoint_columns(native, header, current=bank_endpoints in BANK_ENDPOINT_ROLES)
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
-                   and not (bank_endpoints == 3 and endpoint_role_conflict(field, _norm(column)))
+                   and not (bank_endpoints in BANK_ENDPOINT_ROLES and endpoint_role_conflict(field, _norm(column)))
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
     if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
@@ -11829,7 +11853,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         endpoint_note_columns = (tuple(i for i, value in enumerate(headers) if _text(value) == _ENDPOINT_NOTE_HEADER)
                                  if profile in REPORTED_ENDPOINT_PROFILES else ())
         endpoint_notes = _endpoint_scope_notes(raw_rows, header_no, endpoint_note_columns, candidates,
-                                               current=bank_endpoints == BANK_ENDPOINT_V3)
+                                               current=bank_endpoints in BANK_ENDPOINT_ROLES.values())
         payer_header = headers
         initial_money_columns = {f: candidates.get(f, ()) for f in ("amount", "currency")}
         direction_error_cells = sheet.get("direction_error_cells", ())
