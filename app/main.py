@@ -229,6 +229,9 @@ def stats(case_id: int = 1):
 
 def _stats(case_id):
     from . import analysis_snapshot, event_resolution, funds_projection
+    from .services import book_scope
+    if books := book_scope.active:
+        books.require_projection(case_id)
     # Missing generations initialize the source index before any facts are read.
     revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
     # Accounts are counted below (account_count); the facts need only these columns.
@@ -558,7 +561,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     except (ValueError, TypeError):
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
+    from .services import book_scope
     with analysis_snapshot.case_read_snapshot(case_id):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id if tracked else None)
         if time_filter_basis == "utc" and not db.q_raw(
                 "select 1 from effective_visible_flows as flows where " + " and ".join(conds) + " and trade_time_utc is not null limit 1", params):
             raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
@@ -724,7 +730,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     stream = False
     with analysis_snapshot.case_read_snapshot(case_id):
         if books := book_scope.active:
-            books.bind_live(case_id,canvas_id)
+            books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
             from . import graph_transfer
             _require_canvas(case_id, canvas_id)
@@ -1151,6 +1157,7 @@ def canvases_list(case_id: int = 1):
 
     with db.read_snapshot():
         if books := book_scope.active:
+            books.require_projection(case_id)
             return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
                         [case_id, books.canvas_id])
         return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
@@ -1217,7 +1224,10 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
 @app.get("/api/canvases/{canvas_id}")
 def canvas_load(canvas_id: int, case_id: int = 1):
     """调阅画布：返回快照 JSON"""
+    from .services import book_scope
     with db.read_snapshot():
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
         row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
                    [canvas_id, case_id])
     if not row:
