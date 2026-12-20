@@ -60,7 +60,7 @@ from typing import NamedTuple
 from . import account_keys, balance_chain, counterparty, db, mirror_pairs, time_precision
 
 
-POLICY = "mirror-closed-side-v3"
+POLICY = "mirror-closed-side-v4"
 # The widest booking delay the proof allows between the two sides of one transfer.
 HORIZON = mirror_pairs.RULE_DAYS
 # Any record that could compete within this range refuses the proof, closed or not.
@@ -487,8 +487,14 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
             return "instruction_conflict"
         if not (mirror_pairs._silent(payer, payee) or mirror_pairs._shares(group.references, payer_id, payee_id)):
             return "text_gate"
-        for row, rivals in ((payer, payees), (payee, payers)):
+        # As in the short and three-day windows, a coded summary can point to
+        # another posting. Compare whole orders too when the banks label them
+        # differently. Repeated text on the proposed pair points neither way.
+        same_order = mirror_pairs._shares(group.orders, payer_id, payee_id)
+        for row, partner, rivals in ((payer, payee, payees), (payee, payer, payers)):
             own_number = mirror_pairs._plain_serial(row)
+            cell = (row["summary"] or "").strip()
+            distinct_code = cell != (partner["summary"] or "").strip() and mirror_pairs._coded(cell)
             for other in rivals:
                 if other["id"] in (payer_id, payee_id):
                     continue
@@ -496,6 +502,9 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
                 if (mirror_pairs._shares(group.references, row["id"], other["id"])
                         or number and (number == own_number or number in (row["summary"] or ""))):
                     return "names_another"
+                if (distinct_code and cell == (other["summary"] or "").strip()
+                        or not same_order and mirror_pairs._shares(group.orders, row["id"], other["id"])):
+                    return "text_points_elsewhere"
         return None
 
     # The count: the closed ledger's records are the transfers, provided the horizon alone leaves a
