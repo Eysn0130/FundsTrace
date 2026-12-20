@@ -891,6 +891,15 @@ def affirmed(case_id, canvas_id, flow_ids):
 NARROW = True
 
 
+def _mentioned_books(case_id, numbers):
+    """Match original cells to the same effective main accounts as the proof, one hop only."""
+    keys = {account_keys.competition_key(value) for value in numbers}
+    mains = [row["account"] for row in db.q_raw(
+        "select account from effective_main_accounts where case_id=?", [case_id])]
+    return {book for book, values in ledger_navigation.ledger_numbers(case_id, mains).items()
+            if keys.intersection(map(account_keys.competition_key, values))}
+
+
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
@@ -898,21 +907,17 @@ def changed_records(case_id, where, params):
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     links = ledger_navigation.competing_accounts(case_id)
     cards = ledger_navigation.posted_cards(case_id, (row["id"] for row in rows)) if rows else {}
-    claims = account_keys.competition_aliases(case_id) if cards else {}
     changed = []
-    recheck = set()
+    # A late claim can change the relevance of earlier records. The
+    # original account spelling may differ from the request's ledger.
+    recheck = {number for values in cards.values() for number in values}
+    if recheck:
+        recheck.update(_mentioned_books(case_id, recheck))
     for row in rows:
         accounts = {row["payer_account"], row["payee_account"]} - {None, ""}
         possible = {other for account in accounts for other in links.get(account, ())}
-        for number in cards.get(int(row["id"]), ()):
-            possible.add(number)
-            possible.update(claims.get(number, ()))
-            # A newly established card link can change the relevance of
-            # earlier records. The claim's date cannot bound those records.
-            recheck.update(claims.get(number, ()))
-            recheck.add(number)
-            if row["self_account"]:
-                recheck.add(row["self_account"])
+        if int(row["id"]) in cards and row["self_account"]:
+            recheck.add(row["self_account"])
         changed.append({"accounts": accounts | possible, "clock": transaction_time.clock(row),
                         "own": row["self_account"], "zoned": row["trade_time_utc"] is not None})
     if recheck:
@@ -1219,13 +1224,7 @@ def _journal_changes(case_id, batch_id):
     if scopes:
         accounts.update(_ledger_accounts(case_id, scopes))
     if endpoints:
-        # A waiting row never enters the posted spelling map. Compare its
-        # actual numbers with all spellings and cards of the traced books.
-        keys = {account_keys.competition_key(value) for value in endpoints}
-        mains = [row["account"] for row in db.q_raw(
-            "select account from effective_main_accounts where case_id=?", [case_id])]
-        accounts.update(book for book, values in ledger_navigation.ledger_numbers(case_id, mains).items()
-                        if keys.intersection(map(account_keys.competition_key, values)))
+        accounts.update(_mentioned_books(case_id, endpoints))
     # Revisit retained steps (no drawn rows or pending reason) and their
     # still-open counterparts on a new or withdrawn source gap too.
     return accounts | {row["account"] for row in db.q_raw("""select distinct

@@ -404,7 +404,7 @@ def _proven(case_id, account, anchor, direction):
     # (external review of 2026-12-10, item 1; advisor review of 0d84cd5).
     reverse, reverse_dated = _reverse_bound(case_id, ledger, anchor, before, at, anchor_dated)
     near = None if not reverse else datetime.combine(transaction_time.clock(reverse[0]).date(), time.max if before else time.min)
-    if ledger.mixed and _other_basis_between(case_id, account, anchor.get("trade_time_utc") is not None,
+    if ledger.mixed and _other_basis_between(case_id, account, currency, anchor.get("trade_time_utc") is not None,
                                              far if before else near, near if before else far):
         return pending("order_unknown")
     if before:
@@ -494,13 +494,19 @@ def _proven(case_id, account, anchor, direction):
             reach = [_clock_span(row, dated, minutes)[0 if before else 1] for row in chosen]
             last = min(reach) if before else max(reach)
             low, high = (last, anchor_span[1]) if before else (anchor_span[0], last)
-            # Another currency's record between: one that states only its date may stand anywhere in its day.
-            foreign = ledger.records("any", ">=", datetime.combine(low.date(), time.min),
-                                      until=datetime.combine(high.date(), time.max), other_currency=True)
+            # A different currency cannot match an explicit amount, but
+            # it can interrupt a continuous run. Include adjacent days
+            # before converting bare and offset clocks to the same basis.
+            margin = timedelta(days=1) if ledger.mixed else timedelta()
+            foreign = ledger.records("any", ">=", _shift(datetime.combine(low.date(), time.min), -margin),
+                                      until=_shift(datetime.combine(high.date(), time.max), margin), other_currency=True)
             foreign_dated = _dated(case_id, foreign)
             foreign_minutes = _minutes(case_id, foreign)
-            if any(_overlap((low, high), _clock_span(row, foreign_dated, foreign_minutes)) for row in foreign):
-                return {**pending("no_exact_amount", window), "_currency_break": True}
+            for row in foreign:
+                span = _on_basis(*_clock_span(row, foreign_dated, foreign_minutes),
+                                 row.get("trade_time_utc") is not None, anchor.get("trade_time_utc") is not None)
+                if _overlap((low, high), span):
+                    return {**pending("no_exact_amount", window), "_currency_break": True}
         # Another ledger of the case may record the account's money moving between the anchor and the chosen
         # records, which the account's own ledger does not show (a net-zero pair leaves its balances whole):
         # the step is then not proven (second external review of 2026-12-10, item 1).
@@ -536,6 +542,13 @@ def _proven(case_id, account, anchor, direction):
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
     result = next((item for item in decisions if item.get("_currency_break")), decisions[0])
+    if (not before and result["status"] == "pending" and result["candidates"]
+            and anchor.get("balance") is not None and currency != "CNY"):
+        # An original-backed balance route must include every possible debit
+        # up to the next receipt, even after the final visible candidate.
+        window = (anchor_span[0], edge_span[1] if edge_span else datetime.max)
+        if _currency_competes(case_id, account, anchor, window):
+            return {**result, "_currency_break": True}
     if result["status"] == "proven":
         # The selected IDs agree in every placement. Use the actual bounds,
         # not the whole days used to preselect posted records.
@@ -545,21 +558,29 @@ def _proven(case_id, account, anchor, direction):
         ends = [_clock_span(row, dated, minutes) for row in [anchor, *result["rows"]]]
         step = (min(low for low, _ in ends), max(high for _, high in ends))
         amount = money_decimal(anchor["amount"]) if result["rule"] == "exact_amount" else None
-        # Default CNY rows are already in the CNY search. A foreign book's
-        # currency filter cannot exclude them without source evidence.
-        if currency != "CNY":
-            zone = timezone.utc if anchor.get("trade_time_utc") is not None else None
-
-            def possible_gap(span, value=None):
-                return principal_ledger.source_currency_gaps(
-                    case_id, account, start=span[0].replace(tzinfo=zone), end=span[1].replace(tzinfo=zone), amount=value)
-
-            if possible_gap(step) or possible_gap(limits, amount):
-                return {**pending("order_unknown", result["candidates"]), "_currency_break": True}
+        # A default CNY posting can compete with a foreign book in either
+        # direction: it may be the rival, or one of the selected entries.
+        selected = [int(row["id"]) for row in [anchor, *result["rows"]]]
+        defaulted = currency == "CNY" and bool(principal_ledger.source_currency_gaps(case_id, account, selected))
+        if (_currency_competes(case_id, account, anchor, step, defaulted=defaulted)
+                or _currency_competes(case_id, account, anchor, limits, amount, defaulted=defaulted)):
+            return {**pending("order_unknown", result["candidates"]), "_currency_break": True}
         if db.q_raw("""select 1 from import_records where case_id=? and disposition in ('unresolved','review')
-                limit 1""", [case_id]) and _unposted_competes(case_id, account, anchor, step, limits, amount):
+                limit 1""", [case_id]) and _unposted_competes(
+                    case_id, account, anchor, step, limits, amount, defaulted=defaulted):
             return {**pending("order_unknown", result["candidates"]), "_unposted": True}
     return result
+
+
+def _currency_competes(case_id, account, anchor, span, amount=None, *, defaulted=False):
+    currency = anchor["currency"]
+    if currency == "CNY" and not defaulted:
+        return False  # Other defaults already participate in the ordinary CNY window.
+    zone = timezone.utc if anchor.get("trade_time_utc") is not None else None
+    start, end = (stamp.replace(tzinfo=zone) for stamp in span)
+    if defaulted:
+        return bool(principal_ledger.other_currency_postings(case_id, account, currency, start, end, amount))
+    return bool(principal_ledger.source_currency_gaps(case_id, account, start=start, end=end, amount=amount))
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
@@ -567,11 +588,11 @@ def _proven(case_id, account, anchor, direction):
 _AHEAD, _BEHIND = timedelta(hours=14), timedelta(hours=12)
 
 
-def _other_basis_between(case_id, account, zoned, low, high):
+def _other_basis_between(case_id, account, currency, zoned, low, high):
     """Whether the account's own ledger (as _ledger_records reads it) has a record of the other clock basis
     (bare, for a ``zoned`` anchor; with a stated offset otherwise) that could lie between ``low`` and
     ``high`` (the anchor's clocks; None: unbounded) under some local zone."""
-    clauses, params = [], [case_id, account, account, account]
+    clauses, params = [], [case_id, currency, account, account, account]
     # Bare bounds against offset instants, or offset bounds against bare clocks.
     before, after = (_BEHIND, _AHEAD) if zoned else (_AHEAD, _BEHIND)
     if low is not None:
@@ -580,7 +601,8 @@ def _other_basis_between(case_id, account, zoned, low, high):
     if high is not None:
         clauses.append(f"{transaction_time.sql_clock()} <= cast(? as timestamp)")
         params.append(transaction_time.text(high + after))
-    return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
+    return bool(db.q_raw(f"""select 1 from effective_flows where case_id=? and currency=?
+        and (self_account=? or coalesce(self_account,'')='')
         and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
         and trade_time is not null and trade_time_utc is {'null' if zoned else 'not null'}
         {''.join(' and ' + clause for clause in clauses)} limit 1""", params))
@@ -657,16 +679,27 @@ def competing_accounts(case_id):
 
 
 def posted_cards(case_id, ids=None):
-    """Direct card cells belong to one observation, not every entry of its other account."""
-    limit = "where flow_id in (select unnest(?::bigint[]))" if ids is not None else ""
-    rows = db.q_raw(f"""select flow_id,number from (
+    """Recall the actual numbers on either side of each linked observation.
+
+    The primary account is already an endpoint. A card, a joined field
+    or a further column can give another reading of this row only. Keep
+    the legacy typed cards for sources without physical identity cells.
+    """
+    limit = "and flow_id in (select unnest(?::bigint[]))" if ids is not None else ""
+    rows = db.q_raw(f"""select distinct flow_id,number from (
             select flow_id,own_card number from flow_source_cards where case_id=?
-            union all select flow_id,counter_card from flow_counter_cards where case_id=?
-        ) {limit}""", [case_id, case_id, *([list(ids)] if ids is not None else [])])
+            union all
+            select fs.flow_id,unnest(list_concat([
+                       case when c.key_from is distinct from 'account' then c.account_value end,
+                       c.card_value,c.joined_value],json_extract_string(c.others_json,'$[*].value')))
+            from import_identity_cells c join flow_sources fs
+              on fs.case_id=c.case_id and fs.source_id=c.source_id and fs.source_row=c.record_no
+            where c.case_id=? and (c.card_value<>'' or c.joined_value<>'' or c.others_json<>'[]'
+                or c.key_from is distinct from 'account' and c.account_value<>'')
+        ) where number<>'' {limit}""", [case_id, case_id, *([list(ids)] if ids is not None else [])])
     cards = defaultdict(set)
     for row in rows:
-        if row["number"]:
-            cards[int(row["flow_id"])].add(account_keys.competition_key(row["number"]))
+        cards[int(row["flow_id"])].add(account_keys.competition_key(row["number"]))
     return cards
 
 
@@ -748,7 +781,7 @@ def ledger_numbers(case_id, accounts):
     return numbers
 
 
-def _unposted_competes(case_id, account, anchor, step, limits, amount, *, local_proof=False):
+def _unposted_competes(case_id, account, anchor, step, limits, amount, *, local_proof=False, defaulted=False):
     """Check intervening movements and rivals in one pass over the same physical rows as mirror proofs."""
     from . import balance_chain, mirror_unposted
 
@@ -764,7 +797,7 @@ def _unposted_competes(case_id, account, anchor, step, limits, amount, *, local_
             # Only a separate check of a remote original day can exclude
             # a gap whose roles or own account are themselves unresolved.
             return True
-        if key and key[1] not in (currency, ""):
+        if not defaulted and key and key[1] not in (currency, ""):
             continue
         local = key and key[0] == digest
         if not (key and key[0] in digests or keys.intersection(map(account_keys.competition_key, endpoints))):
