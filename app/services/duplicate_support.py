@@ -29,10 +29,10 @@ def _old_sources(case_id=None):
                               where h.case_id=s.case_id and h.source_id=s.source_id
                                 and r.disposition='unresolved' and r.reason_code=?))""",
             [case_id, case_id, overlap.UNREADABLE_REASON]):
-        # v12 checked local serial collisions; v13 also checks citations
-        # on the previously registered side of independent support.
+        # v13 could skip a cited row when another number differed or when
+        # the linked rows came from two members of the same upload.
         version = overlap.posting_identity_version(row["readings_json"])
-        if version < 13:
+        if version < 14:
             sources[row["case_id"]][row["source_id"]] = version
     return sources
 
@@ -213,7 +213,7 @@ def _citation_originals(case_id, claims):
         docs = (json.loads(session["result_json"] or "{}").get("table_summary") or {}).get("documents", ())
         proof[sid] = overlap._original_rows(
             session, members[sid], {d["member_path"]: d for d in docs}, positions, session["parser_version"],
-            imports._source, exclusivity=True, merged=overlap.source_merged_columns(case_id, sid))
+            imports._source, exclusivity=True, index_secondary=True, merged=overlap.source_merged_columns(case_id, sid))
     return proof
 
 

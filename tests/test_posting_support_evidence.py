@@ -1,5 +1,9 @@
 """A second number on an excerpt must not hide the full ledger's evidence."""
+from functools import partial
+
 import pytest
+
+from app.services import import_posting_overlap as overlap
 
 from test_cross_source_support import CNY_USD, base_rows, cold_reopen, funds, register, withdraw
 from test_folder_evidence import archive
@@ -102,3 +106,27 @@ def test_distinct_slips_do_not_split_a_disputed_serial_group(client, make_case, 
         assert _row(client, cid, part, n) == expected
         assert _links(client, cid, fid) == sorted(
             (s["source_id"], n, fid) for s in ([first] if note else [first, part]))
+
+
+@pytest.mark.parametrize("note", [ADDRESSED, ""], ids=["denied", "uncited"])
+def test_reopen_v13_checks_the_original_number_evidence(client, database, make_case, monkeypatch, note):
+    cid = make_case()
+    rows = base_rows()
+    rows[1]["传票号"] = rows[1]["交易对方账号"]
+    rows[2]["备注"] = note
+    with monkeypatch.context() as old:
+        old.setattr(overlap, "POSTING_IDENTITY_VERSION", 13)
+        old.setattr(overlap, "POSTING_IDENTITY_READING", "posting-identity-v13+unmapped-source-reference-v5")
+        old.setattr(overlap, "held_rows", partial(overlap.held_rows, legacy_number_bypass=True))
+        first = register(client, cid, _export(rows, "all"))
+        second = register(client, cid, _export(rows[:2], "part"))
+        fid = first["rows"][3]["flow_id"]
+        assert _row(client, cid, second, 3) == ("duplicate", "transaction_valid", fid)
+    for _ in range(2):
+        cold_reopen(database)
+        expected = ("unresolved", "conflicting_field", None) if note else ("duplicate", "transaction_valid", fid)
+        assert _row(client, cid, second, 3) == expected
+        assert _links(client, cid, fid) == sorted(
+            (s["source_id"], 3, fid) for s in ([first] if note else [first, second]))
+        assert len(_links(client, cid, first["rows"][2]["flow_id"])) == 2
+        assert funds(client, cid) == (4, CNY_USD)

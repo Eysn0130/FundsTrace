@@ -662,7 +662,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v11: register physical number cells for RAR and 7z as for ZIP members.
 # v12: a reused number cannot disambiguate incomplete competing registrations.
 # v13: the local identifier is not its own note. Check citations in both regions.
-POSTING_IDENTITY_VERSION = 13
+# v14: a second number does not by itself override conflicting original evidence.
+POSTING_IDENTITY_VERSION = 14
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -2378,7 +2379,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_citations``: reproduce the former one-sided citation reading
     only for historical comparison, never selected by a competitor's age.
     ``legacy_support``: retain the v13 multi-description gate for comparison.
-    ``legacy_number_bypass``: reproduce the former single-row number exemption for comparison.
+    ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
     """
     check_support = not (legacy_citations or legacy_support)
     index_secondary = check_support and not legacy_number_bypass
