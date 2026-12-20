@@ -116,3 +116,35 @@ def test_empty_neighborhood_still_checks_omitted_source_postings(client, make_ca
     assert "另有时刻未知的来源记账 1 条" in view_scope(publish(client, body).raise_for_status().text)
     window["time_of_day_unknown"]["source_ledger_count"] = 2
     assert publish(client, body).status_code == 409
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_compat_hidden_totals_follow_removed_canvas_member(client, make_case, saved):
+    cid, ids = tracked(client, make_case, [
+        ["2026-03-04 08:10:00", "SYN-100", "SYN-A", "SYN-B", "100.00", "CNY"],
+        ["2026-03-04 08:20:00", "SYN-020", "SYN-A", "SYN-C", "20.00", "CNY"]])
+
+    def capture():
+        full = graph(client, cid)
+        bounds = {"start": "2026-03-04 06:00:00", "end": "2026-03-04 12:00:00"} if saved else {}
+        body = snapshot(client, cid, full, bounds, scope="visible", visible_accounts=["SYN-A", "SYN-B"],
+                        visible_edges=[{"source": "SYN-A", "target": "SYN-B"}])
+        if not saved:
+            del body["view"]["time_window"]
+        body["view"].update(transaction_count=full["transaction_count"], source_funds=full["funds"],
+                            source_funds_scope="time_window_selection" if saved else "tracked_selection",
+                            relation_filter={"currency": "CNY", "min": "50.00"})
+        return body
+
+    old = capture()
+    assert publish(client, old).status_code == 200
+    client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0,
+                                                 "flow_ids": [ids["SYN-020"]]}).raise_for_status()
+    current = capture()
+    assert current["view"]["analysis_revision"] == old["view"]["analysis_revision"]
+    assert publish(client, current).status_code == 200
+    assert publish(client, old).status_code == 409
+    for key in ("total_nodes", "total_edges", "transaction_count", "source_funds"):
+        changed = deepcopy(current)
+        changed["view"][key] = old["view"][key]
+        assert publish(client, changed).status_code == 409
