@@ -51,15 +51,16 @@ conclusion also rereads the original cells of the pair it publishes.
 """
 from bisect import bisect_left, bisect_right
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
 from typing import NamedTuple
 
-from . import account_keys, balance_chain, counterparty, db, mirror_pairs
+from . import account_keys, balance_chain, counterparty, db, mirror_pairs, time_precision
 
 
-POLICY = "mirror-closed-side-v2"
+POLICY = "mirror-closed-side-v3"
 # The widest booking delay the proof allows between the two sides of one transfer.
 HORIZON = mirror_pairs.RULE_DAYS
 # Any record that could compete within this range refuses the proof, closed or not.
@@ -107,6 +108,56 @@ def _wall(row, stamp):
     return mirror_pairs._clamped(stamp, row["trade_time"] - mirror_pairs._clock(row))
 
 
+def _precision(case_id, rows):
+    # A blank counterparty or an established pair far from this group may
+    # have no nearby opposite row. Read its precision independently.
+    stamps = {row["id"]: row["trade_time"] for row in rows}
+    dated = mirror_pairs._Dated(time_precision.day_only(case_id, stamps))
+    dated.minute = time_precision.whole_minutes(case_id, stamps)
+    return dated
+
+
+def _movements(case_id, bounds):
+    """Fetch from the start of the first day. Test exact overlap per group below."""
+    movements = {}
+    if not bounds:
+        return movements
+    keys = sorted(bounds)
+    rows = db.q_raw(f"""with keys as materialized (
+            select unnest(?::varchar[]) account, unnest(?::varchar[]) currency,
+                   cast(unnest(?::varchar[]) as decimal(18,2)) amount,
+                   unnest(?::timestamp[]) low, unnest(?::timestamp[]) high)
+        select f.id, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
+            f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time
+        from {db.case_flows(case_id)} f join keys k on f.self_account=k.account and f.currency=k.currency
+          and f.amount=k.amount and (f.trade_time is null or f.trade_time between cast(k.low as date) and k.high)
+        where f.case_id=?""",
+            [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
+             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id])
+    dated = _precision(case_id, rows)
+    for row in rows:
+        # The scan bounds already use this ledger's wall clock, even for zoned records.
+        row["basis"] = "unqualified"
+        if row["trade_time"] is not None:
+            row["until"] = mirror_pairs._reach(row, dated)[1]
+        movements.setdefault((row["self_account"], row["currency"], row["amount"]), []).append(row)
+
+    # These journal rows have no flow ID. Keep each distinct from every posted
+    # observation; a missing time cannot put a matching movement outside the scan.
+    records = balance_chain.untimed_records(db.q_raw(balance_chain.UNTIMED_SQL, [case_id]))
+    for index, item in enumerate(records):
+        try:
+            amount = Decimal(str(item.get("amount")))
+        except InvalidOperation:
+            continue
+        key = item.get("self_account"), item.get("currency"), amount
+        if amount.is_finite() and key in bounds:
+            movements.setdefault(key, []).append({
+                **item, "id": ("untimed", index), "trade_time": None,
+                "raw_payer_account": item["payer_account"], "raw_payee_account": item["payee_account"]})
+    return movements
+
+
 def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None):
     """Records of `own`'s ledger in [low, high] that could be the other booking of a transfer between
     these two accounts: the same movement, with a counterparty that is this peer or that the record
@@ -114,23 +165,18 @@ def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None):
     `snapshot` (`Snapshot`): the same records, read once for many groups."""
     paying = sample["self_account"] == sample["payer_account"]
     end = "payee" if paying else "payer"
-    if snapshot is not None:
-        mover = "payer_account" if paying else "payee_account"
-        rows = [{"id": row["id"], "peer_account": row[end + "_account"], "raw_peer": row["raw_" + end + "_account"],
-                 "peer_name": row[end + "_name"]}
-                for row in snapshot.movements.get((own, sample["currency"], sample["amount"]), ())
-                if row[mover] == row["self_account"] and row["trade_time"] is not None and low <= row["trade_time"] <= high]
-    else:
-        rows = db.q_raw(f"""select id, {end}_account peer_account, raw_{end}_account raw_peer, {end}_name peer_name
-            from {db.case_flows(case_id)} where case_id=? and self_account=? and currency=? and amount=?
-              and {"payer" if paying else "payee"}_account=self_account and trade_time between ? and ?""",
-                        [case_id, own, sample["currency"], sample["amount"], low, high])
+    mover = "payer_account" if paying else "payee_account"
+    key = own, sample["currency"], sample["amount"]
+    movements = snapshot.movements if snapshot is not None else _movements(case_id, {key: (low, high)})
     found = set()
-    for row in rows:
-        elsewhere = (_written(row["peer_account"]) and row["raw_peer"] == row["peer_account"] != peer
-                     and not (row["peer_name"] and row["peer_name"] in names))
+    for row in movements.get(key, ()):
+        if row[mover] != own or (row["trade_time"] is not None and (row["trade_time"] > high or row["until"] < low)):
+            continue
+        account, name = row[end + "_account"], row[end + "_name"]
+        elsewhere = (_written(account) and row["raw_" + end + "_account"] == account != peer
+                     and not (name and name in names))
         if not elsewhere:
-            found.add(int(row["id"]))
+            found.add(row["id"])
     return found
 
 
@@ -164,74 +210,88 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
     if any(str(group.case_id) != str(case_id) for group in groups):
         raise ValueError("Groups belong to another case")
     ids = sorted({int(key) for group in groups for key in group.rows})
-    spans = sorted({span for group in groups if group.payers and group.payees
-                    for span in closure_spans(group).values()})
-    closed = dict(zip(spans, balance_chain.closed_by_time(case_id, spans), strict=True)) if spans else {}
+    closed, runs = _closures(case_id, groups, HORIZON)
     if reversals is None:
         reversals = mirror_pairs._reversals(case_id)
     held = _held(case_id, ids)
-    bounds, open_sides = {}, []
+    bounds = {}
     for group in groups:
         if not group.payers or not group.payees:
             continue
         windows = closure_spans(group, scan)
-        coverage = closure_spans(group)
-        if (len(group.payers) == len(group.payees)
-                and closed[coverage["payer"]] != closed[coverage["payee"]]):
-            open_sides.append(group.payees if closed[coverage["payer"]] else group.payers)
         for side, rows in (("payer", group.payers), ("payee", group.payees)):
             own, currency, low, high = windows[side]
             key = (own, currency, rows[0]["amount"])
             known = bounds.get(key, (low, high))
             bounds[key] = (min(low, known[0]), max(high, known[1]))
-    runs = _closed_runs(case_id, open_sides)
-    movements = {}
-    if not bounds:
-        return Snapshot(case_id, groups, scan, closed, reversals, held, runs, movements)
-    keys = sorted(bounds)
-    for row in db.q_raw(f"""with keys as materialized (
-            select unnest(?::varchar[]) account, unnest(?::varchar[]) currency,
-                   cast(unnest(?::varchar[]) as decimal(18,2)) amount,
-                   unnest(?::timestamp[]) low, unnest(?::timestamp[]) high)
-        select f.id, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
-            f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time
-        from {db.case_flows(case_id)} f join keys k on f.self_account=k.account and f.currency=k.currency
-          and f.amount=k.amount and f.trade_time between k.low and k.high
-        where f.case_id=?""",
-            [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
-             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id]):
-        movements.setdefault((row["self_account"], row["currency"], row["amount"]), []).append(row)
-    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, movements)
+    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds))
 
 
-def _closed_runs(case_id, sides):
-    """Test just the observed run on each open ledger, with the same balance
-    declarations, time precision, ties and undated blockers as the full ledger.
-    No outside bookends are required. Include every intervening posting."""
-    if not sides:
-        return {}
-    ledgers = {(side[0]["self_account"], side[0]["currency"]) for side in sides}
-    timelines, _, undated, withheld, reach = balance_chain._movement_index(case_id, ledgers)
-    runs = {}
-    for side in sides:
-        key = side[0]["self_account"], side[0]["currency"]
+def _nonbook_rows(case_id):
+    """Apply the physical balance chain's source restrictions to time-ordered proofs too."""
+    excluded = [row["source_id"] for row in db.q_raw(
+        "select source_id,mapping_json from import_sources where case_id=?", [case_id])
+        if (heading := balance_chain._balance_heading(row["mapping_json"])) is not None
+        and not balance_chain.eligible_heading(heading)]
+    return {row["flow_id"] for row in db.q_raw(f"""
+        select fs.flow_id from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
+        where fs.case_id=? and op.active is distinct from false and r.disposition<>'removed'
+          and (fs.source_id in (select unnest(?::varchar[]))
+               or (r.details_json like '%{balance_chain.BOOK_KIND_FIELD}%'
+                   and json_extract_string(r.details_json,'$.{balance_chain.BOOK_KIND_FIELD}')=?))""",
+        [case_id, excluded, balance_chain.LIABILITY_BOOK])}
+
+
+def _closures(case_id, groups, horizon):
+    """Both W5 and the shorter run use the same admissible balances and other-book checks.
+    Only W5 needs a posting strictly beyond each end of the proof window."""
+    windows = [(group, closure_spans(group, horizon)) for group in groups if group.payers and group.payees]
+    spans = {span for _, sides in windows for span in sides.values()}
+    if not spans:
+        return {}, {}
+    ledgers = {(own, currency) for own, currency, _, _ in spans}
+    timelines, intervals, undated, withheld, reach = balance_chain._movement_index(case_id, ledgers)
+    withheld.update(_nonbook_rows(case_id))
+
+    def closes(span, members=None):
+        own, currency, start, end = span
+        key = own, currency
         clocks, ledger = timelines.get(key, ([], []))
-        first, last = min(row["trade_time"] for row in side), max(row["trade_time"] for row in side)
-        rows = ledger[bisect_left(clocks, first):bisect_right(clocks, last)]
+        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
+        if key in undated:
+            return False
+        if members is None:
+            if first == 0 or last == len(clocks):
+                return False
+            first, last = bisect_left(clocks, clocks[first - 1]), bisect_right(clocks, clocks[last])
+        rows = ledger[first:last]
+        return ((members is None or members.issubset(row["id"] for row in rows))
+                and not any(row["id"] in withheld for row in rows)
+                and balance_chain._chains_by_time(rows, [reach(row) for row in rows], balance_chain.TIE_ORDERS)
+                and not balance_chain._missing_movements(key, start, end, rows, intervals, ()))
+
+    closed = {span: closes(span) for span in spans}
+    runs = {}
+    for group, sides in windows:
+        if len(group.payers) != len(group.payees) or closed[sides["payer"]] == closed[sides["payee"]]:
+            continue
+        side = group.payees if closed[sides["payer"]] else group.payers
         ids = frozenset(row["id"] for row in side)
-        runs[ids] = (key not in undated and ids.issubset(row["id"] for row in rows)
-                     and not any(row["id"] in withheld for row in rows)
-                     and balance_chain._chains_by_time(rows, [reach(row) for row in rows], balance_chain.TIE_ORDERS))
-    return runs
+        start, end = min(reach(row)[0] for row in side), max(reach(row)[1] for row in side)
+        runs[ids] = closes((side[0]["self_account"], side[0]["currency"], start, end), ids)
+    return closed, runs
 
 
 class Established:
     """The pairs already established between ledgers, by (payer account, payee account), each with the clocks
     of its two records. Built once by `established`; opaque to the caller."""
 
-    def __init__(self, case_id, by_relation):
+    def __init__(self, case_id, by_relation, dated):
         self.case_id = case_id
         self._by_relation = by_relation
+        self.dated = dated
 
     def between(self, payer_account, payee_account):
         return self._by_relation.get((payer_account, payee_account), ())
@@ -240,11 +300,12 @@ class Established:
 def established(case_id, pairs):
     """An index of `pairs` ((flow id, flow id), in either order) for `prove(..., established=)`: the pairs this
     rebuild has established by a number, by two closed ledgers or by the user's word, never by this proof.
-    One query. A pair whose two records are not one payer's and one payee's own booking is left out."""
+    A pair whose two records are not one payer's and one payee's own booking is left out."""
     pairs = [(int(a), int(b)) for a, b in pairs]
     ids = sorted({flow for pair in pairs for flow in pair})
     rows = {int(row["id"]): row for row in db.q_raw(f"""select id, self_account, payer_account, payee_account,
-            trade_time, trade_time_utc from {db.case_flows(case_id)} where case_id=? and id in (select unnest(?::bigint[]))""",
+            trade_time, trade_time_utc, case when trade_time_utc is null then 'unqualified' else 'utc' end basis
+        from {db.case_flows(case_id)} where case_id=? and id in (select unnest(?::bigint[]))""",
                                                      [case_id, ids])} if ids else {}
     by_relation = {}
     for first, second in pairs:
@@ -257,11 +318,9 @@ def established(case_id, pairs):
         if (paying["self_account"] != paying["payer_account"] or receiving["self_account"] != receiving["payee_account"]
                 or (receiving["payer_account"], receiving["payee_account"]) != relation):
             continue
-        by_relation.setdefault(relation, []).append({
-            "payer_id": int(paying["id"]), "payee_id": int(receiving["id"]),
-            "paid": paying["trade_time"], "paid_utc": paying["trade_time_utc"],
-            "received": receiving["trade_time"], "received_utc": receiving["trade_time_utc"]})
-    return Established(case_id, by_relation)
+        if paying["trade_time"] is not None and receiving["trade_time"] is not None:
+            by_relation.setdefault(relation, []).append((paying, receiving))
+    return Established(case_id, by_relation, _precision(case_id, rows.values()))
 
 
 def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known=None):
@@ -269,31 +328,21 @@ def _order_refuted(case_id, payer_account, payee_account, group_ids, skew, known
     by more than the skew. Such a pair stands on a number, a closure or the user's word, not on C; it
     shows that these two ledgers' time columns do not run as C assumes. `known` (`Established`) gives
     those pairs; without it they are read from the stored pairs."""
-    group_ids = set(group_ids)
-    if known is not None:
-        rows = [row for row in known.between(payer_account, payee_account)
-                if row["payer_id"] not in group_ids and row["payee_id"] not in group_ids]
-    else:
-        rows = db.q_raw(f"""select a.trade_time paid, a.trade_time_utc paid_utc, b.trade_time received, b.trade_time_utc received_utc
-            from mirror_pairs m join {db.case_flows(case_id)} a on a.case_id=m.case_id and a.id=m.flow_id
-            join {db.case_flows(case_id)} b on b.case_id=m.case_id and b.id=m.peer_id
-            where m.case_id=? and m.flow_id<>m.peer_id and m.rule<>'closed_side' and a.self_account=? and b.self_account=?
-              and a.payer_account=? and a.payee_account=? and b.payer_account=? and b.payee_account=?
-              and a.id not in (select unnest(?::bigint[])) and b.id not in (select unnest(?::bigint[]))""",
-                        [case_id, payer_account, payee_account, payer_account, payee_account, payer_account,
-                         payee_account, list(group_ids), list(group_ids)])
-    for row in rows:
-        utc = row["paid_utc"] is not None and row["received_utc"] is not None
-        if (row["paid_utc"] is None) != (row["received_utc"] is None):
+    if known is None:
+        rows = db.q_raw(f"""select m.flow_id, m.peer_id from mirror_pairs m
+            join {db.case_flows(case_id)} a on a.case_id=m.case_id and a.id=m.flow_id
+            where m.case_id=? and m.flow_id<m.peer_id and m.rule<>'closed_side'
+              and a.payer_account=? and a.payee_account=?""", [case_id, payer_account, payee_account])
+        known = established(case_id, [(row["flow_id"], row["peer_id"]) for row in rows])
+    for payer, payee in known.between(payer_account, payee_account):
+        if payer["id"] in group_ids or payee["id"] in group_ids or payer["basis"] != payee["basis"]:
             continue
-        paid, received = (row["paid_utc"], row["received_utc"]) if utc else (row["paid"], row["received"])
-        if paid is None or received is None:
-            continue
-        # A whole second (or day) of doubt on each side: only a receipt surely earlier counts.
-        if mirror_pairs._clamped(received, mirror_pairs.DAY) < mirror_pairs._clamped(paid, -skew):
-            return True
-        if (paid.time() != paid.time().min and received.time() != received.time().min
-                and mirror_pairs._clamped(received, mirror_pairs._SECOND) < mirror_pairs._clamped(paid, -skew)):
+        # Only second-precision clocks admit a custom skew in a trial.
+        if skew != SKEW and all(row["id"] not in known.dated and row["id"] not in known.dated.minute
+                                for row in (payer, payee)):
+            if mirror_pairs._clamped(mirror_pairs._clock(payee), skew) < mirror_pairs._clock(payer):
+                return True
+        elif mirror_pairs.posting_order(payer, payee, known.dated) == mirror_pairs.VIOLATES:
             return True
     return False
 
@@ -360,7 +409,6 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
             # An end read through an identity relation (a card for an account, a name) is not written here.
             return _refused("ends_not_written", numbers)
     ids = set(rows)
-    closed = snapshot.closed if snapshot is not None else {}
     reversals = snapshot.reversals if snapshot is not None else mirror_pairs._reversals(case_id)
     if any(ids.intersection(marked) for marked in reversals):
         return _refused("reversal", numbers)
@@ -375,11 +423,15 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
     alone, exceeded, closed_sides = {}, False, 0
     spans = closure_spans(group, horizon)
     windows = closure_spans(group, scan)
+    if snapshot is not None and horizon == HORIZON:
+        closed, runs = snapshot.closed, snapshot.runs
+    else:
+        closed, runs = _closures(case_id, [group], horizon)
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
         span = spans[name]
-        if not (closed[span] if span in closed else balance_chain.closed_by_time(case_id, [span])[0]):
+        if not closed[span]:
             continue
         numbers[name + "_closed"] = 1
         closed_sides += 1
@@ -410,7 +462,6 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
     run = equal and len(alone) == 2
     if equal and not run:
         other_ids = frozenset(row["id"] for row in other_rows)
-        runs = snapshot.runs if snapshot is not None and other_ids in snapshot.runs else _closed_runs(case_id, [other_rows])
         run = runs[other_ids]
     refuted = equal and run and _order_refuted(case_id, payer_account, payee_account, ids, skew, established)
     ordered = equal and run and not refuted
