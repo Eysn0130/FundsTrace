@@ -17,16 +17,20 @@ import zipfile
 
 if __package__:
     from . import candidate_recheck
-    from .release_evidence import llama_declaration, verify_llama_receipt
+    from .release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
+                                   validate_host_report, verify_llama_receipt)
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from .upgrade_baseline import parse_baseline, validate_installer_identity
+    from .upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+                                   valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 else:
     import candidate_recheck
-    from release_evidence import llama_declaration, verify_llama_receipt
+    from release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
+                                  validate_host_report, verify_llama_receipt)
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from upgrade_baseline import parse_baseline, validate_installer_identity
+    from upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+                                  valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 
 REPO = "Eysn0130/FundsTrace"
 EVIDENCE_BRANCH = "codex/release-evidence"
@@ -44,16 +48,6 @@ KNOWLEDGE_OUTPUTS = frozenset("static/knowledge/" + name for name in (
 MARKED_SCRIPT = "static/knowledge/marked.umd.js"
 KNOWLEDGE_SOURCES = {MARKED_SCRIPT, "static/knowledge/MARKED-LICENSE"}
 BACKEND_PREFIX = candidate_recheck.PAYLOAD + "resources/backend/_internal/"
-GRAPH_CHECKS = (
-    "installedGraphModulesLoaded", "installedCsvPreviewMapping", "installedCsvCommittedExact",
-    "installedQueryExact", "installedFirstTrackExact", "installedSecondTrackVisible",
-    "installedAutomaticNodeLabelRecovery",
-    "installedPartialViewportNodeLabels",
-    "installedAnnotationDialogSave", "installedAnnotationUndoRedo", "installedAnnotationOffsetDrag",
-    "installedAnnotationNodeFollow", "installedCanvasSaveRestoreAnnotation",
-    "installedContextTrackedConsistent", "installedNeighborhoodTrackVisible", "installedCanvasCloneExact",
-    "installedCanvasSaveRestoreTypes", "installedCanvasUndoRedoTypes", "installedKeyboardUndoRedoOutsideGraph", "installedCaseIsolationAndReturn",
-)
 
 
 def gh(*args):
@@ -268,7 +262,7 @@ def standard_archive(standard, output, members):
 
 
 def data(file):
-    return json.loads(file.read_text(encoding="utf-8-sig"))
+    return candidate_recheck.read_json(file)
 
 
 def digest(file):
@@ -372,21 +366,12 @@ def source_host_file(commit, name):
 
 def verify_host_report(host, version, package, source_file):
     """Bind the versioned host allowlist, updater and raw brand bytes to source."""
-    assert host["status"] == "passed" and host["version"] == version
-    assert all(value is True for value in host["checks"].values())
-    expected = {"main.cjs", "backend.cjs", "host-policy.cjs", "preferences.cjs", "preload.cjs"}
-    if package.get("dependencies", {}).get("electron-updater"):
-        expected.add("updates.cjs")
-    # v0.1.9 first declares both brand assets in electron-builder.files. Older
-    # releases retain their original host allowlist; current reports need both.
-    icons = {"assets/icon.png", "assets/icon.ico"}
-    release_version = tuple(map(int, version.split(".")))
-    if release_version >= (0, 1, 9):
-        expected.update(icons)
-    if release_version >= (0, 1, 10):
-        expected.update({"startup.cjs", "window-shell.cjs", "titlebar/index.html", "titlebar/style.css",
-                         "titlebar/renderer.js", "titlebar/preload.cjs", "startup/index.html", "startup/style.css",
-                         "startup/renderer.js", "startup/preload.cjs", "LICENSE"})
+    if dual_library(version):
+        validate_host_report(host, version)
+    else:
+        assert host["status"] == "passed" and host["version"] == version
+        assert all(value is True for value in host["checks"].values())
+    expected = required_host_files(version, updater=package.get("dependencies", {}).get("electron-updater"))
     # A release version can have multiple source revisions. Determine optional
     # modules from the reviewed Main imports and hash-check each one below.
     main_source = source_file("main.cjs")
@@ -407,7 +392,7 @@ def verify_host_report(host, version, package, source_file):
     assert set(host["hostFiles"]) == expected
     for name, sha in host["hostFiles"].items():
         content = main_source if name == "main.cjs" else source_file(name)
-        if name in icons:
+        if name in HOST_ICONS:
             assert sha == hashlib.sha256(content).hexdigest()
         else:
             assert sha in variants(content)
@@ -416,7 +401,7 @@ def verify_host_report(host, version, package, source_file):
 def verify_upgrade_origin(candidate, installer, baseline, current_sha256, current_bytes):
     """Require the source baseline, candidate declaration and installed bytes to agree."""
     assert candidate["installerUpgradeFrom"] == baseline["prior"]["version"]
-    assert json.dumps(candidate["upgradeBaseline"], sort_keys=True) == json.dumps(baseline, sort_keys=True)
+    assert same_identity(candidate["upgradeBaseline"], baseline)
     assert installer["status"] == "passed"
     validate_installer_identity(installer, baseline, current_sha256, current_bytes)
     return baseline["prior"]["version"]
@@ -439,38 +424,13 @@ def verify_startup_close_gate(installer):
 
 def verify_startup_close_checks(checks):
     assert isinstance(checks, dict), "Startup-close checks are missing or invalid"
-    for name in (
-        "installedStartupCloseBusinessPaused", "installedStartupCloseNativeCaption",
-        "installedStartupCloseCleanExit", "installedStartupCloseBackendReleased",
-        "installedStartupCloseNoPageExceptions",
-    ):
+    for name in STARTUP_CLOSE_CHECKS:
         assert checks.get(name) is True, f"Startup-close check did not pass: {name}"
 
 
 def verify_startup_close_diagnostic(helper):
     """Reject a failed or contradictory installed-app-smoke --startup-close report."""
-    assert isinstance(helper, dict) and helper.get("status") == "passed" and helper.get("failedCheck") is None
-    assert type(helper.get("schemaVersion")) is int and helper["schemaVersion"] == 1
-    verify_startup_close_checks(helper.get("checks"))
-    assert all(value is True for value in helper["checks"].values()), "Startup-close helper check failed"
-    # A late instrumentation error can coexist with the earlier successful checks.
-    assert helper.get("instrumentationFailed", False) is False and helper.get("rendererFaults", []) == []
-    assert not {"startupNativeFailure", "failure", "failureDetail", "startupFailure"}.intersection(helper)
-    markers = helper.get("mainProcessErrorMarkers")
-    assert isinstance(markers, dict)
-    assert {"objectDestroyed", "javascriptErrorInMainProcess", "uncaughtException"} <= markers.keys()
-    assert all(value is False for value in markers.values())
-    close = helper.get("startupClose")
-    assert isinstance(close, dict) and all(close.get(key) is True for key in (
-        "businessRendererPausedBeforeScript", "backendOriginObserved", "keptPausedForNativeClose"))
-    caption = close.get("nativeCaption")
-    assert isinstance(caption, dict) and caption.get("status") == "passed" and caption.get("failedCheck") is None
-    assert type(caption.get("schemaVersion")) is int and caption["schemaVersion"] == 1
-    assert caption.get("processBound") is True
-    assert not {"failureCode", "failureDetail", "reason"}.intersection(caption)
-    interaction = caption.get("interaction")
-    assert isinstance(interaction, dict) and all(interaction.get(key) is True for key in (
-        "CloseButtonClicked", "WindowClosedObserved"))
+    assert valid_startup_close_diagnostic(helper), "Startup-close helper check failed"
 
 
 def verify_icon_report(icons, candidate, installer, expected_icon_sha):
@@ -510,7 +470,7 @@ def main():
     source = run["head_sha"]
     assert re.fullmatch(r"[0-9a-f]{40}", source)
     assert json.loads(gh("api", f"repos/{REPO}/commits/{args.tag}"))["sha"] == source
-    current = tuple(map(int, args.tag[1:].split("."))) >= (0, 2, 1)
+    current = dual_library(args.tag[1:])
     verify_transfer_identity(run, source, args.sha256, args.bytes)
     release = resolve_draft_release(args.tag)
     approved = {"sha256": args.sha256, "bytes": args.bytes}
@@ -526,7 +486,9 @@ def main():
         candidate_recheck.download_artifact(run, args.run_id, source, download)
         root = download / "artifact"
         if current:
-            candidate_recheck.verify_artifact(root, args.tag[1:], args.sha256, args.bytes, baseline)
+            origin = {"sourceRun": args.run_id, "sourceAttempt": candidate_recheck.source_attempt(run),
+                      "sourceCommit": source}
+            candidate_recheck.verify_artifact(root, args.tag[1:], args.sha256, args.bytes, baseline, origin=origin)
         candidates = list(root.rglob("windows-candidate.json"))
         assert len(candidates) == 1
         base = candidates[0].parent
@@ -549,7 +511,7 @@ def main():
             packaged=candidate_recheck.records(candidate) if current else None)
         assert manifest["sourceEntrySha256"] in variants(subprocess.check_output(["git", "show", f"{source}:desktop_backend.py"]))
 
-        host_path = base / "packaged-host-resources.json"
+        host_path = base / HOST_REPORT
         host = data(host_path)
         package = json.loads(subprocess.check_output(["git", "show", f"{source}:desktop/package.json"]))
         verify_host_report(host, args.tag[1:], package,
@@ -578,42 +540,9 @@ def main():
             assert verify_upgrade_origin(candidate, installer, baseline, expected["sha256"], expected["bytes"]) == prior_version
             assert all(value == "passed" for value in installer["checks"].values())
             verify_startup_close_report(installer, args.tag[1:])
-            assert all(installer["checks"][name] == "passed" for name in (
-                "upgradeBaseline", "presentationPreferencesSeeded", "obsoleteInstalledFileRemoved",
-                "installedExecutableIcons", "installedShortcutIcons",
-                "upgradedPresentationPreferences", "sameVersionReinstalled", "reinstalledResourceIntegrity",
-                "reinstalledDataFilesUnchanged", "reinstalledExistingCaseData",
-                "reinstalledPresentationPreferences", "presentationPreferencesRetained"))
-            assert all(installer["priorDataChecks"][name] is True for name in (
-                "priorBackendSeeded", "priorExactMoneyAndCurrency", "priorCanvasAndTracking",
-                "priorPackageExported", "priorEofReopened"))
-            assert all(installer["upgradedDataChecks"][name] is True for name in (
-                "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
-            assert all(installer["reinstalledDataChecks"][name] is True for name in (
-                "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
-            if candidate.get("inAppUpdateFixture") is True:
-                cycle = app["updateCycle"]
-                version_parts = [int(part) for part in args.tag[1:].split(".")]
-                next_version = f"{version_parts[0]}.{version_parts[1]}.{version_parts[2] + 1}"
-                assert cycle["currentVersion"] == args.tag[1:] and cycle["nextVersion"] == next_version
-                assert cycle["privateFixtureOnly"] is True and cycle["productionFeedModified"] is False
-                assert cycle["tlsVerificationDisabled"] is False
-                assert re.fullmatch(r"[0-9a-f]{64}", cycle["installerSha256"])
-                assert all(cycle["requests"][name] > 0 for name in ("manifest", "truncate", "corrupt", "valid"))
-                assert all(app["checks"][name] is True for name in (
-                    "installedInterruptedUpdateRejected", "installedCorruptUpdateRejected",
-                    "installedUpdateProgressAndReady", "installedUpdateLaterRetainsApplication",
-                    "installedUpdateConfirmedRestart", "installedUpdateAutoRelaunch",
-                    "installedUpdateExactResources", "installedUpdateRelaunchNormalClose"))
-                assert installer["checks"]["installedInAppUpdate"] == "passed"
-                assert all(installer["inAppUpdateDataChecks"][name] is True for name in (
-                    "upgradedFactsUnchanged", "upgradedCanvasAndTracking", "legacyPackageRoundTrip",
-                    "upgradedAnalysisPaths", "upgradedAnalysisCycles", "upgradedAtomicCanvas",
-                    "upgradedEofReopened", "upgradedSourceFilesUnchanged"))
+            # Current candidates already went through both account checks in verify_artifact.
+            if not current:
+                validate_upgrade_checks(installer, app, args.tag[1:], private_update=candidate.get("inAppUpdateFixture") is True)
         for key, file in (
             ("nativeManifestSha256", manifest_path), ("hostResourcesReportSha256", host_path),
             ("iconResourcesReportSha256", base / "native-icon-resources.json"),
@@ -663,6 +592,8 @@ def main():
             "installedAppChecks": len(reports["native-installed-app-smoke.json"]["checks"]),
             "standardAppChecks": len(data(standard / "native-installed-app-smoke.json")["checks"]),
             "standardUserArchiveSha256": digest(zip_path), "publicReleasePublished": False}
+        if current:
+            summary["sourceAttempt"] = origin["sourceAttempt"]
         if fresh_zip is not None:
             summary["freshUserArchiveSha256"] = digest(fresh_zip)
         summary_path = base / "release-verification.json"
@@ -670,7 +601,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="fundstrace-evidence-") as evidence_temporary:
             archive_dir = Path(evidence_temporary) / args.tag
             prepare_evidence(base, archive_dir, tag=args.tag, source_commit=source,
-                             source_run=args.run_id, installer=expected)
+                             source_run=args.run_id, source_attempt=summary.get("sourceAttempt"), installer=expected)
             archive = archive_evidence(archive_dir)
         upload_verified_installer(installer, args.tag, source, expected, archive, release_id=release["id"])
         print(json.dumps({**summary, "evidenceArchive": archive, "uploadedAssets": [installer.name]}))

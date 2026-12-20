@@ -162,6 +162,7 @@ async function main() {
     const config = await check('ciSyntheticRuntime', async () => {
       assert.equal(process.platform, 'win32'); assert.equal(process.arch, 'x64');
       assert.equal(process.env.CI, 'true'); assert.equal(process.env.GITHUB_ACTIONS, 'true');
+      require('./installed-report.cjs').bindInstalledReport(report);
       assert.ok(Number(process.versions.node.split('.')[0]) >= 22);
       const args = argumentsOf(process.argv.slice(2)); reportPath = args.reportPath;
       // The Unicode/space path is owned exclusively by this run. The ordinary
