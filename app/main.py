@@ -721,12 +721,15 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     with db._lock:
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
-        result = canvas_investigation.time_projection(
-            body, ledger_display=decisions.product_cards(app.state))
-        # The workbench draws the time result directly until a narrower
-        # neighborhood is requested. Keep its timeline strictly financial.
-        from . import source_ledger
-        return source_ledger.attach_graph(body.case_id, body.canvas_id, result, body, questions_only=True)
+        return _time_graph(body, ledger_display=decisions.product_cards(app.state))
+
+
+def _time_graph(body, *, ledger_display=False):
+    # The workbench draws the time result directly until a narrower
+    # neighborhood is requested. Keep its timeline strictly financial.
+    from . import source_ledger
+    result = canvas_investigation.time_projection(body, ledger_display=ledger_display)
+    return source_ledger.attach_graph(body.case_id, body.canvas_id, result, body, questions_only=True)
 
 
 @app.post("/api/canvas/investigation/paths")
@@ -2583,7 +2586,8 @@ def export_graph_html(body: GraphHtmlIn):
         width = body.view.amount_width
         extent = (f"{width.min_amount} — {width.max_amount}"
                   if width.min_amount is not None else "无可编码金额")
-        text = (f"{width.currency or '未标注币种'} 金额→线宽 · {extent} · 全图统一比例 · "
+        scale = "当前时间窗口内全图统一比例" if body.view.time_window else "全图统一比例"
+        text = (f"{width.currency or '未标注币种'} 金额→线宽 · {extent} · {scale} · "
                 "平方根映射 sqrt（1.5–7px）")
         if width.missing_edges:
             text += f" · {width.missing_edges} 条无该币种，使用普通线宽"
@@ -2905,15 +2909,19 @@ def _snapshot_flow_ids(edges, *, include_sources=False):
     return sorted(found)
 
 
-def _check_playback_stats(selection, view):
-    """Check the whole frame before a neighborhood or amount filter hides any of it."""
-    window = view.time_window
-    if selection.until is None:
-        if window.settled_transactions is not None or window.time_of_day_unknown is not None:
-            raise HTTPException(409, "缺少回放时刻，无法核实帧内统计，请刷新画布后再导出")
-        return
-    playback = canvas_investigation.time_projection(selection)
-    summary = playback["summary"]
+def _export_graphs(case_id, canvas_id, window, selection, *, timeline=True):
+    """Bind denominators to the canvas and legends to the pre-filter time projection."""
+    full = _graph(case_id, canvas_id)
+    if window is None:
+        return full, full
+    if window.until is None and (window.settled_transactions is not None or window.time_of_day_unknown is not None):
+        raise HTTPException(409, "缺少回放时刻，无法核实帧内统计，请刷新画布后再导出")
+    # The timeline excludes unlinked postings. Older /graph/view snapshots
+    # may explicitly include them in a terminal subtotal.
+    frame = _time_graph(selection) if timeline else _graph(case_id, canvas_id, selection)
+    if window.until is None:
+        return full, frame
+    summary = (frame if timeline else canvas_investigation.time_projection(selection))["summary"]
     for supplied, current in ((window.settled_transactions, summary["transactions"]),
                               (window.time_of_day_unknown, summary["time_of_day_unknown"])):
         if supplied is None:
@@ -2925,6 +2933,12 @@ def _check_playback_stats(selection, view):
             facts.pop("dates", None)
         if any(value != current[key] for key, value in facts.items()):
             raise HTTPException(409, "时间回放统计已变化，请刷新画布后再导出")
+    return full, frame
+
+
+def _check_graph_totals(full, nodes, edges):
+    if (nodes, edges) != (len(full["nodes"]), len(full["edges"])):
+        raise HTTPException(409, "画布范围已变化，请刷新画布后再导出")
 
 
 def _relation_range(edge, currency):
@@ -2971,18 +2985,71 @@ def _filter_pairs(frame, rule):
             yield edge["source"], edge["target"]
 
 
-def _check_image_scope(case_id, canvas_id, caption, flow_ids):
-    # Without a membership digest the image can only describe a reproducible
-    # whole canvas or amount filter. Never infer an unseen window from pixels.
-    if not any(marker in caption for marker in ("金额→线宽", "关系筛选：", "FundsTrace · 全部图谱")):
+def _check_filtered_pairs(frame, rule, shown, *, exact):
+    allowed = set(_filter_pairs(frame, rule))
+    if not shown <= allowed or (exact and shown != allowed):
+        raise HTTPException(409, "无法核实筛选范围，请刷新画布后再导出")
+
+
+def _image_window_text(window):
+    """canvas-investigation.js description, using the same checked facts as HTML."""
+    title = "时间播放预览" if window.preview else "时间窗口"
+    bounds = f"{window.start or '不限起点'} — {window.end or '不限终点'}（含边界）"
+    if window.until:
+        point = f" · 窗口内累计至 {transaction_time.point_text(window.until)}" + _frame_sentence(window)
+    else:
+        point = _saved_bounds_sentence(window).replace("；", " · ")
+    undated = "含无时间记录" if window.include_undated else "排除无时间记录"
+    return f"{title}：{bounds}{point} · {undated} · 按窗口内流水重算金额"
+
+
+def _image_edge_ids(edge):
+    """All original members carried by graphImageExportFlowIds, including source postings."""
+    yield from map(int, edge["ids"])
+    for row in (edge.get("source_ledger") or {}).get("records", ()):
+        if row.get("id") is not None:
+            yield int(row["id"])
+
+
+def _check_image_scope(case_id, canvas_id, caption, flow_ids, *, membership, window, selection, direction_edges):
+    # The workbench emits a fixed heading and optional legends. Plain images
+    # carry no such claims. Never infer a window or a selection from pixels.
+    lines = [line.strip() for line in caption.splitlines()]
+    temporal = ("时间窗口：", "时间播放预览：")
+    if not any(line.startswith(("金额→线宽", "关系筛选："))
+               or (window and line.startswith(temporal))
+               or (line.startswith("FundsTrace · ") and line.endswith(" · 导出全部标签")) for line in lines):
         return
-    frame = _graph(case_id, canvas_id)
-    for line in caption.splitlines():
+    full, frame = _export_graphs(case_id, canvas_id, window, selection)
+    # A neighborhood can omit entire relations, but cannot keep the old
+    # amount on a relation after one of its records changes.
+    ids = set(flow_ids or ())
+    originals = {(e.source, e.target) for e in direction_edges or () if e.records}
+    selected = [edge for edge in frame["edges"] if (edge["source"], edge["target"]) in originals
+                or not ids.isdisjoint(_image_edge_ids(edge))]
+    shown = {(edge["source"], edge["target"]) for edge in selected}
+    endpoints = {account for pair in shown for account in pair}
+    narrower = len(selected) != len(frame["edges"])
+    for line in lines:
+        if line.startswith(temporal) and (window is None or line != _image_window_text(window)):
+            raise HTTPException(409, "图片时间窗口或回放统计已变化，请刷新画布后再导出")
+        if line.startswith("FundsTrace · "):
+            match = re.fullmatch(r"FundsTrace · (全部图谱|当前筛选视图|当前邻域视图) ([0-9]{1,10})/([0-9]{1,10}) 个账户 · "
+                                 r"([0-9]{1,10})/([0-9]{1,10}) 条关系(?: · 导出全部标签)?", line)
+            if not match:
+                raise HTTPException(409, "图片范围不明确，请刷新画布后再导出")
+            nodes, total_nodes, edges, total_edges = map(int, match.groups()[1:])
+            _check_graph_totals(full, total_nodes, total_edges)
+            # Hiding an account can leave another account isolated.
+            if (edges != len(shown) or not len(endpoints) <= nodes <= len(frame["nodes"])
+                    or (match[1] == "全部图谱" and (nodes, edges) != (total_nodes, total_edges))):
+                raise HTTPException(409, "图片可见范围已变化，请刷新画布后再导出")
+            narrower |= nodes != len(frame["nodes"])
         if line.startswith("金额→线宽"):
             match = re.fullmatch(r"金额→线宽：(.{1,32}) (—|[0-9]{1,37}(?:[.][0-9]{1,2})?) — (—|[0-9]{1,37}(?:[.][0-9]{1,2})?)"
-                                 r" · sqrt · 全追踪图统一比例 1.5–7；未确定金额不映射线宽", line)
-            if match:
-                code, low, high = match.groups()
+                                 r" · sqrt · (当前时间窗口内)?全追踪图统一比例 1.5–7；未确定金额不映射线宽", line)
+            if match and bool(match[4]) == (window is not None):
+                code, low, high = match.groups()[:3]
                 current = _width_limits(frame, "" if code == "未标注币种" else code)
                 if tuple(None if x == "—" else money_decimal(x) for x in (low, high)) == current[:2]:
                     continue
@@ -2998,19 +3065,13 @@ def _check_image_scope(case_id, canvas_id, caption, flow_ids):
                                            max=None if high == "不限上界" else high)
             except ValueError:
                 raise HTTPException(409, "图片筛选范围不明确，请刷新画布后再导出") from None
-            allowed = set(_filter_pairs(frame, rule))
-            selected = [e for e in frame["edges"] if (e["source"], e["target"]) in allowed]
-        # Historical plain captions can accompany a narrower time selection
-        # for its same-pair note. Only the renderer's full export declares all labels.
-        elif line.startswith("FundsTrace · 全部图谱") and line.endswith(" · 导出全部标签"):
-            selected = frame["edges"]
-        else:
-            continue
-        current_ids = {int(item) for edge in selected for item in edge.get("ids", ())}
-        current_ids.update(int(row["id"]) for edge in selected
-                           for row in (edge.get("source_ledger") or {}).get("records", ()) if row.get("id") is not None)
-        if current_ids != set(flow_ids or ()):
-            raise HTTPException(409, "图片关系范围已变化，请刷新画布后再导出")
+            _check_filtered_pairs(frame, rule, shown, exact=membership is None)
+    if window and narrower and shown:
+        # scopeGraph re-reads the selected pairs. This can attach additional
+        # source postings to a payment without changing the timeline amount.
+        selected = _visible_graph(case_id, canvas_id, selection, endpoints, shown)["edges"]
+    if {i for edge in selected for i in _image_edge_ids(edge)} != ids:
+        raise HTTPException(409, "图片关系范围已变化，请刷新画布后再导出")
 
 
 def _check_snapshot_stats(view, full, frame):
@@ -3019,30 +3080,26 @@ def _check_snapshot_stats(view, full, frame):
         bounds = tuple(money_decimal(x) if x is not None else None for x in (width.min_amount, width.max_amount))
         if width.invalid_edges or (*bounds, width.missing_edges) != _width_limits(frame, width.currency):
             raise HTTPException(409, "图谱金额图例已变化，请刷新画布后再导出")
-    funds = frame["funds"] if view.source_funds_scope == "time_window_selection" else full["funds"]
-    if ((view.scope == "visible" and (view.total_nodes, view.total_edges) != (len(full["nodes"]), len(full["edges"])))
-            or (view.transaction_count is not None and view.transaction_count != full["transaction_count"])
-            or (view.source_funds is not None and view.source_funds.model_dump() != funds)):
+    _check_graph_totals(full, view.total_nodes, view.total_edges)
+    timed = view.source_funds_scope == "time_window_selection"
+    source = frame if timed else full
+    if ((timed and view.time_window is None)
+            or (view.transaction_count is not None and view.transaction_count != source["transaction_count"])
+            or (view.source_funds is not None and view.source_funds.model_dump() != source["funds"])):
         raise HTTPException(409, "画布范围或资金统计已变化，请刷新画布后再导出")
 
 
-def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges, *, membership):
+def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges, *, membership, selection):
     """Match the workbench's time projection, then its visible business scope."""
     window = export_view.time_window if export_view else None
-    bounds = (dict(start=window.start, end=window.end, until=window.until,
-                   include_undated=window.include_undated) if window else {})
-    view = canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id, **bounds)
-    if window:
-        _check_playback_stats(view, export_view)
-    frame = _graph(case_id, canvas_id, view if window else None)
+    timeline = bool(window and export_view.source_funds_scope == "time_window_selection")
+    full, frame = _export_graphs(case_id, canvas_id, window, selection, timeline=timeline)
     if export_view:
-        full = _graph(case_id, canvas_id) if window else frame
-        # Legacy filtered original-only snapshots used their local counts
-        # for both fields. Rebuild the denominators from the bound canvas.
-        if (membership and export_view.scope == "visible" and edges
-                and all(isinstance(e, dict) and isinstance(e.get("data"), dict)
-                        and e["data"].get("kind") == "source_ledger" and e["data"].get("ids") == []
-                        for e in edges)):
+        # Older /graph/view clients copied the local counts into both fields.
+        # Only a verified binding can supply the omitted full denominators.
+        if (membership and export_view.scope == "visible"
+                and (export_view.total_nodes, export_view.total_edges)
+                == (export_view.visible_nodes, export_view.visible_edges)):
             export_view.total_nodes = len(full["nodes"])
             export_view.total_edges = len(full["edges"])
         _check_snapshot_stats(export_view, full, frame)
@@ -3058,17 +3115,23 @@ def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges, *, membe
         raise HTTPException(409, "全部图谱的成员已变化，请刷新画布后再导出")
     # With no digest a bare filter cannot distinguish a stale subset from
     # extra local hiding. A narrower live selection can still bind its digest.
-    if (export_view and export_view.scope == "visible" and export_view.mode == "filtered"
-            and export_view.relation_filter and membership is None
-            and not (window and window.narrower_view)
-            and set(relations) != set(_filter_pairs(frame, export_view.relation_filter))):
-        raise HTTPException(409, "无法核实筛选范围，请刷新画布后再导出")
+    if export_view and export_view.scope == "visible" and export_view.relation_filter:
+        exact = export_view.mode == "filtered" and membership is None and not (window and window.narrower_view)
+        _check_filtered_pairs(frame, export_view.relation_filter, set(relations), exact=exact)
     # Legacy requests can name a relation alone for its note. An isolated
     # visible account still contributes its own unlinked cash and fee rows.
     visible = set(shown) | {account for pair in relations for account in pair}
-    if visible == accounts and set(relations) == pairs:
+    # A legacy scoped read can retain an account with explicit zero
+    # subtotals even if the whole window holds only a direction question.
+    scoped_window = window and not timeline and export_view.scope == "visible"
+    if not scoped_window and visible == accounts and set(relations) == pairs:
         return frame
+    return _visible_graph(case_id, canvas_id, selection, visible, relations)
+
+
+def _visible_graph(case_id, canvas_id, selection, visible, relations):
     try:
+        bounds = selection.model_dump(include={"start", "end", "until", "include_undated"}) if selection else {}
         scoped = canvas_investigation.TimeInvestigationIn(
             case_id=case_id, canvas_id=canvas_id, scope="visible", visible_accounts=sorted(visible),
             visible_edges=[{"source": a, "target": b} for a, b in relations], **bounds)
@@ -3235,8 +3298,13 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None or require_originals:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids if edges is None else None)
+        source_canvas = canvas_id or 0
+        source_view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=source_canvas,
+                    start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)
+                if window is not None else None)
         if edges is not None and (edges or nodes or view):
-            projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges, membership=membership)
+            projection = _snapshot_projection(case_id, source_canvas, view, nodes, edges,
+                                              membership=membership, selection=source_view)
             _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)
             if canvas_id is not None:
@@ -3245,14 +3313,11 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             # The server cannot derive a bitmap's revision or selection from
             # its pixels. A bound empty selection therefore needs its digest.
             raise HTTPException(409, "图谱图片缺少可核实的修订或成员，请刷新画布后再导出")
-        if edges is None and membership is None and caption:
-            _check_image_scope(case_id, canvas_id or 0, caption, flow_ids)
+        if edges is None and caption:
+            _check_image_scope(case_id, source_canvas, caption, flow_ids, membership=membership,
+                               window=window, selection=source_view, direction_edges=direction_edges)
         # An older ID-only image may also omit canvas_id. Check its source
         # observations on the default canvas without broadening the money note.
-        source_canvas = canvas_id or 0
-        source_view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=source_canvas,
-                    start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)
-                if window is not None else None)
         try:
             observations = None
             if edges is not None:
