@@ -10,6 +10,7 @@ from app.services import desktop_model_trial as models, official_review_host, of
 from app.services.decisions import evidence, import_queue, investigate
 from app.services.official_review_gateway import OfficialReviewProvider
 from test_automatic_table_import import preview
+from test_decisions_import_queue import first_endpoints
 from test_decisions_review import runtime  # noqa: F401
 import test_official_review_mcp as gate
 from test_official_review_submit import GOOD, SPEC, _both
@@ -152,10 +153,11 @@ def test_same_preview_retries_a_broken_exchange_but_not_two_invalid_calls(client
                     gate.says({"answer": "NONE"})]
     else:
         replies.append(calls("compare_columns", bad, "c2"))
-    with gate._model(replies) as (port, seen):
-        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host, wire.CHAT)
-        provider.single_choice = lambda tag, material, question, options: models.Choice(
-            "direction" if tag == "d1-2b" and question.startswith("第1列") else "NONE", .95)
+    def choose(tag, material, question, options):
+        return models.Choice("direction" if tag == "d1-2b" and question.startswith("第1列") else "NONE", .95)
+
+    with gate._model(replies) as (port, seen), first_endpoints(choose) as endpoints:
+        provider = OfficialReviewProvider({**endpoints, gate.MODEL: ("127.0.0.1", port)}, host, wire.CHAT)
         runtime(provider)
         case = make_case()
         view = preview(client, case, raw)

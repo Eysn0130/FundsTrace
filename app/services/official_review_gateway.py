@@ -708,7 +708,7 @@ class _ReviewExchange:
                  "forwarding": self._forwarding(),
                  "native_response_sha256": self.requests[-1]["response_sha256"], "native_turns": self.requests,
                  "native_and_host_proposal_identical": True, "tool_count": len(receipts),
-                 "tool_budget": self.tool_budget, "firsts": self.provider.first_transport}
+                 "tool_budget": self.tool_budget, "firsts": dict(self.provider.first_transport)}
         # Page reads keep their own fields; the lent tools' calls are listed apart, in call order.
         reads = [item for item in receipts if "target" not in item]
         if reads:
@@ -833,19 +833,6 @@ class OfficialReviewProvider(models._LoopbackProvider):
             return
         limit = self.decision_deadline
         self.deadline = self._granted = limit if tools else min(limit, monotonic() + wire.REVIEW_SECONDS)
-
-    def _request(self, tag, route, payload, **options):
-        result = super()._request(tag, route, payload, **options)
-        if route == "/v1/systemone":
-            raw = models._json(payload).encode()
-            proof = {"request_sha256": _digest(raw), "request_bytes": len(raw)}
-            usage = result.get("usage")
-            if isinstance(usage, dict):
-                for key in ("input_tokens", "output_tokens"):
-                    if type(usage.get(key)) is int and usage[key] >= 0:
-                        proof[key] = usage[key]
-            self.first_transport[tag] = proof
-        return result
 
     def _completion(self, material, schema, *, on_generation=None, before_request=None):
         answer = self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,

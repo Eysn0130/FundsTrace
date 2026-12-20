@@ -11,6 +11,7 @@ from app import db
 from app.services import trace_review
 from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue, registry, review as review_round
 from app.services.desktop_model_trial import Choice
+from test_decisions_import_queue import first_endpoints
 from test_trial_pair_decision import create_scope, note
 from test_trace_review import review
 from test_proven_destinations import A, B, C, D, imported, rows_by, statement, trace
@@ -722,9 +723,8 @@ def test_pair_timeout_keeps_completed_reads_separate_from_forwarding_and_termina
     host = Host(script, context_window=8192)
     replies = [gateway.says({"choice": "DEFER"}), tool_call("group_list", {}),
                tool_call("compare_numbers", {"record": 1, "other": 2}, "call_2"), tool_call("group_list", {}, "call_3")]
-    with gateway._model(replies) as (port, seen):
-        provider = OfficialReviewProvider({gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
-        provider.single_choice = lambda *_: Choice(plan + "W1", .55)
+    with gateway._model(replies) as (port, seen), first_endpoints(lambda *_: Choice(plan + "W1", .55)) as endpoints:
+        provider = OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         runtime.lease = lease
         opened = review(client, cid, body.anchor_id, x=30)
         row = _settled(client, cid, "pair")

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 
 from ... import db, mirror_pairs
-from .. import case_database_review, model_runtime, trace_review, trial_pair_decision
+from .. import case_database_review, model_runtime, official_review_wire, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_pair, gates, investigate, queue, registry, review
@@ -58,17 +58,7 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
             return finding
         return tool._replace(run=run)
 
-    # Only now may the reviewer see either first answer. These scores describe
-    # the proposals, never the score to use for the investigation.
-    first = {tag: {"选项": answer.choice, "把握度": answer.confidence}
-             for tag, answer in decision.first.items() if answer.choice in options}
-    handoff = (question + "\n两路首判分别给出 " + _json(first) + "。\n本次复审由 " + decision.gate.reason
-               + " 触发。两路都可能有误。请用只读工具回查原件，核对全部竞争解释，独立给出结论和把握度。"
-               "未取得原件依据时选待核。")
-    if database:
-        handoff += ("\n可先用 case_db_schema 查看本案表结构，再用 case_db_query 查证支持和反驳两方。"
-                    "查询只供定位，请用本题工具回查原行。已知同笔表没有待定记录，查不到或列表截断均不能排除竞争。")
-    result = investigate.agent(provider, decision, text, handoff, options,
+    result = investigate.agent(provider, decision, text, question, options,
                                {name: tracked(name, tool) for name, tool in tools.items()},
                                schemas, scope, active, require_confidence=True)
     # A refusal, hand-in or earlier receipt is not a read. The protocol has
@@ -76,7 +66,7 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     cited = False
     if reads and result.terminal_matched and result.partial == (len(reads), len(reads)):
         calls = [call for call in provider.official_review_receipt["tool_calls"]
-                 if not call["summary"].get("refused")]
+                 if call["tool"] != official_review_wire.SUBMIT and not call["summary"].get("refused")]
         cited = ([(c["tool"], c.get("result_sha256")) for c in calls] == [(n, d) for n, d, _ in reads]
                  and any(has_places for _, _, has_places in reads))
     return result._replace(paths={**(result.paths or {}), **counts}), cited

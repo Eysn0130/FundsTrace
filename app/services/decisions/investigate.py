@@ -38,7 +38,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # v2: tool arguments and the final answer are held by the gate alone (one refusal answered), the last turn and an
 # early text answer are asked under the answer schema without tools, and the seen records may be named by handle.
 # v3: only evidence spends a read, no call survives withdrawal, and a host failure stays retryable.
-VERSION = "investigate-v3"
+# v4: show the checked first answers, trigger and blind vote only during investigation.
+VERSION = "investigate-v4"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -407,6 +408,29 @@ class AgentResult(NamedTuple):
 _STAGE = re.compile(r"[a-z][a-z0-9_]{0,49}")
 
 
+def _handoff(provider, decision, options):
+    """Only the post-blind exchange can see scores. No source bytes, digest or free-form reply here."""
+    first = {}
+    receipts = getattr(provider, "first_transport", {})
+    for tag, answer in decision.first.items():
+        if answer.choice not in options:
+            continue
+        entry = {"选项": answer.choice, "把握度": normalized_confidence(answer.confidence)}
+        if tag in receipts:
+            receipt = receipts[tag]
+            entry["同题实收字节"] = receipt["request_bytes"]
+            if "input_tokens" in receipt:
+                entry["输入词元"] = receipt["input_tokens"]
+        first[tag] = entry
+    if not first:
+        return "\n首判候选：[]"
+    blind = decision.review if decision.review in options else None
+    return ("\n首判候选：" + _json(first) + "\n复审触发原因：" + str(decision.gate.reason)
+            + "。独立盲判：" + _json(blind)
+            + "。以上判断均可能有误，把握度只描述首判。请核对原件及全部竞争解释，可推翻两路首判和自己的盲判。"
+            "若问题有误、选项不全或证据不足，选待核项。")
+
+
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
           verdict=None):
     """Let the official host choose reads or answer directly, under one grant.
@@ -419,10 +443,12 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     deadline = getattr(provider, "deadline", None)
     if deadline is not None and time.monotonic() >= deadline:
         return AgentResult(None, "investigation_timeout")
-    choices = [answer.choice for answer in decision.first.values() if answer.choice in options]
-    prompt = (text + "\n" + question + "\n首判候选：" + _json(choices)
+    prompt = (text + "\n" + question + _handoff(provider, decision, options)
               + "\n可直接判断或使用所列只读工具补查。只根据原件核对，证据不足时选待核项。"
               + "\n选项：" + _json(options))
+    if "case_db_schema" in tools and "case_db_query" in tools:
+        prompt += ("\n可先用 case_db_schema 查看本案表结构，再用 case_db_query 查证支持和反驳两方。"
+                   "查询只供定位，请用本题工具回查原行。已知同笔表没有待定记录，查不到或列表截断均不能排除竞争。")
     schema, _ = _schema(Step(()), schemas, options)
     if require_confidence:
         schema["properties"]["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}

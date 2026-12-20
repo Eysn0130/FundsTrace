@@ -8,7 +8,7 @@ from app import db
 from app.services.decisions import gates, import_queue, review
 from app.services.desktop_model_trial import Choice, ProviderError
 from test_automatic_table_import import preview
-from test_decisions_import_queue import DIRECTION, NO_DIRECTION
+from test_decisions_import_queue import DIRECTION, NO_DIRECTION, first_endpoints
 from test_official_review_tools import agent_review, calls, gate as gateway
 
 
@@ -93,7 +93,7 @@ def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_
 
     # As shipped until a tier is measured: no reasoning on any turn.
     assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
-    assert review.REVIEW_VERSION == "review-agent-v9-qwen35-9b-reasoning-0-0-0-cited-review"
+    assert review.REVIEW_VERSION == "review-agent-v10-qwen35-9b-reasoning-0-0-0-cited-review"
     provider = Provider({}, {"choice": "C3"})
     assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
     assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None
@@ -440,9 +440,8 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         replies.append(calls("column_profile", {"column": 3}))
     elif stage == "after_lookup":
         replies += [calls("column_profile", {"column": 3}), gateway.says({"answer": "direction"})]
-    with gateway._model(replies) as (port, seen):
-        provider = OfficialReviewProvider({gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
-        provider.single_choice = firsts.single_choice
+    with gateway._model(replies) as (port, seen), first_endpoints(firsts.single_choice) as endpoints:
+        provider = OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT)
         runtime(provider)
         case = make_case()
         view = preview(client, case, NO_DIRECTION)
@@ -462,6 +461,9 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         assert client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"] == []
         assert len(seen) == (0 if stage == "mcp_protocol_version_rejected" else len(replies))
         firsts.firsts["d3-nano"] = ("direction", .93)
+        # An expired lease cannot deliver fresh votes. The next user request
+        # leases a new provider while keeping the same model configuration.
+        runtime(OfficialReviewProvider({**endpoints, gateway.MODEL: ("127.0.0.1", port)}, host, gateway.wire.CHAT))
         ask = {"revision": revision, "member_path": "table.csv", "header_row": 1, "field": "C3"}
         assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
         assert import_queue.settle(client.app, 10)
@@ -471,6 +473,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
 
 @pytest.mark.parametrize("version,model", [
     ("review-agent-v5-no-thinking", "qwen35-4b"),
+    ("review-agent-v9-qwen35-9b-reasoning-0-0-0-cited-review", "qwen35-9b"),
     ("review-agent-v8-qwen35-9b-reasoning-0-0-0-staged-time", "qwen35-9b"),
 ])
 def test_a_previous_review_cannot_settle_the_same_question_after_the_upgrade(
