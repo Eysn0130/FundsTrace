@@ -135,7 +135,7 @@ def _retirement_reason(row, fid, ids, origins):
 
 
 def _citation_claims(case_id, sources):
-    """Only an imported row can be the root of a cross-registration claim.
+    """Only an imported row can be the root of a cross-member claim.
 
     Both ordinary tables and archive members could join without SUPPORT_NOTE.
     A re-upload of an excerpt must prove the link to the actual posting too.
@@ -179,7 +179,10 @@ def _citation_claims(case_id, sources):
         owners = origins[row["flow_id"]]
         if row["disposition"] == "imported" or not owners:
             continue
-        if any(o["source_id"] == row["source_id"] or
+        # Within-member reprints keep their own proof. Another member of
+        # this upload needs the same region checks as a separate upload,
+        # unless it replays the very same physical row of the same bytes.
+        if any((o["source_id"], o["member_path"]) == (row["source_id"], row["member_path"]) or
                (o["sha256"], o["source_row"]) == (row["sha256"], row["source_row"]) for o in owners):
             continue
         if not row["independent"] and (not overlap.pending_kind(row["parser_version"])
