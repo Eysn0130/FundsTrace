@@ -27,7 +27,7 @@ AGREED = "model_agreed"
 PROOF_KIND = "three_vote_agreement"
 SUMMARY_KIND = "summary_column_agreement"
 SUMMARY_VERSION = "summary-column-v3"
-# Independent held-out results for the exact v3 question, proof and runtime.
+# Independent held-out results for the exact current question, proof and runtime.
 # No measurement means suggestions only. Neither AUTO_FIELDS nor a review vote
 # can open this path.
 SUMMARY_MEASUREMENT: dict | None = None

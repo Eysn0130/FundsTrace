@@ -439,7 +439,10 @@ def _sample_tool(target, omitted, sample_rows, active):
 
     def read(binding, arguments):
         column = evidence_import.check("column_profile", arguments, omitted)["column"]
-        if binding != expected or column not in expected["columns"] or not active():
+        # The gateway adds its per-turn set of already seen records. This tool
+        # can only return the original sample rows; a handle grants it nothing.
+        grant = {name: value for name, value in binding.items() if name != "seen"}
+        if grant != expected or column not in expected["columns"] or not active():
             raise evidence.Unavailable("stale")
         case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
         member, header = expected["member_path"], expected["header_row"]
@@ -484,6 +487,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
                "review": review.binding(runtime(), measured=review_measured)}
 
+    if binding["review"] != "none":
+        from . import evidence_import
+        # The same first packet may be answerable under a new investigation
+        # protocol. A prior refusal is still history, not a binding for it.
+        binding.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION)
+
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         binding["region_fields"] = ",".join(scope["region_fields"])
@@ -500,6 +509,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     def evidence():
         if isinstance(asked, str):
             return asked
+        if ("investigation" in binding and (binding["investigation"] != investigate.VERSION
+                                            or binding["column_tools"] != evidence_import.VERSION)):
+            return "stale"
         if summary_gate and import_agreement.summary_gate(runtime_revision(runtime())) != summary_gate:
             return "stale"
         if not _live(case_id, import_id, revision):
