@@ -445,7 +445,7 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           version=import_columns.COLUMN_VERSION, region_fields=region_fields)
 
 
-def _column_tool(target, allowed, active, *, samples=None):
+def _column_tool(target, allowed, active, sample_rows, *, omitted=False):
     """Return omitted first-packet samples or one selected ledger cell of an open column."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
@@ -453,12 +453,13 @@ def _column_tool(target, allowed, active, *, samples=None):
     schema = evidence_import.schema("column_profile", allowed)
     expected = {**target, "columns": list(target["columns"])}
     header, last = expected["header_row"], expected["region_last_row"]
-    if samples is None:
-        schema["properties"]["row"] = {"type": "integer", "minimum": header + 1, "maximum": last}
+    samples = tuple(sample_rows)
+    if not omitted:
+        first = max(samples, default=header) + 1
+        schema["properties"]["row"] = {"type": "integer", "minimum": first, "maximum": last}
         schema["required"].append("row")
-        description = f"按物理行号（{header + 1} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
+        description = f"按首包样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
     else:
-        samples = tuple(samples)
         description = "按列号补查首包因篇幅省略的参照列原表头和同一组样格。"
 
     def read(binding, arguments):
@@ -472,7 +473,7 @@ def _column_tool(target, allowed, active, *, samples=None):
         case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
         member = expected["member_path"]
         sample_rows = samples
-        if sample_rows is None:
+        if not omitted:
             row = arguments["row"]
             if row not in evidence_import._read(expected).rows:
                 raise evidence_import.ArgumentError("该位置不是本表区的流水行。")
@@ -610,10 +611,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
             if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
-                tools["column_cell"] = _column_tool(target, asked.review_columns, active)
+                tools["column_cell"] = _column_tool(target, asked.review_columns, active, scope["sample_rows"])
                 schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _column_tool(target, omitted, active, samples=scope["sample_rows"])
+                tools["column_samples"] = _column_tool(target, omitted, active, scope["sample_rows"], omitted=True)
                 schemas["column_samples"] = tools["column_samples"].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)

@@ -298,6 +298,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert provider.inquiry.count(procedures.block("import-column")) == 1
     assert procedures.block("trace-counterparty") not in provider.inquiry
     tool = provider.tools["column_cell"]
+    assert tool.input_schema["properties"]["row"] == {"type": "integer", "minimum": 6, "maximum": 6}
     assert "000X" not in provider.blind and "000X" not in repr(provider.turns[0])
     assert "SYN-" not in repr(provider.turns)
     [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
@@ -306,7 +307,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
     assert receipt["mcp_method"] == "tools/call"
     assert "000X" not in repr(receipt)
     assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [6, 3]]
-    for col, row in ((4, 6), (5, 6), (2, 6), (3, 1), (3, 7), (3, True), (3, "6")):
+    for col, row in ((4, 6), (5, 6), (2, 6), (3, 1), (3, 2), (3, 4), (3, 5), (3, 7), (3, True), (3, "6")):
         with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
             tool.run({"column": col, "row": row})
     with pytest.raises(investigate.ReviewToolFailure):
