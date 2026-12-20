@@ -5,7 +5,8 @@ import re
 from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE, EXTENT, PAYMENT_MODIFIER, WHEN, same_subject, subjects, visible_text
+from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
+                             same_subject, subjects, visible_text)
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -101,14 +102,30 @@ _ATTRIBUTION = re.compile(r"(?:(?:资料|文件|数据|信息|原文)?来源|出
 _LABEL_TRIM = " \t（(【】[]-*：:"
 
 
-def _statement(text):
+def _statement(text, question=""):
     return (any(s.number for s in subjects(text)) or bool(amount_binding.claims(text, ""))
-            or next(results(text), None) is not None)
+            or next(results(text), None) is not None or bool(_short_category(text, question)))
 
 
-def _named_statements(text, pattern):
+def _named_statements(text, pattern, question=""):
     """Scope each filename separately, even if a sentence closes two citations."""
     text = visible_text(text)
+    if "|" in text:
+        # A source in a table applies to all fields in that row, wherever
+        # the source column appears. Keep the header for each local check.
+        remaining = []
+        for block in amount_binding.blocks(text):
+            if isinstance(block, amount_binding.TableRow):
+                body = pattern.sub(" ", block.markdown)
+                for value in block.source_fields():
+                    if not pattern.search(value):
+                        yield value, body
+                for hit in pattern.finditer(block.markdown):
+                    yield hit[1] or hit[0], body
+                remaining.append(body + "\n")
+            else:
+                remaining.append(block)
+        text = "\n".join(remaining)
     # Punctuation inside a registered title is not a sentence boundary.
     plain = pattern.sub(lambda hit: " " * len(hit[0]), text)
     start = 0
@@ -127,14 +144,14 @@ def _named_statements(text, pattern):
             heading = prefix.lstrip().startswith("#")
             # A suffix can close a claim on this line or on the previous
             # line. A leading title remains in force up to the next title.
-            inline = (not heading and _statement(prefix) and
+            inline = (not heading and _statement(prefix, question) and
                       (_ATTRIBUTION.search(label) or prefix.rstrip().endswith(("（", "(")) or not _statement(tail)))
             if active:
                 yield active, "".join(body) + prefix
                 active, body, prefix = None, [], "" if not inline else prefix
             if inline:
                 yield name, prefix
-            elif (not heading and previous and _statement(previous)
+            elif (not heading and previous and _statement(previous, question)
                   and (_ATTRIBUTION.fullmatch(label) or (not label and not _statement(tail)))):
                 yield name, previous
             else:
@@ -151,26 +168,120 @@ def _named_statements(text, pattern):
         yield active, "".join(body)
 
 
-_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款)")
-_RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
+_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
+_ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
+_SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")
+_CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
+_NATURE = rf"(?:的?性质\s*(?:[:：]\s*{_CLASSIFY}?|{_CLASSIFY}))"
+_CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_NATURE}|{_CLASSIFY})(?:一笔)?"
+                         r"(?![\u4e00-\u9fff]{1,23}元(?:$|\s))([\u4e00-\u9fff]{2,24})(?![\u4e00-\u9fff\d])")
+_CONTINUED_PREDICATE = re.compile(
+    rf"\s*(?:但|却|而)?(?:该笔|这笔|该|其)?(?:交易|款项)?(?:最终|实际)?"
+    rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_NATURE}|{_CLASSIFY})")
+
+
+class Action(NamedTuple):
+    verb: str
+    dates: frozenset
+    parties: frozenset
+    amounts: frozenset = frozenset()
+
+    @classmethod
+    def read(cls, clause, verb):
+        dates, parties = amount_binding.action_scope(clause[:verb.end()])
+        facts = amount_binding.action_facts(clause.rstrip("？?"))
+        dates |= frozenset(f.when for f in facts if f.when)
+        parties |= frozenset(party for f in facts for party in f.parties)
+        return cls(verb[0], dates, parties, _amount_keys(facts))
+
+    def in_question(self, question):
+        verb = _ACTION.search(question)
+        if not verb or verb[0] != self.verb:
+            return self
+        asked = Action.read(question, verb)
+        return Action(self.verb, self.dates | asked.dates, self.parties | asked.parties,
+                      self.amounts | asked.amounts)
+
+    def matches(self, dates, parties, amounts):
+        return ((not self.dates or {period(d) for d in self.dates} == {period(d) for d in dates})
+                and self.parties.issubset(parties) and (not self.amounts or self.amounts == amounts))
+
+
+def _amount_keys(facts):
+    return frozenset((fact.currency, fact.value) for fact in facts
+                     if fact.value is not None and fact.currency and not fact.comparison and not fact.uncertain)
+
+
+def _predicates(row, action):
+    """Keep the referent separate from the predicate asserted about it."""
+    row = re.sub(rf"[（(]\s*(其?{_NATURE}[^()（）]+)[）)]", r"，\1", row)
+    for part in amount_binding.payment_clauses(row):
+        for clause in re.split(rf"(?<=\S)(?<!性质)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
+            if not clause.strip():
+                continue
+            if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
+                clause = action.verb + clause[continuation.start("predicate"):]
+            elif action and (ref := _SAME_ACTION.match(clause)) and ref[1] == action.verb and not subjects(clause):
+                # An explicit reference repeats the verb, not necessarily
+                # the date and parties identifying that very occurrence.
+                clause = clause[ref.start(1):]
+            else:
+                verbs = list(_ACTION.finditer(clause))
+                action = None
+                if len(verbs) == 1:
+                    verb, = verbs
+                    action = Action.read(clause, verb)
+            yield clause, action
+
+
+def _scoped_statements(text):
+    """A continuation can refer only to the immediately preceding record in the same block."""
+    # A reservation on a whole quote covers the predicates and any nested
+    # signature. It also ends the scope for subsequent references.
+    for line in amount_binding.assertion_lines(visible_text(FILE.sub(" ", text))):
+        previous = frozenset()
+        action = None
+        for row, term in amount_binding.sentences(line):
+            owners = previous if _CONTINUATION.match(row) else frozenset()
+            if len(owners) != 1 or not (re.match(rf"\s*其{_NATURE}", row) or _SAME_ACTION.match(row)):
+                action = None
+            previous = term.owners if term and not term.uncertain else frozenset()
+            if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
+                action = None
+                continue
+            if action:
+                previous |= owners
+            # Keep a trailing qualification with the assertion it modifies.
+            row = re.sub(rf"[，,]\s*(?={RESERVATION})", "", row.rstrip("。!！"))
+            for part, action in _predicates(row, action):
+                clause, notes = amount_binding.record_statuses(part)
+                # Strip the individual notes before looking for an outer
+                # denial or reservation. B's 未签署 does not qualify A.
+                if notes:
+                    # An independent payment has its own status. Its failure
+                    # or reservation says nothing about the signature.
+                    scope = clause
+                    if verb := _FINANCIAL.search(clause):
+                        scope = re.sub(r"未能(?:确认)?\s*$", "", clause[:verb.start()])
+                    if not (_UNCERTAIN.search(scope) or re.search(RESERVATION, scope)
+                            or re.search(r"否认|并非|不属实", scope)):
+                        for note, refs in notes:
+                            yield note, refs, None
+                explicit = subjects(clause)
+                # A matched reference was resolved by _predicates. If the
+                # reference remains, the preceding action did not match.
+                if not explicit and _SAME_ACTION.match(clause):
+                    previous = owners = frozenset()
+                    action = None
+                else:
+                    previous |= explicit
+                    owners = explicit or owners
+                yield clause, owners, action
 
 
 def attributed_statements(text):
-    """A continuation can refer only to the immediately preceding record in the same block."""
-    for line in visible_text(FILE.sub(" ", text)).splitlines():
-        previous = frozenset()
-        for row in re.findall(r"[^。；;！？!?]+[。！？!?]?", line):
-            owners = previous if _CONTINUATION.match(row) else frozenset()
-            previous = frozenset()
-            if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
-                continue
-            # Keep a trailing qualification with the assertion it modifies.
-            row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
-            for clause in re.split(r"[，,]|但是|然而|实际上", row):
-                explicit = subjects(clause)
-                previous |= explicit
-                owners = explicit or owners
-                yield clause, owners
+    for clause, owners, _ in _scoped_statements(text):
+        yield clause, owners
 
 
 def statements(text):
@@ -190,27 +301,43 @@ def asserts_paid(text):
 
 _RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|收到(?:了)?(?:该笔|这笔|此笔)?(?:{EXTENT})?"
             r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
+_STATUS = r"(?:已经?|(?<=未)|(?<=未曾)|(?<=未能)|(?<=没有)|(?<=不曾)|(?<=并非))"
+_TERMINAL = rf"(?:已经?)?(?:完成|成功|{FAILURE})"
+_FUNDS = rf"(?:了)?(?:[该这此]笔|上述)?(?:{EXTENT})?(?:退还的)?(?:预付款|退款|货款|款项)"
+_PAPER = r"(?!申请|通知|回单|凭证|材料|单据|证明|信息)"
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
-    r"|(?P<refund>已(?:经|成功|完成)?退款(?![到入]账)|退款(?:已)?(?:完成|成功))"
-    rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)|支付(?:已)?(?:完成|成功))"
+    rf"|(?P<refund>退款{_TERMINAL}|{_STATUS}(?:成功|完成|{EXTENT})?退款(?![到入]账))"
+    rf"|(?P<performance>(?:{_STATUS}|实际)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还)"
+    rf"|[把将]{_FUNDS}(?:退还?|返还)|退清|转账|汇入|存入)"
+    rf"|(?:退还|返还|支付)了|(?:收取|收到){_FUNDS}{_PAPER})"
+    rf"|(?P<classification>{_CLASSIFIED.pattern})"
+    rf"|(?P<payment>(?:支付|付款|打款){_TERMINAL}"
+    rf"|{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
+    r"|实付(?=\s*(?:金额|[（(:：]|\d)))"
     r"|(?P<settled>已经?结清|结清了)"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    rf"|(?P<arrival>(?:已经?|(?<=未)|(?<=没有)|(?<=并非)|(?<=不曾)|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
-    rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
+    rf"|(?P<arrival>(?:{_STATUS}|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
+    rf"|{_RECEIPT}(?:了|{_TERMINAL})|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
     r"|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
     r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
+    r"|(?P<custody>(?:保管|存放|寄存|封存)(?:在|于|地点[为是:：])[^，,。；;]+)"
     r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
 _UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
 _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+_FINANCIAL = re.compile(r"退款|预付款|退还|返还|收款|收取|收妥|收讫|收到|支付|付款|转账|[到入]账|还款")
+_ASSERTIVE = re.compile(rf"已经?(?!更正)|没有|未曾|未能|{FAILURE}|完成|成功|投资收益|收讫|收妥")
 
 
 class PaymentDetail(NamedTuple):
     extent: str
     when: str
+    parties: frozenset
+    failure: str
+    amounts: frozenset
 
     @classmethod
-    def read(cls, before, phrase):
+    def read(cls, facts, before, phrase, failure):
         modifier = re.search(rf"(?:{EXTENT}|{WHEN})$", before)
         text = (modifier[0] if modifier else "") + phrase
         extent = re.search(EXTENT, text)
@@ -218,24 +345,87 @@ class PaymentDetail(NamedTuple):
         extent = extent[0] if extent else ""
         if extent in ("全部", "足额", "悉数", "全数"):
             extent = "全额"
-        return cls(extent, when[0] if when else "")
+        parties = frozenset(party for fact in facts for party in fact.parties)
+        times = {fact.when for fact in facts if fact.when}
+        attached = next(iter(times)) if len(times) == 1 else ""
+        # 未能 modifies the result verb here, not the certainty of a report.
+        failure = re.sub(r"^(?:未能|没有)(?=成功|完成)", "未", failure)
+        return cls(extent, when[0] if when else attached, parties, failure, _amount_keys(facts))
 
 
 def results(text):
-    for clause, codes in attributed_statements(text):
-        for match in _RESULT.finditer(clause):
+    for clause, codes, occurrence in _scoped_statements(text):
+        facts = None
+        matches = list(_RESULT.finditer(clause))
+        # A recognized outcome never certifies an unparsed second assertion.
+        # Preserve uncertain statements, but do not use them as proof.
+        remainder = _RESULT.sub(" ", clause)
+        if ((_FINANCIAL.search(clause) and _ASSERTIVE.search(remainder) or re.search(_NATURE, remainder))
+                and not (_UNCERTAIN.search(clause) or re.search(RESERVATION, clause))):
+            yield ("unresolved", True, codes, clause.strip()), clause.strip()
+        for index, match in enumerate(matches):
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
-            if (_UNCERTAIN.search(before) or re.match(_RESERVATION, after.lstrip(" （("))
+            # “未能到账” denies the action. “未能确认已到账” is uncertain.
+            context = before.removesuffix("未能") if match.lastgroup in ("arrival", "payment", "refund") else before
+            if (_UNCERTAIN.search(context) or re.match(RESERVATION, after.lstrip(" （("))
                     or (match[0].startswith("确认") and before.endswith(("未", "待")))):
                 continue
+            if "若" in before or after.startswith(("后", "之后", "方可", "才")):
+                yield ("condition", True, codes, clause.strip()), match[0]
+                continue
             place = ""
-            if match.lastgroup in ("arrival", "payment"):
-                place = PaymentDetail.read(before, match[0])
+            if match.lastgroup in ("arrival", "payment", "refund"):
+                # A qualification after the scalar belongs to this action.
+                # Stop before the next predicate, even inside the same clause.
+                end = matches[index + 1].start() if index + 1 < len(matches) else len(clause)
+                if amount_binding.qualified_outcome(clause[match.end():end]):
+                    continue
+                if facts is None:
+                    facts = amount_binding.action_facts(clause)
+                # A separately quantified unpaid balance does not deny that
+                # another instalment was paid. Its amount has its own role.
+                if (match.lastgroup == "payment" and before.endswith("未")
+                        and any(f.role == "未付" and f.value is not None for f in facts)):
+                    continue
+                # A pending payment need not have failed. Keep the stated
+                # outcome separate from both non-payment and success.
+                failure = re.search(FAILURE, match[0])
+                place = PaymentDetail.read(facts, before, match[0], failure[0] if failure else "")
+            elif match.lastgroup == "custody":
+                if not codes:
+                    continue
+                place = match[0]
+            elif match.lastgroup == "performance":
+                # A statement about carrying out a return needs its own
+                # evidence. It cannot serve as a bank receipt or vice versa.
+                place = clause.strip()
             elif match.lastgroup == "signing":
                 place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
+            if match.lastgroup == "classification":
+                action, relation, category = _CLASSIFIED.fullmatch(match[0]).groups()
+                positive = positive and not re.search("不|非", relation)
+                if not occurrence or occurrence.verb != action:
+                    occurrence = Action(action, *amount_binding.action_scope(clause[:match.start() + len(action)]))
+                place = occurrence, category
+            elif isinstance(place, PaymentDetail):
+                positive = positive and not place.failure
             yield (match.lastgroup, positive, codes, place), match[0]
+
+
+def _separate_refunds(outcomes):
+    """Keep distinct, individually quantified refund actions together only on their source line."""
+    by_scope = {}
+    for kind, positive, owners, detail in outcomes:
+        if (kind == "refund" and positive and len(owners) == 1 and detail.when
+                and len(detail.amounts) == 1):
+            (unit, value), = detail.amounts
+            scope = amount_binding.RefundScope(owners, period(detail.when), detail.parties, unit)
+            by_scope.setdefault(scope, set()).add(value)
+    for scope, values in by_scope.items():
+        if len(values) > 1:
+            yield scope, frozenset(values)
 
 
 class Records(NamedTuple):
@@ -243,49 +433,146 @@ class Records(NamedTuple):
     identifiers: set
     outcomes: set
     amounts: set
+    refund_sets: set
 
     @classmethod
     def read(cls, blocks):
-        records = cls(set(), set(), set())
+        records = cls(set(), set(), set(), set())
         for text in blocks:
-            text = amount_binding.assertion_text(text, carrier=True)
+            text, observations = amount_binding.assertions(text, carrier=True)
             records.identifiers.update(s for s in subjects(text) if s.number)
-            records.outcomes.update(outcome for outcome, _ in results(text))
-            records.amounts.update(amount_binding.facts(text))
+            for line in text.splitlines():
+                outcomes = {outcome for outcome, _ in results(line)}
+                records.outcomes.update(outcomes)
+                records.refund_sets.update(_separate_refunds(outcomes))
+            records.amounts.update(observations)
         return records
 
     @classmethod
     def combine(cls, records):
-        combined = cls(set(), set(), set())
+        combined = cls(set(), set(), set(), set())
         for record in records:
             combined.identifiers.update(record.identifiers)
             combined.outcomes.update(record.outcomes)
             combined.amounts.update(record.amounts)
+            combined.refund_sets.update(record.refund_sets)
         return combined
 
     def common(self, other):
         return Records(self.identifiers & other.identifiers, self.outcomes & other.outcomes,
-                       self.amounts & other.amounts)
+                       self.amounts & other.amounts, self.refund_sets & other.refund_sets)
+
+
+def _classification_support(place, target, found, question):
+    """A category must belong to the same occurrence. Count also the
+    occurrences that have no category of their own before resolving ellipsis.
+    """
+    action, category = place
+    action = action.in_question(question)
+    kind = {"退款": "refund", "支付": "payment"}.get(action.verb)
+    related, times, people, values = set(), set(), set(), set()
+    for name, polarity, refs, detail in found:
+        if (target and not same_subject(target, refs)) or (not target and refs):
+            continue
+        if name == "classification" and detail[0].verb == action.verb:
+            occurrence, other = detail
+            when, actors, observed = occurrence.dates, occurrence.parties, occurrence.amounts
+        elif name == kind:
+            other = None
+            when = {detail.when} if detail.when else set()
+            actors, observed = detail.parties, detail.amounts
+        else:
+            continue
+        if not action.matches(when, actors, observed):
+            continue
+        times.update(period(d) for d in when)
+        people.update(actors)
+        values.update(observed)
+        if other == category:
+            related.add(polarity)
+    if len(times) > 1 or len(values) > 1 or len({side for side, _ in people}) != len(people):
+        return set()
+    return related
+
+
+def _short_answer(text):
+    # Keep the registered label for source selection. Only the answer body
+    # can supply a classification or a currency in response to a question.
+    trim = _LABEL_TRIM + "\n。，,）)"
+    lines = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", FILE.sub(" ", text)).splitlines()
+    answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
+    if label := _ATTRIBUTION.search(answer):
+        answer = answer[:label.start()].strip(trim)
+    return answer
+
+
+def _short_category(text, question):
+    # A standalone label asserts no transaction. In a direct question
+    # about one action's nature, the answer supplies its classification.
+    if "性质" in question:
+        verbs = _ACTION.findall(question)
+        answer = _short_answer(text)
+        if len(verbs) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2,24}", answer) and not _ACTION.search(answer):
+            return verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
+
+
+def _refund_continuations(text):
+    # A line wrap before an explicit reference does not start a new
+    # answer. Never join physical source rows or cross a paragraph break.
+    lines = []
+    for line in text.splitlines():
+        ref = _SAME_ACTION.match(line)
+        if ref and ref[1] == "退款" and lines and lines[-1].strip():
+            lines[-1] = lines[-1].rstrip(" \t。") + "。" + line
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def unsupported_result(text, found, question=""):
     asked = subjects(question)
+    text = _short_category(text, question) or _refund_continuations(text)
+    classification = ""
+    described_refund = False
     for (kind, positive, codes, place), phrase in results(text):
         target = codes or asked
         if codes and asked and not any(same_subject(codes, {s}) for s in asked):
             return phrase
+        if kind == "classification":
+            # A resolved reference carries its owner's code. A detached
+            # one cannot substitute the refund from the question.
+            detached = described_refund and not codes and place[0].verb == "退款"
+            if detached or _classification_support(place, target, found, question) != {positive}:
+                # Report an unsupported payment first if both claims fail.
+                classification = phrase
+            continue
         related = set()
+        refund = None
+        if kind == "refund":
+            described_refund = described_refund or bool(codes)
+            dates = frozenset([place.when]) if place.when else frozenset()
+            refund = Action("退款", dates, place.parties, place.amounts)
+            # A reply may describe several completed refunds before
+            # classifying one of them. Only fill in an omitted amount.
+            if not place.amounts:
+                refund = refund.in_question(question)
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
-            if not target and refs and kind in ("arrival", "missing"):
+            if not target and refs and kind in ("arrival", "missing", "performance"):
                 continue
             if isinstance(place, PaymentDetail):
-                if polarity != positive:
+                if place.parties and not place.parties.issubset(location.parties):
+                    continue
+                if place.when and period(place.when) != period(location.when):
+                    continue
+                if refund and not refund.matches({location.when}, location.parties, location.amounts):
+                    # A denial with no amount cannot prove a distinct refund.
+                    if location.amounts or polarity == positive:
+                        continue
+                if polarity != positive or place.failure != location.failure:
                     return phrase
                 if place.extent and location.extent and place.extent != location.extent:
-                    return phrase
-                if place.when and location.when and place.when != location.when:
                     return phrase
                 if (not place.extent or location.extent) and (not place.when or location.when):
                     related.add(polarity)
@@ -298,34 +585,48 @@ def unsupported_result(text, found, question=""):
                 related.add(polarity)
         if related != {positive}:
             return phrase
-    return ""
+    return classification
 
 
 def record_risk(text, records, question="", *, named=False):
     try:
-        text = amount_binding.assertion_text(text)
+        text, claims = amount_binding.assertions(text, question)
     except ValueError:
         return "amount"
     if unsupported_result(text, records.outcomes, question):
         return "result"
-    claims = amount_binding.claims(text, question)
-    if claims and not amount_binding.supported(claims, records.amounts, question):
+    if not claims and question and (unit := amount_binding.currency_answer(_short_answer(text), question)):
+        claims = [unit]
+    if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
         return "amount"
-    # An unqualified "this sum arrived" cannot silently replace a smaller,
-    # separately itemised receipt. An explicit receipt amount is checked above.
-    for owners in _arrivals(text) if claims else ():
-        target = owners or subjects(question)
-        if any(f.role == "到账" and f.owners == owners for f in claims):
+    # A detached result cannot silently promote an application or contract
+    # price to a larger transfer. An explicit result amount is checked above.
+    transfers = {"payment": "支付", "arrival": "到账", "refund": "退款"}
+    for (kind, positive, owners, _), _phrase in results(text) if claims else ():
+        if not positive or kind not in transfers:
             continue
-        receipts = [f for f in records.amounts if f.role == "到账" and same_subject(target, f.owners)]
+        role = transfers[kind]
+        target = owners or subjects(question)
+        if any(f.role == role and f.value is not None and f.owners == owners for f in claims):
+            continue
+        receipts = [f for f in records.amounts if f.role == role and f.value is not None
+                    and same_subject(target, f.owners) and f.revision != "更正前"]
         for claim in claims:
-            if not claim.role and same_subject(target, claim.owners) and any(
+            if claim.value is not None and claim.role in ("", "申请", "应付", "应收", "总额") and same_subject(target, claim.owners) and any(
                     r.uncertain or (r.currency, r.value) != (claim.currency, claim.value) for r in receipts):
                 return "amount"
     # In a multi-file answer the entire question must be grounded, but each
     # named original need only establish the claims assigned to it.
     wanted = {s for s in subjects(text) if s.number}
     asked = {s for s in subjects(question) if s.number}
+    if len(asked) == 1:
+        # A bare code can name a contract on either side of the exchange.
+        # Do not confuse a separate supplement code with another contract.
+        target, = asked
+        contracts = {s for s in records.identifiers if s.kind == "合同"}
+        if any(target.matches(ref) for ref in contracts) and any(
+                not target.matches(s) and any(s.matches(ref) for ref in contracts) for s in wanted):
+            return "identifier"
     for owner in wanted:
         # An answer may supply a different field (e.g. a supplement code
         # for an application), but cannot silently replace the asked record.
@@ -346,9 +647,16 @@ class SourceNames:
     def __init__(self, documents):
         labels = {}
         self.originals = {}
+        self._split = {}
+        self._whole = {}
         for doc in documents:
             parts = doc.get("parts") or [doc]
             keys = frozenset(p["id"] for p in parts)
+            # In the Wiki projection locations have just been regenerated
+            # from immutable bytes. An engine part can end *inside* a line.
+            positions = [i for p in parts for i in p.get("positions", ())]
+            if len(set(positions)) < len(positions):
+                self._split[doc["id"]] = doc.get("locations", ())
             labels.setdefault(doc["name"].casefold(), set()).add(keys)
             for part in parts:
                 key = part["id"]
@@ -357,6 +665,17 @@ class SourceNames:
                     labels.setdefault(name.casefold(), set()).add(frozenset({key}))
         self.pattern = _file_pattern(labels)
         self.scopes = {name: next(iter(options)) for name, options in labels.items() if len(options) == 1}
+
+    def split_originals(self, sources):
+        """Rebuild cut lines once per Wiki snapshot, only for documents in scope."""
+        result = {}
+        for key in sources:
+            doc, _ = self.originals[key]
+            if doc in self._split:
+                if doc not in self._whole:
+                    self._whole[doc] = Records.read(block["text"] for block in self._split[doc])
+                result[key] = self._whole[doc]
+        return result
 
     def select(self, text, allowed):
         """Each explicit label must overlap the prior question and retrieval scope."""
@@ -389,7 +708,8 @@ class SourceNames:
 
             result[key] = Records({s for s in records.identifiers if allowed([s])},
                                   {r for r in records.outcomes if allowed(r[2])},
-                                  {f for f in records.amounts if allowed(f.owners)})
+                                  {f for f in records.amounts if allowed(f.owners)},
+                                  {(scope, values) for scope, values in records.refund_sets if allowed(scope.owners)})
         return result
 
     def display(self, text, allowed):
@@ -409,18 +729,29 @@ class SourceNames:
         return self.pattern.sub(replace, text), cited
 
 
-def citation_risk(text, sources, names, question=""):
+def citation_risk(text, sources, names, question="", *, originals=None):
     """Check each attribution before accepting the combined set of facts."""
     selected = names.select(text, sources.keys())
     if selected is None:
         return "identifier"
-    for name, body in _named_statements(text, names.pattern):
+    plain = names.pattern.sub(" ", text)
+    if originals is None:
+        originals = names.split_originals(sources)
+    if originals:
+        # A complete physical row may veto the reading of a cut unit or
+        # qualification. It cannot add any facts to the cited part/chunk.
+        complete = Records.combine((sources | originals).values())
+        if reason := record_risk(plain, complete, question):
+            return reason
+        sources = {k: local.common(originals[k]) if k in originals else local
+                   for k, local in sources.items()}
+    for name, body in _named_statements(text, names.pattern, question):
         keys = names.scopes.get(name.casefold(), frozenset()).intersection(selected)
         if not keys:
             return "identifier"
         if reason := record_risk(body, Records.combine(sources[key] for key in keys), question, named=True):
             return reason
-    return record_risk(names.pattern.sub(" ", text), Records.combine(sources[key] for key in selected), question)
+    return record_risk(plain, Records.combine(sources[key] for key in selected), question)
 
 
 def _verified_records(folder, pairs, names, requested, question, answer):
@@ -430,20 +761,21 @@ def _verified_records(folder, pairs, names, requested, question, answer):
     for doc, chunk in pairs:
         chunks.setdefault(chunk.get("knowledge_id", doc["id"]), []).append(chunk["content"])
     retrieved = {key: Records.read(texts) for key, texts in chunks.items()}
-    physical, common = [], {}
+    physical, common = {}, {}
     for doc in {d["id"]: d for d, _ in pairs}.values():
         spans = []
         blocks = reread(folder, doc, spans=spans)
+        whole = Records.read(block["text"] for block in blocks)
         for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
-            records = Records.read(blocks[i]["text"][start:end] for i, start, end in locations)
-            physical.append(records)
+            physical[part["id"]] = whole
             if part["id"] in requested:
+                records = whole if len(spans) == 1 else Records.read(
+                    blocks[i]["text"][start:end] for i, start, end in locations)
                 common[part["id"]] = records.common(retrieved[part["id"]])
     common = names.bind_question(question, common)
     question = names.pattern.sub(" ", question)
     plain = names.pattern.sub(" ", answer)
-    return (citation_risk(answer, common, names, question)
-            or record_risk(plain, Records.combine(physical), question)
+    return (citation_risk(answer, common, names, question, originals=physical)
             or record_risk(plain, Records.combine(retrieved.values()), question))
 
 

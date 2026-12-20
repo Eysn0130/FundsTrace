@@ -798,8 +798,13 @@ def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(k
     other_window, other = opened(kb, "8")
     assert kb.post(P + "/bind", json={**click, "case": "8", "window": other_window,
                    "page_binding": other["page_binding"]}).status_code == 409
-    # Even the original window, generation and request counters can recur on takeover.
-    rebound = bind(kb, window, "7").json()
+    # A replay cannot take the library back. Even with a fresh request number,
+    # the old click must fail until it carries the new page binding.
+    assert bind(kb, window, "7").status_code == 409
+    rebound = bind(kb, window, "7", request=2).json()
+    assert rebound["allowed"] and rebound["page_binding"] != original["page_binding"]
+    assert kb.post(P + "/bind", json=click).status_code == 409
+    click["request"] = 3
     assert kb.post(P + "/bind", json=click).status_code == 409
     assert kb.post(P + "/home", headers=headers, json=status).json() == {"text": "查证请求已经失效。"}
     follow = kb.post(P + "/bind", json={**click, "page_binding": rebound["page_binding"]}).json()
@@ -808,7 +813,7 @@ def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(k
     del kb.cases["7"]
     assert kb.service.case_deleted("7") == 1
     kb.cases["7"] = "2026-12-20T11:00:00"
-    recreated = bind(kb, window, "7", generation=1, request=3).json()
-    assert kb.post(P + "/bind", json={**click, "generation": 1, "request": 4,
+    recreated = bind(kb, window, "7", generation=1, request=4).json()
+    assert kb.post(P + "/bind", json={**click, "generation": 1, "request": 5,
                    "page_binding": recreated["page_binding"]}).status_code == 409
     assert not kb.post(P + "/home", headers=headers, json={**ticket, "op": "catalog"}).json()["enabled"]

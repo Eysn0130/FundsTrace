@@ -7,6 +7,7 @@ import re
 import secrets
 
 from .engine import write
+from .review import table_link_columns
 from .wiki_links import links as body_links, rewrite
 
 
@@ -21,6 +22,16 @@ TYPES = {
     "index": ("目录", "list-bullets", "#bb7726"),
     "overview": ("概览", "stack", "#bb7726"),
 }
+
+
+def _markdown_links(source, convert):
+    columns = table_link_columns(source)
+
+    def render(match):
+        value = convert(match)
+        return value.replace("|", r"\|") if match.start() in columns else value
+
+    return rewrite(source, render)
 
 
 def export(root, version, view, desk=None):
@@ -112,7 +123,7 @@ def export(root, version, view, desk=None):
         first, _, rest = source.lstrip().partition("\n")
         if not p.get("excerpt") and not p.get("pending") and first.strip() in ("# " + title, "# " + p["title"]):
             source = rest.lstrip("\n")
-        content = rewrite(source, convert)
+        content = _markdown_links(source, convert)
         # Technical links from an upstream reader are not portable or public.
         if re.search(r"(?:resource|file|local)://|https?://(?:localhost|127\.)|[?&](sig|token|api_key)=", content, re.I):
             raise ValueError("Nonportable link")
@@ -135,7 +146,7 @@ def export(root, version, view, desk=None):
         if not separator:
             raise ValueError("Missing front matter boundary")
         for link in body_links(body):
-            if link[1].partition("|")[0] + ".md" not in files:
+            if link[1].replace(r"\|", "|").partition("|")[0] + ".md" not in files:
                 raise ValueError("Unresolved link")
             verified += 1
     if verified != links["resolved"]:

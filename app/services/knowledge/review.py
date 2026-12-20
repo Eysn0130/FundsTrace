@@ -23,6 +23,44 @@ class StoredRevision(dict):
 # kept. Compare affirmative storage predicates and any explicit location.
 _CUSTODY = re.compile(r"(存放|保管|寄存|封存)(?:(?:在|于|地点[为是:：])\s*(.+))?")
 _QUALIFIED = re.compile(r"未|没有|并非|不(?:再|能|会|得|确定|$)|无法|是否|计划|拟|将要|尚无|待核")
+_SOURCE_PREFIX = re.compile(r"(?:来源于?|出处|出自|来自|源自|摘自|引自|依据|根据|原文|引文|据)(?:为|是|见)?[\s：:*《（(]*$")
+_SOURCE_SUFFIX = re.compile(r"[\s》*]*(?:中|内)?(?:记载|载明|显示|证明|指出|可知|[：:])")
+_SOURCE_COLUMN = re.compile(r"来源|出处|原文|依据|凭证|引用|证据")
+_SUMMARY_LABEL = re.compile(r"(.+) · 摘要(?: \d+)?")
+
+
+def table_link_columns(text):
+    """Map Wiki link offsets in GFM tables to column headings, including tables without outer pipes.
+
+    Only rewrite() decides which links are live. Its offsets stay relative to
+    the intact Markdown, including code examples and original line endings.
+    """
+    columns = {}
+    if "[[" not in text:
+        return columns
+    previous = headings = None
+    for line in re.finditer(r"[^\r\n]*(?:\r\n?|\n|$)", text):
+        row = line[0].lstrip(" \t>").strip()
+        if not row:
+            previous = headings = None
+            continue
+        if previous and ("|" in row or ":" in row) and "-" in row and re.fullmatch(r"[\t |:-]+", row):
+            # A heading may itself contain an alias separator.
+            for link in re.finditer(r"\[\[", previous[0]):
+                columns[previous.start() + link.start()] = ""
+            header = re.sub(r"\[\[([^\[\]]+)\]\]", lambda m: m[1].split("|")[-1], previous[0])
+            headings = re.split(r"(?<!\\)\|", header.lstrip(" \t>").removeprefix("|"))
+        elif headings and re.match(r"(?:#{1,6}|[-+*]|\d+[.)])\s", row):
+            headings = None
+        elif headings and "[[" in row:
+            index = -1 if row.startswith("|") else 0
+            for token in re.finditer(r"\\[\\|]|\[\[[^\[\]]+\]\]|\|", line[0]):
+                if token[0] == "|":
+                    index += 1
+                elif token[0].startswith("[["):
+                    columns[line.start() + token.start()] = headings[index] if index < len(headings) else ""
+        previous = line
+    return columns
 
 
 def custody_claims(text):
@@ -260,6 +298,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     # other pages' link labels, the index and Markdown aliases.
     labels = {}
     neutral = {}
+    summary_labels = {}
+    summary_names = set()
     notes = set(view.get("note_ids", []))
     for p in view["pages"]:
         if p.get("id") in notes:
@@ -272,14 +312,39 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # still has to match source case for case-sensitive identifiers.
         proof = page_evidence(p)
         slug = p["slug"]
+        # Graph and link search also index aliases. Filter only the reader's
+        # copy, preserving the original edition and manual note aliases.
+        if p.get("aliases"):
+            p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof)]
         # A numbered ASCII route alone need not be a record number.
-        slug_risk = (_language_risk(slug.upper(), original.upper())
-                     if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
-        if page_risk(p["title"], original, proof) or slug_risk:
+        unsafe = page_risk(p["title"], original, proof)
+        # Only an exact machine rendering of the verified title can rely
+        # on its spelling. An independent slug may contain a different claim.
+        if not unsafe and slug != folded_slug(p["title"]):
+            unsafe = (_language_risk(slug.upper(), original.upper())
+                      if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
+        if unsafe:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
             neutral[p["slug"]] = key
             labels[p["slug"]] = labels[p["title"]] = (key, title)
+        if p["page_type"] == "summary":
+            # Compute the same caption for every target before processing any
+            # edits. The first document reference need not own the chosen chunk.
+            p.pop("part", None)
+            part_name = None
+            selected, _ = proof
+            if len(selected) == 1:
+                doc, _, number = docs[next(iter(selected))]
+                if len(doc.get("parts", [])) > 1:
+                    p["part"] = number
+                    part_name = doc["parts"][number-1]["engine_name"]
+            if workspace and edits and len(sources) == 1 and slug not in neutral and not p.get("masked"):
+                original_name = sources[0][0]
+                name = original_name.replace("[", "［").replace("]", "］")
+                summary_names.add(name)
+                caption = name + " · 摘要" + (f" {p['part']}" if p.get("part") else "")
+                summary_labels[slug] = caption, part_name or original_name
 
     def link(match):
         key = match[1].split("|")[0]
@@ -323,19 +388,35 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if edit["content"] is None:
             return
         targets = {}
+        columns = table_link_columns(edit["content"])
+        mislabeled = False
 
         def label(match):
+            nonlocal mislabeled
             key, _, alias = match[1].partition("|")
             # Check the stored destination before masking a newly unsafe title.
             if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
             targets[key] = visible_slugs[key]
+            # Only a verified menu caption is navigation. Explicit attributions
+            # and all custom text still have to pass this page's own evidence.
+            summary = summary_labels.get(key)
+            if summary and alias == summary[0]:
+                if (_SOURCE_COLUMN.search(columns.get(match.start(), ""))
+                        or _SOURCE_PREFIX.search(match.string, 0, match.start())
+                        or _SOURCE_SUFFIX.match(match.string, match.end())):
+                    # A numbered summary names its own verified part, never
+                    # every section that happens to share the filename.
+                    return f"《{summary[1]}》"
+                return "相关页"
+            if (caption := _SUMMARY_LABEL.fullmatch(alias)) and caption[1] in summary_names:
+                mislabeled = True
             return alias
 
         text = rewrite(edit["content"], label, allow_helper=allow_helper)
         if targets != edit["targets"]:
             raise ValueError("修订中的双链目标已改变。")
-        if excerpt_only or page_risk(text, origin, proof):
+        if excerpt_only or mislabeled or page_risk(text, origin, proof):
             if not isinstance(edit, StoredRevision):
                 raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
             # A stricter reader can withhold the stored overlay without losing
@@ -377,14 +458,6 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         slices = {key:entries for key, entries in spans.items() if any(
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
-        if p["page_type"] == "summary":
-            # The first document reference need not own the selected chunk.
-            p.pop("part", None)
-            selected, _ = proof
-            if len(selected) == 1:
-                doc, _, number = docs[next(iter(selected))]
-                if len(doc.get("parts", [])) > 1:
-                    p["part"] = number
         ocr = any(by_id[key].get("scans") for key in where)
         reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
         if reason:

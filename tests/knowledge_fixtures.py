@@ -105,6 +105,8 @@ def question_worker(mode, data_dir):
                     f'<chunk chunk_id="{chunk["id"]}" chunk_index="0"><content>{chunk["content"]}</content></chunk>')]
             if mode == "worksheet":
                 return SimpleNamespace(returncode=0, stdout="AA-100 金额100元。".encode())
+            if mode.startswith("answer:"):
+                return SimpleNamespace(returncode=0, stdout=mode.removeprefix("answer:").encode())
             return SimpleNamespace(returncode=0, stdout=b"" if mode == "empty" else b"SYN answer")
 
         agent.subprocess = SimpleNamespace(run=respond)

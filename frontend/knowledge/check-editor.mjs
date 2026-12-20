@@ -2,6 +2,7 @@
 // frontend package; Marked is the pinned marked.umd.js the application ships
 // (argument or FTKB_MARKED, default static/knowledge/marked.umd.js).
 import {createRequire} from 'node:module'
+import {build} from 'vite'
 import fs from 'node:fs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
 const {window:w}=new JSDOM('<!doctype html><body></body>',{url:'https://example.invalid/',pretendToBeVisual:true})
@@ -86,6 +87,194 @@ report.results.new_table=table.content.headerRows===1&&table.content.rows.length
 report.results.html=readBlocks('<img src="x">',book)===null
 report.results.image=readBlocks('![off](https://example.invalid/image.png)',book)===null
 report.results.syntax=readBlocks('a\nb',book)===null
+
+// Exercise real picker selection and an immediate save in the built desk.
+// JSDOM has no default typing action, so the first bracket is in the fixture.
+async function checkWikiInput(published=false){
+  const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
+    logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
+    build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
+  const {window:win}=new JSDOM('<section></section>',{url:'http://127.0.0.1:34265',runScripts:'outside-only',pretendToBeVisual:true})
+  const host=win.document.querySelector('section'),handlers={}
+  const pending=Promise.withResolvers(),drafts=[],replacements=[]
+  let status=()=>Response.json({busy:false})
+  const context={caseId:'7',generation:1}
+  const page={page_type:'concept',version:1,editable:true,source_refs:['doc']}
+  const manifest={allowed:true,draft_scope:'instance',draft_context:'ctx',draft_revision:'original',scope:'case',seq:1,selected:'topic',embedding:true,
+    history:[],branches:[],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
+    reading:{font:15,widths:{},model:'9b'},view:{documents:[{id:'doc',name:'合成.txt',sha256:'first',bytes:6,
+      locations:[{where:'第 1 行',text:'合成'}],chunks:[]}],graph:{nodes:[],edges:[]},pages:[
+      {...page,id:'topic',slug:'topic',title:'关联页',content:'整理说明['},
+      {...page,id:'guide',slug:'guide',title:'合成指引',content:'示例'}
+    ]}}
+  Object.assign(win,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
+    caseContext:()=>({...context}),isCurrentCase:c=>c.caseId===context.caseId&&c.generation===context.generation,
+    TextDecoder,TextEncoder,ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},
+    matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}}),
+    async fetch(path,init){
+      const op=path.split('/').at(-1)
+      if(op==='bind'){
+        const {request,case:id}=JSON.parse(init.body)
+        return Response.json({...manifest,session:'s'+request,page_binding:'p'+request,
+          ...(id==='8'?{draft_scope:'another',draft_context:'other',draft:null}:{})})
+      }
+      if(op==='status')return status()
+      if(op==='organize')return Response.json(manifest.desk)
+      if(op==='draft'){
+        const body=JSON.parse(init.body),{draft}=body
+        if(body.request!==1){
+          replacements.push(body)
+          return Response.json({saved:true,draft_revision:'chosen'})
+        }
+        if(draft.content==='整理说明[[')return Response.json({saved:true})
+        drafts.push(draft.content)
+        return pending.promise
+      }
+      throw Error('Unexpected request '+op)
+    }})
+  // JSDOM lacks layout, shadow-root stylesheets and selection commands.
+  win.document.execCommand=()=>false
+  Object.defineProperty(win.HTMLStyleElement.prototype,'sheet',{get(){return new win.CSSStyleSheet()}})
+  win.document.elementFromPoint=()=>host
+  win.HTMLElement.prototype.scrollIntoView=()=>{}
+  win.HTMLElement.prototype.getBoundingClientRect=win.Range.prototype.getBoundingClientRect=()=>new win.DOMRect()
+  win.Range.prototype.getClientRects=()=>[]
+  win.eval(fs.readFileSync(markedFile,'utf8'))
+  win.eval(desk[0].output.find(x=>x.type==='chunk').code)
+  const root=host.shadowRoot
+  const until=async fn=>{
+    for(let i=0;i<200;i++){
+      const found=fn()
+      if(found)return found
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    throw Error('Editor did not reach '+fn.toString())
+  }
+  try{
+    handlers.shown(true)
+    const edit=await until(()=>root.querySelector('[aria-label="编辑提炼页"]'))
+    edit.click()
+    const dom=await until(()=>root.querySelector('.rich-note [contenteditable=true]'))
+    await until(()=>root.activeElement===dom)
+    function type(data,options={}){
+      const event=new win.InputEvent('beforeinput',{data,inputType:'insertText',bubbles:true,cancelable:true,...options})
+      dom.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    assert.equal(type('@'),false)
+    assert.equal(type('[',{isComposing:true}),false)
+    assert.equal(type('[',{inputType:'insertFromPaste'}),false)
+    assert.equal(type('['),true)
+    const choice=await until(()=>root.querySelector('.bn-suggestion-menu-item'))
+    assert.ok(choice.textContent.includes('合成指引'))
+    const anchor=dom.firstChild // The node measured by BlockNote during dismissal.
+    choice.click()
+    root.querySelector('.save-note').click()
+    await until(()=>drafts.length)
+    assert.deepEqual(drafts,['整理说明[[合成指引]]'])
+    assert.ok(anchor.isConnected&&dom.firstChild===anchor)
+    assert.equal(dom.getAttribute('contenteditable'),'false')
+    assert.ok(dom.closest('[inert]'))
+    assert.equal(type('[['),false)
+    assert.equal(dom.textContent,'整理说明合成指引')
+    pending.resolve(Response.json({detail:'暂存失败'},{status:409}))
+    await until(()=>root.querySelector('.editor-error'))
+    assert.ok(root.querySelector('.rich-note [contenteditable=true]')===dom&&dom.firstChild===anchor)
+    assert.equal(dom.closest('[inert]'),null)
+    assert.equal(dom.textContent,'整理说明合成指引')
+    console.log('Wiki picker, immediate save lock and draft recovery passed')
+
+    // Another window saved to the same page at the same published edition.
+    manifest.draft={id:'topic',version:1,wiki:true,title:'关联页',content:'另窗暂存',aliases:[]}
+    manifest.draft_revision='peer'
+    status=()=>Response.json({detail:'失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+    win.dispatchEvent(new win.Event('focus'))
+    const button=label=>[...root.querySelectorAll('button')].find(b=>b.textContent===label)
+    const reopen=await until(()=>button('重新打开'))
+    assert.ok(!root.textContent.includes('整理说明'))
+    status=()=>Response.json({busy:false})
+    if(published){
+      Object.assign(manifest,{seq:2,draft_context:'second',draft:null})
+      Object.assign(manifest.view.pages[0],{version:2,content:'对窗已发布'})
+      reopen.click()
+      const copy=()=>root.querySelector('.draft-conflict textarea[readonly]')
+      assert.equal((await until(copy)).value,drafts[0])
+      assert.equal(await handlers.saveDraft(),'held')
+      assert.ok(!button('暂存本窗内容')&&!button('用本窗内容替换草稿'))
+      for(const change of ['other','recreated','source','page']){
+        handlers.shown(false)
+        context.caseId=change==='other'?'8':'7'
+        context.generation++
+        manifest.draft_scope=change==='recreated'?'recreated':'instance'
+        manifest.view.documents[0].sha256=change==='source'?'changed':'first'
+        manifest.view.pages[0].id=change==='page'?'replacement':'topic'
+        handlers.shown(true)
+        await until(()=>root.querySelector('.workspace'))
+        assert.ok(!copy()&&!root.textContent.includes(drafts[0]))
+      }
+      handlers.shown(false)
+      manifest.view.pages[0].id='topic'
+      Object.assign(manifest,{seq:4,draft_context:'restored'})
+      handlers.shown(true)
+      const text=await until(copy)
+      text.focus()
+      assert.equal(text.value.slice(text.selectionStart,text.selectionEnd),drafts[0])
+      button('放弃本窗修改').click()
+      await until(()=>!copy())
+      assert.equal(await handlers.saveDraft(),true)
+      handlers.shown(false)
+      handlers.shown(true)
+      await until(()=>root.querySelector('.workspace'))
+      assert.ok(!copy()&&!root.textContent.includes(drafts[0]))
+      assert.equal(await handlers.saveDraft(),true)
+      assert.deepEqual(replacements,[])
+      console.log('Earlier edition is copy-only after reauthorization and releases the close guard on discard')
+      return
+    }
+    reopen.click()
+    const replace=()=>button('用本窗内容替换草稿')
+    await until(replace)
+    assert.ok(root.textContent.includes('另窗暂存')&&root.textContent.includes(drafts[0]))
+    assert.equal(await handlers.saveDraft(),'held')
+    handlers.shown(false)
+    assert.equal(await handlers.saveDraft(),'held')
+    handlers.shown(true)
+    await until(replace)
+    assert.deepEqual(replacements,[])
+
+    // The user clicked replace, but before the status check returned, the
+    // case changed and came back. The old click must not inherit the new grant.
+    const late=Promise.withResolvers()
+    status=()=>late.promise
+    replace().click()
+    status=()=>Response.json({busy:false})
+    function switchCase(caseId){
+      context.caseId=caseId
+      context.generation++
+      win.dispatchEvent(new win.Event('funds:feedback-binding'))
+      assert.equal(root.querySelector('.workspace'),null)
+    }
+    switchCase('8')
+    await until(()=>root.querySelector('.workspace'))
+    assert.ok(!root.textContent.includes('另窗暂存')&&!root.textContent.includes(drafts[0]))
+    switchCase('7')
+    await until(replace)
+    late.resolve(Response.json({busy:false}))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(replacements,[])
+    replace().click()
+    await until(()=>root.querySelector('.draft-entry'))
+    assert.equal(replacements.length,1)
+    assert.equal(replacements[0].draft.content,drafts[0])
+    assert.equal(replacements[0].draft_revision,'peer')
+    assert.equal(replacements[0].page_binding,'p5')
+    assert.equal(await handlers.saveDraft(),true)
+    console.log('Conflicting drafts survive close, navigation and delayed decisions across rebinds')
+  }finally{handlers.shown(false);win.close()}
+}
+await checkWikiInput()
+await checkWikiInput(true)
+
 report.complete=Object.values(report.results).every(Boolean)
 console.log('Editor conversion checks',report.complete,Object.entries(report.results).filter(([,ok])=>!ok).map(([k])=>k))
 w.close()
