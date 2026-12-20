@@ -948,7 +948,7 @@ def _preamble_foreign_currency(rows, *, original=False):
                 continue
             if (original and (book := _book_currency_label(_money_label(text)))
                     and (_POSTING_UNITS.get() >= 12 or _POSTED_ROLE.match(book[1]) or _ACCOUNT_ROLE.match(book[1]))
-                    and _label_value(book) == book[2].strip()):
+                    and (_bounded_captions() or _label_value(book) == book[2].strip())):
                 # A separate, explicitly scoped posting label is already
                 # checked against the posting. Other notes still apply.
                 continue
@@ -1072,7 +1072,7 @@ def _label_reading(label, texts, number, column):
     return _label_cell(label, texts, number, column)[0]
 
 
-def _label_cell(label, texts, number, column):
+def _label_cell(label, texts, number, column, *, bounded=False):
     """The value and physical position a currency label states, shared by the preamble and strict readings.
 
     Its own cell up to the next label there (币种：人民币 钞汇：现钞). Else the
@@ -1084,7 +1084,9 @@ def _label_cell(label, texts, number, column):
     below) and nothing beside it reads as a currency; "" only when no value
     is written (币种 alone, or over 开户行).
     """
-    value = _label_value(label)
+    # A pre-segmented declaration already ends at its next top-level
+    # label. A colon in a listed value's annotation cannot shorten it.
+    value = label[2].strip() if bounded else _label_value(label)
     if value:
         return value, number, column + 1
     following = next(((cell, number, i) for i, cell in enumerate(
@@ -7559,7 +7561,8 @@ _MONEY_DECLARATION = re.compile(rf"(.+?)(?:({_CURRENCY_TERM})|({_MEASURE_TERM}))
 _SUBJECT_LAST = re.compile(rf"({_CURRENCY_TERM}|{_MEASURE_TERM})\(([^()]+)\)", re.I)
 _UNCLEAR_SUBJECT_LAST = re.compile(rf"(?:(?P<currency>{_CURRENCY_TERM})|{_MEASURE_TERM})\({_POSTED_SUBJECT}", re.I)
 _TRANSACTION_UNIT = re.compile(rf"(?:(?:原币|原)?(?:交易)?金额|交易(?=计量)){_MEASURE_TERM}")
-_ORIGINAL_CURRENCY = re.compile(rf"(?:原|(?:交易|原交易|原币|原币交易)(?:金额)?){_CURRENCY_TERM}")
+_ORIGINAL_SUBJECT = r"(?:原|(?:交易|原交易|原币|原币交易)(?:金额)?)"
+_ORIGINAL_CURRENCY = re.compile(rf"{_ORIGINAL_SUBJECT}{_CURRENCY_TERM}")
 _POSTED_ROLE = re.compile(_POSTED_SUBJECT)
 _ACCOUNT_ROLE = re.compile(_BOOK_SUBJECT)
 _CURRENCY_PREFIX = r"(?:币种|币别|币代码|货币|ccy|currency)"
@@ -7631,11 +7634,34 @@ def _declaration_name(name):
     return name
 
 
+def _bounded_captions():
+    """Segment complete declarations before deciding which book can use them."""
+    return _POSTING_UNITS.get() >= 16
+
+
+def _caption_outline(text):
+    """Expose only outer syntax, with identical offsets for slicing the actual text."""
+    if not _bounded_captions() or not re.search(r"[(\[【〔]", text):
+        return text
+    outline = list(text)
+    depth = 0
+    for index, char in enumerate(text):
+        if depth and char in ")]】〕":
+            depth -= 1
+        if depth:
+            outline[index] = "_"
+        if char in "([【〔":
+            depth += 1
+    return "".join(outline)
+
+
 def _caption_parts(text):
     # Normalize only the heading. The original RHS carries significant
     # punctuation, signs and possibly another label.
-    parts = re.split(r"[:=为是]", _declaration_text(text), maxsplit=1)
-    return _declaration_name(_norm(parts[0])), parts[1].strip() if len(parts) == 2 else ""
+    text = _declaration_text(text)
+    if sep := re.search(r"[:=为是]", _caption_outline(text)):
+        return _declaration_name(_norm(text[:sep.start()])), text[sep.end():].strip()
+    return _declaration_name(_norm(text)), ""
 
 
 def _unclear_posting(name):
@@ -7663,8 +7689,9 @@ def _book_currency_label(text):
             return label
         # Check the complete role first (币种(入账), 币种(Currency)).
         # A compact or parenthesized value must itself be one currency.
-        if compact := _COMPACT_BOOK_CURRENCY.fullmatch(text):
-            raw = compact[2] or compact[3]
+        if compact := _COMPACT_BOOK_CURRENCY.fullmatch(_caption_outline(text)):
+            start, end = compact.span(2 if compact[2] else 3)
+            raw = text[start:end]
             if _source_currency(raw) in _ISO_CURRENCIES or _stated_currency_level(raw):
                 # Preserve a list or unsupported foreign code as a veto.
                 return _BOOK_CURRENCY_LABEL.fullmatch(compact[1] + ":" + raw)
@@ -7707,8 +7734,64 @@ def _scoped_captions():
     return _POSTING_UNITS.get() >= 16
 
 
+@lru_cache(maxsize=1)
+def _caption_tokens():
+    from .services.decisions.import_balance import _OTHER_BOOK
+
+    # Consume the owner and the whole subject together. A counterparty
+    # declaration is a boundary even though it supplies no posting value.
+    other = rf"[^\s;,、():=]*?(?:{_OTHER_BOOK.pattern})\s*(?:账户\s*)?"
+    book = rf"(?:{_POSTING_QUALIFIERS})?(?:入账|记账)\s*(?:金额|账户)?|{_OWN_SIDE}\s*账户"
+    subject = rf"(?:{other}(?:{book})?|{book}|{_ORIGINAL_SUBJECT})"
+    return re.compile(rf"({subject}\s*(?:{_CURRENCY_TERM}|{_MEASURE_TERM}))[^\s;,、]*|[^\s;,、]+", re.I)
+
+
+def _caption_words(text):
+    """Only top-level separators and assignments delimit a caption's words."""
+    text = _declaration_text(_money_label(text))
+    end = 0
+    for token in _caption_tokens().finditer(_caption_outline(text)):
+        word = text[token.start():token.end()]
+        # Fold spaces only within the recognized label, never in the value.
+        if token[1]:
+            word = re.sub(r"\s+", "", text[token.start():token.end(1)]) + text[token.end(1):token.end()]
+        assigned = re.search(r"[:=]", token[0][1:]) is not None
+        yield text[end:token.start()], word, bool(token[1]), assigned
+        end = token.end()
+
+
+def _bounded_fields(text):
+    field = ""
+    for separator, word, scoped, assigned in _caption_words(text):
+        if not field:
+            field = word
+            continue
+        if scoped:
+            separate = True
+        elif ";" in separator:
+            separate = not _caption_continuation(separator, word)
+        elif separator.isspace():
+            # A bare 币种 after 原交易 still belongs to that subject.
+            separate = False
+            if assigned or _PREAMBLE_CURRENCY_LABEL.match(word):
+                label = _book_currency_label(field) or _PREAMBLE_CURRENCY_LABEL.search(field)
+                separate = re.search(r"[:=为是]\s*\S", _caption_outline(field)) or label and label[2].strip()
+        else:
+            separate = assigned or _book_currency_label(word) or _posting_unit_caption(word)
+        if separate:
+            yield field
+            field = word
+        else:
+            # A continuation of 币种(美元) belongs to its value too.
+            if not separator.isspace() and (book := _book_currency_label(field)):
+                field = book[1] + ":" + book[2]
+            field += separator + word
+    if field:
+        yield field
+
+
 def _caption_subjects(row):
-    """A complete book label can follow a title without punctuation.
+    """Historical splitting before the complete subject and list grammar.
 
     Keep spaces inside the role distinct from the space before it. A bare
     币种 after 原交易 does not start a new account denomination.
@@ -7780,6 +7863,11 @@ def _caption_cells(row):
 
 def _caption_fields(row):
     """Keep every declaration in a shared cell at its original coordinate."""
+    if _bounded_captions():
+        for column, text in enumerate(row):
+            for field in _bounded_fields(text):
+                yield column, field
+        return
     for column, text in _caption_cells(row):
         if _POSTING_UNITS.get() < 12:
             yield column, text
@@ -7839,7 +7927,8 @@ def _declared_account_currency(preamble, *, strict=False, evidence=None):
             for column, text in _caption_fields(row):
                 if match := label(text):
                     scope = "currency" if _POSTED_ROLE.match(match[1]) else "account_currency"
-                    raw, source_row, source_column = _label_cell(match, texts, number, column)
+                    raw, source_row, source_column = _label_cell(
+                        match, texts, number, column, bounded=_bounded_captions())
                     code = _source_currency(raw)
                     stated[scope].add(code)
                     if _POSTING_UNITS.get() >= 12 and raw not in _CNY_SYMBOLS:

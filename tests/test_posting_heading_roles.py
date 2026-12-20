@@ -448,6 +448,9 @@ def test_a_dangling_caption_cannot_be_erased_by_a_clearer_column(caption, reason
     ("币种美元；原交易币种：EUR", "单位（本次实际入账金额）"),
     ("交易明细；币种（美元）；", "入账单位"),
     ("原交易币种：EUR；；币种：美元；交易明细", "入账单位"),
+    ("对方账户入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("对方账户 入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("交易对方账户 入账币种（港币）；账户币种（美元）；", "入账单位"),
 ])
 def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_case, database, label, unit):
     from app import import_preview_cache
@@ -497,6 +500,8 @@ def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     (["交易明细；入账币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细 入账币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细 入账 币种：港币 入账币种：美元"], "currency", [(1, "HKD"), (1, "USD")]),
+    (["入账账户币种：美元；入账币种：港币；"], "currency", [(1, "USD"), (1, "HKD")]),
+    (["入账 账户币种：美元；入账币种：港币；"], "currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细 本次实际入账 币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细；入账币种（港币）；入账币种（美元）；"], "currency", [(1, "HKD"), (1, "USD")]),
     (["交易明细", "入账币种（美元）；", "入账币种（港币）；"], "currency", [(2, "USD"), (3, "HKD")]),
@@ -509,6 +514,8 @@ def test_final_separator_preserves_both_physical_currency_declarations(
 
 @pytest.mark.parametrize("caption", [
     "币种：美元、未知；", "币种：美元，未知；", "币种：美元，缅元；", "币种：美元，未知是否可用；",
+    "币种：美元，缅元（代码：MMK）；", "币种（美元，缅元（代码：MMK））；",
+    "币种：美元，缅元（代码：MMK，入账币种：美元）；",
 ])
 def test_unread_currency_continuation_is_not_a_title(client, make_case, database, caption):
     _check_currency_hold(client, make_case(), database, [caption], "account_currency", [(1, "?")])
@@ -536,6 +543,8 @@ def _check_currency_hold(client, case, database, captions, scope, positions):
 
 @pytest.mark.parametrize("caption", [
     "交易明细 入账币种（美元）", "原交易 币种：EUR，入账 币种：美元", "对方 入账币种（港币）；入账币种（美元）",
+    "入账币种（美元）；对方入账币种（港币）；", "入账币种（美元），对方入账币种（港币）；",
+    "入账币种（美元），对方币种（港币）；", "入账币种（美元），原交易 币种：EUR；",
 ])
 def test_space_only_starts_an_independent_posting_role(caption):
     header, row = _posting()
