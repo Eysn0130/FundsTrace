@@ -115,8 +115,12 @@ def _bank_attribute(attribute, qualified=False):
     return None
 
 
-def counter_instrument_role(header):
+def counter_instrument_role(header, *, variants=False):
     """Classify a physical label. Discovery by itself conveys no posting authority."""
+    if variants:
+        # Apply the spelling to the entire attribute, including qualified
+        # query/history forms. Earlier endpoint readings keep their grammar.
+        header = header.replace("帐户", "账户")
     for side in _ROLES["counter"]:
         if not header.startswith(side):
             continue
