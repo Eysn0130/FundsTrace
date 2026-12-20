@@ -1,10 +1,10 @@
 import {
-  BlockNoteEditor, BlockNoteSchema, createInlineContentSpec, createStyleSpec, defaultBlockSpecs,
+  BlockNoteEditor, BlockNoteSchema, createExtension, createInlineContentSpec, createStyleSpec, defaultBlockSpecs,
   defaultInlineContentSpecs, defaultStyleSpecs
 } from '@blocknote/core'
 import {zh} from '@blocknote/core/locales'
 import {rewriteWiki,shieldPipes} from './wiki-links.mjs'
-import {insertOrUpdateBlockForSlashMenu} from '@blocknote/core/extensions'
+import {insertOrUpdateBlockForSlashMenu, SuggestionMenu} from '@blocknote/core/extensions'
 
 // Only expose blocks which have a Markdown representation. Files stay in
 // the verified originals service. A wiki link is data, never a browser URL.
@@ -30,9 +30,35 @@ export const schema=BlockNoteSchema.create({
 })
 export const wikiNode=(syntax,label)=>({type:'wiki',props:{syntax,label}})
 
+// BlockNote 0.46.2 reads two preceding characters for a two-character
+// trigger, so the second bracket only opens the menu at a block boundary.
+const wikiInput=createExtension(({editor})=>({
+  key:'wikiInput',
+  mount({dom,signal}){
+    const menu=editor.getExtension(SuggestionMenu)
+    dom.addEventListener('beforeinput',event=>{
+      if(event.inputType!=='insertText'||(event.data!=='['&&event.data!=='[['))return
+      if(!event.cancelable||event.defaultPrevented||event.isComposing||editor.headless||
+         editor.prosemirrorView.composing||!editor.isEditable||!editor.isFocused()||menu.shown())return
+      const {empty,from,$from}=editor.prosemirrorState.selection
+      const single=event.data==='['
+      if(!empty||(single&&!$from.nodeBefore?.text?.endsWith('[')))return
+      if($from.parent.type.spec.code||editor.getActiveStyles().code)return
+      event.preventDefault()
+      // Let the menu own the whole trigger and clear exactly its query on
+      // selection. Replacing the first bracket must not create an undo step.
+      editor.transact(tr=>{
+        if(single)tr.delete(from-1,from)
+        menu.openSuggestionMenu('[[',{deleteTriggerCharacter:true})
+      })
+    },{signal})
+  }
+}))
+
 export function newEditor(blocks=undefined){
   return BlockNoteEditor.create({
     schema,dictionary:zh,initialContent:blocks?.length?blocks:undefined,trailingBlock:false,
+    extensions:[wikiInput()],
     tabBehavior:'prefer-indent',
     domAttributes:{editor:{'aria-label':'笔记正文',role:'textbox','aria-multiline':'true',spellcheck:'false'}},
     // Never import external images, markup or file attachments from a paste.

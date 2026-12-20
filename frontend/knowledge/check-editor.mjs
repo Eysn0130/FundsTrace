@@ -2,6 +2,7 @@
 // frontend package; Marked is the pinned marked.umd.js the application ships
 // (argument or FTKB_MARKED, default static/knowledge/marked.umd.js).
 import {createRequire} from 'node:module'
+import {build} from 'vite'
 import fs from 'node:fs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
 const {window:w}=new JSDOM('<!doctype html><body></body>',{url:'https://example.invalid/',pretendToBeVisual:true})
@@ -86,6 +87,95 @@ report.results.new_table=table.content.headerRows===1&&table.content.rows.length
 report.results.html=readBlocks('<img src="x">',book)===null
 report.results.image=readBlocks('![off](https://example.invalid/image.png)',book)===null
 report.results.syntax=readBlocks('a\nb',book)===null
+
+// Exercise real picker selection and an immediate save in the built desk.
+// JSDOM has no default typing action, so the first bracket is in the fixture.
+async function checkWikiInput(){
+  const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
+    logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
+    build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
+  const {window:win}=new JSDOM('<section></section>',{url:'http://127.0.0.1:34265',runScripts:'outside-only',pretendToBeVisual:true})
+  const host=win.document.querySelector('section'),handlers={}
+  const pending=Promise.withResolvers(),drafts=[]
+  const page={page_type:'concept',version:1,editable:true}
+  const manifest={allowed:true,session:'s',page_binding:'p',scope:'case',seq:1,selected:'topic',embedding:true,
+    history:[],branches:[],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
+    reading:{font:15,widths:{},model:'9b'},view:{documents:[],graph:{nodes:[],edges:[]},pages:[
+      {...page,id:'topic',slug:'topic',title:'关联页',content:'整理说明['},
+      {...page,id:'guide',slug:'guide',title:'合成指引',content:'示例'}
+    ]}}
+  Object.assign(win,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
+    caseContext:()=>({caseId:'7',generation:1}),isCurrentCase:()=>true,
+    TextDecoder,TextEncoder,ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},
+    matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}}),
+    async fetch(path,init){
+      const op=path.split('/').at(-1)
+      if(op==='bind')return Response.json(manifest)
+      if(op==='status')return Response.json({busy:false})
+      if(op==='organize')return Response.json(manifest.desk)
+      if(op==='draft'){
+        const {draft}=JSON.parse(init.body)
+        if(draft.content==='整理说明[[')return Response.json({saved:true})
+        drafts.push(draft.content)
+        return pending.promise
+      }
+      throw Error('Unexpected request '+op)
+    }})
+  // JSDOM lacks layout, shadow-root stylesheets and selection commands.
+  win.document.execCommand=()=>false
+  Object.defineProperty(win.HTMLStyleElement.prototype,'sheet',{get(){return new win.CSSStyleSheet()}})
+  win.document.elementFromPoint=()=>host
+  win.HTMLElement.prototype.scrollIntoView=()=>{}
+  win.HTMLElement.prototype.getBoundingClientRect=win.Range.prototype.getBoundingClientRect=()=>new win.DOMRect()
+  win.Range.prototype.getClientRects=()=>[]
+  win.eval(fs.readFileSync(markedFile,'utf8'))
+  win.eval(desk[0].output.find(x=>x.type==='chunk').code)
+  const root=host.shadowRoot
+  const until=async fn=>{
+    for(let i=0;i<200;i++){
+      const found=fn()
+      if(found)return found
+      await new Promise(resolve=>setTimeout(resolve,10))
+    }
+    throw Error('Editor did not reach '+fn.toString())
+  }
+  try{
+    handlers.shown(true)
+    const edit=await until(()=>root.querySelector('[aria-label="编辑提炼页"]'))
+    edit.click()
+    const dom=await until(()=>root.querySelector('.rich-note [contenteditable=true]'))
+    await until(()=>root.activeElement===dom)
+    function type(data,options={}){
+      const event=new win.InputEvent('beforeinput',{data,inputType:'insertText',bubbles:true,cancelable:true,...options})
+      dom.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    assert.equal(type('@'),false)
+    assert.equal(type('[',{isComposing:true}),false)
+    assert.equal(type('[',{inputType:'insertFromPaste'}),false)
+    assert.equal(type('['),true)
+    const choice=await until(()=>root.querySelector('.bn-suggestion-menu-item'))
+    assert.ok(choice.textContent.includes('合成指引'))
+    const anchor=dom.firstChild // The node measured by BlockNote during dismissal.
+    choice.click()
+    root.querySelector('.save-note').click()
+    await until(()=>drafts.length)
+    assert.deepEqual(drafts,['整理说明[[合成指引]]'])
+    assert.ok(anchor.isConnected&&dom.firstChild===anchor)
+    assert.equal(dom.getAttribute('contenteditable'),'false')
+    assert.ok(dom.closest('[inert]'))
+    assert.equal(type('[['),false)
+    assert.equal(dom.textContent,'整理说明合成指引')
+    pending.resolve(Response.json({detail:'暂存失败'},{status:409}))
+    await until(()=>root.querySelector('.editor-error'))
+    assert.ok(root.querySelector('.rich-note [contenteditable=true]')===dom&&dom.firstChild===anchor)
+    assert.equal(dom.closest('[inert]'),null)
+    assert.equal(dom.textContent,'整理说明合成指引')
+    console.log('Wiki picker, immediate save lock and draft recovery passed')
+  }finally{handlers.shown(false);win.close()}
+}
+await checkWikiInput()
+
 report.complete=Object.values(report.results).every(Boolean)
 console.log('Editor conversion checks',report.complete,Object.entries(report.results).filter(([,ok])=>!ok).map(([k])=>k))
 w.close()
