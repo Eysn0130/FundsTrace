@@ -1,0 +1,144 @@
+"""Compare all physical column uses of a retained import and its fresh P5/P6 probe.
+
+The public mapping only describes the first header. Neither the sampled ready
+manifest nor the list of decisions enumerates all columns used by the parser.
+"""
+import hashlib
+import json
+
+from app import db, same_ledger_repeat, source_column_use, table_import
+from . import import_column_decision, import_column_values, import_ready_evidence
+from .cases import ServiceError
+
+
+KEY = "_region_mapping_v1"
+
+
+def freeze(session, plan):
+    """Record a bounded signature at preview/repreview, reproducible from the table receipt.
+
+    The parser uses integer coordinates and the receipt stringifies them.
+    Keep every candidate, including ties, independent of enumeration order.
+    Exclude sample rows, display messages and the parser's own contract hash.
+    """
+    members = sorted((item["member_path"], item["role"], item["sha256"], item["size_bytes"], item["encoding"])
+                     for item in plan["members"])
+    documents = [{key: doc[key] for key in (
+        "member_path", "sheet", "role", "source_role", "mode", "mapping", "amount_model",
+        "header_row", "header_rows", "tier_parent_rows", "source_rows"
+    ) if key in doc} for doc in plan["documents"]]
+    documents.sort(key=lambda doc: doc["member_path"])
+    columns = sorted((
+        item["member_path"], str(item["header_row"]), str(item["column_index"]), item["field"],
+        item["column"], item["basis"], str(item["candidate_count"]),
+        *(str(item.get(key, "")) for key in ("unit", "unit_factor", "source_role", "parent_row",
+                                             "query_account_column", "own_account_column", "time_format"))
+    ) for item in plan["mapping_evidence"])
+    # A primary text column or an explicit exclusion can change the result
+    # without changing the set of candidates.
+    uses = sorted((region["member_path"], region["header_row"], col["index"], sorted(col["fields"]), col["primary"])
+                  for region in plan.get("column_regions", ()) for col in region["columns"]
+                  if col["options"] or col["fields"])
+    payload = [session["sha256"], session["size_bytes"], members, documents, columns, uses]
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def finish_probe(old, preview):
+    """Use the same deterministic rules as a plain upload, keeping the probe private.
+
+    Call inside the redo preview slot, with the probe id already saved for cleanup.
+    A P5 probe needs review_of as well as replacing so a rule repreview still
+    excludes only the source being replaced.
+    """
+    from . import imports
+
+    if old["surface"] != "v1":
+        return preview
+    imports._redo_rules.binding = preview["import_id"], old["import_id"]
+    try:
+        return imports.apply_preview_rules(preview)
+    finally:
+        del imports._redo_rules.binding
+
+
+def _previous(old, frozen):
+    """Recompute from this registration's receipt or a verified replay of its frozen request."""
+    from . import imports
+
+    if old["stage"] == "done":
+        receipt = json.loads(old["result_json"])
+        if (receipt["source_id"] != old["import_id"]
+                or receipt["table_summary"]["profile"] != frozen["_table_profile"]):
+            return None
+        return freeze(old, receipt["table_summary"])
+    if old["stage"] not in ("parsing", "importing") or old["result_json"] is not None:
+        return None
+
+    # Interrupted commits have no result. Use the column reader's verified
+    # snapshot and frozen parser options, never a fresh upload as old evidence.
+    # It cannot replay retired cell or balance readings. The endpoint gate
+    # was absent before bank-endpoints-v1. Repeats apply only at binding.
+    readings = frozen[imports.READINGS_KEY]
+    if not isinstance(readings, dict):
+        return None
+    for name, (version, _) in imports._READING_GATES.items():
+        if (name == same_ledger_repeat.RECEIPT_KEY
+                or name == table_import.BANK_ENDPOINT_KEY and name not in readings):
+            continue
+        saved = readings.get(name)
+        if type(saved) is not int or not 1 <= saved <= version:
+            return None
+        if saved != version and name in (table_import.CELL_READING_RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY):
+            return None
+    parsed = import_column_values._plan(old, frozen, imports._table_profile(old))
+    try:
+        if (parsed[2] != frozen["mode"] or parsed[3] != frozen["mapping"]
+                or list(parsed[0].columns) != json.loads(old["columns_json"])):
+            return None
+        return freeze(old, parsed[0].attrs["table_plan"])
+    finally:
+        imports._close_staging(parsed)
+
+
+def matches(old, preview):
+    """Check the final automatic probe before adopting it. Run outside the write lock."""
+    from . import imports
+
+    try:
+        frozen = json.loads(old["request_json"])
+        if (not isinstance(frozen, dict) or preview.get("automatic") is not True
+                or preview["mode"] != frozen["mode"] or old["mode"] != frozen["mode"]
+                or json.loads(old["mapping_json"]) != frozen["mapping"]
+                or preview["mapping"] != frozen["mapping"] or frozen.get(source_column_use.CHOICES)
+                or not imports._fresh_upload_reproduces(old, frozen)):
+            return False
+        rows = db.q_raw("select * from import_sessions where import_id=?", [preview["import_id"]])
+        if not rows:
+            return False
+        new = rows[0]
+        ready = json.loads(new["request_json"] or "{}")
+        evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
+        if (not isinstance(ready, dict) or new["stage"] != "ready"
+                or ready.get(imports._REDO_PROBE_OF) != old["import_id"]
+                or new["source_state"] != "retained" or old["source_state"] != "retained"
+                or any(new[k] != old[k] for k in ("case_id", "surface", "sha256", "size_bytes", "filename", "suffix"))
+                or (new["surface"] == "v1" and preview["case_id"] != str(new["case_id"]))
+                or new["mode"] != preview["mode"] or json.loads(new["mapping_json"]) != preview["mapping"]):
+            return False
+        if evidence or import_ready_evidence._KEY in ready:
+            import_ready_evidence.require_revision(new, evidence["revision"])
+        if "_table_profile" not in frozen:
+            # These readers only have a single mapping, no table regions.
+            return ("_table_profile" not in ready and "table_summary" not in preview
+                    and json.loads(new["columns_json"]) == json.loads(old["columns_json"]))
+        if (preview["table_summary"]["profile"] != ready["_table_profile"]
+                or import_column_decision.regions(frozen) != import_column_decision.regions(ready)):
+            return False
+        current = freeze(new, preview["table_summary"])
+        if KEY in ready and ready[KEY] != current:
+            return False
+        previous = _previous(old, frozen)
+        return previous == current and (KEY not in frozen or frozen[KEY] == previous)
+    except (KeyError, TypeError, ValueError, ServiceError):
+        return False
