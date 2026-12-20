@@ -4673,9 +4673,11 @@ _withdrawal_results = {}
 
 
 @contextlib.contextmanager
-def withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
+def _withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
     if not operation_id:
-        yield
+        _report_committed()
+        with _withdrawal(case_id) as cid:
+            yield cid
         return
     if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
         raise ServiceError(422, "invalid_request", "撤回操作标识无效")
@@ -4684,13 +4686,18 @@ def withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
         if key in _withdrawal_results:
             raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
         _withdrawal_results[key] = None
-    completed = False
+    outcome = "not_applied"
     try:
-        yield
-        completed = True
+        _report_committed()
+        with _withdrawal(case_id) as cid:
+            yield cid
+            # A failure while leaving the transaction is not proof of
+            # rollback. Publication to the decision queue is post-commit.
+            outcome = "unknown"
+        outcome = "withdrawn"
     finally:
         with _withdrawal_lock:
-            _withdrawal_results[key] = completed
+            _withdrawal_results[key] = outcome
             if len(_withdrawal_results) > 1024:
                 oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
                 del _withdrawal_results[oldest]
@@ -4700,8 +4707,8 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
     from .. import analysis_snapshot
     key = (operation_id, str(case_id), str(batch_id), source_id)
     with _withdrawal_lock:
-        completed = _withdrawal_results.get(key)
-    if completed is None:
+        outcome = _withdrawal_results.get(key)
+    if outcome is None:
         return {"state": "unknown"}
     with db.read_snapshot():
         cid = _cid(case_id)
@@ -4712,16 +4719,13 @@ def withdrawal_status(operation_id, case_id, batch_id, source_id):
                 return {"state": "unknown"}
             if not active and original["active"] is not False:
                 return {"state": "unknown"}
-        if active and completed:
-            return {"state": "unknown"}
         return {"case_id": str(cid), "batch_id": str(batch_id), "source_id": source_id,
                 "operation_id": operation_id, "analysis_revision": analysis_snapshot.revision(cid),
-                "state": "not_applied" if active else "withdrawn"}
+                "state": outcome, "batch_active": active}
 
 
-def withdraw_source(case_id, source_id, expected_batch_id):
-    _report_committed()
-    with _withdrawal(case_id) as cid:
+def withdraw_source(case_id, source_id, expected_batch_id, *, operation_id=None):
+    with _withdrawal_attempt(operation_id, case_id, expected_batch_id, source_id) as cid:
         original = _registered_original(cid, source_id)
         batch_id = original["active_batch_id"]
         if batch_id is None or str(batch_id) != expected_batch_id:
@@ -4739,11 +4743,8 @@ def withdraw_source(case_id, source_id, expected_batch_id):
     return result
 
 
-def withdraw_batch(case_id, batch_id):
-    # As the v1 withdrawal: a lost completion report is published first, so
-    # the withdrawal reads every committed session as the import left it.
-    _report_committed()
-    with _withdrawal(case_id) as cid:
+def withdraw_batch(case_id, batch_id, *, operation_id=None):
+    with _withdrawal_attempt(operation_id, case_id, batch_id) as cid:
         from . import upgrade_reread
         upgrade_reread.preserve_pending_copies(cid, batch_id)
         withdrawn = _withdraw_batch(cid, batch_id)

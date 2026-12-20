@@ -1013,10 +1013,11 @@
 
   window.FundsTableDrafts = Object.freeze({
     openingCurrent: () => currentQuery(query) && state.firstScreen?.graph === state.lastGraph && state.firstScreen?.stats === state.stats,
+    get membershipChanged() { return pendingQuery?.membershipChanged; },
     withdrawMembership(digest) {
       // A visible subset, amount or row count cannot identify the full
       // membership. Retire a tracked result before new row actions publish.
-      const stale = value => value?.filters.tracked && value.membership !== digest;
+      const stale = value => value?.filters.tracked && (digest == null || value.membership !== digest);
       if (!stale(query) && !stale(pendingQuery)) return;
       this.withdrawOpening(null, { membershipChanged: true });
     },

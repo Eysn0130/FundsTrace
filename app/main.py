@@ -376,8 +376,7 @@ def batches(case_id: int = 1):
 @app.delete("/api/batches/{batch_id}")
 def del_batch(batch_id: int, case_id: int = Query(...), x_fundstrace_withdrawal: str | None = Header(None)):
     try:
-        with import_service.withdrawal_attempt(x_fundstrace_withdrawal, case_id, batch_id):
-            return import_service.withdraw_batch(case_id, batch_id)
+        return import_service.withdraw_batch(case_id, batch_id, operation_id=x_fundstrace_withdrawal)
     except ServiceError as error:
         detail = "案件不存在" if error.code == "case_not_found" else error.message
         raise HTTPException(error.status, detail) from None

@@ -3818,7 +3818,8 @@ async function reconcileCanvasError(error, context) {
   if (!isCurrentCase(context)) return;
   if (error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在')) {
     retireMissingCanvas(context);
-  } else if (error.status === 409 && (error.canvasError === 'membership' || ['画布追踪已变更，请刷新后重试',
+  } else if (error.status === 409 && (['membership', 'revision'].includes(error.canvasError) || [
+      '图谱依据已更新，请刷新后核对', '图谱上的关系成员已更新，请刷新后核对', '画布追踪已变更，请刷新后重试',
       '画布上的流水已在其他窗口变化，请刷新画布后再导出', '来源或关联已更新，请重新分析后导出'].includes(error.message))) {
     await refreshChangedScreen({ retry: true });
   }
@@ -4262,6 +4263,31 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
     selection: { nodeIds: [...new Set([...(selectedIds || [])].map(node).filter(Boolean))], edgeKey: edge(view.selectedEdge) } };
 }
 
+function revokeCanvasOutputs() {
+  window.FundsCanvasEditor?.revokeClear?.();
+  if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
+}
+
+// Both ordinary publications and history travel replace the graph's facts.
+function retireGraphConsumers(context, g) {
+  const previous = state.lastGraph;
+  if (state.ctx && !state.ctx.closed
+      && (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest)) {
+    // Only an acknowledged in-place judgment may reopen this panel. Even
+    // then, retire the old ticket, rows and detail before the next drawing.
+    if (state.ctx.reloadingDecision && state.ctx.mirrorSubmitting) beginContextRead(state.ctx, context, g);
+    else closeContext();
+  }
+  if (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest) {
+    revokeCanvasOutputs();
+  }
+  if (previous.analysis_revision && previous.analysis_revision !== g.analysis_revision) {
+    window.FundsTableDrafts?.withdrawOpening?.();
+  } else if (previous.membership_digest && previous.membership_digest !== g.membership_digest) {
+    window.FundsTableDrafts?.withdrawMembership?.(g.membership_digest);
+  }
+}
+
 async function loadGraph(retry = true, context = caseContext()) {
   if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) return;
   if ((state.screenFailed || state.screenRefreshRequired) && !state.firstScreen) return;
@@ -4277,22 +4303,7 @@ async function loadGraph(retry = true, context = caseContext()) {
   // account. Reconcile only the same full scene, never a filtered projection
   // or an identity revision. Every model still receives its fresh facts.
   const previous = state.lastGraph;
-  if (state.ctx && !state.ctx.closed
-      && (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest)) {
-    // Only an acknowledged in-place judgment may reopen this panel. Even
-    // then, retire the old ticket, rows and detail before the next drawing.
-    if (state.ctx.reloadingDecision && state.ctx.mirrorSubmitting) beginContextRead(state.ctx, context, g);
-    else closeContext();
-  }
-  if (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest) {
-    window.FundsCanvasEditor?.revokeClear?.();
-    if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
-  }
-  if (previous.analysis_revision && previous.analysis_revision !== g.analysis_revision) {
-    window.FundsTableDrafts?.withdrawOpening?.();
-  } else if (previous.membership_digest && previous.membership_digest !== g.membership_digest) {
-    window.FundsTableDrafts?.withdrawMembership?.(g.membership_digest);
-  }
+  retireGraphConsumers(context, g);
   const sameSize = !rebinding && !view.visibleIds && !state.justAdded?.size
     && view.nodeItems?.size >= 8000 && view.index === view.fullIndex
     && previous.membership_digest && g.membership_digest && previous.membership_digest !== g.membership_digest
@@ -7501,23 +7512,33 @@ async function loadContext() {
   const load = beginContextRead(request, context, state.lastGraph);
   const { revision, membership } = load;
   let value;
-  if (request.edge) {
-    if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
-    const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
-    value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
-      case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
-    }) });
-  } else {
-    value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
+  const ownsRead = () => contextIsCurrent(request, context) && request.load === load && contextEdgeIsCurrent(request)
+    && revision === state.lastGraph.analysis_revision && membership === state.lastGraph.membership_digest;
+  try {
+    if (request.edge) {
+      if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
+      const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+      value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
+        case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+      }) });
+    } else {
+      value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
+    }
+  } catch (error) {
+    if (ownsRead() && [404, 409].includes(error.status)) await reconcileCanvasError(error, context);
+    throw error;
   }
   const token = value?.review?.token;
   if (!contextIsCurrent(request, context) || request.load !== load) { revokeContext(context, token); return; }
-  if (!contextEdgeIsCurrent(request) || revision !== state.lastGraph.analysis_revision
-      || membership !== state.lastGraph.membership_digest || value?.analysis_revision !== revision
-      || !request.edge && String(value?.anchor?.id) !== String(request.flowId)
+  const matchingRow = request.edge || String(value?.anchor?.id) === String(request.flowId);
+  const changed = (revision && /^[0-9a-f]{32}$/.test(value?.analysis_revision) && value.analysis_revision !== revision)
+    || (membership && /^[0-9a-f]{64}$/.test(value?.membership_digest) && value.membership_digest !== membership);
+  if (!ownsRead() || value?.analysis_revision !== revision || !matchingRow
       || value?.membership_digest != null && value.membership_digest !== membership) {
     revokeContext(context, token);
+    const refresh = ownsRead() && matchingRow && token && changed;
     closeContext();
+    if (refresh) return refreshChangedScreen({ retry: true });
     toast('画布数据已变化，请重新查询后打开核对。', 'warn');
     return;
   }
@@ -9214,16 +9235,15 @@ async function batchWithdrawalOutcome(context, check) {
       || rows.some(row => String(row.case_id) !== caseId || row.id == null)
       || new Set(rows.map(row => String(row.id))).size !== rows.length) return false;
   const active = rows.some(row => String(row.id) === check.batchId);
-  if (active) {
-    const result = await batchRequest('/api/batches/' + encodeURIComponent(check.batchId)
-      + '/withdrawal?case_id=' + encodeURIComponent(caseId) + '&operation_id=' + encodeURIComponent(check.id), options);
-    if (result.state !== 'not_applied' || result.operation_id !== check.id || result.case_id !== caseId
-        || result.batch_id !== check.batchId || result.source_id !== null
-        || result.analysis_revision !== before.analysis_revision) return false;
-  }
+  // The list answers what remains, never which writer removed it.
+  const result = await batchRequest('/api/batches/' + encodeURIComponent(check.batchId)
+    + '/withdrawal?case_id=' + encodeURIComponent(caseId) + '&operation_id=' + encodeURIComponent(check.id), options);
+  if (result.operation_id !== check.id || result.case_id !== caseId || result.batch_id !== check.batchId
+      || result.source_id !== null || result.analysis_revision !== before.analysis_revision || result.batch_active !== active
+      || !['withdrawn', 'not_applied'].includes(result.state) || (active && result.state === 'withdrawn')) return false;
   const after = await stats();
   if (after.case_id !== caseId || after.batches !== rows.length || before.analysis_revision !== after.analysis_revision) return false;
-  return active ? 'not_applied' : 'withdrawn';
+  return result.state;
 }
 
 async function deleteBatch(batch, context) {
@@ -9544,7 +9564,15 @@ function installCaseWorkspace() {
       canvasName: state.canvasName || '默认画布', flows: state.stats.flows, funds: state.stats.funds,
       accounts: state.stats.accounts || 0, defaultCase: state.caseId === 1 }),
     listCases: refreshManagedCases,
-    listCanvases: context => caseRequest(`/api/canvases?case_id=${context.caseId}`),
+    listCanvases: async context => {
+      const actions = window.FundsCanvasActions, status = actions.status();
+      if (!status.unknown || !status.external || status.context.caseId !== context.caseId
+          || status.context.canvasId !== context.canvasId || status.context.generation !== context.generation
+          || status.context.canvasGeneration !== context.canvasGeneration) throw new Error('请在画布管理中核对原操作');
+      const rows = await actions.reconcile();
+      if (!rows) throw new Error('画布列表暂时无法核对');
+      return rows;
+    },
     createCase: name => caseRequest('/api/cases', { method: 'POST', ...jsonOpts({ name }) }),
     importCase: file => { const data = new FormData(); data.append('file', file);
       return caseRequest('/api/cases/import', { method: 'POST', body: data }); },
@@ -10321,6 +10349,7 @@ function bindUI() {
   }
   async function executeExportFormat(format, task) {
     const context = task.context;
+    if (window.FundsCanvasEditor?.membership?.awaitingGraph) throw new Error('画布成员正在更新，请稍后再导出');
     if (window.FundsAccountActions?.blocked(context)) throw new Error('账户操作尚未确认，请先核对后再导出');
     if (window.FundsMainAccountsActions?.blocked(context)) throw new Error('主账号标记正在更新，请完成或核对后再导出');
     state.graphView.openingFit?.cancel();

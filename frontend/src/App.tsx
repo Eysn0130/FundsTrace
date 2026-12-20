@@ -148,7 +148,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         } else if (data.kind === 'data' || data.kind === 'withdrawal-not-applied') {
           if (pending.delete(key) && active) {
             if (data.kind === 'withdrawal-not-applied') {
-              setImportError({ caseId, importId: check.sourceId ?? check.id, message: '本次撤回未生效，原批次仍在。请重新核对后再操作。' });
+              setImportError({ caseId, importId: check.sourceId ?? check.id, message: '本次撤回未生效。请核对最新导入记录。' });
             } else setImportError(current => current?.caseId === caseId
               && (current.importId === check.id || current.importId === check.sourceId) ? null : current);
           }

@@ -1186,6 +1186,8 @@ it('keeps a peer withdrawal read-only when reopening a standalone receipt menu',
     expect(remove.isConnected).toBe(false);
     await receive('withdrawal-not-applied', withdrawal);
     expect(screen.getByText(/本次撤回未生效/)).toBeTruthy();
+    await receive('data');
+    expect(screen.queryByText(/原批次仍在/)).toBeNull();
     const fresh = await menu();
     expect(fresh.disabled).toBe(false);
     expect(api.importSourceMetadata).toHaveBeenCalledTimes(2);
@@ -1211,7 +1213,7 @@ it('keeps a standalone check with its case and releases only the verified rollba
   let completed = false;
   api.stats = async caseId => ({ ...stats(caseId), analysis_revision: revision });
   api.flows = async caseId => ({ ...page(caseId), analysis_revision: revision });
-  api.withdrawalStatus = vi.fn(async () => ({ state: 'not_applied', case_id: '1', source_id: null, batch_id: batchId,
+  api.withdrawalStatus = vi.fn(async () => ({ state: 'not_applied', batch_active: true, case_id: '1', source_id: null, batch_id: batchId,
     operation_id: completed ? id : 'another', analysis_revision: revision }));
   const retry = () => screen.queryByRole('button', { name: '核对撤回结果' });
   try {

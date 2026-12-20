@@ -1869,3 +1869,171 @@ test('Excel needs the verified opening ledger and rechecks it at delivery', asyn
   assert.equal(f.h.downloads.length, 0);
   assert.equal(f.h.element('#exportFeedback').textContent, '');
 });
+
+async function hideExcel(f) {
+  f.h.element('#exportActions').showModal = function () { this.open = true; };
+  f.h.run('exportWorkspace.open()');
+  const file = f.h.element('#btnExportXlsx').onclick();
+  await flush();
+  assert.equal(f.h.run('exportWorkspace.status().pending'), true);
+  f.h.element('#btnExportCancel').onclick();
+  assert.equal(f.h.element('#exportActions').open, false);
+  return { file };
+}
+
+for (const action of ['remove','add','clear','bulk','undo','redo','same']) test('receipt before graph: ' + action, async () => {
+  const f = editor(), body = deferred(), graph = deferred();
+  if (['remove','undo','redo'].includes(action)) await f.h.run('trackFlows([2])');
+  if (action === 'redo') await f.h.element('#btnUndo').onclick();
+  const before = f.h.requests.length;
+  let reading = false;
+  const amounts = () => f.tracked.get('1:0').map(id => id === 1 ? '15.00' : '10.00');
+  f.intercept(path => {
+    if (path.startsWith('/api/export/tracked.xlsx')) {
+      const blob = new Blob([JSON.stringify(amounts())]);
+      return { ...response({}), blob: () => body.promise.then(() => blob) };
+    }
+    if (path.startsWith('/api/graph?')) {
+      reading = true;
+      return graph.promise.then(() => response({ ...f.state.lastGraph, tracked_ids: f.tracked.get('1:0') }));
+    }
+  });
+  const { file } = await hideExcel(f);
+  const edit = action === 'remove' ? f.h.run('untrackFlows([2])')
+    : action === 'add' ? f.h.run('trackFlows([2])') : action === 'same' ? f.h.run('trackFlows([1])')
+    : f.h.element({ clear:'#btnClearGraph', bulk:'#btnBulkTrack', undo:'#btnUndo', redo:'#btnRedo' }[action]).onclick();
+  await flush(); assert.ok(reading, JSON.stringify(f.messages));
+  body.resolve(new Blob(['old'])); await file;
+  const delivered = [f.h.downloads.length, f.h.element('#exportFeedback').textContent];
+  graph.resolve(); await edit;
+  assert.deepEqual(delivered, action === 'same' ? [1, '已开始下载'] : [0, '']);
+  assert.equal(f.h.requests.slice(before).filter(r => r.path.startsWith('/api/track/')).length, 1);
+  const expected = action === 'clear' ? [] : ['add','bulk','redo'].includes(action) ? [1,2] : [1];
+  assert.deepEqual([...f.state.tracked].sort(), expected);
+  assert.deepEqual(f.tracked.get('1:0'), expected);
+  if (expected.length) {
+    await f.h.element('#btnExportXlsx').onclick();
+    assert.equal(f.h.downloads.length, delivered[0] + 1);
+    assert.deepEqual(JSON.parse(await f.h.objectUrls.at(-1).blob.text()),
+      expected.length === 2 ? ['15.00','10.00'] : ['15.00']);
+  }
+});
+
+test('history refresh freezes a tracked query through a failed read', async () => {
+  const f = editor(), gate = deferred(), revision = 'a'.repeat(32);
+  let rows = [], fail = false, waiting = false;
+  f.env.renderFlows = values => { rows = Array.from(values, row => row.amount); };
+  f.h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
+  f.h.run(source('table-workspace.js'));
+  f.state.stats = { analysis_revision: revision };
+  f.intercept(path => {
+    const ids = f.tracked.get('1:0'), digest = ids.join('-');
+    if (path.startsWith('/api/graph?')) return response({ ...f.state.lastGraph, analysis_revision: revision,
+      membership_digest: digest, tracked_ids: ids });
+    if (path.startsWith('/api/flows?')) {
+      if (fail) { waiting = true; return gate.promise; }
+      const rows = ids.map(id => ({ id, amount: id === 1 ? '15.00' : '10.00' }));
+      return response({ case_id: 1, canvas_id: 0, rows, total: rows.length, size: 50, page: 1,
+        analysis_revision: revision, membership_digest: digest });
+    }
+  });
+  await f.h.run('loadGraph(false)');
+  await f.h.run('trackFlows([2])');
+  f.h.element('#fTracked').checked = true;
+  assert.equal(await f.h.run('doSearch(1)'), true, f.h.element('#resultInfo').title);
+  assert.deepEqual(rows, ['15.00','10.00']);
+  f.h.element('#fKw').value = 'draft'; fail = true;
+  const undo = f.h.element('#btnUndo').onclick(); await flush();
+  assert.ok(waiting, JSON.stringify(f.messages));
+  const held = rows;
+  gate.resolve(response({ detail:'offline' }, 503));
+  assert.equal(await undo, true);
+  assert.deepEqual([...f.state.tracked], [1]);
+  assert.deepEqual([held, rows], [[], []]);
+  assert.match(f.h.element('#resultInfo').title, /请重试/);
+  fail = false;
+  await f.h.run('doSearch(1, { refresh:true })');
+  assert.deepEqual(rows, ['15.00']);
+  const url = new URL(f.h.requests.at(-1).path, 'http://synthetic.local');
+  assert.equal(url.searchParams.get('tracked'), '1'); assert.ok(!url.searchParams.get('kw'));
+  assert.equal(f.h.element('#fKw').value, 'draft');
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, 2);
+  assert.equal(await f.h.element('#btnRedo').onclick(), true);
+  assert.deepEqual(rows, ['15.00','10.00']);
+});
+
+for (const rejection of ['time members','time revision','time missing','time offline','time foreign','time malformed',
+  'edge members','edge revision','edge unrelated','edge missing','row revision','row missing','path revision','path missing','case missing','case retained'])
+test('receipt contradiction: ' + rejection, async () => {
+  const f = editor(), body = deferred(), rows = editorScreen(f);
+  const { state, h, env } = f;
+  state.canvasId = 7; state.canvasName = 'SYN';
+  const revision = 'a'.repeat(32), digest = 'b'.repeat(64);
+  Object.assign(state.lastGraph, { analysis_revision: revision, membership_digest: digest });
+  const missing = rejection.endsWith('missing') && rejection !== 'row missing';
+  const valid = /offline|unrelated|retained|foreign|malformed|row missing/.test(rejection);
+  const next = { ...state.lastGraph, case_id: 1, canvas_id: 7,
+    analysis_revision: rejection.endsWith('revision') ? 'd'.repeat(32) : revision,
+    membership_digest: rejection.endsWith('revision') ? digest : 'c'.repeat(64),
+    tracked_ids: rejection.endsWith('revision') ? [1] : [2] };
+  const hits = [];
+  f.intercept(path => {
+    hits.push(path);
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob: () => body.promise };
+    if (path.startsWith('/api/graph?')) return response(next);
+    if (path === '/api/canvas/investigation/time' || path === '/api/canvas/investigation/paths') {
+      if (rejection.endsWith('foreign')) return response({ ...next, canvas_id: 19 });
+      if (rejection.endsWith('malformed')) return response({ ...next, membership_digest: 'bad' });
+      return missing ? response({ detail:'画布不存在' },404)
+        : valid ? response({ detail:'offline' },503) : response(rejection.startsWith('path')
+          ? { case_id:'1', canvas_id:'7', analysis_revision:next.analysis_revision, paths:[] } : next);
+    }
+    if (path.startsWith('/api/context/1?')) return valid ? response({detail:'流水不存在'},404)
+      : response({ anchor:{id:'1'}, analysis_revision:next.analysis_revision, review:{token:'synthetic'}, rows:[] });
+    if (path === '/api/context/edge') return missing ? response({detail:'画布不存在'},404)
+      : response({ detail: valid ? '所选关系已变更，请刷新图谱后重新打开核对'
+      : rejection.endsWith('revision') ? '图谱依据已更新，请刷新后核对' : '图谱上的关系成员已更新，请刷新后核对' },409);
+    if (path === '/api/canvases/save') return Promise.reject(new Error('lost'));
+    if (path.startsWith('/api/canvases?')) return response(missing ? [] : [{ id: 7, name: 'SYN' }]);
+  });
+  const { file } = await hideExcel(f);
+  if (rejection.startsWith('time') || rejection.startsWith('path')) {
+    env.AbortController = AbortController; env.document.readyState = 'loading';
+    h.element('#investigationDialog').showModal = function () { this.open = true; };
+    h.run(source('canvas-investigation.js'));
+    if (rejection.startsWith('time')) {
+      await env.window.FundsInvestigation.execute('timeWindow');
+      assert.ok(hits.includes('/api/canvas/investigation/time'));
+    } else {
+      let search;
+      h.element('#pathSearch').addEventListener = (_, fn) => { search = fn; };
+      h.element('#pathResults').replaceChildren = () => {};
+      await env.window.FundsInvestigation.execute('findGraphPaths');
+      h.element('#pathSource').value = 'SYN-A'; h.element('#pathTarget').value = 'SYN-B';
+      await search();
+      assert.ok(hits.includes('/api/canvas/investigation/paths'));
+    }
+  } else if (rejection.startsWith('row')) {
+    await h.run('openContext(1)').catch(error => assert.equal(error.status,404));
+    assert.ok(hits.some(path => path.startsWith('/api/context/1?')));
+  } else if (rejection.startsWith('edge')) {
+    await h.run("openContext(null,{view:state.graphView, revision:state.graphView.revision, source:'SYN-A',target:'SYN-B', forward_ids:['1'],reverse_ids:[],analysis_revision:state.lastGraph.analysis_revision,membership_digest:state.lastGraph.membership_digest})")
+      .catch(error => assert.equal(error.status,missing ? 404 : 409));
+    assert.ok(hits.includes('/api/context/edge'));
+  } else {
+    env.window.__collectSnapshot = async () => ({ nodes:[], edges:[] });
+    h.run('caseWorkspace.open()'); h.element('#btnExportCase').onclick();
+    h.element('#caseSaveCanvas').checked = true;
+    await h.element('#caseSubmit').onclick();
+    assert.equal(h.run('caseWorkspace.status().phase'), 'unknown');
+    await h.element('#caseSubmit').onclick();
+    assert.equal(hits.filter(p => p === '/api/canvases/save').length, 1);
+    assert.ok(hits.includes('/api/canvases?case_id=1'));
+    assert.equal(hits.some(p => p.endsWith('/export')), false);
+  }
+  body.resolve(new Blob(['old'])); await file; await flush();
+  assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], valid ? [1,'已开始下载'] : [0,'']);
+  const ids = valid ? [1] : missing ? [] : next.tracked_ids;
+  if (!valid && !missing) assert.equal(state.lastGraph.analysis_revision, next.analysis_revision);
+  assert.deepEqual([...state.tracked], ids); assert.deepEqual(rows(), ids);
+});

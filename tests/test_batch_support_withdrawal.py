@@ -191,10 +191,48 @@ def test_withdrawal_rollback_requires_the_original_finished_operation(client, ma
     assert check(case_id=make_case("Synthetic unrelated case"))["state"] == "unknown"
     revision = client.get(f"/api/v1/cases/{cid}/stats").json()["analysis_revision"]
     assert check() == {"case_id": str(cid), "operation_id": operation, "batch_id": batch,
-                       "source_id": source if by_source else None, "state": "not_applied",
+                       "source_id": source if by_source else None, "state": "not_applied", "batch_active": True,
                        "analysis_revision": revision}
     assert client.get(metadata).json()["active_batch_id"] == batch
     assert set(client.get(f"/api/graph?case_id={cid}").json()["tracked_ids"]) == set(tracked)
-    assert client.delete(path, headers={"X-FundsTrace-Withdrawal": str(uuid.uuid4())}).is_success
+    second = str(uuid.uuid4())
+    assert client.delete(path, headers={"X-FundsTrace-Withdrawal": second}).is_success
     assert client.get(metadata).json()["withdrawn"]
-    assert check()["state"] != "not_applied"
+    # The failed operation stays failed even though another operation
+    # committed the same withdrawal. Both reads describe today's support.
+    a, b = check(), check(operation_id=second)
+    assert (a["state"], b["state"]) == ("not_applied", "withdrawn"), (a, b)
+    assert a["batch_active"] is b["batch_active"] is False
+    assert a["analysis_revision"] == b["analysis_revision"] != revision
+    assert a["operation_id"] == operation and b["operation_id"] == second
+
+
+@pytest.mark.parametrize("by_source", [False, True])
+def test_withdrawal_commits_before_queue_notification(client, make_case, monkeypatch, by_source):
+    from app.services.decisions import queue
+
+    cid = make_case("SYN committed withdrawal")
+    first, _, _ = setup_pair(client, cid)
+    batch, source = first["batch_id"], first["source_id"]
+    path = f"/api/batches/{batch}?case_id={cid}"
+    operation = str(uuid.uuid4())
+    query = {"case_id": cid, "operation_id": operation}
+    if by_source:
+        path = f"/api/v1/cases/{cid}/sources/{source}/operation?expected_batch_id={batch}"
+        query["source_id"] = source
+    observed = []
+
+    def notify(case_id):
+        observed.append(client.get(f"/api/batches/{batch}/withdrawal", params=query).raise_for_status().json())
+        raise RuntimeError("synthetic notification failure")
+
+    monkeypatch.setattr(queue, "source_changed", notify)
+    headers = {"X-FundsTrace-Withdrawal": operation}
+    if by_source:
+        assert client.delete(path, headers=headers).status_code == 500
+    else:
+        with pytest.raises(RuntimeError, match="synthetic notification failure"):
+            client.delete(path, headers=headers)
+    assert [row["state"] for row in observed] == ["withdrawn"]
+    assert client.get(f"/api/batches/{batch}/withdrawal", params=query).json() == observed[0]
+    assert client.get(f"/api/v1/cases/{cid}/sources/{source}/metadata").json()["withdrawn"]

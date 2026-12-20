@@ -37,7 +37,9 @@ def named_swap(client, make_case):
         assert [row["id"] for row in time["flows"]] == [str(b)]
         assert flows["membership_digest"] == time["membership_digest"] == graph["membership_digest"]
         assert flows["analysis_revision"] == time["analysis_revision"] == graph["analysis_revision"]
-        return dict(graph=graph, flows=flows, time=time)
+        full = client.post("/api/canvas/investigation/time", json=binding).raise_for_status().json()
+        assert sorted(row["id"] for row in full["flows"]) == sorted(map(str, desired))
+        return dict(graph=graph, flows=flows, time=time, full=full)
 
     old = read([], [b, c])
     fresh = read([b, c], [b, d])
@@ -130,13 +132,16 @@ def batch_screens(client, make_case, monkeypatch):
                                     "tracked_ids": sorted(graph["tracked_ids"])}}
 
     assert comparable(read()) == comparable(before)
-    client.delete(target, params={"case_id": cid}).raise_for_status()
+    second = str(uuid.uuid4())
+    client.delete(target, params={"case_id": cid}, headers={"X-FundsTrace-Withdrawal": second}).raise_for_status()
+    committed = client.get(target + "/withdrawal", params={"case_id": cid, "operation_id": second}).raise_for_status().json()
+    assert committed["state"] == "withdrawn" and committed["batch_active"] is False
     after = read()
     assert [str(row["id"]) for row in after["batches"]] == [keep["batch_id"]]
     assert [row["amount"] for row in after["flows"]["rows"]] == ["31.00"]
     assert [edge["total"] for edge in after["graph"]["edges"]] == ["31.00"]
     assert after["stats"]["analysis_revision"] != before["stats"]["analysis_revision"]
-    return dict(cid=cid, batchId=first["batch_id"], before=before, after=after, rollback=rollback)
+    return dict(cid=cid, batchId=first["batch_id"], before=before, after=after, rollback=rollback, committed=committed)
 
 
 def test_opening_joins_current_graph_table_and_projections(

@@ -348,6 +348,10 @@ for (const outcome of ['withdrawn', 'still present', 'wrong case', 'partial', 'd
         reads++;
         return { case_id: '1', batches: outcome === 'duplicate' ? 2 : 1, analysis_revision: (reads === 2 && outcome === 'new revision' ? 'b' : 'a').repeat(32) };
       }
+      if (path.startsWith('/api/batches/17/withdrawal?')) {
+        return { case_id: '1', batch_id: '17', source_id: null, operation_id: writes(h)[0].options.headers['X-FundsTrace-Withdrawal'],
+          state: 'withdrawn', batch_active: false, analysis_revision: 'a'.repeat(32) };
+      }
       if (path !== '/api/batches?case_id=1') throw Error('unexpected path');
       if (outcome === 'duplicate') return [31, 31].map(id => batch(id, { case_id: 1 }));
       return outcome === 'partial' ? [] : [batch(outcome === 'still present' ? 17 : 31, { case_id: outcome === 'wrong case' ? 2 : 1 })];
@@ -411,6 +415,10 @@ for (const retained of [false, true]) test('two failed checks keep the original 
       return { case_id: '1', batches: keep.length, analysis_revision: 'b'.repeat(32) };
     }
     if (path.endsWith('/reread')) return { case_id: '1', state: 'none' };
+    if (path.startsWith('/api/batches/17/withdrawal?')) {
+      return { case_id: '1', batch_id: '17', source_id: null, operation_id: writes(h)[0].options.headers['X-FundsTrace-Withdrawal'],
+        state: 'withdrawn', batch_active: false, analysis_revision: 'b'.repeat(32) };
+    }
     assert.equal(path, '/api/batches?case_id=1');
     return removed ? keep : [batch(17), ...keep];
   };
@@ -495,7 +503,7 @@ test('a failed batch transaction only releases both menus after the exact rollba
     if (path.endsWith('/reread')) return { case_id: '1', state: 'none' };
     if (path.startsWith('/api/batches/17/withdrawal?')) {
       return { case_id: '1', batch_id: '17', source_id: null, operation_id: finished ? operation : 'other',
-        state: 'not_applied', analysis_revision: 'a'.repeat(32) };
+        state: 'not_applied', batch_active: true, analysis_revision: 'a'.repeat(32) };
     }
     assert.equal(path, '/api/batches?case_id=1');
     return [batch(17, { case_id: 1 })];
@@ -514,4 +522,25 @@ test('a failed batch transaction only releases both menus after the exact rollba
     assert.match(h.confirmations.at(-1), /17/);
   }
   assert.equal(writes(writer).length, 1); assert.equal(writes(peer).length, 0);
+});
+
+test('an already absent batch does not turn a late rollback into success', async () => {
+  const h = harness(), settled = [], revision = 'a'.repeat(32);
+  let id;
+  h.window.FundsUnifiedImport = { notifyWithdrawal: (_, pending, check, outcome) => settled.push([pending, check.id, outcome]) };
+  await listed(h);
+  h.network(async (path, options) => {
+    if (options?.method === 'DELETE') {
+      id = options.headers['X-FundsTrace-Withdrawal'];
+      throw Error('A failed before B removed the batch');
+    }
+    if (path === '/api/batches?case_id=1') return [];
+    if (path.endsWith('/stats')) return { case_id:'1', batches:0, analysis_revision:revision };
+    assert.equal(path, '/api/batches/17/withdrawal?case_id=1&operation_id=' + id);
+    return { case_id:'1', batch_id:'17', operation_id:id, source_id:null, analysis_revision:revision,
+      state:'not_applied', batch_active:false };
+  });
+  await menuFor(h); await h.click('batchDelete');
+  assert.deepEqual(settled, [[true,id,undefined],[false,id,'not_applied']]);
+  assert.equal(writes(h).length,1);
 });

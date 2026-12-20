@@ -193,6 +193,32 @@ function savedWorkbench(answer, snapshot = () => wire.swap.saved) {
   return h;
 }
 
+test('an uncached investigation after opening sees the hidden same-amount replacement', async () => {
+  const { old, fresh } = wire.swap;
+  const gate = deferred();
+  let epoch = old;
+  const h = savedWorkbench(async (key, count) => {
+    if (key === 'graph' && count > 1) await gate.promise;
+    return key === 'time' && count === 2 ? fresh.full : epoch[key];
+  });
+  await h.start(); check(h, old);
+  h.installCanvases();
+  const c = h.context;
+  c.document.getElementById = h.element;
+  Object.assign(h.element('investigationDialog'), { showModal() { this.open = true; }, close() { this.open = false; } });
+  let revoked = 0;
+  c.exportWorkspace = { revoke() { revoked++; }, refresh() {} };
+  epoch = fresh;
+  await c.window.FundsInvestigation.execute('timeWindow');
+  assert.ok(revoked > 0);
+  assert.equal(h.state.tracked.size, 0);
+  assert.deepEqual(h.rows(), []);
+  gate.resolve(); await flush(); await flush();
+  check(h, fresh);
+  assert.deepEqual(plain(h.state.lastGraph.edges.map(e => [e.target, e.total]).sort()), [['SYN-B','100.00'],['SYN-D','20.00']]);
+  assert.deepEqual(plain(h.visible().edges.map(e => [e.target, e.total])), [['SYN-B','100.00']]);
+});
+
 // A background graph read sees a same-size replacement outside the visible
 // time window. Retire the stale tracked subset while its replacement waits.
 {
@@ -1053,7 +1079,7 @@ for (const settle of ['receipt', 'retry']) test('queries remain blocked until so
 // Use actual API responses before and after the same batch withdrawal.
 // A successful ordinary list read cannot stand in for the two locked stats.
 test('both workbenches recover the remaining 31.00 and its batch after repeated read failures', async () => {
-  const { cid, batchId, before, after, rollback } = wire.batches;
+  const { cid, batchId, before, after, rollback, committed } = wire.batches;
   let epoch = before, stats = 0;
   const pages = [], channels = [];
   for (let n = 0; n < 2; n++) {
@@ -1071,8 +1097,10 @@ test('both workbenches recover the remaining 31.00 and its batch after repeated 
         if (++stats <= 2) throw Error('stats offline');
         return { ok: true, json: async () => epoch.confirmed };
       }
-      if (path === '/api/batches/' + batchId + '/withdrawal?case_id=' + cid + '&operation_id=' + rollback.operation_id) {
-        return { ok: true, json: async () => rollback };
+      for (const result of [rollback, committed]) {
+        if (path === '/api/batches/' + batchId + '/withdrawal?case_id=' + cid + '&operation_id=' + result.operation_id) {
+          return { ok: true, json: async () => result };
+        }
       }
       assert.equal(path, '/api/batches?case_id=' + cid);
       return { ok: true, json: async () => epoch.batches };
@@ -1094,7 +1122,7 @@ test('both workbenches recover the remaining 31.00 and its batch after repeated 
     assert.ok(h.notices.some(line => line.includes('撤回未生效')));
   }
   stats = 0;
-  writer.context.window.FundsUnifiedImport.notifyWithdrawal(scope, true, { id: 'withdrawal', batchId });
+  writer.context.window.FundsUnifiedImport.notifyWithdrawal(scope, true, { id: committed.operation_id, batchId });
   epoch = after;
   for (let attempt = 0; attempt < 2; attempt++) {
     await writer.element('batchRetry').onclick();

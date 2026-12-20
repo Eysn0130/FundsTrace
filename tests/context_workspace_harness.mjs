@@ -170,7 +170,7 @@ function harness() {
     const value = options?.method === 'DELETE' ? { ok: true } : await network(path, options);
     return { ok: true, status: 200, json: async () => value, text: async () => JSON.stringify(value) };
   };
-  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, Event, AbortController, fetch,
+  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, Event, AbortController, crypto, fetch,
     $: selector => document.querySelector(selector), $$: selector => document.querySelectorAll(selector),
     api: async (path, options) => (await fetch(path, options)).json(),
     jsonOpts: body => ({ headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }),
@@ -421,12 +421,14 @@ test('overlapping window requests publish only the latest response', async () =>
 test('ordinary review rejects a different analysis revision and a replaced membership, returning the ticket', async () => {
   for (const cut of ['revision', 'membership', 'response']) {
     const h = harness(), reply = deferred(), card = result();
+    h.run('let refreshes = 0; const refreshChangedScreen = async () => { refreshes++; };');
     h.network(() => reply.promise);
     const opening = h.open();
     if (cut === 'revision') h.state.lastGraph.analysis_revision = 'a'.repeat(32);
     if (cut === 'membership') h.state.lastGraph.membership_digest = 'c'.repeat(64);
     if (cut === 'response') card.analysis_revision = 'a'.repeat(32);
     reply.resolve(card); await opening;
+    assert.equal(h.run('refreshes'), cut === 'response' ? 1 : 0);
     assert.equal(h.element('ctxModal').style.display, 'none');
     assert.equal(h.rows().length, 0);
     assert.equal(h.element('ctxTrack').disabled, true);
@@ -931,7 +933,12 @@ test('local batch withdrawal revokes pending original citation display before aw
     const closeBatchMenu = () => {}, setBatchBusy = () => {}, renderBatchRows = () => {}, showBatchFeedback = () => {};
     const confirm = () => true, refreshAll = async () => {};
     let removalStarted = false;`);
-  h.run('const batchRequest = async () => { removalStarted = true; await window.testBatchRemoval; };');
+  h.run(`const batchRequest = async (path, options) => {
+    removalStarted = path === '/api/batches/51?case_id=1' && options.method === 'DELETE'
+      && !!options.headers['X-FundsTrace-Withdrawal'];
+    await window.testBatchRemoval;
+    return { ok:true };
+  };`);
   h.run('window').testBatchRemoval = removed.promise;
   const removal = h.run('deleteBatch(batchForWithdrawal, caseContext())');
   await flush();

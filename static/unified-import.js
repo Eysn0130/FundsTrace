@@ -158,7 +158,7 @@
       } else if (data.kind === 'data' || data.kind === 'withdrawal-not-applied') {
         const settled = pending.delete(key);
         if (settled && data.kind === 'withdrawal-not-applied' && String(state.caseId) === data.caseId) {
-          toast('本次撤回未生效，原批次仍在。请重新核对后再操作。', 'warn');
+          toast('本次撤回未生效。请核对最新导入记录。', 'warn');
         }
         if (!pending.size) withdrawals.delete(data.caseId);
       }

@@ -25,7 +25,7 @@ export async function withdrawalOutcome(api: FundsApi, caseId: string, check: Wi
   const signal = AbortSignal.timeout(120_000);
   const before = await api.stats(caseId, signal);
   if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision ?? '')) return;
-  let withdrawn = false;
+  let active: boolean | undefined;
   if (sourceId) {
     if (!api.importSourceMetadata) return;
     const history = await api.imports(caseId, signal, sourceId);
@@ -34,19 +34,20 @@ export async function withdrawalOutcome(api: FundsApi, caseId: string, check: Wi
       || item.stage !== 'done' || item.result?.source_id !== sourceId || item.result.batch_id !== batchId) return;
     const source = await api.importSourceMetadata(caseId, sourceId, signal);
     if (source.case_id !== caseId || source.source_id !== sourceId) return;
-    withdrawn = source.withdrawn === true && source.active_batch_id === null;
-    if (!withdrawn && (source.withdrawn !== false || source.active_batch_id !== batchId)) return;
+    if (source.withdrawn === true && source.active_batch_id === null) active = false;
+    else if (source.withdrawn === false && source.active_batch_id === batchId) active = true;
+    else return;
   }
-  if (!withdrawn) {
-    const result = await api.withdrawalStatus?.(caseId, batchId, id, sourceId, signal);
-    if (!result || result.case_id !== caseId || result.operation_id !== id || result.source_id !== (sourceId ?? null)
-        || result.batch_id !== batchId || result.analysis_revision !== before.analysis_revision) return;
-    if (!sourceId && result.state === 'withdrawn') withdrawn = true;
-    else if (result.state !== 'not_applied') return;
-  }
+  // Another window may have withdrawn the same source after this attempt
+  // failed. Only this operation's transaction can supply a success receipt.
+  const result = await api.withdrawalStatus?.(caseId, batchId, id, sourceId, signal);
+  if (!result || result.case_id !== caseId || result.operation_id !== id || result.source_id !== (sourceId ?? null)
+      || result.batch_id !== batchId || result.analysis_revision !== before.analysis_revision
+      || typeof result.batch_active !== 'boolean' || (active !== undefined && active !== result.batch_active)
+      || (result.state !== 'not_applied' && (result.state !== 'withdrawn' || result.batch_active))) return;
   const after = await api.stats(caseId, signal);
   if (after.case_id !== caseId || after.analysis_revision !== before.analysis_revision) return;
-  return withdrawn ? 'withdrawn' : 'not_applied';
+  return result.state;
 }
 
 export class FundsSessionRevokedError extends Error {
@@ -184,7 +185,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
           const outcome = await withdrawalOutcome(transport, caseId, check).catch(() => undefined);
           if (outcome === 'not_applied') {
             notifyChange(caseId, 'withdrawal-not-applied', check);
-            throw new Error('本次撤回未生效，原批次仍在。请重新核对后再操作。', { cause: error });
+            throw new Error('本次撤回未生效。请核对最新导入记录。', { cause: error });
           }
           if (!outcome) {
             if (result) throw error;

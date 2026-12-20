@@ -143,9 +143,10 @@
       const response = await fetch(path, { method: 'POST', ...jsonOpts(body), signal: controller.signal });
       if (!response.ok) {
         let value; try { value = await response.json(); } catch (_) { /* non-JSON */ }
-        throw new Error(typeof value?.detail === 'string' ? value.detail : value?.detail?.message
+        const error = new Error(typeof value?.detail === 'string' ? value.detail : value?.detail?.message
           || (Array.isArray(value?.detail) ? value.detail.map(issue => issue.msg).filter(Boolean).join('；') : '')
           || `读取失败（${response.status}）`);
+        throw Object.assign(error, { status: response.status, canvasError: response.headers?.get?.('X-FundsTrace-Canvas-Error') });
       }
       return await response.json();
     } finally { controllers.delete(controller); }
@@ -160,14 +161,31 @@
     const incomplete = source.membership_digest && (visible ? !tracked : result.case_id == null || result.canvas_id == null);
     const changedMembers = tracked && (tracked.length !== members.size || !tracked.every(included)
       || new Set(tracked.map(String)).size !== members.size);
-    if (result.case_id != null && String(result.case_id) !== String(context.caseId)
-        || result.canvas_id != null && String(result.canvas_id) !== String(context.canvasId || 0)
-        || source.analysis_revision != null && result.analysis_revision !== source.analysis_revision
+    const wrongBinding = result.case_id != null && String(result.case_id) !== String(context.caseId)
+      || result.canvas_id != null && String(result.canvas_id) !== String(context.canvasId || 0);
+    if (wrongBinding || source.analysis_revision != null && result.analysis_revision !== source.analysis_revision
         || result.membership_digest !== source.membership_digest
         || incomplete || changedMembers
         || count != null && source.funds?.observation_count != null && count !== source.funds.observation_count
         || result.edges.some(edge => edge.ids?.some(value => !included(value)))) {
-      throw Object.assign(new Error('画布数据已变化，请重新读取'), { screenChanged: true });
+      // A malformed or foreign projection cannot invalidate a good screen.
+      // During opening the bounded retry loop already owns this mismatch.
+      const revision = source.analysis_revision && /^[0-9a-f]{32}$/.test(result.analysis_revision)
+        && result.analysis_revision !== source.analysis_revision;
+      const membership = source.membership_digest && /^[0-9a-f]{64}$/.test(result.membership_digest)
+        && result.membership_digest !== source.membership_digest;
+      const error = Object.assign(new Error('画布数据已变化，请重新读取'), { screenChanged: true });
+      if (!wrongBinding && !incomplete && (revision || membership)) {
+        Object.assign(error, { status: 409, canvasError: revision ? 'revision' : 'membership' });
+      }
+      throw error;
+    }
+  }
+  function projectionFailure(error, key, context, source) {
+    if (!live(context, source) || error.name === 'AbortError') return;
+    errors.set(key, error);
+    if (!state.firstScreen && (error.status === 404 || error.status === 409)) {
+      void reconcileCanvasError(error, context);
     }
   }
   async function loadProjection(w) {
@@ -184,7 +202,7 @@
       // Bounded projections; the full tracked graph remains the single fact source.
       while (cache.size > 12) cache.delete(cache.keys().next().value);
       return result;
-    }).catch(error => { if (live(context, source) && error.name !== 'AbortError') errors.set(key, error); throw error; })
+    }).catch(error => { projectionFailure(error, key, context, source); throw error; })
       .finally(() => { if (live(context, source)) inflight.delete(key); });
     inflight.set(key, promise); return promise;
   }
@@ -252,7 +270,7 @@
         if (activeScopeKey === key) { state.forceFit = false; renderGraph(); }
       }).catch(error => {
         if (live(context, source) && error.name !== 'AbortError') {
-          errors.set(key, error);
+          projectionFailure(error, key, context, source);
           if (!error.screenChanged || !state.firstScreen) toast(error.message, 'err');
           sync();
         }
@@ -516,8 +534,19 @@
         max_hops:Number(el('pathHops').value), max_paths:30, mode:el('pathMode').value,
         currency:currency === 'all' ? null : currency.slice(9) };
       el('pathSearch').disabled = true; el('pathResults').replaceChildren(); dialogStatus('正在搜索当前范围…');
-      try { const result = await read('/api/canvas/investigation/paths', body); if (currentDialog(t)) renderPaths(result, body); }
-      finally { if (currentDialog(t)) el('pathSearch').disabled = false; }
+      try {
+        const result = await read('/api/canvas/investigation/paths', body);
+        if (!currentDialog(t)) return;
+        if (String(result.case_id) === String(body.case_id) && String(result.canvas_id) === String(body.canvas_id)
+            && /^[0-9a-f]{32}$/.test(result.analysis_revision) && dialogSource.analysis_revision
+            && result.analysis_revision !== dialogSource.analysis_revision) {
+          return refreshChangedScreen({ retry: true });
+        }
+        renderPaths(result, body);
+      } catch (error) {
+        if (currentDialog(t) && error.status === 404) await reconcileCanvasError(error, dialogContext);
+        throw error;
+      } finally { if (currentDialog(t)) el('pathSearch').disabled = false; }
     });
     return token;
   }

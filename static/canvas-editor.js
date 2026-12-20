@@ -194,6 +194,9 @@
       && !window.FundsUnifiedImport?.pendingWithdrawal?.(context);
   }
 
+  // The tracked Set is replaced on publication. Retire its files at the
+  // first authoritative receipt, without cancelling this command's readback.
+  const supersededMembers = new WeakSet();
   function trackedWrite(context, write) {
     const record = { context, current: membershipOwner(context), promise: null };
     // Retain the sent operation independently of any open table or history binding.
@@ -201,6 +204,16 @@
       if (!record.current()) throw new Error('画布已变化，请重新确认。');
       revokeGraphReads();
       return write();
+    }).then(result => {
+      const ids = result?.tracked_ids;
+      if (record.current() && Array.isArray(ids)) {
+        if (ids.length !== state.tracked.size || !ids.every(id => state.tracked.has(id))) {
+          supersededMembers.add(state.tracked);
+          revokeCanvasOutputs();
+          window.FundsTableDrafts?.withdrawMembership?.(null);
+        } else supersededMembers.delete(state.tracked);
+      }
+      return result;
     }).finally(() => {
       // Includes compensation writes: no read taken before or during the
       // transaction may restore membership that it has just replaced.
@@ -314,6 +327,7 @@
           throw new Error('追踪状态无法确认，请重新加载当前画布。');
         }
       }
+      if (window.FundsTableDrafts?.membershipChanged) await refreshRows(context);
       throw error;
     }
     if (!current()) return null;
@@ -346,6 +360,7 @@
       if (current()) {
         try {
           await replaceTracked(context, target.trackedIds, expected.trackedIds);
+          if (current() && window.FundsTableDrafts?.membershipChanged) await refreshRows(context);
         } catch (_) {
           if (!current()) return false;
           uncertain(context);
@@ -404,6 +419,7 @@
   function applyHistorySnapshot(target, read, selectedIds, expected) {
     const graph = read.graph;
     const reuse = reusableMembership(target,expected,graph);
+    retireGraphConsumers(caseContext(), graph);
     closeDrawer(); cancelGraphLayout();
     if (!reuse) resetGraphView();
     state.lastGraph = graph; state.tracked = new Set(graph.tracked_ids);
@@ -856,6 +872,7 @@
   }
 
   const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
+    get awaitingGraph() { return supersededMembers.has(state.tracked); },
     withdraw() { invalidateMembership(); invalidateResolution(); },
     subscribe(listener) {
       if (typeof listener !== 'function') throw new TypeError('Membership subscription requires a function.');
