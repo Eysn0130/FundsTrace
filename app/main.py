@@ -2850,6 +2850,10 @@ def _snapshot_direction_edges(edges):
             raise HTTPException(422, "方向待核原行定位无效") from error
         if None in drawn or not set(relation.ids) <= drawn:
             raise HTTPException(409, "方向待核编号与连线不符，请刷新画布后再导出")
+        # A mixed money edge without an ID list is rebound to the full
+        # current relation before validating the original observations.
+        if "ids" not in data and data.get("kind") != "source_ledger" and not question:
+            continue
         if not drawn and (not relation.records or data.get("cnt") not in (None, 0)
                           or data.get("total") is not None or data.get("amount_totals")):
             raise HTTPException(409, "来源关系缺少可核实的原行，请刷新画布后再导出")
@@ -3002,6 +3006,14 @@ def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges, *, membe
     frame = _graph(case_id, canvas_id, view if window else None)
     if export_view:
         full = _graph(case_id, canvas_id) if window else frame
+        # Legacy filtered original-only snapshots used their local counts
+        # for both fields. Rebuild the denominators from the bound canvas.
+        if (membership and export_view.scope == "visible" and edges
+                and all(isinstance(e, dict) and isinstance(e.get("data"), dict)
+                        and e["data"].get("kind") == "source_ledger" and e["data"].get("ids") == []
+                        for e in edges)):
+            export_view.total_nodes = len(full["nodes"])
+            export_view.total_edges = len(full["edges"])
         _check_snapshot_stats(export_view, full, frame)
     accounts = {row["account"] for row in frame["nodes"]}
     pairs = {(row["source"], row["target"]) for row in frame["edges"]}
@@ -3047,7 +3059,9 @@ def _check_snapshot_edges(projection, edges, edge_labels=None):
         data = edge.get("data") if isinstance(edge, dict) else None
         source, target = (edge.get("source"), edge.get("target")) if isinstance(edge, dict) else (None, None)
         row = current.get((source, target)) if isinstance(source, str) and isinstance(target, str) else None
-        if not row or not isinstance(data, dict) or not row.get("ids"):
+        unposted = (row and row.get("kind") == "source_ledger" and row.get("ids") == []
+                    and (row.get("direction_question") or {}).get("records"))
+        if not row or not isinstance(data, dict) or not (row.get("ids") or unposted):
             raise HTTPException(409, "图谱含当前画布范围外的关系，请刷新画布后再导出")
         members = set(map(int, row["ids"]))
         ids = data.get("ids")
@@ -3194,6 +3208,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges, membership=membership)
             _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)
+            if canvas_id is not None:
+                flow_ids = _snapshot_flow_ids(edges)
         if edges is None and (expected is None or (membership is None and not flow_ids)):
             # The server cannot derive a bitmap's revision or selection from
             # its pixels. A bound empty selection therefore needs its digest.
