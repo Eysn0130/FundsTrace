@@ -250,7 +250,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
         revised = review.raise_for_status().json()
         assert not revised["automatic"] and facts(database, case) == before
         result = complete(client, case, revised, ready=True)["result"]
-        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v16"
+        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v17"
         cold_reopen(database)
         assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"], r["balance"])
                 for r in _observations(client, case)] == expected
@@ -265,7 +265,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
     result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
     if interrupted:
-        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v16"
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v17"
         client.delete(base + f"/sources/{key}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()
         cold_reopen(database)

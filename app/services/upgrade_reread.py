@@ -156,13 +156,15 @@ from .cases import ServiceError
 #      and after a title in the same physical cell.
 #  42  amount-sign-reading-v16: keep spaced posting subjects and
 #      unresolved currency lists in the frozen physical evidence.
-REREAD_GENERATION = 42
+#  43  amount-sign-reading-v17: scope complete declarations and qualifiers.
+#      posting-identity-v11: verify number cells across all archive carriers.
+REREAD_GENERATION = 43
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {42: "117ae8eaf087ad1157a2de7a3ab5e83e"}
+READINGS_PINNED = {43: "9ca4bc2996b28c2aafc3b38c4bad4e45"}
 
 
 def readings_digest():

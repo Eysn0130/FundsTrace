@@ -7636,7 +7636,7 @@ def _declaration_name(name):
 
 def _bounded_captions():
     """Segment complete declarations before deciding which book can use them."""
-    return _POSTING_UNITS.get() >= 16
+    return _POSTING_UNITS.get() >= 17
 
 
 def _caption_outline(text):
@@ -11644,7 +11644,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     reading = options.get("_amount_sign")
     if reading == table_amount_sign.VERSION:
         options["_amount_sign"] = True
-    with (posting_units(reading if reading in (8, 9, 10, 11, 12, 13, 14, 15) else options.get("_amount_sign") is True),
+    with (posting_units(reading if reading in (8, 9, 10, 11, 12, 13, 14, 15, 16) else options.get("_amount_sign") is True),
           table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
@@ -12506,7 +12506,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     # v7 scaled the posting but still compared all balance units to the original currency.
-    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10, 11, 12, 13, 14, 15))
+    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10, 11, 12, 13, 14, 15, 16))
     current_posting = competing_books or (sign_reading and amount_sign == 8)
     check_posting = current_posting or (sign_reading and amount_sign == 7)
     posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
@@ -12986,7 +12986,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 check_direction_declaration = bool(declarations) and actual_mode == "B"
                 if sign_reading and posting_headers is not headers:
                     posting_headers = headers
-                    holder_columns = tuple(_holder_columns(headers)) if amount_sign is True or amount_sign in (12, 13, 14, 15) else ()
+                    holder_columns = tuple(_holder_columns(headers)) if amount_sign is True or amount_sign in (12, 13, 14, 15, 16) else ()
                     posting_columns = (_posting_columns(headers, candidates if current_posting else None)
                                        if check_posting and candidates.get("amount") else None)
                     bindings = posting_columns if check_posting else _legacy_posting_columns(headers, candidates)
