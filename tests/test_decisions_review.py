@@ -93,7 +93,7 @@ def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_
 
     # As shipped until a tier is measured: no reasoning on any turn.
     assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
-    assert review.REVIEW_VERSION == "review-agent-v10-qwen35-9b-reasoning-0-0-0-cited-review"
+    assert review.REVIEW_VERSION == "review-agent-v11-qwen35-9b-reasoning-0-0-0-cited-review"
     provider = Provider({}, {"choice": "C3"})
     assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
     assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None
@@ -478,6 +478,7 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
 
 @pytest.mark.parametrize("version,model", [
     ("review-agent-v5-no-thinking", "qwen35-4b"),
+    ("review-agent-v10-qwen35-9b-reasoning-0-0-0-cited-review", "qwen35-9b"),
     ("review-agent-v9-qwen35-9b-reasoning-0-0-0-cited-review", "qwen35-9b"),
     ("review-agent-v8-qwen35-9b-reasoning-0-0-0-staged-time", "qwen35-9b"),
 ])
