@@ -419,7 +419,8 @@ def model_evidence(messages, pages):
             sources.append(raw)
         else:
             index = [{"title": p["title"], "slug": p["slug"]} for p in pages
-                     if not p.get("masked") and not p.get("manual") and (p["slug"] in raw or p["title"] in raw)] if name in (
+                     if p.get("status") == "published" and not p.get("masked") and not p.get("manual")
+                     and (p["slug"] in raw or p["title"] in raw)] if name in (
                          "mcp__fundstrace__wiki_read_page", "mcp__fundstrace__wiki_search") else []
             m["content"] = json.dumps({"note": "仅作导航。回答事实前必须查阅原文。", "pages": index[:5]},
                                       ensure_ascii=False)
