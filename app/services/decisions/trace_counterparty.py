@@ -17,7 +17,7 @@ from . import investigate, registry, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
-POLICY = "trace-counterparty-role-v1"
+POLICY = "trace-counterparty-role-v2"
 QUESTION = ("原件已能确定各笔支出的份额，尚未确定其中一处的对方身份。"
             "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
             "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")
@@ -146,7 +146,7 @@ def _role(row, cells):
         raise evidence.Unavailable("not_account")
     # Spaces/hyphens are legal inside a card. Two full runs, or a span longer than a single
     # card with a possible break into complete numbers, must not be joined into one account.
-    if (sum(bool(account_keys.identifier_shape(part)) for part in re.split("[ －-]", text)) > 1
+    if (sum(bool(account_keys.identifier_shape(part)) for part in numbers.SEPARATORS.split(text)) > 1
             or len(key) > 19 and any(account_keys.ACCOUNT_DIGITS <= i <= len(key) - account_keys.ACCOUNT_DIGITS
                                      for i in account_keys._splits(text))):
         raise evidence.Unavailable("number_not_unique")
@@ -219,7 +219,10 @@ def _prepare(case_id, anchor_id, revision):
         record.way, record.amount, record.currency, evidence_pair._when(record))
     text = evidence_trace._asked_text(row)
     key = account_keys.spelling_key(text)
-    if not key or not own or key in own or account_keys.unusable_identifier(row.own_number):
+    # A failed exact lookup is not evidence against own:self. In particular,
+    # spreadsheet formatting may add or drop leading zeros on any alias.
+    if (not key or not own or account_keys.unusable_identifier(row.own_number)
+            or any(trace_review._identifier_match(text, value) != "other" for value in own | {row.own_number})):
         return Prepared("own_number_unproved")
     if number.reused:
         return Prepared("number_reused")

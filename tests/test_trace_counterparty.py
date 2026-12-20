@@ -104,6 +104,8 @@ def test_mixed_opening_does_not_ask_and_known_endpoints_stay_with_rules(client, 
 
 @pytest.mark.parametrize("note,reason", [
     ("转账给 " + A, "number_missing"),
+    ("转账给 0" + A, "own_number_unproved"),
+    ("收款方账号：" + C + "　" + E, "number_not_unique"),
     ("转账给 " + C + " 或 " + E, "number_not_unique"),
     ("转账给 " + C + " " + E, "number_not_unique"),
     ("转账给 6222 0000 3000 0003 6222 0000 5000 0005", "number_not_unique"),
@@ -250,3 +252,15 @@ def test_mirror_is_checked_from_the_original_and_does_not_replace_it(client, mak
     path = db.DATA_DIR / "uploads" / (result["source_id"] + ".csv")
     path.write_bytes(raw.replace(A.encode(), B.encode()))
     assert not role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+
+
+@pytest.mark.parametrize("separator", ["  ", "　", " - ", "＇"])
+def test_another_written_payee_stays_in_the_competition(client, make_case, separator):
+    rival = separator.join(E[i:i+4] for i in range(0, len(E), 4))
+    memo = "收款账号：" + rival
+    [found] = numbers.runs(memo)
+    assert memo[found[0]:found[1]] == rival and found[3] == E
+    cid, anchor, _ = _book(client, make_case, "转账给 " + C + "，" + memo)
+    revision = analysis_snapshot.revision(cid)
+    assert role.prepare(cid, anchor, revision).reason == "number_not_unique"
+    assert not role.verify(cid, anchor, revision, "0" * 64, "YES").supported
