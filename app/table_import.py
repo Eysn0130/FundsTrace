@@ -7734,15 +7734,24 @@ def _scoped_captions():
     return _POSTING_UNITS.get() >= 16
 
 
-@lru_cache(maxsize=1)
-def _caption_tokens():
+@lru_cache(maxsize=2)
+def _caption_tokens(*, linked_owners):
     from .services.decisions.import_balance import _OTHER_BOOK
 
     # Consume the owner and the whole subject together. A counterparty
     # declaration is a boundary even though it supplies no posting value.
-    other = rf"[^\s;,、():=]*?(?:{_OTHER_BOOK.pattern})\s*(?:账户\s*)?"
+    owner = rf"[^\s;,、():=]*?(?:{_OTHER_BOOK.pattern})"
     book = rf"(?:{_POSTING_QUALIFIERS})?(?:入账|记账)\s*(?:金额|账户)?|{_OWN_SIDE}\s*账户"
-    subject = rf"(?:{other}(?:{book})?|{book}|{_ORIGINAL_SUBJECT})"
+    if linked_owners:
+        # Only a complete owner → account → posting → field can consume
+        # these links. Neither punctuation nor a new 本方 subject is a link.
+        link = r"\s*(?:的\s*)?"
+        account = r"账\s*[户号]"
+        posting = rf"(?:(?:本笔|本次|实际)\s*)*(?:入账|记账)(?:{link}(?:金额|{account}))?"
+        other = rf"{owner}(?:{link}{account})?(?:{link}{posting})?(?:\s*的)?"
+    else:
+        other = rf"{owner}\s*(?:账户\s*)?(?:{book})?"
+    subject = rf"(?:{other}|{book}|{_ORIGINAL_SUBJECT})"
     return re.compile(rf"({subject}\s*(?:{_CURRENCY_TERM}|{_MEASURE_TERM}))[^\s;,、]*|[^\s;,、]+", re.I)
 
 
@@ -7750,7 +7759,8 @@ def _caption_words(text):
     """Only top-level separators and assignments delimit a caption's words."""
     text = _declaration_text(_money_label(text))
     end = 0
-    for token in _caption_tokens().finditer(_caption_outline(text)):
+    tokens = _caption_tokens(linked_owners=_POSTING_UNITS.get() >= 17)
+    for token in tokens.finditer(_caption_outline(text)):
         word = text[token.start():token.end()]
         # Fold spaces only within the recognized label, never in the value.
         if token[1]:

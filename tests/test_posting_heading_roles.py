@@ -451,6 +451,10 @@ def test_a_dangling_caption_cannot_be_erased_by_a_clearer_column(caption, reason
     ("对方账户入账币种（港币）；账户币种（美元）；", "入账单位"),
     ("对方账户 入账币种（港币）；账户币种（美元）；", "入账单位"),
     ("交易对方账户 入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("对方账户的 入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("对方账户的入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("对方账号 入账币种（港币）；账户币种（美元）；", "入账单位"),
+    ("对方账号入账币种（港币）；账户币种（美元）；", "入账单位"),
 ])
 def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_case, database, label, unit):
     from app import import_preview_cache
@@ -545,6 +549,9 @@ def _check_currency_hold(client, case, database, captions, scope, positions):
     "交易明细 入账币种（美元）", "原交易 币种：EUR，入账 币种：美元", "对方 入账币种（港币）；入账币种（美元）",
     "入账币种（美元）；对方入账币种（港币）；", "入账币种（美元），对方入账币种（港币）；",
     "入账币种（美元），对方币种（港币）；", "入账币种（美元），原交易 币种：EUR；",
+    "入账币种（美元），对方的 账号 的 入账 币种（港币）；",
+    "对方 账户 的 入账币种（港币） 本方入账币种（美元）；",
+    "对方账号；入账币种（美元）；",
 ])
 def test_space_only_starts_an_independent_posting_role(caption):
     header, row = _posting()
