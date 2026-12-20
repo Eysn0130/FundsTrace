@@ -147,6 +147,8 @@ def admit(case_id, import_id, session, request, choices, revision):
     rejected = [item for item in rejected if item["receipt_id"] not in {entry["receipt_id"] for entry in entries}]
     rejected += [{"receipt_id": receipt, "decision": staged} for receipt, staged in withdrawn
                  if receipt not in {item["receipt_id"] for item in rejected}]
+    from . import imports
+    imports.require_replacement(session, request)
     _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])
     for entry in entries:
         if (entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
@@ -212,7 +214,7 @@ def previous_question(staged):
              import_columns.PROGRESS_COLUMN_VERSION, import_columns.IDENTITY_COLUMN_VERSION))
 
 
-def _confirmation_valid(session, revision, position, staged):
+def _confirmation_valid(session, revision, position, staged, *, explain_source=False):
     """A previous column question can nominate a manual choice, never a new proof."""
     from . import imports
     from .decisions import import_columns, import_queue
@@ -235,7 +237,7 @@ def _confirmation_valid(session, revision, position, staged):
         if scope["member_path"] not in members or position != (
                 f"{revision[:12]}:{members.index(scope['member_path'])}:{scope['header_row']}:c{column}"):
             return False
-    region = import_queue._whole_region(session["case_id"], session["import_id"], scope)
+    region = import_queue._whole_region(session["case_id"], session["import_id"], scope, explain_source=explain_source)
     return bool(region and column in region.headings
                 and not import_queue._private_identity(region.headings[column])
                 and staged.get("header_sha256") == import_queue._header_digest(region.headings)
@@ -331,12 +333,12 @@ def suggestion(session, revision, position, staged):
     if staged["field"] == "direction" and staged["basis"] != RULED:
         from .decisions import import_queue
 
-        region = import_queue._whole_region(session["case_id"], session["import_id"], staged["scope"])
+        region = import_queue._whole_region(session["case_id"], session["import_id"], staged["scope"], explain_source=True)
         if import_queue._direction_refusal(region, staged["column"], require_pair=False):
             return None
     if (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS and staged["basis"] != RULED
             and (previous_question(staged) or staged["admission"] == "confirm_required")
-            and not _confirmation_valid(session, revision, position, staged)):
+            and not _confirmation_valid(session, revision, position, staged, explain_source=True)):
         return None
     return import_agreement.current(staged, ready=session["stage"] == "ready")
 

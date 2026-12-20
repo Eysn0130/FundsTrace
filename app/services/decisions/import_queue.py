@@ -829,7 +829,7 @@ def _region_binding(case_id, import_id, scope):
                                            "region_last_row")}}
 
 
-def _whole_region(case_id, import_id, scope):
+def _whole_region(case_id, import_id, scope, *, explain_source=False):
     """The ledger cells over the whole region, read back from the retained original;
     None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
     row unknown, past the evidence read's cell limit, or the original gone): the shape cannot be told
@@ -840,7 +840,7 @@ def _whole_region(case_id, import_id, scope):
         return ()
     binding = _region_binding(case_id, import_id, scope)
     try:
-        region = evidence_import._read(binding, allow_committed=True)
+        region = evidence_import._read(binding, allow_committed=True, explain_source=explain_source)
     except evidence_import.Unavailable as refused:
         return None if refused.args[:1] == ("stale",) else ()
     except ValueError:
@@ -1427,7 +1427,7 @@ def _terminal_positions(case_id, import_id, revision):
     from .. import import_ready_evidence, imports
 
     records = db.q_raw("""select case_id, import_id, stage, request_json, result_json, source_state,
-                                suffix, created_at, expires_at, sha256, size_bytes
+                                suffix, created_at, expires_at, sha256, size_bytes, revoked_revision
                          from import_sessions where case_id=? and import_id=? and stage in ('ready','done')""",
                        [int(case_id), import_id])
     if not records or not revision or _bound_revision(records[0], explain=True) != revision:
@@ -1595,10 +1595,11 @@ def _staged_for_display(case_id, import_id, revision, session=None):
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
-    from .. import import_column_decision, imports
+    from .. import imports
 
     try:
         imports._source(session)
+        return _display_decisions(session, revision, rows), None
     except ServiceError as error:
         if not rows or error.code not in ("source_missing", "source_changed"):
             raise
@@ -1606,6 +1607,12 @@ def _staged_for_display(case_id, import_id, revision, session=None):
         # position, any confirmation or authority to replace the batch.
         return [{**json.loads(row["decision_json"]), "position": row["position"], "status": "superseded"}
                 for row in rows], error.code
+
+
+def _display_decisions(session, revision, rows):
+    from .. import import_column_decision
+
+    case_id, import_id = session["case_id"], session["import_id"]
     if _bound_revision(_session_state(case_id, import_id), explain=True) != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     request = json.loads(session["request_json"] or "{}")
@@ -1622,7 +1629,7 @@ def _staged_for_display(case_id, import_id, revision, session=None):
             original["agreement"] = {"admitted": False, "reason": "investigation_unserved"}
         decisions.append({"position": row["position"], **(current or original),
                           "status": "suggested" if current else "superseded"})
-    return decisions + import_column_decision.listed(request), None
+    return decisions + import_column_decision.listed(request)
 
 
 def _prune(case_id):

@@ -692,7 +692,7 @@ def _load(session, member_path, header_row, last):
                   written=written, accepted_rows=accepted, doubted=doubted)
 
 
-def _read(binding, *, allow_committed=False):
+def _read(binding, *, allow_committed=False, explain_source=False):
     """The region a binding names, read whole from the retained original of the bound preview.
 
     The preview revision is checked before and after the read and on every
@@ -711,6 +711,14 @@ def _read(binding, *, allow_committed=False):
     key = tuple(binding[name] for name in _BOUND)
     case_id, import_id, revision, digest, member_path, header_row, last = key
 
+    def unavailable(error, reason):
+        # The field history consumer must distinguish an observed file
+        # conflict from a stale choice, even on the final cache-hit check.
+        if explain_source and isinstance(error, ServiceError) and error.code in (
+                "source_missing", "source_changed", "source_unreadable", "reread_source_changed"):
+            raise error
+        raise Unavailable(reason) from None
+
     def current():
         try:
             session = imports._session(case_id, import_id)
@@ -718,12 +726,12 @@ def _read(binding, *, allow_committed=False):
                 # Only the program's late shape check can read this source.
                 # MCP and the ordinary preview endpoints retain ready-only grants.
                 from . import import_queue
-                if import_queue._bound_revision(session) != revision:
+                if import_queue._bound_revision(session, explain=explain_source) != revision:
                     raise Unavailable("stale")
             else:
                 import_ready_evidence.require_revision(session, revision)
-        except ServiceError:
-            raise Unavailable("stale") from None
+        except ServiceError as error:
+            unavailable(error, "stale")
         if session["sha256"] != digest:
             raise Unavailable("stale")
         return session
@@ -737,14 +745,14 @@ def _read(binding, *, allow_committed=False):
             cached = _load(session, member_path, header_row, last)
         except Unavailable:
             raise
-        except (*_READ_ERRORS, ServiceError):
-            raise Unavailable("source_unreadable") from None
+        except (*_READ_ERRORS, ServiceError) as error:
+            unavailable(error, "source_unreadable")
     # Verify the retained bytes even on a hit. The preview can be replaced
     # while the file is being read, so check the revision again afterwards.
     try:
         imports._source(session)
-    except ServiceError:
-        raise Unavailable("stale") from None
+    except ServiceError as error:
+        unavailable(error, "stale")
     current()
     if missing:
         with _CACHE_LOCK:

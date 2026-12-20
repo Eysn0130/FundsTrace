@@ -40,7 +40,7 @@ _USER_DECISIONS = ("_source_column_edits_v1", "_owner_selected_posting_rows_v1",
 
 def _old(case_id, import_id):
     with db._lock:
-        rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
+        rows = db.q_raw("""select s.*,o.batch_id active_batch_id from import_sessions s join import_source_operations o
             on o.case_id=s.case_id and o.source_id=s.import_id and o.active
             where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""",
                         [int(case_id), import_id])
@@ -137,6 +137,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
     if not manual and old["revoked_revision"] == revision:
         raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新核对字段")
+    binding = imports.replacement_binding(old)
     batch = [] if manual else _late(old, revision, choices)
     if any(import_column_decision.previous_question(decision) for _, decision in batch):
         if ready_revision is None:
@@ -154,7 +155,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         earlier = []
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
-                                       replacing=frozenset({import_id}), review_of=import_id)
+                                       replacing=frozenset({import_id}), review_of=import_id, review_binding=binding)
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
