@@ -38,7 +38,7 @@ function argumentsOf(args) {
     assert.ok(['--mode', '--fixture'].includes(key) && !values[key] && value); values[key] = value;
   }
   assert.ok(path.isAbsolute(installRoot) && path.isAbsolute(values['--fixture']));
-  assert.ok(['seed', 'verify'].includes(values['--mode']));
+  assert.ok(['seed', 'seed-current', 'verify', 'verify-upgrade', 'freeze-prior', 'check-prior'].includes(values['--mode']));
   return { installRoot: path.resolve(installRoot), fixture: path.resolve(values['--fixture']), mode: values['--mode'] };
 }
 function fixtureCsv(isolated = false) {
@@ -277,23 +277,97 @@ async function analysis(ready, imported) {
   checks.upgradedAtomicCanvas = true; return checks;
 }
 
+// A prior library is never the new client's default. Only the disposable compatibility
+// copy is opened with the newer reader. The installed client creates its own data-v2.
+function fixtureRuns(userRoot, fixture, mode) {
+  const prior = path.join(userRoot, 'data'), current = path.join(userRoot, 'data-v2');
+  switch (mode) {
+    case 'seed': return [{ mode:'seed', fixture, dataDir:prior, prior:true }];
+    case 'seed-current': return [{ mode:'seed', fixture, dataDir:current }];
+    case 'verify': return [{ mode, fixture, dataDir:current }];
+    case 'verify-upgrade': return [
+      { mode:'verify', fixture, dataDir:path.join(fixture, 'prior-copy') },
+      { mode:'verify', fixture:path.join(fixture, 'current'), dataDir:current, packageFixture:fixture },
+    ];
+    default: assert.fail('UNKNOWN_FIXTURE_MODE');
+  }
+}
+
+// DuckDB can checkpoint on every old-client launch. Freeze after its last clean
+// exit. Copy only this fixture's closed database and two registered originals,
+// never a user tree, and never into the new client's data-v2.
+async function priorLibrary(userRoot, fixture, freeze) {
+  const prior = path.join(userRoot, 'data'), copy = path.join(fixture, 'prior-copy');
+  const closed = path.join(fixture, 'closed-prior.sha256');
+  for (const dir of [fixture, prior, path.join(prior, 'uploads')]) assert.ok((await fs.lstat(dir)).isDirectory());
+  await assert.rejects(fs.lstat(path.join(prior, 'fund.duckdb.wal')), { code:'ENOENT' });
+  const stored = JSON.parse(await fs.readFile(path.join(fixture, 'snapshot.json'), 'utf8'));
+  assert.equal(digest(await fs.readFile(path.join(fixture, 'legacy.fundcase'))), stored.packageSha256);
+  assert.equal(stored.sources.length, 2);
+  assert.equal(new Set(stored.sources.map(item => item.sourceId)).size, 2);
+  const files = ['fund.duckdb'];
+  for (const entry of stored.sources) {
+    assert.match(entry.sourceId, /^[0-9a-f]{32}$/);
+    assert.equal(entry.relative, `uploads/${entry.sourceId}.csv`);
+    files.push(entry.relative);
+  }
+  if (freeze) {
+    await assert.rejects(fs.lstat(path.join(userRoot, 'data-v2')), { code:'ENOENT' });
+    await fs.mkdir(copy); await fs.mkdir(path.join(copy, 'uploads'));
+  }
+  for (const [i, relative] of files.entries()) {
+    const file = path.join(prior, relative);
+    assert.ok((await fs.lstat(file)).isFile());
+    const bytes = await fs.readFile(file);
+    if (i) assert.equal(digest(bytes), stored.sources[i - 1].sha256);
+    else if (freeze) await fs.writeFile(closed, digest(bytes), { flag:'wx' });
+    else assert.equal(digest(bytes), await fs.readFile(closed, 'utf8'));
+    if (freeze) await fs.writeFile(path.join(copy, relative), bytes, { flag:'wx' });
+  }
+  if (freeze) await assert.rejects(fs.lstat(path.join(userRoot, 'data-v2')), { code:'ENOENT' });
+}
+
 async function main() {
   assert.equal(process.platform, 'win32'); assert.equal(process.arch, 'x64');
   assert.equal(process.env.GITHUB_ACTIONS, 'true'); assert.ok(Number(process.versions.node.split('.')[0]) >= 22);
   const args = argumentsOf(process.argv.slice(2));
   assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));
-  const userRoot = path.join(process.env.APPDATA, 'FundsTrace'), dataDir = path.join(userRoot, 'data-v2');
+  const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'), SENTINEL);
   assert.equal((await fs.lstat(userRoot)).isSymbolicLink(), false);
   assert.ok(within(os.tmpdir(), args.fixture) && !within(userRoot, args.fixture) && !within(args.installRoot, args.fixture));
+  if (args.mode === 'freeze-prior' || args.mode === 'check-prior') {
+    stage = 'priorLibraryFiles';
+    await priorLibrary(userRoot, args.fixture, args.mode === 'freeze-prior');
+    process.stdout.write('{"priorLibraryFiles":true}\n');
+    return;
+  }
+  const results = [];
+  for (const run of fixtureRuns(userRoot, args.fixture, args.mode)) {
+    results.push(await exercise({ ...run, installRoot:args.installRoot }));
+  }
+  const [checks, current] = results;
+  if (current) {
+    assert.deepEqual(current, checks);
+    checks.upgradedDefaultLibraryVerified = true;
+  }
+  process.stdout.write(`${JSON.stringify(checks)}\n`);
+}
+
+async function exercise(args) {
+  const { dataDir } = args;
   if (args.mode === 'seed') await fs.mkdir(args.fixture);
   assert.equal((await fs.lstat(args.fixture)).isSymbolicLink(), false);
-  const snapshotFile = path.join(args.fixture, 'snapshot.json'), packageFile = path.join(args.fixture, 'legacy.fundcase');
+  assert.equal((await fs.lstat(dataDir)).isDirectory(), true);
+  if (args.prior) await assert.rejects(fs.lstat(path.join(path.dirname(dataDir), 'data-v2')), { code:'ENOENT' });
+  else assert.ok((await fs.lstat(path.join(dataDir, 'fund.duckdb'))).isFile());
+  const snapshotFile = path.join(args.fixture, 'snapshot.json');
+  const packageFile = path.join(args.packageFixture || args.fixture, 'legacy.fundcase');
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(FUND_|FUNDS_TRACE_|PYTHON|NODE_OPTIONS$)/i.test(name)));
   const config = launchConfig({ packaged: true, resourcesPath: path.join(args.installRoot, 'resources'), dataDir, env });
   // Seeding drives the prior release's backend as its own Main did: its bootstrap takes exactly protocol, token,
   // dataDir and synthetic, so the knowledge base's optional paths (added in 0.2.1) stay out of it.
-  if (args.mode === 'seed') delete config.knowledge;
+  if (args.prior) delete config.knowledge;
   const owned = []; let current;
   const boot = async () => {
     const instance = {};
@@ -323,7 +397,9 @@ async function main() {
     stage = `${args.mode}BackendReady`; let ready = await boot();
     if (args.mode === 'seed') {
       const cases = (await json(ready, '/api/v1/cases')).items;
-      assert.ok(cases.length <= 1 && cases.every(item => item.name === '默认案件'));
+      assert.deepEqual(cases.map(({ id, name }) => ({ id, name })), [{ id:'1', name:'默认案件' }]);
+      const empty = await json(ready, '/api/v1/cases/1/stats');
+      assert.deepEqual([empty.flows, empty.accounts, empty.batches, empty.amount_total, empty.amount_totals], [0, 0, 0, '0.00', []]);
       const create = async name => (await json(ready, '/api/v1/cases', post({ name }), 201)).id;
       const emptyCaseId = await create(EMPTY_CASE), caseId = await create(CASE), otherId = await create(OTHER_CASE);
       stage = 'priorPublicImport';
@@ -353,20 +429,23 @@ async function main() {
       stage = 'upgradedRereadSettled'; await settledRereads(ready, stored); checks.upgradedRereadSettled = true;
       stage = 'upgradedOriginalFacts'; await verifyOriginal(ready, stored, dataDir, true);
       checks.upgradedFactsUnchanged = true; checks.upgradedCanvasAndTracking = true; checks.upgradedSourceFilesUnchanged = true;
-      stage = 'legacyPackageImport'; const exported = await fs.readFile(packageFile); assert.equal(digest(exported), stored.packageSha256);
+      // Even in the independently seeded current library, import the actual prior export.
+      stage = 'legacyPackageImport';
+      const legacy = args.packageFixture ? JSON.parse(await fs.readFile(path.join(args.packageFixture, 'snapshot.json'), 'utf8')) : stored;
+      const exported = await fs.readFile(packageFile); assert.equal(digest(exported), legacy.packageSha256);
       const body = new FormData(); body.append('file', new Blob([exported]), 'synthetic-prior.fundcase');
       const importedResult = await json(ready, '/api/cases/import', { method: 'POST', body });
-      const imported = await importedMatches(ready, stored.original, String(importedResult.case_id)); checks.legacyPackageRoundTrip = true;
+      const imported = await importedMatches(ready, legacy.original, String(importedResult.case_id)); checks.legacyPackageRoundTrip = true;
       stage = 'upgradedAnalysis'; Object.assign(checks, await analysis(ready, imported));
       await verifyOriginal(ready, stored, dataDir, true); await stop();
       stage = 'upgradedEofReopen'; ready = await boot(); await settledRereads(ready, stored); await verifyOriginal(ready, stored, dataDir, true); await stop(); checks.upgradedEofReopened = true;
     }
   } finally { for (const instance of owned) await instance.backend.stop(); }
-  process.stdout.write(`${JSON.stringify(checks)}\n`);
+  return checks;
 }
 if (require.main === module) main().catch(error => {
   // Keep assertion bodies, process diagnostics and local paths out of CI logs.
   const line = String(error.stack || '').match(/upgrade-data-smoke\.cjs:(\d+):/)?.[1] || '0';
   process.stderr.write(`Upgrade data smoke failed at ${stage} line ${line}.\n`); process.exitCode = 1;
 });
-module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads };
+module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads, fixtureRuns, priorLibrary };

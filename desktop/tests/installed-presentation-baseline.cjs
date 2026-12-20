@@ -33,6 +33,15 @@ function preferencesFrom(bytes, expected, windowRequired) {
   return values;
 }
 
+// The old selection cannot exist in an untouched data-v2. Derive the exact
+// post-startup bytes from the old client's validated file, before the upgrade.
+function expectedDefaultCaseSha256(bytes) {
+  const next = JSON.parse(bytes);
+  assert.notEqual(next.fund_case, '1', 'PRESENTATION_BASELINE_REQUIRES_PRIOR_SELECTION');
+  next.fund_case = '1';
+  return hash(`${JSON.stringify(next)}\n`);
+}
+
 function windowMatchesNative(values, native) {
   const saved = readWindowState(values.fund_window_state);
   assert.ok(saved && saved.maximized === false, 'PRESENTATION_BASELINE_RESTORED_WINDOW');
@@ -130,9 +139,10 @@ async function runInstalledPresentationBaseline({ config, primary, evaluate, rea
     return bytes;
   });
   return { priorVersion:expected.version, originalSha256:hash(original), baselineSha256:hash(final),
+    expectedDefaultCaseSha256:expectedDefaultCaseSha256(final),
     originalPreferencesUnchanged:true, onlyExpectedKeys:true, windowStateMatchesNative:true,
     windowStateRendererReadable:false, nativeUserResizeObserved:true, nativeCaptionCloseObserved:true,
     processExitedZero:true, backendReleased:true, closePreservedPreferenceBytes:true };
 }
 
-module.exports = { baselineConfig, runInstalledPresentationBaseline };
+module.exports = { baselineConfig, runInstalledPresentationBaseline, expectedDefaultCaseSha256 };

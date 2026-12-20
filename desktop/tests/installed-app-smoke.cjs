@@ -1,6 +1,6 @@
 'use strict';
 // CI-only installed EXE smoke. Never import Main, inspect request headers, or log CDP payloads.
-// Usage: node installed-app-smoke.cjs <absolute-install-root> --report <absolute-json> [--screenshot <absolute-png>] [--startup-close | --fresh-startup | --presentation-baseline <absolute-config>]
+// Usage: node installed-app-smoke.cjs <absolute-install-root> --report <absolute-json> [--screenshot <absolute-png>] [--startup-close | --fresh-startup | --upgrade-startup | --presentation-baseline <absolute-config>]
 const assert = require('node:assert/strict');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -518,9 +518,12 @@ function readImportEntry() {
     enabled:input?.disabled===false};
 }
 function argumentsOf() {
-  const input = process.argv.slice(2), startupClose = input.includes('--startup-close'), freshStartup = input.includes('--fresh-startup');
-  for (const flag of ['--startup-close', '--fresh-startup']) assert.ok(input.filter(value => value === flag).length <= 1);
-  const args = input.filter(value => !['--startup-close', '--fresh-startup'].includes(value));
+  const input = process.argv.slice(2), startupClose = input.includes('--startup-close'), upgradeStartup = input.includes('--upgrade-startup');
+  const flags = ['--startup-close', '--fresh-startup', '--upgrade-startup'];
+  assert.ok(input.filter(value => flags.includes(value)).length <= 1);
+  const args = input.filter(value => !flags.includes(value));
+  // Both first starts must prove an empty current library before any current fixture is seeded.
+  const freshStartup = input.includes('--fresh-startup') || upgradeStartup;
   assert.ok(args.length === 3 || args.length === 5 || args.length === 7);
   const installRoot = args.shift(), values = {};
   while (args.length) {
@@ -534,7 +537,7 @@ function argumentsOf() {
   assert.ok([startupClose, freshStartup, values['--update-fixture'], values['--production-update'], values['--presentation-baseline']].filter(Boolean).length <= 1);
   return { installRoot: path.resolve(installRoot), reportPath: values['--report'], screenshot: values['--screenshot'],
     updateFixture: values['--update-fixture'], productionUpdate: values['--production-update'],
-    presentationBaseline:values['--presentation-baseline'], startupClose, freshStartup };
+    presentationBaseline:values['--presentation-baseline'], startupClose, freshStartup, upgradeStartup };
 }
 function within(root, value) {
   const relative = path.relative(root, value);
@@ -823,15 +826,19 @@ async function observeInstalledBackend(installRoot, instance, origin) {
     }, 15000);
   };
 }
-async function assertStartupData(userRoot, freshStartup) {
+async function assertStartupData(userRoot, freshStartup, { presentationBaseline, productionUpdate, upgradeStartup } = {}) {
   assert.equal(await fs.readFile(path.join(userRoot, 'installer-lifecycle-sentinel.txt'), 'utf8'), SENTINEL);
-  if (freshStartup) {
-    const root = await fs.lstat(userRoot);
-    assert.ok(root.isDirectory() && !root.isSymbolicLink(), 'FRESH_USER_ROOT');
+  assert.ok((await fs.lstat(userRoot)).isDirectory(), 'OWNED_USER_ROOT');
+  if (presentationBaseline || productionUpdate || upgradeStartup) {
+    assert.ok((await fs.lstat(path.join(userRoot, 'data'))).isDirectory());
+    assert.ok((await fs.lstat(path.join(userRoot, 'data', 'fund.duckdb'))).isFile());
+    assert.ok((await fs.lstat(path.join(userRoot, 'preferences.json'))).isFile());
+    await assert.rejects(fs.lstat(path.join(userRoot, 'data-v2')), { code:'ENOENT' });
+  } else if (freshStartup) {
     // lstat also rejects a dangling link: a fresh GUI must create its own state.
-    for (const relative of ['data-v2', 'preferences.json'])
+    for (const relative of ['data', 'data-v2', 'preferences.json'])
       await assert.rejects(fs.lstat(path.join(userRoot, relative)), { code:'ENOENT' });
-  } else assert.ok((await fs.stat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
+  } else assert.ok((await fs.lstat(path.join(userRoot, 'data-v2', 'fund.duckdb'))).isFile());
 }
 async function readPresentationPreferences(userRoot) {
   // The lifecycle sentinel binds this path to the disposable CI user above.
@@ -876,7 +883,7 @@ async function restorePresentationPreferences(snapshot) {
     const value = argumentsOf();
     assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));
     const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
-    await assertStartupData(userRoot, value.freshStartup);
+    await assertStartupData(userRoot, value.freshStartup, value);
     if (!value.freshStartup && !value.updateFixture && !value.productionUpdate && !value.presentationBaseline)
       presentationPreferences = await readPresentationPreferences(userRoot);
     // Synthetic test data: long current-client journeys never start a real model download.
@@ -891,11 +898,11 @@ async function restorePresentationPreferences(snapshot) {
   productionUpdate = !!config.productionUpdate;
   const priorClientOnly = productionUpdate || !!config.presentationBaseline || config.freshStartup;
   if (config.freshStartup) {
-    report.mode = 'fresh-startup';
-    report.checks.freshStateInitiallyAbsent = true;
+    report.mode = config.upgradeStartup ? 'upgrade-startup' : 'fresh-startup';
+    report.checks[config.upgradeStartup ? 'onlyPriorLibraryPresent' : 'freshStateInitiallyAbsent'] = true;
     report.limits = { windowsServerAutomationOnly:true, windows10And11Interactive:false,
       actualSystemDpiValidated:false, importRecovery:false, firstNormalGuiBeforeSeed:true,
-      preferencesWrittenOnlyByInstalledClient:true, preferencesRestoredByHelper:false };
+      preferencesWrittenOnlyByInstalledClient:!config.upgradeStartup, preferencesRestoredByHelper:false };
   }
   if (config.startupClose) report.limits = { windowsServerAutomationOnly:true, windows10And11Interactive:false,
     actualSystemDpiValidated:false, importRecovery:false, startupBusinessRendererIntentionallyPaused:true,
@@ -1146,6 +1153,11 @@ async function restorePresentationPreferences(snapshot) {
     }, 15000);
   });
   if (config.startupClose) { report.status = 'passed'; return; }
+  if (config.presentationBaseline || config.productionUpdate) await check('priorCaseSelected', async () => {
+    assert.equal(await evaluate(`state.cases.find(item => item.id === state.caseId)?.name === ${JSON.stringify(COMPATIBILITY_CASES[0])}
+      && String(state.caseId) === document.querySelector('#caseSelect').value
+      && String(state.caseId) === window.FundsDesktopPreferences.getItem('fund_case')`), true);
+  });
   if (config.freshStartup) {
     await check('authenticatedWorkspaceLoaded', async () => {
       assert.equal(await evaluate(`(async () => {
@@ -1162,6 +1174,10 @@ async function restorePresentationPreferences(snapshot) {
       assert.equal(denied.status, 403); await denied.arrayBuffer();
     });
     report.checks.defaultCaseEmpty = true;
+    if (config.upgradeStartup) await check('defaultCaseSelected', async () => {
+      assert.equal(await evaluate(`String(state.caseId) === '1' && document.querySelector('#caseSelect').value === '1'
+        && window.FundsDesktopPreferences.getItem('fund_case') === '1'`), true);
+    });
     await check('activationFree', async () => {
       assert.equal(await evaluate(`(async () => {
         const response = await fetch('/api/license/info'); if (!response.ok) return false;
