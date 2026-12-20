@@ -12,6 +12,7 @@ v11 checked only selected holder names and moved bilingual captions as subjects.
 v12 retained the former posting qualifiers, caption splits and balance roles.
 v13 left trailing caption separators attached and read only colon-delimited balance scales.
 v14 still split adjacent declarations before separating the table title.
+v15 could discard an unread comma-separated value or miss the label after a title.
 Correcting those here would invalidate a comparison against an old ready session.
 """
 from collections import Counter, defaultdict
@@ -19,7 +20,7 @@ from datetime import datetime
 from decimal import Decimal
 
 
-REPLAYABLE = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+REPLAYABLE = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
 
 
 def saved(version, current):
@@ -52,7 +53,7 @@ def inverted(version, members, breaks, *, unlocated):
     """Return exactly the former flag overrides by (member, physical row)."""
     if type(version) is not int or version not in REPLAYABLE:
         raise ValueError("Expected a historical amount-sign version")
-    if version in (6, 7, 8, 9, 10, 11, 12, 13, 14):
+    if version in (6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
         from .table_amount_sign import flag_inverted_segments
         return {} if unlocated else flag_inverted_segments(members, breaks, version)
     if version == 3 or (version == 5 and unlocated):

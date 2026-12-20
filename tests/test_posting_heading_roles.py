@@ -250,7 +250,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
         revised = review.raise_for_status().json()
         assert not revised["automatic"] and facts(database, case) == before
         result = complete(client, case, revised, ready=True)["result"]
-        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v15"
+        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v16"
         cold_reopen(database)
         assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"], r["balance"])
                 for r in _observations(client, case)] == expected
@@ -265,7 +265,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
     result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
     if interrupted:
-        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v15"
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v16"
         client.delete(base + f"/sources/{key}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()
         cold_reopen(database)
@@ -623,3 +623,18 @@ def test_v14_retains_the_effect_of_a_title_before_two_posting_currencies():
         assert _directions(_parse(top, [header, row], reading=13))[-1] == "invalid_currency"
         assert _directions(_parse(top, [header, row], reading=14))[-1] == ("SYN-P", "SYN-A", "1.00", previous)
         assert _directions(_parse(top, [header, row]))[-1] == "invalid_currency"
+
+
+def test_spaced_title_and_unread_currency_list_replay_before_rechecking():
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    for label, old14, old15 in [
+        ("交易明细 入账币种（美元）；入账币种（港币）；", "HKD", "HKD"),
+        ("币种：美元，未知；", None, "USD"),
+        ("币种：美元，缅元；", None, "USD"),
+    ]:
+        top = [label] + [""] * (len(header) - 1)
+        for version, currency in [(14, old14), (15, old15), (True, None)]:
+            expected = ("SYN-P", "SYN-A", "1.00", currency) if currency else "invalid_currency"
+            assert _directions(_parse(top, [header, row], reading=version))[-1] == expected

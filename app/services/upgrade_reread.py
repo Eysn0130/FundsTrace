@@ -154,13 +154,15 @@ from .cases import ServiceError
 #      clauses and the monetary role of balance headings with assigned units.
 #  41  amount-sign-reading-v15: retain independent declarations before
 #      and after a title in the same physical cell.
-REREAD_GENERATION = 41
+#  42  amount-sign-reading-v16: keep spaced posting subjects and
+#      unresolved currency lists in the frozen physical evidence.
+REREAD_GENERATION = 42
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {41: "f3ddf983e493dd3b7da2d55fbbb00404"}
+READINGS_PINNED = {42: "117ae8eaf087ad1157a2de7a3ab5e83e"}
 
 
 def readings_digest():
