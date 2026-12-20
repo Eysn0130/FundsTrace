@@ -532,7 +532,20 @@ def _proven(case_id, account, anchor, direction):
                 return pending("order_unknown", [*today, *earlier])
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
-    return next((item for item in decisions if item.get("_currency_break")), decisions[0])
+    result = next((item for item in decisions if item.get("_currency_break")), decisions[0])
+    if result["status"] == "proven" and db.q_raw("""select 1 from import_records
+            where case_id=? and disposition in ('unresolved','review') limit 1""", [case_id]):
+        # The selected IDs agree in every placement. Use the actual bounds,
+        # not the whole days used to preselect posted records.
+        reverse_span = _clock_span(reverse[0], reverse_dated, _minutes(case_id, reverse)) if reverse else None
+        left, right = (edge_span, reverse_span) if before else (reverse_span, edge_span)
+        limits = (left[0] if left else datetime.min, right[1] if right else datetime.max)
+        ends = [_clock_span(row, dated, minutes) for row in [anchor, *result["rows"]]]
+        step = (min(low for low, _ in ends), max(high for _, high in ends))
+        amount = money_decimal(anchor["amount"]) if result["rule"] == "exact_amount" else None
+        if _unposted_competes(case_id, account, anchor, step, limits, amount):
+            return {**pending("order_unknown", result["candidates"]), "_unposted": True}
+    return result
 
 
 # A bare clock is some local time, from UTC-12 to UTC+14: the instant of a bare clock L lies in
@@ -583,16 +596,17 @@ def _opposing_spans(case_id, rows, zoned):
                              for row in rows])
     minutes = time_precision.whole_minutes(case_id, {int(row["id"]): row["stamp"] for row in rows})
     for row in rows:
-        first = last = transaction_time.parsed(row["stamp"])
-        if int(row["id"]) in dated:
-            first, last = datetime.combine(first.date(), time.min), datetime.combine(first.date(), time.max)
-        elif first.microsecond == 0:
-            # Shown times are cut: a second, or a whole minute when the cell writes none (v21, T2).
-            last = _shift(first, timedelta(seconds=59, microseconds=999_999) if int(row["id"]) in minutes
-                          else timedelta(microseconds=999_999))
-        if (row["trade_time_utc"] is not None) != zoned:
-            first, last = (_shift(first, -_AHEAD), _shift(last, _BEHIND)) if zoned else (_shift(first, -_BEHIND), _shift(last, _AHEAD))
+        key = int(row["id"])
+        first, last = _written_span(transaction_time.parsed(row["stamp"]), key in dated, key in minutes)
+        first, last = _on_basis(first, last, row["trade_time_utc"] is not None, zoned)
         yield str(row["id"]), _shift(first, -_SKEW), _shift(last, _SKEW)
+
+
+def _on_basis(first, last, utc, zoned):
+    if utc == zoned:
+        return first, last
+    before, after = (_AHEAD, _BEHIND) if zoned else (_BEHIND, _AHEAD)
+    return _shift(first, -before), _shift(last, after)
 
 
 def group_competition(case_id, account, observations):
@@ -645,6 +659,85 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
 def _keeps_ledger(case_id, account):
     """Whether the case holds records of the account's own ledger (its own column names it)."""
     return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
+
+
+def journal_movements(case_id, *, batch_id=None):
+    """Active gaps for proof, or the changed batch (including withdrawals) for invalidation."""
+    from . import balance_chain
+    scope = "o.active is distinct from false" if batch_id is None else "o.batch_id=?"
+    with db.raw_rows(f"""select r.reason_code,json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
+                json_extract_string(r.details_json,'$.balance_chain_row') facts,
+                json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and r.disposition in ('unresolved','review') and {scope}""",
+            [case_id] if batch_id is None else [case_id, batch_id]) as records:
+        for record in records:
+            evidence = json.loads(record["evidence"] or "{}")
+            raw = evidence.get("row") or {}
+            issues = {record["reason_code"], *evidence.get("issues", ())}
+            key, entry = balance_chain.pending_entry(record["facts"])
+            if raw.get("self_account"):
+                key = (balance_chain.account_key(raw["self_account"]), raw.get("currency") or "")
+            if key and "invalid_currency" in issues:
+                key = (key[0], "")
+            endpoints = {raw.get("payer_account"), raw.get("payee_account"),
+                         (evidence.get("counterparty") or {}).get("account")} - {"", None}
+            value = raw.get("amount")
+            if value is None and entry.movements:
+                value = entry.movements[0]
+            yield key, endpoints, raw, issues, value, record
+
+
+def _journal_clock(raw, issues, record):
+    """Keep a rival's amount and time on the same physical row, even without a posted direction."""
+    if "conflicting_time" in issues:
+        return None, False
+    if raw:
+        return transaction_time.clock(raw), raw.get("trade_time_utc") is not None
+    if not record["time_evidence_limited"]:
+        from .table_import import _time
+        clocks = {(item.get("wall_clock"), item.get("utc"))
+                  for item in json.loads(record["time_evidence"] or "{}").get("values", ())
+                  if item["role"] in {"transaction", "unspecified"}}
+        if len(clocks) == 1:
+            wall, utc = clocks.pop()
+            return transaction_time.clock({"trade_time_utc": utc, "trade_time": _time(wall) if wall else None}), bool(utc)
+    return None, False
+
+
+def _unposted_competes(case_id, account, anchor, step, limits, amount):
+    """Any movement within the step, but only a rival amount in the wider uniqueness window."""
+    from . import balance_chain, mirror_pairs
+    own = anchor.get("raw_self_account") if anchor.get("self_account") == account else None
+    own = own or account
+    digest = balance_chain.account_key(own)
+    currency, zoned = anchor["currency"], anchor.get("trade_time_utc") is not None
+    overlaps = mirror_pairs._unresolved_movements(case_id)
+    if overlaps(own, currency, zoned, *(step if amount is not None else limits)):
+        return True
+    # The shared index is keyed by the reporting book only, without an
+    # amount. Also check the opposite endpoint and exact reverse rivals.
+    for key, endpoints, raw, issues, value, record in journal_movements(case_id):
+        if key and key[1] not in (currency, ""):
+            continue
+        local = key and key[0] == digest
+        if not local and not endpoints.intersection((own, account)):
+            continue
+        rival = amount is None or "conflicting_amount" in issues or value is None or abs(Decimal(value)) == amount
+        if local and (amount is None or not rival):
+            continue
+        stamp, utc = _journal_clock(raw, issues, record)
+        if stamp is None:
+            return True
+        low, high = limits if rival else step
+        if not local:
+            low, high = _shift(low, -_SKEW), _shift(high, _SKEW)
+        minute = not stamp.second and not stamp.microsecond and not time_precision.writes_seconds(record, stamp=stamp)
+        span = _written_span(stamp, not utc and stamp.time() == time.min, minute)
+        if _overlap(_on_basis(*span, utc, zoned), (low, high)):
+            return True
+    return False
 
 
 def _untimed(case_id, account, currency, amount=None):
@@ -850,10 +943,14 @@ def _minutes(case_id, rows):
 
 
 def _clock_span(row, dated, minutes):
-    stamp = transaction_time.clock(row)
-    if int(row["id"]) in dated:
+    key = int(row["id"])
+    return _written_span(transaction_time.clock(row), key in dated, key in minutes)
+
+
+def _written_span(stamp, day, minute):
+    if day:
         return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
-    if int(row["id"]) in minutes:
+    if minute:
         return stamp, stamp.replace(second=59, microsecond=999999)
     # A displayed second is truncated. Only a retained subsecond
     # distinguishes postings within that second.
@@ -1177,6 +1274,7 @@ def _proof(case_id, account, anchor, decision, direction):
     from . import balance_chain, principal, principal_ledger
     if decision.get("status") != "proven" or decision.get("rule") not in ("exact_amount", "exact_sum"):
         return None
+    anchor = trace_anchor(case_id, account, anchor, direction)
     chosen = [int(row["id"]) for row in decision["rows"]]
     before = direction == "source"
     currency = anchor.get("currency") or ""
