@@ -276,6 +276,10 @@ _DISPUTED = "合同 A 今日退款属于投资收益。该笔退款不属于投�
 _ADVANCE_PAID = _REFER_PAYMENT.replace("支付100", "支付预付款100")
 _TWO_SIDES = "合同 A：李四是收款人、王五是付款人（已支付100元）"
 
+_DISPUTED_UNIT = _GROUP_NOTE + "合同 A、B 每份金额450美元。"
+_UNIT_CLAIM = "合同 A 币种为美元。"
+_TOTAL_LIMIT = "合同 A、B 合计金额小于1800元。"
+_EACH_LIMIT = "合同 A、B 每份金额高于900元。"
 _MEMBER_DISPUTE = _GROUP_NOTE + _EACH_NOTE
 _REFUND_CHAIN = "合同 A 今日退款已完成。该笔退款属于投资收益。该笔退款不属于投资收益。"
 _TWO_REFUNDS = "合同 A 今日已退款100元。合同 A 今日已退款200元。该笔退款属于投资收益。"
@@ -350,6 +354,7 @@ _UPGRADES = [
     pytest.param("合同 A 合计金额900元。", "合同 A 合计金额900元。", True, id="N47"),
 ]
 _DELIVERY = _UPGRADES + [
+    pytest.param(_DISPUTED_UNIT, _UNIT_CLAIM, False, id="W1-unit"),
     pytest.param(_MEMBER_DISPUTE, "合同 A 金额为100.00元。", False, id="W1-history"),
     pytest.param(_REFUND_CHAIN, "合同 A 今日退款是投资收益。", False, id="W5-history"),
     pytest.param(_JOINT_PAYMENT, "合同 A 金额为900元。", True, id="W7-history"),
@@ -567,7 +572,9 @@ def _check_home(client, current, monkeypatch, question, text, allowed):
 
 
 @pytest.mark.parametrize("day,ok", [("昨日", False), ("今日", True)])
-def test_short_answer_home(desk, monkeypatch, day, ok):
+@pytest.mark.parametrize("answer", ["投资收益。来源：《明细.txt》", "## 来源：《明细.txt》\n投资收益。"],
+                         ids=["suffix", "heading"])
+def test_short_answer_home(desk, monkeypatch, day, ok, answer):
     from test_knowledge_wiki_publication import rebind
 
     client, _, _, view = desk
@@ -577,7 +584,7 @@ def test_short_answer_home(desk, monkeypatch, day, ok):
     view["pages"][0].update(title="投资收益", content="资料整理。")
     current = rebind(desk)
     assert not row(current).get("masked")
-    _check_home(client, current, monkeypatch, f"合同 A {day}退款的性质？", "投资收益。来源：《明细.txt》", ok)
+    _check_home(client, current, monkeypatch, f"合同 A {day}退款的性质？", answer, ok)
 
 
 def test_generated_aliases_cannot_bypass_the_verified_title(tmp_path):
@@ -664,6 +671,7 @@ def test_qualified_assertions(tmp_path, original, text, allowed):
     (_SUBTOTAL, "合同 B 金额900元"), (_RESERVED, "合同 A 已签署"),
     (_DISPUTED, "合同 A 今日退款是投资收益"), (_ADVANCE_PAID, "合同 A 支付成功"),
     (_TRANSFER, _TWO_SIDES),
+    pytest.param(_DISPUTED_UNIT, _UNIT_CLAIM, id="W1-unit"),
     (_MEMBER_DISPUTE, "合同 A 金额为100.00元"), (_REFUND_CHAIN, "合同 A 今日退款是投资收益"),
     (_SUBGROUP, "合同 C 金额为900元"), (_QUOTED_PRICE, "合同 A 金额为900元"),
 ])
@@ -1075,6 +1083,22 @@ def test_refund_polarity_in_short_answer(tmp_path, original, answer, ok):
 
 
 @pytest.mark.parametrize("source,question,claim,ok", [
+    pytest.param(_DISPUTED_UNIT, "合同 A 的币种是什么？", _UNIT_CLAIM, False, id="W1-unit"),
+    pytest.param("合同 A、B 每份金额450美元。", "合同 A 的币种是什么？", _UNIT_CLAIM, True, id="W1-unit-ok"),
+    pytest.param(_DISPUTED_UNIT + _UNIT_CLAIM, "合同 A 的币种是什么？", _UNIT_CLAIM, True, id="W1-independent"),
+    pytest.param(_TOTAL_LIMIT + _EACH_LIMIT, _GROUP_Q, _TOTAL_LIMIT, False, id="W2-total"),
+    pytest.param(_TOTAL_LIMIT + _EACH_LIMIT, _GROUP_Q, _EACH_LIMIT, False, id="W2-each"),
+    pytest.param("合同 A、B 今天合计金额900元。合同 A、B 今日合计金额900元。",
+                 _GROUP_Q, "合同 A、B 今日合计金额900元。", True, id="W2-same-day"),
+    pytest.param("合同 A、B 今天合计金额900元。合同 A、B 今日合计金额901元。",
+                 _GROUP_Q, "合同 A、B 今日合计金额900元。", False, id="W2-same-day-conflict"),
+    pytest.param(_TWO_REFUNDS, "合同 A 今日退款200元的性质？",
+                 "合同 A 今日已退款200元。该笔退款属于投资收益。", True, id="W5-second"),
+    pytest.param(_TWO_REFUNDS, "合同 A 今日退款100元的性质？",
+                 "合同 A 今日已退款100元。该笔退款属于投资收益。", False, id="W5-first"),
+    pytest.param(_TWO_REFUNDS, "合同 A 今日退款的金额？", "合同 A 今日退款金额200元。", False, id="W5-ambiguous"),
+    pytest.param(_TWO_REFUNDS + "该笔退款不属于投资收益。", "合同 A 今日退款200元的性质？",
+                 "合同 A 今日已退款200元。该笔退款属于投资收益。", False, id="W5-opposite"),
     pytest.param(_MEMBER_DISPUTE, _AMOUNT_Q, "合同 A 金额100元。", False, id="W1-member"),
     pytest.param(_REFUND_CHAIN, _CATEGORY_Q, "合同 A 今日退款是投资收益。", False, id="W5-chain"),
     pytest.param(_JOINT_PAYMENT, _AMOUNT_Q, "合同 A 金额900元。", True, id="W7-price"),
@@ -1094,6 +1118,30 @@ def test_refund_polarity_in_short_answer(tmp_path, original, answer, ok):
 def test_fact_scope(tmp_path, source, question, claim, ok):
     doc = document(tmp_path, 1, "明细.txt", source.encode())
     verify(tmp_path, [doc], [(doc, doc["chunks"][0])], question, claim, answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("members,total,each,ok", [
+    ("A、B", "合计金额不超过1800元", "每份金额不少于900元", True),
+    ("A、B", "合计金额不超过1800元", "每份金额高于900元", False),
+    ("A、B", "合计金额高于1800元", "每份金额不超过900元", False),
+    ("A、B", "合计金额小于1801元", "每份金额高于900元", True),
+    ("A、B、C", "合计金额小于1801元", "每份金额高于900元", False),
+    ("A、B", "昨日合计金额小于1800元", "今日每份金额高于900元", True),
+    ("A、B", "合计金额不超过1800元", "每份金额不少于900美元", False),
+])
+def test_group_limits(tmp_path, members, total, each, ok):
+    statements = [f"合同 {members} {bound}。" for bound in (total, each)]
+    doc = document(tmp_path, 1, "明细.txt", "".join(statements).encode())
+    for text in statements:
+        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], f"合同 {members} 的金额？", text,
+               answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("unit", ["100元", "200美元"])
+def test_refund_question_must_match_the_cited_action(tmp_path, unit):
+    doc = document(tmp_path, 1, "明细.txt", _TWO_REFUNDS.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], f"合同 A 今日退款{unit}的性质？",
+           "合同 A 今日已退款200元。该笔退款属于投资收益。", answer_ok=False, page_ok=True)
 
 
 @pytest.mark.parametrize("amount,ok", [(100, False), (200, True)])
@@ -1181,13 +1229,15 @@ def test_question_scope_controls(tmp_path, original, question, claim, ok):
 
 
 @pytest.mark.parametrize("name,ok", [("明细.txt", True), ("其他.txt", False), ("缺档.txt", False)])
-def test_short_answer_bound_to_named_file(tmp_path, name, ok):
+@pytest.mark.parametrize("answer", ["投资收益。来源：《{}》", "## 来源：《{}》\n投资收益。"],
+                         ids=["suffix", "heading"])
+def test_short_answer_bound_to_named_file(tmp_path, name, ok, answer):
     from test_knowledge_projection import _reply
 
     docs = [document(tmp_path, 1, "明细.txt", _DAYS.encode()),
             document(tmp_path, 2, "其他.txt", "合同 A 今日退款已完成。".encode())]
     question = "合同 A 今日退款的性质？"
-    claim = f"投资收益。来源：《{name}》"
+    claim = answer.format(name)
     proof = [_reply(d, d["chunks"][0]) for d in docs]
     shown, refs, held = evidence.verified_answer(tmp_path, docs, proof, question, claim)
     assert (not held, shown == claim) == (ok, ok)

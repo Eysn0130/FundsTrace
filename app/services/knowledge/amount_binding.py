@@ -1151,6 +1151,21 @@ _BOUNDS = {"": operator.eq, "lt": operator.lt, "le": operator.le, "gt": operator
            "ge": operator.ge, "ne": operator.ne}
 
 
+def _overlap(left_op, left, right_op, right):
+    """Both constraints are expressed in the same unit and on the same total."""
+    if not left_op:
+        return _BOUNDS[right_op](left, right)
+    if not right_op:
+        return _BOUNDS[left_op](right, left)
+    if left_op in ("lt", "le"):
+        left_op, right_op = right_op, left_op
+        left, right = right, left
+    if left_op in ("gt", "ge") and right_op in ("lt", "le"):
+        return left < right or (left == right and left_op == "ge" and right_op == "le")
+    # Same-direction limits or a single excluded point leave a common range.
+    return True
+
+
 def _incompatible_groups(facts):
     """Compare explicit allocations only to veto contradictions, never as proof of a new amount."""
     groups = {}
@@ -1168,11 +1183,8 @@ def _incompatible_groups(facts):
             for total in group.get("total", ()):
                 if total.when and each.when and period(total.when) != period(each.when):
                     continue
-                # Check a stated exact value against the other constraint.
-                # A limit alone can never supply an exact figure.
                 if (each.currency != total.currency
-                        or not each.comparison and not _BOUNDS[total.comparison](combined, total.value)
-                        or not total.comparison and not _BOUNDS[each.comparison](total.value, combined)):
+                        or not _overlap(each.comparison, combined, total.comparison, total.value)):
                     yield each
                     yield total
 
@@ -1186,7 +1198,20 @@ def _with_members(facts):
                 yield fact._replace(owners=frozenset({owner}), allocation="")
 
 
-def supported(claims, evidence, question):
+class RefundScope(NamedTuple):
+    owners: frozenset[Subject]
+    day: str
+    parties: frozenset[tuple[str, str]]
+    currency: str
+
+    @classmethod
+    def of(cls, fact):
+        if (fact.role == "退款" and fact.completed and fact.when and fact.currency
+                and not (fact.uncertain or fact.comparison or fact.revision or fact.allocation)):
+            return cls(fact.owners, period(fact.when), fact.parties, fact.currency)
+
+
+def supported(claims, evidence, question, refund_sets=()):
     question = visible_text(question)
     asked = frozenset(s for _, _, s in _mentions(question))
     roles = set(_roles(question))
@@ -1228,6 +1253,14 @@ def supported(claims, evidence, question):
         relation = role or next(iter(roles), "")
         direction = parties | requested
         candidates = set()
+        # Only independently completed actions from the same original row
+        # can distinguish two refund amounts. Never select a bare scalar by value.
+        separate = set()
+        refund = RefundScope.of(claim)
+        if refund and not wanted_revision:
+            for scope, values in refund_sets:
+                if scope == refund and value in values:
+                    separate.update(values - {value})
         if target:
             bare = Subject("", target.number)
             kinds = {ref.kind for fact in evidence for ref in fact.owners if ref.kind and bare.matches(ref)}
@@ -1267,7 +1300,8 @@ def supported(claims, evidence, question):
                 if observed:
                     if observed != direction or fact.uncertain or len(fact.owners) > 1:
                         return False
-                    candidates.add(frozenset(observed))
+                    if fact in eligible:
+                        candidates.add(frozenset(observed))
                 continue
             # A disputed name can veto a direction, not an independently
             # stated price on the same contract.
@@ -1280,12 +1314,14 @@ def supported(claims, evidence, question):
             if currency_only or (fact.value is None and fact.currency):
                 if fact.uncertain or len(fact.owners) > 1 or fact.currency != currency:
                     return False
-                if currency_only:
+                if currency_only and fact in eligible:
                     candidates.add(fact.currency)
                 continue
             if direction and fact.parties and not direction.issubset(fact.parties) and not fact.uncertain:
                 continue
             if when and period(when) != period(fact.when):
+                continue
+            if fact.value in separate and RefundScope.of(fact) == refund:
                 continue
             if (any(not ref.number for ref in fact.owners)
                     or fact.uncertain or (fact.currency, fact.value, fact.comparison) != (currency, value, comparison)
@@ -1304,7 +1340,7 @@ def supported(claims, evidence, question):
                 fact = fact._replace(owners=frozenset({Subject("", ref.number)}))
             # A corrected current value and an identical current observation
             # agree. Historical claims still require their own revision above.
-            candidates.add(fact if wanted_revision else fact._replace(revision=""))
+            candidates.add(fact._replace(when=period(fact.when), revision=fact.revision if wanted_revision else ""))
         if len(candidates) != 1:
             return False
     return True

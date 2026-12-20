@@ -104,6 +104,7 @@ REFUND = "合同 A 退款已完成，退款不属于投资收益。"
 DAYS = "合同 A 昨日退款已完成。合同 A 今日退款已完成。其性质为投资收益。"
 CHAIN = "合同 A 今日退款已完成。该笔退款属于投资收益。该笔退款不属于投资收益。"
 TITLES = {
+    "disputed-unit": ("合同 A、B（两份合计金额900元）。合同 A、B 每份金额450美元。", "合同 A 币种为美元。", False),
     "unpaid": (UNPAID, UNSUPPORTED, False),
     "colon": (UNPAID, COLON, False),
     "roles": (TRANSFER, "合同 A：王五是付款人，李四是收款人", False),

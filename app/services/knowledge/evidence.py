@@ -402,34 +402,53 @@ def results(text):
             yield (match.lastgroup, positive, codes, place), match[0]
 
 
+def _separate_refunds(outcomes):
+    """Keep distinct, individually quantified refund actions together only on their source line."""
+    by_scope = {}
+    for kind, positive, owners, detail in outcomes:
+        if (kind == "refund" and positive and len(owners) == 1 and detail.when
+                and len(detail.amounts) == 1):
+            (unit, value), = detail.amounts
+            scope = amount_binding.RefundScope(owners, period(detail.when), detail.parties, unit)
+            by_scope.setdefault(scope, set()).add(value)
+    for scope, values in by_scope.items():
+        if len(values) > 1:
+            yield scope, frozenset(values)
+
+
 class Records(NamedTuple):
     """Comparable observations. Never carry an owner between blocks or documents."""
     identifiers: set
     outcomes: set
     amounts: set
+    refund_sets: set
 
     @classmethod
     def read(cls, blocks):
-        records = cls(set(), set(), set())
+        records = cls(set(), set(), set(), set())
         for text in blocks:
             text, observations = amount_binding.assertions(text, carrier=True)
             records.identifiers.update(s for s in subjects(text) if s.number)
-            records.outcomes.update(outcome for outcome, _ in results(text))
+            for line in text.splitlines():
+                outcomes = {outcome for outcome, _ in results(line)}
+                records.outcomes.update(outcomes)
+                records.refund_sets.update(_separate_refunds(outcomes))
             records.amounts.update(observations)
         return records
 
     @classmethod
     def combine(cls, records):
-        combined = cls(set(), set(), set())
+        combined = cls(set(), set(), set(), set())
         for record in records:
             combined.identifiers.update(record.identifiers)
             combined.outcomes.update(record.outcomes)
             combined.amounts.update(record.amounts)
+            combined.refund_sets.update(record.refund_sets)
         return combined
 
     def common(self, other):
         return Records(self.identifiers & other.identifiers, self.outcomes & other.outcomes,
-                       self.amounts & other.amounts)
+                       self.amounts & other.amounts, self.refund_sets & other.refund_sets)
 
 
 def _classification_support(place, target, found, question):
@@ -479,7 +498,9 @@ def _short_category(text, question):
     if "性质" in question:
         verbs = _ACTION.findall(question)
         trim = _LABEL_TRIM + "\n。，,）)"
-        lines = FILE.sub(" ", text).splitlines()
+        # File ownership is checked separately. A Markdown source heading
+        # must not become part of the short answer to the original question.
+        lines = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", FILE.sub(" ", text)).splitlines()
         answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
         if label := _ATTRIBUTION.search(answer):
             answer = answer[:label.start()].strip(trim)
@@ -509,7 +530,7 @@ def unsupported_result(text, found, question=""):
             if isinstance(place, PaymentDetail):
                 if place.parties and not place.parties.issubset(location.parties):
                     continue
-                if place.when and place.when != location.when:
+                if place.when and period(place.when) != period(location.when):
                     continue
                 if polarity != positive or place.failure != location.failure:
                     return phrase
@@ -536,7 +557,7 @@ def record_risk(text, records, question="", *, named=False):
         return "amount"
     if unsupported_result(text, records.outcomes, question):
         return "result"
-    if claims and not amount_binding.supported(claims, records.amounts, question):
+    if claims and not amount_binding.supported(claims, records.amounts, question, records.refund_sets):
         return "amount"
     # A detached result cannot silently promote an application or contract
     # price to a larger transfer. An explicit result amount is checked above.
@@ -647,7 +668,8 @@ class SourceNames:
 
             result[key] = Records({s for s in records.identifiers if allowed([s])},
                                   {r for r in records.outcomes if allowed(r[2])},
-                                  {f for f in records.amounts if allowed(f.owners)})
+                                  {f for f in records.amounts if allowed(f.owners)},
+                                  {(scope, values) for scope, values in records.refund_sets if allowed(scope.owners)})
         return result
 
     def display(self, text, allowed):
