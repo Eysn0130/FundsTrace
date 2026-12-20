@@ -1,6 +1,6 @@
 """A change in the ledger reading retires the old proof, including its downstream uses."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 from threading import Event
@@ -364,8 +364,7 @@ def test_no_successful_reading_can_leave_a_stale_drawing(client, database, make_
         _workbook(client, cid, view, 2, "142.03", 2)
 
 
-@pytest.mark.parametrize("rejoin", [True, False])
-def test_an_automatic_step_is_reported_only_after_restored_books_settle(client, make_case, monkeypatch, rejoin):
+def _automatic_join(client, make_case, *, redundant=None):
     cid = make_case()
     # The short identical-book rule cannot prove a pair with different
     # tail rows. The common stretch independently meets the balance bar.
@@ -378,12 +377,44 @@ def test_an_automatic_step_is_reported_only_after_restored_books_settle(client, 
     for own, extra in ((ACCOUNT, credit), (THIRD, debit)):
         source = register(client, cid, _book(own + ".csv", "本方账号", own, [*rows, extra]))
         if own == ACCOUNT:
+            first = source
             manual = source["rows"][2]["flow_id"]
+    if redundant:
+        copy = register(client, cid, _book("copy.csv", "本方账号", ACCOUNT,
+                                           [credit] if redundant == "single" else [*rows, credit]))
     assert account_identity.wait_idle(30)
     for key in (ACCOUNT, payee):
         client.post("/api/main-accounts", json={"case_id": cid, "account": key}).raise_for_status()
     client.post("/api/track", json={"case_id": cid, "flow_ids": [int(manual)]}).raise_for_status()
     _workbook(client, cid, graph(client, cid), 3, "242.06", 3)
+    return cid, copy if redundant == "single" else first
+
+
+@pytest.mark.parametrize("redundant", ["single", "whole"])
+def test_withdrawing_only_redundant_support_never_reports_a_lost_step(client, make_case, redundant):
+    from test_cross_source_support import supports
+
+    cid, batch = _automatic_join(client, make_case, redundant=redundant)
+    anchor = rows_by(client, cid)[COUNTERS[1], ACCOUNT, "100.03"]
+    assert supports(client, cid, anchor) == 2
+    before = graph(client, cid)
+    response = client.delete(f"/api/batches/{batch['batch_id']}", params={"case_id": cid}).raise_for_status().json()
+    assert "trace_withdrawn" not in response
+    assert account_identity.wait_idle(30) and supports(client, cid, anchor) == 1
+    assert _export(client, cid, before).status_code == 409
+    for _ in range(2):
+        response = client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status().json()
+        assert "trace_withdrawn" not in response and not response["trace_stale"]
+        [step] = review(client, cid, anchor)["review"]["trace_steps"]
+        assert step["status"] == "proven" and "withdrawn" not in step
+        view = graph(client, cid)
+        assert set(view["tracked_ids"]) == set(before["tracked_ids"])
+        _workbook(client, cid, view, 3, "242.06", 3)
+
+
+@pytest.mark.parametrize("rejoin", [True, False])
+def test_an_automatic_step_is_reported_only_after_restored_books_settle(client, make_case, monkeypatch, rejoin):
+    cid, _ = _automatic_join(client, make_case)
     package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
     if not rejoin:
         monkeypatch.setattr(account_identity, "_coinciding", lambda case_id: {})
@@ -452,3 +483,121 @@ def test_traced_step_follows_clock_support_without_losing_a_flow(client, databas
     restored = graph(client, cid)
     assert set(restored["tracked_ids"]) == both
     _workbook(client, cid, restored, 2, "200.00", 2)
+
+
+def test_retiring_a_representative_keeps_the_original_user_pair(client, database, make_case, monkeypatch):
+    cid = make_case()
+    rows = _busy(6)
+    payment = register(client, cid, _book("payer.csv", "本方账号", THIRD, rows))
+    when, peer, _, amount, *_ = rows[1]
+    name, data = _book("receipt.csv", "本方账号", peer, [
+        (when + timedelta(days=5), THIRD, "贷", amount, 300, "SYN-R-001")], holder="张三")
+    receipt = register(client, cid, (name, data.replace((THIRD + ",张三").encode(), (THIRD + ",李四").encode())))
+    p, q = str(payment["rows"][3]["flow_id"]), str(receipt["rows"][2]["flow_id"])
+    view = track_all(client, cid)
+    group = next(item for item in modal_groups(client, cid, p) if set(item["member_ids"]) == {p, q})
+    name_pair(client, cid, group, p, q, "same", view["analysis_revision"]).raise_for_status()
+    duplicate = register(client, cid, _book("other.csv", "本方账号", ACCOUNT, rows))
+    assert account_identity.wait_idle(30)
+    before = track_all(client, cid)
+    _workbook(client, cid, before, 6, "427.00", 13)
+
+    def peer_of_receipt():
+        return db.q_raw("select peer_id from mirror_pairs where case_id=? and flow_id=?", [cid, q])[0]["peer_id"]
+
+    assert peer_of_receipt() == int(duplicate["rows"][3]["flow_id"])
+    _reopen(database, monkeypatch, "off")
+    assert _export(client, cid, before).status_code == 409
+    for phase in ("first", "settled"):
+        if phase == "settled":
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(30)
+        assert peer_of_receipt() == int(p)
+        _stats(client, cid, 12, "854.00")
+        _workbook(client, cid, graph(client, cid), 12, "854.00", 13)
+        [answer] = modal_groups(client, cid, p)
+        assert answer["verdict"] == "same" and set(answer["member_ids"]) == {p, q}
+
+
+def test_empty_comparison_does_not_certify_old_mirrors(client, database, make_case, monkeypatch):
+    from app import mirror_pairs, time_precision
+    from test_mirror_second_review import gap_books
+
+    # Create the previous reading at both sides of the 30s tolerance.
+    seconds = time_precision.writes_seconds
+    cases = {}
+    with monkeypatch.context() as old:
+        old.setattr(time_precision, "writes_seconds", lambda locator, **kw: seconds(locator))
+        for early in (45, 25):
+            cid = make_case(f"SYN receipt earlier by {early}s")
+            a, b = gap_books("", "", "SYN-S-0001", "SYN-S-0001",
+                             "2041-01-03 09:59:35" if early == 25 else "2041-01-03 10.00.00")
+            clock = b"10:00:45" if early == 45 else b"10.00.00"
+            register(client, cid, (a[0], a[1].replace(b"10:00:00", clock)))
+            register(client, cid, b)
+            assert account_identity.wait_idle(30)
+            cases[early] = cid, track_all(client, cid)
+            _stats(client, cid, *((5, "104.00") if early == 45 else (6, "204.00")))
+            db.x("update ledger_identity_state set print='0:None' where case_id=?", [cid])
+
+    _reopen(database, monkeypatch, "on")
+    for cid, view in cases.values():
+        _stats(client, cid, 6, "204.00")
+        assert _export(client, cid, view).status_code == 409
+
+    rebuild = mirror_pairs.rebuild
+
+    def interrupted(case_id):
+        if case_id == cases[45][0]:
+            raise MemoryError("synthetic interrupted mirror recheck")
+        return rebuild(case_id)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(mirror_pairs, "rebuild", interrupted)
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(30)
+    assert graph(client, cases[45][0])["ledgers_unread"] == "memory"
+    _stats(client, cases[45][0], 6, "204.00")
+    _stats(client, cases[25][0], 5, "104.00")
+    _reopen(database, monkeypatch, "on")
+    account_identity.ensure_all()
+    assert account_identity.wait_idle(30)
+    for early, (cid, _) in cases.items():
+        view = graph(client, cid)
+        assert view["ledgers_unread"] is None and len(view["mirror_pending"]) == int(early == 45)
+        expected = (6, "204.00") if early == 45 else (5, "104.00")
+        _stats(client, cid, *expected)
+        _workbook(client, cid, view, *expected, 6)
+
+
+@pytest.mark.parametrize("direction", ["target", "source", "auto"])
+def test_package_with_undrawn_step_uses_the_restored_clock(client, database, make_case, monkeypatch, direction):
+    from app import time_precision
+    from test_proven_destinations import statement
+
+    cid = make_case()
+    seconds = time_precision.writes_seconds
+    with monkeypatch.context() as old:
+        old.setattr(time_precision, "writes_seconds", lambda locator, **kw: seconds(locator))
+        credit = register(client, cid, ("credit.csv", statement(A, ("2026-03-02 10.00.00", B, "进", "100.00"))))
+        debit = register(client, cid, ("debit.csv", statement(A, ("2026-03-02 10:00:20", C, "出", "100.00"))))
+        assert account_identity.wait_idle(30)
+        for key in ((A, C) if direction == "auto" else (A,)):
+            client.post("/api/main-accounts", json={"case_id": cid, "account": key}).raise_for_status()
+        if direction != "auto":
+            anchor = (debit if direction == "source" else credit)["rows"][2]["flow_id"]
+            assert trace(client, cid, anchor, direction)["decision"]["rule"] == "order_unknown"
+        assert len(graph(client, cid)["tracked_ids"]) == int(direction != "auto")
+        package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+    result = client.post("/api/cases/import", files={"file": ("step.fundcase", package)}).raise_for_status()
+    case = result.json()["case_id"]
+    assert account_identity.wait_idle(30)
+    for cold in (False, True):
+        if cold:
+            _reopen(database, monkeypatch, "on")
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(30)
+        client.post("/api/track/refresh", json={"case_id": case}).raise_for_status()
+        view = graph(client, case)
+        assert not view["trace_stale"] and not view["trace_pending"]
+        _workbook(client, case, view, 2, "200.00", 2)

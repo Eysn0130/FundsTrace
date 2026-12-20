@@ -4223,6 +4223,67 @@ def _judged_cards(case_id):
     return before != set(found)
 
 
+def _judged_pairs(case_id, classes, facts, rows, decisions):
+    """Apply current facts to both sides and choose the observations for the group."""
+    locked, judged, held, apart, same = [], [], set(), set(), []
+    for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+        members = _applies(pair, fact, rows, decisions, classes)
+        if members is None:
+            continue  # the fact waits (see _applies)
+        relation = fact[0]
+        if relation == "separate":
+            apart.add(pair)
+            continue
+        payers = [row for row in members if row["self_account"] == row["payer_account"]]
+        payees = [row for row in members if row["self_account"] != row["payer_account"]]
+        if len(payers) == 1 and len(payees) == 1:
+            same.append((pair, payers, payees))
+    keys = classes.stable({row["id"] for _, payers, payees in same if payers[0]["trade_time"] == payees[0]["trade_time"]
+                           for row in (*payers, *payees)})
+    for pair, payers, payees in same:
+        dated = _precision(case_id, [*payers, *payees])
+        group = _group(payers, payees, dated, keys=keys)
+        locked.append({**group, "verdict": "same"})
+        held.update(pair)
+        # Ordered as _group orders them: the timed record, else the earlier.
+        order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
+        judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
+                   for two in group["pairs"]]
+    return locked, judged, held, apart
+
+
+def _insert_groups(case_id, groups):
+    sources = _sources(case_id, {member for group in groups for member in group["members"]})
+    if groups:
+        rows = [(group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
+                 hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
+                                                  for source in sorted(sources.get(flow_id, ()))),
+                                           default=str).encode()).hexdigest()[:32],
+                 group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False), group["verdict"])
+                for group in groups]
+        columns = [list(column) for column in zip(*rows)]
+        # One statement over parallel arrays: executemany writes row by row.
+        db.x("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
+                location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
+                select ?,unnest(?::varchar[]),'same_pair','same_transfer','["same","separate"]',unnest(?::boolean[]),
+                    unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::smallint[]),
+                    unnest(?::varchar[]),?,unnest(?::varchar[])""",
+             [case_id, *columns[:7], POLICY, columns[7]])
+        members = [(flow_id, group["key"], group["sides"][flow_id]) for group in groups for flow_id in group["members"]]
+        db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*members))])
+
+
+def _insert_pairs(case_id, found):
+    if found:
+        values = [(folded, kept, kept, rule) for kept, folded, rule in found]
+        values += [(kept, kept, folded, rule) for kept, folded, rule in found]
+        db.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule)
+                select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*values))])
+
+
 def rebuild(case_id):
     """Replace this case's pairs and pending groups inside the caller's transaction.
 
@@ -4250,30 +4311,7 @@ def rebuild(case_id):
     # Pairs without a fact follow the rules, or are registered for judgment.
     classes = _Classes(case_id)
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
-    locked, judged, held, apart, same = [], [], set(), set(), []
-    for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
-        members = _applies(pair, fact, rows, decisions, classes)
-        if members is None:
-            continue  # the fact waits (see _applies)
-        relation = fact[0]
-        if relation == "separate":
-            apart.add(pair)
-            continue
-        payers = [row for row in members if row["self_account"] == row["payer_account"]]
-        payees = [row for row in members if row["self_account"] != row["payer_account"]]
-        if len(payers) == 1 and len(payees) == 1:
-            same.append((pair, payers, payees))
-    keys = classes.stable({row["id"] for _, payers, payees in same if payers[0]["trade_time"] == payees[0]["trade_time"]
-                           for row in (*payers, *payees)})
-    for pair, payers, payees in same:
-        dated = _precision(case_id, [*payers, *payees])
-        group = _group(payers, payees, dated, keys=keys)
-        locked.append({**group, "verdict": "same"})
-        held.update(pair)
-        # Ordered as _group orders them: the timed record, else the earlier.
-        order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
-        judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
-                   for two in group["pairs"]]
+    locked, judged, held, apart = _judged_pairs(case_id, classes, facts, rows, decisions)
     withheld = set()
     short_order, long_order = defaultdict(list), defaultdict(list)
     balance_conflicts = set()
@@ -4299,52 +4337,46 @@ def rebuild(case_id):
     # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
     found += _keeping(three + judged, classes)
     del classes, serials
-    sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
     db.x("delete from mirror_group_members where case_id=?", [case_id])
-    if groups:
-        rows = [(group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
-                 hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
-                                                  for source in sorted(sources.get(flow_id, ()))),
-                                           default=str).encode()).hexdigest()[:32],
-                 group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False), group["verdict"])
-                for group in groups]
-        columns = [list(column) for column in zip(*rows)]
-        # One statement over parallel arrays: executemany writes row by row.
-        db.x("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
-                location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
-                select ?,unnest(?::varchar[]),'same_pair','same_transfer','["same","separate"]',unnest(?::boolean[]),
-                    unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::smallint[]),
-                    unnest(?::varchar[]),?,unnest(?::varchar[])""",
-             [case_id, *columns[:7], POLICY, columns[7]])
-        members = [(flow_id, group["key"], group["sides"][flow_id]) for group in groups for flow_id in group["members"]]
-        db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
-                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
-             [case_id, *map(list, zip(*members))])
+    _insert_groups(case_id, groups)
     changed_groups = stored_groups != {(group["key"], group["verdict"]) for group in groups}
     before = {(row["flow_id"], row["kept_id"], row["peer_id"], row["rule"]) for row in db.q_raw(
         "select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=?", [case_id])}
     after = {(folded, kept, kept, rule) for kept, folded, rule in found} | {
         (kept, kept, folded, rule) for kept, folded, rule in found}
     db.x("delete from mirror_pairs where case_id=?", [case_id])
-    if found:
-        values = [(folded, kept, kept, rule) for kept, folded, rule in found]
-        values += [(kept, kept, folded, rule) for kept, folded, rule in found]
-        db.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule)
-                select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
-             [case_id, *map(list, zip(*values))])
+    _insert_pairs(case_id, found)
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
     return before != after or changed_groups or aliased
+
+
+_WAITING = "waiting-for-ledger"
+
+
+def defer_rebuild(case_id):
+    """Retire dependent results without making startup run the full mirror search."""
+    for table in ("mirror_pairs", "mirror_group_members", "mirror_groups"):
+        db.x(f"delete from {table} where case_id=?", [case_id])
+    db.x("insert or replace into mirror_state(case_id,policy) values (?,?)", [case_id, _WAITING])
+
+
+def resume_retired(case_id):
+    """A failed attempt rolls back to the deferred marker in the caller's transaction."""
+    if db.q_raw("select 1 from mirror_state where case_id=? and policy=?", [case_id, _WAITING]):
+        return rebuild(case_id)
+    return False
 
 
 def ensure():
     """Startup: compute pairs for cases written before this policy existed."""
     from . import analysis_snapshot
     stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
-        where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
+        where coalesce(m.policy,'') not in (?,?) and exists(select 1 from flows f where f.case_id=c.id)""",
+                     [POLICY, _WAITING])
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.

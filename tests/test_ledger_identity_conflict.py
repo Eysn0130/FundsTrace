@@ -282,7 +282,10 @@ def test_a_stored_conflicting_spelling_is_retired_before_first_read(client, data
     assert graph(other)["analysis_revision"] == intact_revision
 
 
-@pytest.mark.parametrize("minute_first,style", [(True, "colon"), (False, "colon"), (True, "dotted"), (False, "split")])
+@pytest.mark.parametrize("minute_first,style", [
+    (True, "colon"), (False, "colon"), (True, "dotted"), (False, "split"),
+    (True, "compact_date"), (False, "compact_date"), (True, "dmy_dot"), (False, "dmy_split"),
+])
 def test_source_precision_follows_all_remaining_supports(client, database, make_case, minute_first, style):
     from test_cross_source_support import supports
 
@@ -293,14 +296,22 @@ def test_source_precision_follows_all_remaining_supports(client, database, make_
     full = _book("second.csv", "本方账号", ACCOUNT, rows[:60])
     prefix = str(stamp)[:-3].encode()
     minute = "minute.csv", full[1].replace(str(stamp).encode(), prefix)
-    if style == "dotted":
-        full = full[0], full[1].replace(str(stamp).encode(), stamp.strftime("%Y-%m-%d %H.%M.%S").encode())
-    elif style == "split":
+    if style in ("dotted", "dmy_dot"):
+        fmt = "%Y-%m-%d %H.%M.%S" if style == "dotted" else "%d/%m/%Y %H.%M.%S"
+        full = full[0], full[1].replace(str(stamp).encode(), stamp.strftime(fmt).encode())
+    elif style == "compact_date":
+        head, *lines = full[1].decode().splitlines()
+        output = ["交易日期," + head, *(line[:10] + "," + line for line in lines)]
+        full = full[0], "\n".join([*output, ""]).replace(str(stamp), stamp.strftime("%Y%m%d%H%M%S")).encode()
+    elif style in ("split", "dmy_split"):
         head, *lines = full[1].decode().splitlines()
         split = ["交易日期(YYYYMMDD),交易时分秒[HHMMSS]," + head.split(",", 1)[1]]
         for line in lines:
             clock, fields = line.split(",", 1)
             split.append(datetime.fromisoformat(clock).strftime("%Y%m%d,%H%M%S,") + fields)
+        if style == "dmy_split":
+            split[0] = split[0].replace("(YYYYMMDD)", "")
+            split[-1] = split[-1].replace(stamp.strftime("%Y%m%d"), stamp.strftime("%d/%m/%Y"))
         full = full[0], "\n".join([*split, ""]).encode()
     right = [(stamp + timedelta(seconds=1), peer, side, amount, balance, number), *rows[60:]]
     rows[59] = stamp, "", side, amount, balance, ""
@@ -367,8 +378,11 @@ def test_currency_proof_cannot_cross_a_book_without_that_currency(client, databa
                 COUNTERS[3], COUNTERS[4 if usd == "different" else 3]]
 
 
-@pytest.mark.parametrize("right,same", [(COUNTERS[4], False), (COUNTERS[3], True), ("6217-0000-0000-0033", True)])
-def test_indirect_movement_uses_only_independently_resolved_payees(client, make_case, right, same):
+@pytest.mark.parametrize("right,delay,same", [
+    (COUNTERS[4], 0, False), (COUNTERS[3], 0, True), ("6217-0000-0000-0033", 0, True),
+    (COUNTERS[4], 1, False), ("6217-0000-0000-0033", 1, False),
+])
+def test_indirect_movement_uses_only_independently_resolved_payees(client, make_case, right, delay, same):
     cid = make_case()
     rows = _busy(120)
     stamp = rows[-1][0] + timedelta(days=1)
@@ -376,7 +390,8 @@ def test_indirect_movement_uses_only_independently_resolved_payees(client, make_
     # The last debit is outside its dates, and shares no full leg across
     # the two outer books. The serial and holder alone cannot name its payee.
     for own, half, peer in ((ACCOUNT, rows[:60], COUNTERS[3]), (THIRD, rows[60:], right)):
-        debit = stamp, peer, "借", Decimal("100"), rows[-1][4] - 100, "SYN-SAME-999"
+        clock = stamp + timedelta(seconds=delay if own == THIRD else 0)
+        debit = clock, peer, "借", Decimal("100"), rows[-1][4] - 100, "SYN-SAME-999"
         register(client, cid, _book(own + ".csv", "本方账号", own, [*half, debit]))
     register(client, cid, _book("middle.csv", "本方账号", CARD, rows))
     total = sum(row[3] for row in rows) * 2 + 200
@@ -385,6 +400,8 @@ def test_indirect_movement_uses_only_independently_resolved_payees(client, make_
         assert [row[3] for row in _exported(client, cid) if row[1] == "SYN-SAME-999"] == [COUNTERS[3]]
         return
     _check(client, cid, 242, 242, f"{total:.2f}")
+    reason = "class_copy_serial_differs" if delay else "class_counterparty_differs"
     assert {r["verdict"] for r in db.q_raw(
-        "select verdict from standing_ledger_identity_pairs where case_id=?", [cid])} == {"class_counterparty_differs"}
-    assert {row[3] for row in _exported(client, cid) if row[1] == "SYN-SAME-999"} == set(COUNTERS[3:5])
+        "select verdict from standing_ledger_identity_pairs where case_id=?", [cid])} == {reason}
+    assert sorted(row[3] for row in _exported(client, cid) if row[1] == "SYN-SAME-999") == [
+        COUNTERS[3], COUNTERS[4] if right == COUNTERS[4] else COUNTERS[3]]

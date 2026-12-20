@@ -1025,6 +1025,15 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
             steps.append((request, anchor, account))
     if NARROW and changed is not None:
         steps = _reachable(case_id, steps, changed, gone)
+    if only is None and any(request["origin"] == "auto" for request, _, _ in steps):
+        # A write can temporarily split a ledger before this very transaction
+        # re-derives its steps. Leave the old ownership intact for refresh,
+        # which waits for the comparison. Other steps settle in this write.
+        from app import account_identity
+        if needs_refresh(case_id) and account_identity.unread(case_id):
+            waiting = _suspended_steps(case_id)
+            steps = [(r, anchor, account) for r, anchor, account in steps
+                     if (r["canvas_id"], r["anchor_id"], r["direction"]) not in waiting]
     removals = {}
 
     def removed_on(canvas_id):
@@ -1276,13 +1285,20 @@ def restore_requests(con, case_id, path, flow_mapping, canvas_mapping):
                                            str(withdrawn)[:64] if origin == "auto" and withdrawn else None])
 
 
-def suspended_auto(case_id):
-    """An automatic step still owns a record withheld during ledger review."""
-    return bool(db.q_raw("""select 1 from (
-        select canvas_id,unnest(drawn_ids::bigint[]) id from trace_requests
+def _suspended_steps(case_id):
+    """Automatic steps still owning records withheld during ledger review."""
+    return {(r["canvas_id"], r["anchor_id"], r["direction"]) for r in db.q_raw("""
+        select distinct canvas_id,anchor_id,direction from (
+        select canvas_id,anchor_id,direction,unnest(drawn_ids::bigint[]) id from trace_requests
         where case_id=? and origin='auto') d
         where not exists(select 1 from tracked_flows t where t.case_id=?
-            and t.canvas_id=d.canvas_id and t.flow_id=d.id) limit 1""", [case_id, case_id]))
+            and t.canvas_id=d.canvas_id and t.flow_id=d.id)
+          and not exists(select 1 from untracked_flows u where u.case_id=?
+            and u.canvas_id=d.canvas_id and u.flow_id=d.id)""", [case_id] * 3)}
+
+
+def suspended_auto(case_id):
+    return bool(_suspended_steps(case_id))
 
 
 def retire_restored_drawings(case_id):
@@ -1293,17 +1309,27 @@ def retire_restored_drawings(case_id):
     the same requests to draw again. Return True if a previously current
     case needs a refresh after commit. Existing owed work stays pending.
     """
+    # Even a current package does not carry a proof that a previously
+    # empty step is still empty under the restored ledger and clock reading.
+    # Preserve user removals. Re-derive through the ordinary adoption path
+    # after commit, never turn a saved request into a selection here.
+    current = not needs_refresh(case_id)
+    waiting = current and bool(db.q_raw("""select 1 from trace_requests r
+        where r.case_id=? and r.drawn_ids='[]' and (r.origin='auto' or exists (
+            select 1 from tracked_flows t where t.case_id=r.case_id and t.canvas_id=r.canvas_id
+                and t.flow_id=r.anchor_id)) limit 1""", [case_id]))
+    if waiting:
+        mark_stale(case_id)
     requests = db.q("""select r.canvas_id,r.anchor_id,r.direction,r.origin,r.drawn_ids,p.candidate_ids
         from trace_requests r left join trace_pending p using(case_id,canvas_id,anchor_id,direction)
         where r.case_id=? and r.drawn_ids<>'[]'""", [case_id])
     if not requests:
-        return False
+        return waiting
     anchors = {row["id"]: _anchor(row) for row in db.q(f"""
         select f.*,cast(f.trade_time as varchar) _precise_time from {db.case_flows(case_id)} f
         where f.id in (select unnest(?::bigint[]))""", [sorted({r["anchor_id"] for r in requests})])}
     judgments = _judgments(case_id, anchors)
     mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
-    current = not needs_refresh(case_id)
     retired = []
     keep = set()
     for request in requests:
@@ -1347,7 +1373,7 @@ def retire_restored_drawings(case_id):
                  [case_id, canvas, remove, case_id, canvas])
     if retired:
         mark_stale(case_id)
-    return bool(retired) and current
+    return waiting or bool(retired) and current
 
 
 def packaged_status(case_id):

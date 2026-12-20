@@ -1569,11 +1569,12 @@ def con():
                 # originals behind representatives, even when the old
                 # representative is unaffected. Use ledger_key_flows' keys without
                 # replaying the case's source journals on the first screen.
-                candidate.execute(f"""create or replace temp macro retiring_ledger_keys(cid) as table
+                candidate.execute(f"""create or replace temp macro retiring_ledger_keys(cid, originals) as table
                     with aliases as materialized (select * from card_account_aliases where case_id=cid)
                     select f.id,{account_keys_sql}
                     from (select * from flows where case_id=cid and id in (
-                        select flow_id from mirror_pairs where case_id=cid
+                        select unnest(originals::bigint[])
+                        union all select flow_id from mirror_pairs where case_id=cid
                         union all select flow_id from mirror_group_members where case_id=cid
                         union all select flow_id from same_side_group_members where case_id=cid
                         union all select flow_id from event_members where case_id=cid

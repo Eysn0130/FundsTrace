@@ -312,6 +312,12 @@ def _one_dating(one, other):
     return _undated(one) == _undated(other) and 0 < abs((one.clock[1].date() - other.clock[1].date()).days) <= DATE_SHIFT
 
 
+def _serial_disagrees(one, other):
+    """Two unique occurrences of the same transaction number within one currency."""
+    return (one.direction == other.direction and one != other
+            and not _one_writing(one, other) and not _one_dating(one, other))
+
+
 def _fuller(one, other):
     """The leg that states the most of one posting written two ways."""
     clock = min((one, other), key=lambda leg: (leg.clock[2], not leg.to_second))
@@ -406,8 +412,7 @@ def copies(left, right, *, bar=BAR, issued=None):
              for side in (left, right) for written in [Counter(map(_serial, side))]]
     ours = {_serial(leg): leg for leg in alone[0]}
     differing = [(ours[_serial(leg)], leg) for leg in alone[1] if _serial(leg) in ours
-                 and ours[_serial(leg)] != leg and ours[_serial(leg)].direction == leg.direction
-                 and not _one_writing(ours[_serial(leg)], leg) and not _one_dating(ours[_serial(leg)], leg)]
+                 and _serial_disagrees(ours[_serial(leg)], leg)]
     exports = left, right
     first = max(min(leg.clock[1].date() for leg in side) for side in (left, right))
     last = min(max(leg.clock[1].date() for leg in side) for side in (left, right))
@@ -872,8 +877,19 @@ def _linked_clash(links, members, flows, minutes, issued, references):
     from .services.import_posting_overlap import _number_reading
 
     tied = {flow for left, right, _ in links for flow in (left, right)}
-    movements = {}
+    movements, numbered = {}, {}
     for member in members:
+        uses = Counter()
+        readings = {}
+        for leg, ids in flows[member].items():
+            if not issued.isdisjoint(ids):
+                key = leg.currency, _number_reading(leg.serial)
+                uses[key] += len(ids)
+                readings[key] = leg, ids[0]
+        for key, (leg, flow) in readings.items():
+            if uses[key] == 1:
+                # Serial equality is already established by its reading.
+                numbered.setdefault(key, []).append(leg._replace(serial=None, to_second=flow not in minutes))
         for leg, ids in flows[member].items():
             if leg.balance is not None and leg.amount > 0:
                 movements.setdefault(leg._replace(counter=""), {}).setdefault(member, {})[leg] = ids
@@ -906,6 +922,11 @@ def _linked_clash(links, members, flows, minutes, issued, references):
         for one, other in combinations(legs, 2):
             if not (_one_writing(one._replace(serial=None), other._replace(serial=None)) or _one_dating(one, other)):
                 return "clock_differs"
+    # Indirect members can share no movement at all. Compare their unique
+    # bank numbers outside the common period too, before publishing any fold.
+    for stated in numbered.values():
+        if any(_serial_disagrees(one, other) for one, other in combinations(stated, 2)):
+            return "copy_serial_differs"
     return None
 
 
@@ -1658,6 +1679,13 @@ def refresh(case_id, compared=None):
     return changed
 
 
+def _policy_prefix():
+    """Bind a completed comparison to the readers that share its clock evidence."""
+    from . import mirror_pairs
+    from .services import tracing
+    return f"{POLICY}/{mirror_pairs.POLICY}/{tracing.TRACE_POLICY}/"
+
+
 def _print(case_id):
     """A digest of every record of the case that names a number already joined or counted as one leg,
     in any role, under the number it is read as: a write that leaves it unchanged touched none of them
@@ -1670,7 +1698,7 @@ def _print(case_id):
             union all select 1 from ledger_leg_folds where case_id=? and ledger is not null limit 1""",
                     [case_id, case_id]):
         # Nothing joined or counted as one leg: no record names such a number (the digest of none).
-        return "0:None"
+        return _policy_prefix() + "0:None"
     rows = db.q_raw("""with marked as (
             select member number from ledger_identities where case_id=?
             union select ledger from ledger_identities where case_id=?
@@ -1690,7 +1718,7 @@ def _print(case_id):
         where f.case_id=? and (f.self_account in (select number from marked)
           or f.payer_account in (select number from marked) or f.payee_account in (select number from marked))""",
         [case_id, case_id, case_id, case_id, sorted(_covered_balances(case_id)), case_id])
-    return f"{rows[0]['records']}:{rows[0]['digest']}"
+    return _policy_prefix() + f"{rows[0]['records']}:{rows[0]['digest']}"
 
 
 # A case is read after each write that changes its records, in a transaction of its own: the
@@ -1767,7 +1795,7 @@ def retire_obsolete():
     """Repair conflicting spelling aliases and retire obsolete ledger readings
     before the first reader. Ledger comparison remains on the worker.
     """
-    from . import account_keys, analysis_snapshot, db, event_resolution
+    from . import account_keys, analysis_snapshot, db, event_resolution, mirror_pairs
     # A spelling is upstream of ledger comparisons. An old spelling can
     # survive even a current, empty reading. Rebuild affected cases without
     # those identities before exposing the first snapshot. The normal
@@ -1782,31 +1810,46 @@ def retire_obsolete():
     # A package restored under an earlier reader can have drawn ownership
     # but no comparison row at all (off, interrupted or failed). Include
     # those cases even when there is no ledger pair left to find.
-    rows = db.q_raw("""select c.id case_id,s.policy,s.recheck,s.print
+    prefix = _policy_prefix()
+    rows = db.q_raw("""select c.id case_id,s.policy,s.recheck,s.print,m.policy mirror_policy
         from cases c left join ledger_identity_state s on s.case_id=c.id
-        where (coalesce(s.policy,'')<>? or s.recheck is not null)
-          and coalesce(s.policy,'')<>?""", [reading, reading + _RETIRING])
+        left join mirror_state m on m.case_id=c.id
+        where (coalesce(s.policy,'')<>? or s.recheck is not null or not starts_with(coalesce(s.print,''),?))
+          and not (coalesce(s.policy,'')=? and coalesce(s.print,'')=?)""",
+                    [reading, prefix, reading + _RETIRING, prefix + _RETIRING])
     if not rows:
         return
     # A former minute-only decision may now prove a destination. Include
     # pending requests even when neither a drawing nor a ledger pair existed.
-    requests = {r["case_id"] for r in db.q_raw("select distinct case_id from trace_requests")}
+    requests = {r["case_id"] for r in db.q_raw("select case_id from trace_requests union select case_id from trace_pending")}
     compared = {r["case_id"] for r in db.q_raw("""select case_id from ledger_identity_pairs
         union select case_id from ledger_identities union select case_id from ledger_leg_folds""")}
+    mirrors = {r["case_id"] for r in db.q_raw("""select case_id from mirror_pairs where rule<>'decided_same'
+        union select case_id from mirror_groups where verdict is distinct from 'same'
+        union select case_id from mirror_decisions""")}
     for row in rows:
         case_id, previous = row["case_id"], row["policy"]
-        if case_id not in requests and case_id not in compared:
+        # An empty join digest says nothing about mirror candidates or
+        # traced steps. Old unbound digests cannot certify either reader.
+        recheck_mirrors = (not (row["print"] or "").startswith(prefix)
+                           and (case_id in mirrors or row["mirror_policy"] not in (None, mirror_pairs.POLICY)))
+        if not recheck_mirrors and case_id not in requests and case_id not in compared:
             # A completed empty reading has nothing to retire. Preserve
             # unrelated revisions and failure/retry marks.
-            if previous and previous.startswith("ledger-identity-") and row["print"] == "0:None" and not row["recheck"]:
-                db.x("update ledger_identity_state set policy=? where case_id=?", [reading, case_id])
+            if (previous and previous.startswith("ledger-identity-") and not row["recheck"]
+                    and (row["print"] or "").rsplit("/", 1)[-1] == "0:None"):
+                db.x("update ledger_identity_state set policy=?,print=? where case_id=?",
+                     [reading, prefix + "0:None", case_id])
             continue
         with db.case_headroom("ledger_retirement", case_id), db.import_transaction(single_thread=True):
-            db.x("""insert into ledger_identity_state(case_id,policy) values (?,?)
-                on conflict(case_id) do update set policy=excluded.policy,recheck=null""",
-                 [case_id, reading + _RETIRING])
-            if case_id in compared:
-                event_resolution.retire_ledger_folds(case_id)
+            db.x("""insert into ledger_identity_state(case_id,policy,print) values (?,?,?)
+                on conflict(case_id) do update set policy=excluded.policy,print=excluded.print,recheck=null""",
+                 [case_id, reading + _RETIRING, prefix + _RETIRING])
+            if case_id in compared or recheck_mirrors and db.q_raw(
+                    "select 1 from mirror_decisions where case_id=? limit 1", [case_id]):
+                event_resolution.retire_ledger_folds(case_id, recheck_mirrors=recheck_mirrors)
+            elif recheck_mirrors:
+                mirror_pairs.defer_rebuild(case_id)
             _expire_traces(case_id, startup=True)
             analysis_snapshot.invalidate(case_id, refresh_source_index=False)
 
@@ -1859,8 +1902,13 @@ def _read(case_id):
                 # comparison fails, the old projection cannot come back.
                 if former := _marked(case_id):
                     _take_up(case_id, former)
-                db.x("update ledger_identity_state set policy=?,recheck=null where case_id=?",
-                     [POLICY + "+off", case_id])
+                else:
+                    from . import analysis_snapshot, mirror_pairs
+                    if mirror_pairs.resume_retired(case_id):
+                        _expire_traces(case_id)
+                        analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+                db.x("update ledger_identity_state set policy=?,print=?,recheck=null where case_id=?",
+                     [POLICY + "+off", _policy_prefix() + "0:None", case_id])
                 if not enabled():
                     return
                 begun = _written(case_id)

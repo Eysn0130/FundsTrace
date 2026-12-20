@@ -78,6 +78,21 @@ def unsettled(case_id, point, source_sql, params, end=None):
 _SECONDS = re.compile(r"\d{1,2}[:：时]\d{1,2}[:：分]\d{1,2}")
 
 
+def _day_order(locator, text):
+    """Use the registered reading of this physical row, not a neighbouring export's date.
+
+    A d/m cell was accepted only with its region's column proof. Recover
+    that order from the retained result, also for an ambiguous day below 13.
+    """
+    parts = table_time_formats.day_month_parts(text.strip())
+    if parts and (day := locator.get("registered_time")):
+        if parts == (day.day, day.month):
+            return "dmy"
+        if parts == (day.month, day.day):
+            return "mdy"
+    return None
+
+
 def _registered_seconds(locator, entries, stamp):
     """Replay only the transaction cells retained for this physical row.
     The registered parser must recognize the header and reproduce the
@@ -88,13 +103,20 @@ def _registered_seconds(locator, entries, stamp):
     profile = locator.get("profile")
     if (profile not in table_import.TIME_ROLE_PROFILES or profile in table_import.CSV_REPORTED_HEADER_PROFILES
             or not entries or stamp is None or stamp.tzinfo is not None or stamp.time() == time.min
+            or locator.get("registered_time") not in (None, stamp)
             or any(e["role"] != "transaction" or e["basis"] != "source_wall_clock" for e in entries)
             or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
+        return False
+    # The journal groups cells by role. Restore their physical order and
+    # reject repeated positions before handing the retained cells to the reader.
+    entries = sorted(entries, key=lambda e: e["column_index"])
+    if len({e["column_index"] for e in entries}) != len(entries):
         return False
     headings = [e["column"] for e in entries]
     raw = [e["raw"] for e in entries]
     candidates = table_import._candidates(headings, profile)
-    active = {field: [dict(item, source_name=headings[item["index"]]) for item in candidates.get(field, ())
+    active = {field: [dict(item, source_name=headings[item["index"]],
+                           day_month=_day_order(locator, raw[item["index"]])) for item in candidates.get(field, ())
                       if item.get("time_role") == "transaction"] for field in ("trade_time", "time_part")}
     parts, issues = {}, []
     times = table_import._financial_times(
@@ -108,11 +130,11 @@ def _registered_seconds(locator, entries, stamp):
             kind = parts[index][0]
             if kind == "date":
                 continue
-            # Normalize dotted clocks and also retain a Chinese minute
-            # as a minute. Bare digits require a proved split clock;
-            # compact datetimes retain the single-cell guard below.
-            value = raw[index] if kind == "clock" else table_time_formats.plain_time(raw[index])
-            if value and _clock_digits(value, item) >= 0:
+            # plain_time returns None for already canonical spellings,
+            # including full compact timestamps. The parser above proved
+            # their role and start, including alongside a separate date.
+            value = table_time_formats.plain_time(raw[index], day_month=item["day_month"]) or raw[index]
+            if _clock_digits(value, item) >= 0:
                 return True
     return False
 
@@ -130,13 +152,17 @@ def _conflict(supports):
             continue
         evidence = json.loads(locator.get("time_evidence") or "{}")
         cells = [v for v in evidence.get("values", ()) if v["role"] in {"transaction", "unspecified"}]
-        days = [stamp for cell in cells if table_import._date_only(cell["raw"])
-                and (stamp := table_import._time(cell["wall_clock"])) is not None]
+
+        def wall(cell):
+            text = cell["wall_clock"]
+            return table_import._time(text, compact_dated_clock=True, day_month=_day_order(locator, text))
+
+        days = [stamp for cell in cells if table_import._date_only(cell["raw"]) and (stamp := wall(cell)) is not None]
         for cell in cells:
             if cell["basis"] == "explicit_offset":
                 low = transaction_time.parsed(cell["utc"])
             elif cell["basis"] == "source_wall_clock":
-                low = table_import._time(cell["wall_clock"], compact_dated_clock=True)
+                low = wall(cell)
                 if low is None and days:
                     clock = table_financial.clock(cell["wall_clock"]) or table_import._plain_clock(cell["wall_clock"])
                     if clock is not None:
@@ -183,6 +209,8 @@ def evidence(case_id, ids):
             for row in db.q_raw("""
                     select record_no,
                         json_extract_string(details_json,'$.source_time_evidence') time_evidence,
+                        try_cast(json_extract_string(json_extract_string(details_json,'$.source_ledger_evidence'),
+                                                     '$.row.trade_time') as timestamp) registered_time,
                         json_extract_string(details_json,'$.source_time_evidence_limited') time_evidence_limited,
                         json_extract_string(details_json,'$.sheet') sheet
                     from import_records where case_id=? and source_id=? and record_no between ? and ?
