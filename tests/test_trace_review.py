@@ -495,9 +495,12 @@ def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(cl
     parse = imports._parse
 
     def historical_parse(*args, **kwargs):
-        return parse(*args, **{**kwargs, "manual_mapping_evidence": False})
+        return parse(*args, **{**kwargs, "manual_mapping_evidence": False, "bank_endpoints": False})
 
     with monkeypatch.context() as historical:
+        # These stored receipts predate the per-row account competition rule.
+        # The review below still runs under the current rules.
+        historical.delitem(imports._READING_GATES, table_import.BANK_ENDPOINT_KEY)
         historical.setattr(imports, "_parse", historical_parse)
         # That producer had one delimited reader. The typed endpoint version
         # now reads the two-account and card layouts, and it does not follow
