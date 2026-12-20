@@ -5,19 +5,17 @@ import re
 import pytest
 
 from app import paths
+from app.services import official_review_wire as wire
 from app.services.decisions import evidence_trace, procedures
 
 
 SKILLS = paths.ROOT / procedures.FOLDER
 # What each procedure may name: its question's tools, rival codes and answer values.
-# number_places and submit_verdict come with the evidence line's path-1 change; until
-# then they are listed here by name (replace with that line's constants when it lands).
 DOMAINS = {
     "trace-counterparty": {
-        "tools": set(evidence_trace.schema.__globals__["_TARGETS"]) & {"counterpart_cells", "same_amount_rivals"}
-                 | {"number_places", "submit_verdict"},
+        "tools": set(evidence_trace.COUNTERPARTY_TOOLS) | {wire.SUBMIT},
         "rivals": {"own:self", "number:N"},
-        "answers": {"YES", "NO", "DEFER"},
+        "answers": set(evidence_trace.COUNTERPARTY_OPTIONS) | {"JSON"},
     },
 }
 

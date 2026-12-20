@@ -88,8 +88,6 @@ class _ReviewExchange:
         self.verdict_refusal = None
         self.verdict_deduped = 0
         self.comment_dropped = False
-        # The last turn's answer given as text under the final answer's schema (no tool left to hand it in).
-        self.final_constrained = False
         # Lent tools' calls refused for their arguments (answered with one fixed line, one more try allowed);
         # the open call's refusal line while it waits for the host to run it. A refused call spends no budget.
         self.tool_refused = 0
@@ -122,6 +120,9 @@ class _ReviewExchange:
         self.binding = binding
         self.tool_budget = tool_budget
         # The direct path's answer schema. It constrains only a request that offers no tool.
+        if self.submit is not None and answer_schema is not None and not wire.same_json(
+                self.submit.input_schema, answer_schema):
+            raise ValueError("Final review schema differs from the submission schema")
         self.answer_schema = answer_schema
         # Only the product's blind, single-column direction question
         # was checked with this decoding setting, and only answered without reasoning. The host
@@ -200,11 +201,11 @@ class _ReviewExchange:
 
     def _sent(self):
         # Called after the complete approved request was written, even if
-        # the model never replies. Count only the newly returned result.
-        if self.tool_receipt is not None and "target" in self.tool_receipt:
-            with self._socket_guard:
-                if not self.closed:
-                    self.tools_forwarded += 1
+        # the model never replies. A retry sends the same evidence again. Only
+        # one call can be open, and only a successful evidence run advances it.
+        with self._socket_guard:
+            if not self.closed and self.tools_forwarded < self.tools_executed:
+                self.tools_forwarded += 1
 
     def close(self):
         with self._socket_guard:
@@ -265,8 +266,6 @@ class _ReviewExchange:
             # asked and nothing it might say is taken.
             self._check_active()
             body = wire.closing(self.provider.protocol, self.verdict)
-            # The accepted answer's result was delivered with this turn.
-            self._sent()
             self.requests.append({"request_sha256": _digest(raw), "synthetic": True, "response_sha256": _digest(body)})
             self.answer = wire.terminal(body, self.provider.protocol)
             return body
@@ -274,48 +273,28 @@ class _ReviewExchange:
         # serialization of the approved body with the registered fields appended.
         # With lent tools, the turn after the last call the budget allows carries
         # no tool: the model can only answer, within the answer schema if any.
-        withdrawn = bool(self.tools and approved.get("tools") and self.call is not None
-                         and (self._spent() >= self.tool_budget or self._short_of_time()))
-        if withdrawn:
-            # Every tool is withdrawn, the final-answer tool too: the model's server holds a text answer to the
-            # answer schema, never a tool call to its parameters (seen 12-17), so the last answer comes as text.
-            approved = {key: value for key, value in approved.items() if key != "tools"}
-        # A text answer on a turn that still offers tools is not held to the answer schema (seen 12-17: prose
-        # around a fenced object). With a schema to hold it to, the same turn is asked once more without tools.
-        early = bool(approved.get("tools") and self.answer_schema is not None
-                     and self.provider.answer_format == "json_schema")
-        try:
-            body, result = self._ask(raw, approved)
-        except wire.TerminalFailure as exc:
-            if not (early and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
-                self.terminal_failure = exc.stage
-                raise
-            result = None
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            self.terminal_failure = "native_stream_rejected"
-            raise
-        if early and not isinstance(result, wire.WitnessCall) and (result is None or self.submit is not None):
-            # An unreadable text, or any text where the answer is handed in through the final-answer tool: the
-            # model has answered before its budget was spent. Its turn is asked again under the answer schema;
-            # the host only ever sees that answer. The receipt keeps both responses' digests and why.
-            first = self.requests.pop()
-            approved = {key: value for key, value in approved.items() if key != "tools"}
-            try:
-                body, result = self._ask(raw, approved)
-            except wire.TerminalFailure as exc:
-                self.terminal_failure = exc.stage
-                raise
-            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                self.terminal_failure = "native_stream_rejected"
-                raise
-            self.requests[-1]["early_answer"] = {key: first[key] for key in ("forwarded_sha256", "response_sha256")}
+        withdrawn = None
+        if self.tools and self.call is not None:
+            if self._spent() >= self.tool_budget:
+                withdrawn = "budget"
+            elif self._short_of_time():
+                withdrawn = "time"
+        body, result = self._ask(raw, approved, withdrawn)
+        # Text while tools are still offered: retry an unreadable proposal or
+        # an early hand-in once, under the answer schema. The host sees only
+        # the retry. The two sends carry the very same evidence.
+        if (not withdrawn and approved.get("tools") and self.answer_schema is not None
+                and self.provider.answer_format == "json_schema" and not isinstance(result, wire.WitnessCall)
+                and (result is None or self.submit is not None)):
             withdrawn = "early_answer"
-        if withdrawn:
-            self.requests[-1]["tools_withdrawn"] = True
-            self.requests[-1]["withdrawn_because"] = (
-                withdrawn if type(withdrawn) is str else "time" if self._spent() < self.tool_budget else "budget")
+            # Revocation can stop the retry before it acquires its own request entry.
+            self.requests[-1]["withdrawn_because"] = withdrawn
+            body, result = self._ask(raw, approved, withdrawn)
         self._check_active()
         if isinstance(result, wire.WitnessCall):
+            if withdrawn:
+                self._refuse("tool_budget_exceeded" if withdrawn in ("budget", "time") else "native_stream_rejected",
+                             "No tool is offered on the final turn")
             refused = None
             if result.target is not None:
                 # A product tool: lent to this review, and a target it was lent for.
@@ -335,9 +314,8 @@ class _ReviewExchange:
                 # even when the call is also beyond the budget.
                 if result.page not in self.pages or self.read is None:
                     raise ValueError("Review tool outside its original scope")
-            # The final answer is outside the budget of reads (its refusals are bounded on their own).
-            final = self.submit is not None and result.name == wire.offered_name(self.submit)
-            if not final and refused is None and self._spent() >= self.tool_budget:
+            # Page-only reviews retain the witness protocol and its own scope check above.
+            if self._spent() >= self.tool_budget:
                 self._refuse("tool_budget_exceeded", "Review tool outside its budget")
             if self.call is not None:
                 self.rounds.append((self.call, self.witness, self.tool_receipt))
@@ -347,13 +325,16 @@ class _ReviewExchange:
             # With a final-answer tool lent, a text answer is still recorded (the host's own terminal must
             # match it). Only on the turn the tools were withdrawn is it the final answer, read as a hand-in.
             self.answer = result
-            if self.submit is not None and self.requests[-1].get("tools_withdrawn"):
+            if self.submit is not None and withdrawn and self.answer_constrained:
                 self._final_text(result)
         return body
 
-    def _ask(self, raw, approved):
-        """Forward one approved turn to the model: (the body for the host, its parsed terminal). The turn's
-        request entry is appended; a failure to parse propagates for the caller to classify."""
+    def _ask(self, raw, approved, withdrawn):
+        """Forward one approved turn. Record the path before a failed reply can lose it."""
+        if withdrawn:
+            approved = {key: value for key, value in approved.items() if key != "tools"}
+            if self.submit is not None:
+                self.answer_schema = self.submit.input_schema
         constrain = (self.answer_schema is not None and not approved.get("tools")
                      and self.provider.answer_format == "json_schema")
         reasoning = 0
@@ -364,40 +345,58 @@ class _ReviewExchange:
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
                                                   reasoning_tokens=reasoning, direction_choice=self.direction_choice)
         self._check_active()
-        self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
-                              "forwarded_bytes": len(forwarded), "added_fields": added})
+        entry = {"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
+                 "forwarded_bytes": len(forwarded), "added_fields": added}
+        if withdrawn:
+            entry.update(tools_withdrawn=True, withdrawn_because=withdrawn)
+        if withdrawn == "early_answer":
+            entry["early_answer"] = {key: self.requests[-1][key] for key in ("forwarded_sha256", "response_sha256")}
+            self.requests[-1] = entry
+        else:
+            self.requests.append(entry)
         self.answer_constrained = self.answer_constrained or constrain
         if self.answer_budget is not None:
-            self.requests[-1]["max_tokens"] = self.answer_budget
+            entry["max_tokens"] = self.answer_budget
         if self.thinking:
-            self.requests[-1]["max_tokens"] = self.thinking_budget
-            self.requests[-1]["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
+            entry["max_tokens"] = self.thinking_budget
+            entry["reasoning_budget_tokens"] = self.thinking_budget - models._PREDICT
         if self.reasoning is not None:
             # Each turn names its own allowance, 0 included: the review's turns need not agree.
-            self.requests[-1]["reasoning_budget_tokens"] = reasoning
+            entry["reasoning_budget_tokens"] = reasoning
             if reasoning:
-                self.requests[-1]["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
+                entry["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
         body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
                                       sending=self._sending)
-        self.requests[-1]["response_sha256"] = _digest(body)
-        if self.thinking or reasoning:
-            # The reasoning ends here. Neither the host nor a later turn receives it, and no
-            # receipt, diagnostic or log holds it: only how much there was.
-            body, private = wire.split_reasoning(body)
-            if reasoning:
-                self.requests[-1]["reasoning_deltas"] = private
-        return body, wire.terminal(body, self.provider.protocol)
+        entry["response_sha256"] = _digest(body)
+        try:
+            if self.thinking or reasoning:
+                # Private deltas never reach the host or any later turn.
+                body, private = wire.split_reasoning(body)
+                if reasoning:
+                    entry["reasoning_deltas"] = private
+            return body, wire.terminal(body, self.provider.protocol)
+        except wire.TerminalFailure as exc:
+            if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"
+                    and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
+                return body, None
+            self.terminal_failure = exc.stage
+            raise
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            # The reader or server failed. No evidence of a bad model answer.
+            self._refuse("native_stream_unreadable", "Unreadable review stream")
 
     def paths(self):
         """The receipt's fields on how the review went, available whether or not it ended with an answer."""
         return {"tool_refused": self.tool_refused, "verdict_refused": self.verdict_refused,
-                "final_round_constrained": self.final_constrained,
+                "final_round_constrained": bool(self.tools) and self.answer_constrained,
                 "native_turns": [{"withdrawn_because": entry["withdrawn_because"]} if "withdrawn_because" in entry
                                  else {} for entry in self.requests]}
 
     def _spent(self):
-        """The budget the review's calls have used: every call, the open one too, but those refused."""
-        return len(self.rounds) + (self.call is not None) - self.tool_refused
+        """Only page reads and evidence runs spend the budget. Submissions have their own limit."""
+        # The current result also counts, including plugin image pages. An accepted
+        # submission goes straight to the synthetic closing turn, before this check.
+        return len(self.rounds) + (self.call is not None) - self.tool_refused - self.verdict_refused
 
     def _final_text(self, answer):
         """The last turn's text answer, read by the final answer's own rules; one that does not hold ends the
@@ -407,7 +406,7 @@ class _ReviewExchange:
             self.verdict_refused += 1
             self.verdict_refusal = self.verdict_refusal or code
             self._refuse("verdict_invalid", "Final text answer refused")
-        self.verdict, self.verdict_deduped, self.final_constrained = accepted, repeats, True
+        self.verdict, self.verdict_deduped = accepted, repeats
         self.comment_dropped = "comment" in answer and "comment" not in accepted
 
     def _check_version(self, versions):
@@ -484,7 +483,7 @@ class _ReviewExchange:
             # The call answers the model's open call of this tool, with exactly its arguments.
             arguments = params.get("arguments", {})
             if (self.call is None or self.call.target is None or self.call.name != wire.offered_name(tool)
-                    or arguments != self.call.target
+                    or not wire.same_json(arguments, self.call.target)
                     or tool is not self.submit and self.call_refusal is None
                     and not wire.fits(arguments, tool.input_schema)):
                 raise ValueError("No matching native tool call")
@@ -565,9 +564,6 @@ class _ReviewExchange:
             self.tool_failure = code if type(code) is str and _FAILURE_CODE.fullmatch(code) else "unclassified"
             self._refuse("tool_failed", "Review tool failed")
         seconds = round(monotonic() - started, 3)
-        with self._socket_guard:
-            if not self.closed:
-                self.tools_executed += 1
         if type(outcome) not in (tuple, list) or len(outcome) != 2:
             self._run_shape_failure()
         text, summary = outcome
@@ -584,6 +580,9 @@ class _ReviewExchange:
             self._run_shape_failure()
         if type(text) is not str or not text or len(summary_text.encode()) > 1024:
             self._run_shape_failure()
+        with self._socket_guard:
+            if not self.closed:
+                self.tools_executed += 1
         if len(data) > 64 * 1024:
             self._refuse("witness_over_budget", "Review tool result exceeds its output allowance")
         self._fit_witness(text)
@@ -600,9 +599,6 @@ class _ReviewExchange:
         rule, never what was sent. Its receipt keeps the arguments' shape (as given, when they fit the schema)."""
         self.tool_refused += 1
         text = f"{tool.name} 未执行：{line}请按工具说明改正后再调用一次；再不合规本次复核即结束。"
-        with self._socket_guard:
-            if not self.closed:
-                self.tools_executed += 1
         data = text.encode()
         self._fit_witness(text)
         target = (wire.recorded_target(tool, self.call.target) if fitted
@@ -631,9 +627,6 @@ class _ReviewExchange:
             if self.verdict_refused > 1:
                 self._refuse("verdict_invalid", "Final answer refused twice")
             text = investigate.REFUSALS[code]
-        with self._socket_guard:
-            if not self.closed:
-                self.tools_executed += 1
         data = text.encode()
         self._fit_witness(text)
         # Only what is accepted is digested, without its comment (`investigate.verdict_digest`); a refused
@@ -704,7 +697,7 @@ class _ReviewExchange:
             host_answer = wire.proposal(result.stdout.decode("utf-8"))
         except (UnicodeError, ValueError, RecursionError):
             raise wire.TerminalFailure("host_terminal_invalid") from None
-        if self.answer != host_answer:
+        if not wire.same_json(self.answer, host_answer):
             raise wire.TerminalFailure("host_terminal_mismatch", "Incomplete or unmatched review terminal")
         # An answer exists only after every opened tool call was read and sent back.
         receipts = [done[2] for done in self.rounds] + ([] if self.call is None else [self.tool_receipt])
@@ -725,13 +718,16 @@ class _ReviewExchange:
         if self.tools:
             proof["tools_lent"] = [tool.name for tool in self.tools]
             proof["tool_refused"] = self.tool_refused
+            proof["tools_executed"] = self.tools_executed
+            proof["tools_forwarded"] = self.tools_forwarded
+            # Plain investigations also lose their tools on the final, schema-constrained turn.
+            proof["final_round_constrained"] = self.answer_constrained
             proof["tool_calls"] = [item for item in receipts if "target" in item]
         if self.submit is not None:
             from .decisions import investigate
 
             # Whether the answer was handed in through the final-answer tool, its digest, and the refused calls.
-            proof["terminal_tool"] = self.verdict is not None and not self.final_constrained
-            proof["final_round_constrained"] = self.final_constrained
+            proof["terminal_tool"] = self.verdict is not None and not self.answer_constrained
             proof["verdict_refused"] = self.verdict_refused
             if self.verdict_refusal is not None:
                 proof["verdict_first_refusal"] = self.verdict_refusal

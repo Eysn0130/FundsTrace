@@ -1,6 +1,7 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -95,6 +96,15 @@ def _object(pairs):
 
 def decode(raw):
     return json.loads(raw, object_pairs_hook=_object)
+
+
+def same_json(left, right):
+    """Object order and equivalent JSON numbers may differ, but true is never 1."""
+    if type(left) is dict and type(right) is dict:
+        return left.keys() == right.keys() and all(same_json(value, right[key]) for key, value in left.items())
+    if type(left) is list and type(right) is list:
+        return len(left) == len(right) and all(same_json(a, b) for a, b in zip(left, right))
+    return left == right and (type(left) is type(right) or type(left) in (int, float) and type(right) in (int, float))
 
 
 class TerminalFailure(ValueError):
@@ -238,7 +248,7 @@ def _final_schema(tool, submission):
     if not isinstance(submission, investigate.Submission):
         return False
     try:
-        return tool.input_schema == investigate.submission_schema(submission)
+        return same_json(tool.input_schema, investigate.submission_schema(submission))
     except (TypeError, ValueError):
         return False
 
@@ -397,7 +407,7 @@ def _witness_call(name, call_id, arguments, item_id=None):
     if (name.startswith(_PRODUCT_PREFIX) and _PRODUCT_NAME.fullmatch(name[len(_PRODUCT_PREFIX):])
             and name[len(_PRODUCT_PREFIX):] != TOOL):
         return WitnessCall(call_id, None, item_id, name=name, target=args)
-    raise ValueError("Unexpected review tool call")
+    raise TerminalFailure("native_stream_rejected")
 
 
 def _parameters(pages):
@@ -438,6 +448,21 @@ def offered_tools(protocol, pages, tools, *, name):
     """
     offered = ([_tool(protocol, pages, name=name)] if pages else []) + [_product_tool(protocol, tool) for tool in tools]
     return sorted(offered, key=_visible)
+
+
+def _host_arguments(arguments):
+    """The pinned host replays tool arguments with JSON.stringify. Only top-level fields
+    (e.g. confidence) can be floating-point numbers. Keep every other byte fixed."""
+    def encode(value):
+        if type(value) is not float:
+            return _json(value)
+        if value == 0:
+            return "0"
+        if 1e-6 <= abs(value) < 1e21:
+            return format(Decimal(str(value)), "f").removesuffix(".0")
+        return str(value).replace("e-0", "e-")
+
+    return "{" + ",".join(_json(key) + ":" + encode(value) for key, value in arguments.items()) + "}"
 
 
 def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=(), tools=()):
@@ -486,7 +511,16 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
                 {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": name, "arguments": arguments},
                 {"type": "function_call_output", "call_id": done.call_id, "output": result},
             ])
-    return expected if payload == expected else None
+    if same_json(payload, expected):
+        return expected
+    # Compare against the host's other numeric spelling only after checking
+    # the original call and the MCP request. Never copy host bytes into a turn.
+    for index, (done, _) in enumerate(rounds):
+        if any(type(value) is float for value in done.arguments.values()):
+            message = expected[slot][2 * index + 1]
+            function = message["tool_calls"][0]["function"] if is_chat else message
+            function["arguments"] = _host_arguments(done.arguments)
+    return expected if same_json(payload, expected) else None
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
@@ -629,9 +663,13 @@ def _chat_terminal(raw):
                 raise ValueError("Expected only one chat tool")
             # The gate asks for one call a turn (parallel_tool_calls false). Two in one turn end the review
             # under their own stage: with the final-answer tool lent it is a malformed answer, never retried.
-            if len(calls) != 1 or calls[0].get("index") != 0:
+            if len(calls) != 1:
                 raise TerminalFailure("native_parallel_calls")
             part = calls[0]
+            if type(part.get("index")) is not int or part["index"] < 0:
+                raise ValueError("Invalid chat tool index")
+            if part["index"] != 0:
+                raise TerminalFailure("native_parallel_calls")
             if (part.get("type", "function") != "function"
                     or part.keys() - {"index", "id", "type", "function"}):
                 raise ValueError("Unexpected chat tool fragment")
@@ -655,7 +693,9 @@ def _chat_terminal(raw):
         raise ValueError("Chat stream never named the model")
     if finish == "stop" and not names:
         return proposal("".join(parts))
-    if finish == "tool_calls" and not "".join(parts).strip():
+    if finish == "tool_calls" and names:
+        if "".join(parts).strip():
+            raise TerminalFailure("native_stream_rejected")
         return _witness_call("".join(names), call_id, "".join(arguments))
     raise ValueError("Unexpected chat terminal state")
 
@@ -688,7 +728,8 @@ def _responses_terminal(raw):
                 if holder["model"] != _RECHECK:
                     raise ValueError("Unexpected responses stream model")
                 named = True
-        if (kind in ("response.output_item.added", "response.output_item.done") and frame.get("output_index") != 0
+        if (kind in ("response.output_item.added", "response.output_item.done")
+                and type(frame.get("output_index")) is int and frame["output_index"] > 0
                 and type(frame.get("item")) is dict and frame["item"].get("type") == "function_call"):
             # A second call in one turn (see `_chat_terminal`).
             raise TerminalFailure("native_parallel_calls")

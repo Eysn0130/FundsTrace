@@ -117,14 +117,15 @@ class _Provider:
         submit = next(tool for tool in tools if tool.name == wire.SUBMIT)
         calls, accepted, deduped = [], None, 0
         for arguments in self.submitted:
-            calls.append({"mcp_method": "tools/call"})
             accepted, _code, deduped = wire.read_submission(submit, arguments)
+            calls.append({"mcp_method": "tools/call", "tool": wire.SUBMIT, "summary": {"accepted": accepted is not None}})
             if accepted is not None:
                 break
         self.official_review_receipt = {
             "native_and_host_proposal_identical": True, "tool_count": len(calls), "tool_calls": calls,
             "native_turns": [{} for _ in calls] + ([{"synthetic": True}] if accepted is not None else [{}]),
             "terminal_tool": accepted is not None, "verdict_deduped": deduped,
+            "verdict_refused": len(calls) - int(accepted is not None),
             "comment_dropped": accepted is not None and "comment" in arguments and "comment" not in accepted,
             "verdict_sha256": accepted and investigate.verdict_digest(accepted),
             "comment_chars": accepted and len(accepted.get("comment") or "")}
@@ -173,7 +174,8 @@ def test_the_last_turns_text_answer_is_read_by_the_final_answers_rules():
         accepted = wire.read_submission(next(tool for tool in tools if tool.name == wire.SUBMIT),
                                         _reply(basis=["R1", "R0", "R1"]))[0]
         provider.official_review_receipt = {
-            "native_and_host_proposal_identical": True, "tool_count": 0, "tool_calls": [], "native_turns": [{}],
+            "native_and_host_proposal_identical": True, "tool_count": 0, "tool_calls": [],
+            "native_turns": [{"tools_withdrawn": True, "added_fields": ["json_schema"]}],
             "terminal_tool": False, "final_round_constrained": True, "verdict_deduped": 1,
             "verdict_sha256": investigate.verdict_digest(accepted), "comment_chars": 0}
         return _reply(basis=["R1", "R0", "R1"])
@@ -201,18 +203,33 @@ def test_a_text_answer_is_not_read_when_the_final_answer_tool_is_lent():
     assert (found.answer, found.reason) == (None, "investigation_reply_invalid")
 
 
-def test_an_answer_the_host_reads_otherwise_than_the_gate_recorded_is_not_read():
-    # The gate's record decides: a host whose parsed answer differs in any field is malformed.
+@pytest.mark.parametrize("mismatch", ["answer", "closing_order", "final_route", "missing_call", "read_count", "refused_count"])
+def test_an_answer_the_host_reads_otherwise_than_the_gate_recorded_is_not_read(mismatch):
+    # The gate accepted an answer. A mismatch downstream is a service failure, not a bad model answer.
     class Altered(_Provider):
         def review_counterparty(self, *args, **kwargs):
             reply = super().review_counterparty(*args, **kwargs)
-            return {**reply, "confidence": 0.1}
+            receipt = self.official_review_receipt
+            if mismatch == "closing_order":
+                receipt["native_turns"].reverse()
+            elif mismatch == "final_route":
+                receipt["final_round_constrained"] = True
+            elif mismatch == "missing_call":
+                receipt.update(tool_calls=[], tool_count=0, native_turns=[{"synthetic": True}])
+            elif mismatch == "read_count":
+                receipt["tools_executed"] = 1
+            elif mismatch == "refused_count":
+                receipt["tool_refused"] = 1
+            else:
+                return {**reply, "confidence": 0.1}
+            return reply
     tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
                                                     "required": [], "properties": {}})
     altered = investigate.agent(Altered(submitted=[_reply()]), SimpleNamespace(first={}), "卷宗", "问题",
                                 {"R1": "a", "R2": "b", "DEFER": "c"}, {"t": tool}, {"t": tool.target_schema}, {},
                                 lambda: True, require_confidence=True, verdict=_SPEC)
-    assert (altered.answer, altered.reason) == (None, "investigation_reply_invalid")
+    assert (altered.answer, altered.reason, altered.stage) == (None, "investigation_unserved", "receipt_mismatch")
+    assert altered.counts["review_terminal_matched"] == 0
 
 
 def test_a_submission_beside_another_call_is_counted_on_its_own():
@@ -336,7 +353,7 @@ _PROVOKE = ("\n（语法约束试验）提交时 answer 写 R9，excluded 写一
 
 def _trial():
     """A synthetic question with the verdict-v2 final-answer tool, for a run on the bundled review server: the
-    prompt, both tool tables of each protocol (every lent tool; the last turn's, the final-answer tool alone)
+    prompt, tool tables of both protocols, the final tool-free turn's answer schema
     and the gate's closing turn for one accepted answer."""
     from app.services import official_review_wire as wire
     window = _window(outflows=3)
@@ -404,6 +421,8 @@ def test_a_comment_over_its_length_is_dropped_and_the_rest_is_read():
     kept, _ = _agent(submitted=[_reply(comment=fits)], verdict=_SPEC)
     assert kept.verdict.comment == fits and kept.verdict.comment_dropped is False
     assert investigate.read_verdict(long, _SPEC).comment_dropped is True
+
+
 def _counterparty_row(**changes):
     row = evidence_trace.CounterpartyRow(
         "synthetic.csv", 1, 5, ("S", 4),
@@ -457,3 +476,37 @@ def test_the_counterparty_dossier_bytes_are_pinned():
 
 
 _PINNED_COUNTERPARTY = "1e6bec074050471ee35905f4db2dbd7475ec99a1c5db7f1948b20da96639df04"
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("proposal_unparseable", "investigation_reply_invalid"),
+    ("proposal_shape_invalid", "investigation_reply_invalid"),
+    ("native_stream_rejected", "investigation_reply_invalid"),
+    # The host's or protocol's side: open, to be asked again once it is fixed.
+    ("host_terminal_mismatch", "investigation_unserved"),
+    # A reply the gate could not read (the server's format, or the gate's own reader): not shown to be the model's.
+    ("native_stream_unreadable", "investigation_unserved"),
+    ("mcp_request_unregistered", "investigation_unserved"),
+    ("review_isolation_unavailable", "investigation_unserved"),
+])
+def test_a_refused_reply_is_a_bad_answer_and_each_receipt_names_the_gateway_stage(stage, reason):
+    """Without a structured answer (no verdict spec): a refusal of what the model produced is a bad answer, which
+    the same model would give again on the same input. A refusal on the host's or protocol's side, or an exchange
+    that reached no answer, is unserved. Either way the receipt names the stage, as a count."""
+    from app.services.desktop_model_trial import ProviderError
+
+    class Stopped(_Provider):
+        last_review_stage = stage
+
+        def review_counterparty(self, *args, **kwargs):
+            raise ProviderError("synthetic")
+    tool = evidence.Tool(300, lambda *_: None, "x", {"type": "object", "additionalProperties": False,
+                                                    "required": [], "properties": {}})
+    found = investigate.agent(Stopped(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True)
+    assert found.reason == reason
+    assert found.counts["review_stage_" + stage] == 1
+    Stopped.last_review_stage = "Not a code"
+    found = investigate.agent(Stopped(), SimpleNamespace(first={}), "卷宗", "问题", {"R1": "a", "DEFER": "c"},
+                              {"t": tool}, {"t": tool.target_schema}, {}, lambda: True, require_confidence=True)
+    assert not any(key.startswith("review_stage_") for key in found.counts)

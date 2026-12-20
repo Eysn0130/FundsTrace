@@ -78,6 +78,8 @@ def test_a_last_text_answer_that_does_not_hold_closes_the_review():
     answer, provider, _ = _review([calls(GROUP, "G1"), gate.says({**GOOD, "answer": "R9"})], (tool, _submit()),
                                   tool_budget=1, answer_schema=investigate.submission_schema(SUBMISSION))
     assert (answer, provider.last_review_stage) == (None, "verdict_invalid")
+    assert provider.last_review_paths["final_round_constrained"] is True
+    assert provider.last_review_paths["native_turns"][-1]["withdrawn_because"] == "budget"
 
 
 def test_a_text_answer_is_recorded_as_not_handed_in():
@@ -90,6 +92,7 @@ def test_a_text_answer_is_recorded_as_not_handed_in():
     lambda: (_tool(schema=investigate.submission_schema(SUBMISSION))[0],),
     # Its schema must be the one its specification generates, key for key.
     lambda: (_submit(schema={**investigate.submission_schema(SUBMISSION), "required": ["answer"]}),),
+    lambda: (_submit(schema={**investigate.submission_schema(SUBMISSION), "additionalProperties": 0}),),
     lambda: (_submit(submission=None, schema=investigate.submission_schema(SUBMISSION)),),
     # One a question.
     lambda: (_submit(), _submit()),
@@ -131,24 +134,65 @@ def test_the_responses_stream_names_a_second_call_the_same_way():
     assert failed.value.stage == "native_parallel_calls"
 
 
-# The reviewed Harness itself (same switch as the other contract tests): after the accepted call it asks for one
-# more turn, takes the gate's closing turn as its final text and stops; the model sees two requests only.
 @pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
                     reason="needs the reviewed Harness installation")
-@pytest.mark.parametrize("budget", [None, 1])
-def test_the_real_harness_ends_on_the_gates_closing_turn(monkeypatch, budget):
+def test_the_real_harness_ends_on_the_gates_closing_turn(monkeypatch):
     monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
     tool, ran = _tool()
-    with gate._model([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2"), gate.says(ACCEPTED)]) as (port, seen):
+    with gate._model([calls(GROUP, "G1"), calls(wire.SUBMIT, GOOD, "call_2")]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
                                           wire.CHAT)
-        answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool, _submit()),
-                                              tool_budget=budget)
-
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(tool, _submit()))
     assert (answer, provider.last_review_stage, ran) == (ACCEPTED, "terminal_matched", ["G1"])
     assert len(seen) == 2
     receipt = provider.official_review_receipt
     assert receipt["terminal_tool"] is True and receipt["native_turns"][-1].get("synthetic") is True
+
+
+# With the reviewed Harness, a rejected tool may be corrected. Only the tool submission needs a closing turn.
+@pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                    reason="needs the reviewed Harness installation")
+@pytest.mark.parametrize("budget", [None, 1])
+def test_the_real_harness_corrects_a_target_then_submits_by_the_offered_route(monkeypatch, budget):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    tool, ran = _tool()
+    schema = investigate.submission_schema(SUBMISSION)
+    replies = [calls(GROUP, "G9"), calls(GROUP, "G2", "call_2"),
+               gate.says(GOOD) if budget else calls(wire.SUBMIT, GOOD, "call_3")]
+    with gate._model(replies) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
+                                          wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, (lambda: None), None, tools=(tool, _submit()),
+                                              tool_budget=budget, answer_schema=schema)
+
+    assert (answer, provider.last_review_stage, ran) == (GOOD if budget else ACCEPTED, "terminal_matched", ["G2"])
+    assert len(seen) == 3 and "未执行" in seen[1]["messages"][-1]["content"]
+    assert seen[2]["messages"][-1]["content"] == f"{GROUP}:G2:合成结论"
+    receipt = provider.official_review_receipt
+    assert receipt["tool_refused"] == 1 and receipt["tools_executed"] == receipt["tools_forwarded"] == 1
+    if budget:
+        assert "tools" not in seen[2] and seen[2]["json_schema"] == schema
+        assert receipt["final_round_constrained"] and not receipt["terminal_tool"]
+    else:
+        assert receipt["terminal_tool"] and receipt["native_turns"][-1].get("synthetic") is True
+
+
+@pytest.mark.skipif(not (FILES and NODE) or sys.platform not in ("darwin", "win32"),
+                    reason="needs the reviewed Harness installation")
+@pytest.mark.parametrize("confidence", [1.0, 0.00001])
+def test_the_real_harness_can_correct_a_refused_submission(monkeypatch, confidence):
+    monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
+    bad = {**GOOD, "answer": "R9"}
+    corrected = {**GOOD, "confidence": confidence}
+    with gate._model([calls(wire.SUBMIT, bad), calls(wire.SUBMIT, corrected, "call_2")]) as (port, seen):
+        provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, host.ReviewHost(FILES, NODE, PROFILE),
+                                          wire.CHAT)
+        answer = provider.review_counterparty(gate.PROMPT, {}, None, lambda: None, None, tools=(_submit(),),
+                                              tool_budget=1, answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer == {**ACCEPTED, "confidence": confidence} and len(seen) == 2
+    assert seen[1]["messages"][-1]["content"] == investigate.REFUSALS["out_of_range"]
+    assert provider.official_review_receipt["verdict_refused"] == 1
+    assert provider.last_review_tool_progress == (0, 0)
 
 
 def test_a_comment_that_does_not_fit_is_dropped_and_receipted_not_handed_back():
@@ -201,6 +245,7 @@ def test_an_answer_written_before_the_budget_is_spent_is_asked_again_under_the_a
                                      answer_schema=investigate.submission_schema(SUBMISSION))
 
     assert answer == GOOD and len(seen) == 3
+    assert provider.last_review_tool_progress == (1, 1)
     assert "tools" in seen[1] and "tools" not in seen[2] and "json_schema" in seen[2]
     receipt = provider.official_review_receipt
     assert (receipt["final_round_constrained"], receipt["terminal_tool"]) == (True, False)

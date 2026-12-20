@@ -130,6 +130,8 @@ def test_a_target_outside_the_lent_schema_is_answered_with_its_rule_and_spends_n
     assert refusal == f"{GROUP} 未执行：target 须是所列取值之一：G1、G2。请按工具说明改正后再调用一次；再不合规本次复核即结束。"
     receipt = provider.official_review_receipt
     assert receipt["tool_refused"] == 1 and receipt["tool_count"] == 2
+    assert receipt["tools_executed"] == receipt["tools_forwarded"] == 1
+    assert provider.last_review_tool_progress == (1, 1)
     assert receipt["tool_calls"][0]["target"] == {"refused_shape": {"fields": {"target": {"type": "str", "length": 2}},
                                                                     "other_keys": 0}}
     assert receipt["tool_calls"][0]["summary"] == {"refused": True} and "G9" not in json.dumps(receipt)
@@ -479,7 +481,7 @@ def test_decision_thinking_is_private_and_each_turn_uses_remaining_context():
 def test_malformed_reasoning_never_becomes_an_answer(reasoning):
     bad = gate._stream(gate._chunk({"reasoning_content": reasoning})) + gate.says(gate.ANSWER)
     answer, provider, _ = _review([bad], (), window=8192, thinking=True)
-    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert answer is None and provider.last_review_stage == "native_stream_unreadable"
     assert provider.official_review_receipt is None
 
 
@@ -552,7 +554,7 @@ def test_a_turn_without_an_allowance_is_sent_as_a_review_without_reasoning_sends
 
 def test_reasoning_on_a_turn_that_was_granted_none_is_refused():
     answer, provider, _, _ = _investigation(wire.Reasoning(512, 0), thinks=(True, True))
-    assert answer is None and provider.last_review_stage == "native_stream_rejected"
+    assert answer is None and provider.last_review_stage == "native_stream_unreadable"
     assert provider.official_review_receipt is None
 
 

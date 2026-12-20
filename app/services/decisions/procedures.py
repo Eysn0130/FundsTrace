@@ -25,7 +25,7 @@ END = "【调查规程结束】"
 FOLDER = "resources/review-skills"
 # Every procedure the review may deliver, by name: the digest of the whole file.
 REGISTRY = {
-    "trace-counterparty": "ec5b14bf810e502326f3742f9b8a80c6148f8ce203f60312f82d2b44fe5ff182",
+    "trace-counterparty": "b91d8811208e5b03ace59e84275a6291218fb69e07d82fb66b4da5f62299d6cd",
 }
 # The only front matter a procedure carries. The flag keeps it out of any
 # catalog a Harness would offer the model, should it ever be loaded natively.

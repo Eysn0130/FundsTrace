@@ -25,6 +25,7 @@ shared log must code or digest it first.
 from collections.abc import Mapping
 from hashlib import sha256
 import json
+import re
 import time
 from typing import Any, NamedTuple
 
@@ -36,7 +37,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 
 # v2: tool arguments and the final answer are held by the gate alone (one refusal answered), the last turn and an
 # early text answer are asked under the answer schema without tools, and the seen records may be named by handle.
-VERSION = "investigate-v2"
+# v3: only evidence spends a read, no call survives withdrawal, and a host failure stays retryable.
+VERSION = "investigate-v3"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -117,7 +119,7 @@ def _fits(value, schema, texts=()):
             if kind is None or type(item) is not kind or item not in rule["enum"]:
                 return False
         elif rule.get("type") == "integer":
-            if type(item) is not int or item < rule.get("minimum", item):
+            if type(item) is not int or not rule.get("minimum", item) <= item <= rule.get("maximum", item):
                 return False
         elif key in texts and wire.text_rule(rule) or wire.handle_pattern(rule) is not None:
             # An open text the tool declares, or a short handle: the review gate's own rule for the value.
@@ -239,8 +241,15 @@ def investigate(provider, *, prompt, options, tools, schemas, binding, steps, de
         except Unavailable:
             raise
         except (ProviderError, TimeoutError, InterruptedError) as error:
-            receipt["reply"] = "unserved"
+            stage = getattr(provider, "last_review_stage", None)
+            if type(stage) is str and _STAGE.fullmatch(stage):
+                receipt["stage"] = stage
             reason = review.failure_reason(provider, error)
+            refused = reason == "review_invalid" and review.refused_answer(provider)
+            receipt["reply"] = "invalid" if refused else "unserved"
+            # As in `agent`: only a refusal of what the model produced is a bad answer.
+            if refused:
+                return ended("investigation_reply_invalid")
             return ended({"review_timeout": "investigation_timeout", "review_interrupted": "investigation_interrupted",
                           "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
         if (type(reply) is dict and set(reply) == {"answer"} and type(reply["answer"]) is str
@@ -372,21 +381,30 @@ class AgentResult(NamedTuple):
     reason: str | None
     calls: int = 0
     confidence: float | None = None
+    # Evidence returned and forwarded, also kept when there is no terminal receipt.
     partial: tuple[int, int] = (0, 0)
     terminal_matched: bool = False
     # The structured final answer, when the domain asked for one (`agent(..., verdict=spec)`).
     verdict: "Verdict | None" = None
     # How the answer came (`_paths`): counted apart, never folded into "handed in at once".
-    paths: dict = {}
+    paths: dict | None = None
+    # Where an incomplete exchange stopped: the gateway's stage code, kept as a count so a receipt names it.
+    stage: str | None = None
 
     @property
     def counts(self):
-        # A matched receipt proves every call was executed and forwarded.
-        # Partial progress never contributes to the existing receipt count.
-        executed, forwarded = (self.calls, self.calls) if self.terminal_matched else self.partial
-        return {"review_tool_calls": self.calls, "review_tools_executed": executed,
-                "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched),
-                **self.paths}
+        # Matched calls include refusals and submissions. Neither is an evidence read.
+        executed, forwarded = self.partial
+        counts = {"review_tool_calls": self.calls, "review_tools_executed": executed,
+                  "review_tools_forwarded": forwarded, "review_terminal_matched": int(self.terminal_matched),
+                  **(self.paths or {})}
+        if self.stage is not None and _STAGE.fullmatch(self.stage):
+            counts["review_stage_" + self.stage] = 1
+        return counts
+
+
+# A gateway stage as a receipt can name it (registry's count codes, prefixed).
+_STAGE = re.compile(r"[a-z][a-z0-9_]{0,49}")
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
@@ -414,7 +432,13 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if require_confidence:
             prompt += "同时提供 confidence，表示 0 至 1 之间的把握度。"
     else:
-        # verdict-v2: the answer is handed in through the final-answer tool, in a turn of its own.
+        if verdict.procedure is not None:
+            from . import procedures
+
+            try:
+                prompt += "\n" + procedures.block(verdict.procedure)
+            except procedures.ProcedureMismatch:
+                return AgentResult(None, "investigation_tool_failed", stage="procedure_mismatch")
         prompt += SUBMIT_PROMPT
         if verdict.abstain:
             prompt += f"选待核项时 basis 只写{'、'.join(verdict.abstain)}即可，excluded 可为空。"
@@ -431,10 +455,13 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         # by the same rules as a hand-in. The server holds an answer to its schema; it does not hold a tool call.
         schema = submission_schema(submission)
 
-    def incomplete(reason):
-        # Only consult the provider after this exchange has started.
+    def incomplete(reason, stage=None):
+        # Only consult the provider after this exchange has started. The gateway's stage goes into the receipt:
+        # several stages end in one reason, and without it a receipt cannot say what stopped the exchange.
+        stage = stage or getattr(provider, "last_review_stage", None)
         return AgentResult(None, reason, partial=getattr(provider, "last_review_tool_progress", (0, 0)),
-                           paths=_paths(getattr(provider, "last_review_paths", None) or {}))
+                           paths=_paths(getattr(provider, "last_review_paths", None) or {}),
+                           stage=stage if isinstance(stage, str) else None)
 
     try:
         reply = provider.review_counterparty(prompt, {}, None, review.freshness(active), binding,
@@ -448,11 +475,6 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
         if not active() or failure == "stale":
             return incomplete("stale")
         stage = getattr(provider, "last_review_stage", None)
-        if stage == "tool_arguments_invalid" or verdict is not None and stage in ("verdict_invalid",
-                                                                                  "host_terminal_mismatch"):
-            # A tool's arguments or a final answer refused twice (the gate answers the first refusal for another
-            # try), or a host whose own final text differs from the answer it handed in: malformed.
-            return incomplete("investigation_reply_invalid")
         if verdict is not None and stage == "native_parallel_calls":
             # A turn with two calls (a submission beside another call): malformed like a bad answer, counted on
             # its own (advisor 12-17), never handed back for another try.
@@ -462,46 +484,89 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
                 return incomplete(failure)
             return incomplete("investigation_tool_failed")
         reason = review.failure_reason(provider, error)
+        # A refusal of what the model produced (review.MODEL_REFUSALS) was served: the model answered badly, and
+        # on the same input would answer the same, so it is not asked again. A refusal on the host's or
+        # protocol's side, like an exchange that never reached an answer, stays unserved.
+        if reason == "review_invalid" and review.refused_answer(provider):
+            return incomplete("investigation_reply_invalid")
         return incomplete({"review_timeout": "investigation_timeout",
                            "review_interrupted": "investigation_interrupted",
                            "input_over_budget": "input_over_budget"}.get(reason, "investigation_unserved"))
     if not active():
         return incomplete("stale")
-    receipt = getattr(provider, "official_review_receipt", None) or {}
-    calls = receipt.get("tool_calls", [])
-    # The gate's closing turn asks no model: it is no model turn. A final answer handed in through the tool
-    # ends on a call, every other one on a turn of text.
-    turns = [turn for turn in receipt.get("native_turns", ()) if not turn.get("synthetic")]
-    handed = verdict is not None and receipt.get("terminal_tool") is True
-    # The last turn's answer, given as text under the final answer's schema once the tools were withdrawn.
-    constrained = verdict is not None and not handed and receipt.get("final_round_constrained") is True
-    if (receipt.get("native_and_host_proposal_identical") is not True
-            or receipt.get("tool_count") != len(calls)
-            or len(turns) != len(calls) + (0 if handed else 1)
-            or len(turns) + handed != len(receipt.get("native_turns", ()))
-            or any(call.get("mcp_method") != "tools/call" for call in calls)):
-        return incomplete("investigation_unserved")
-    paths = _paths(receipt)
+    receipt = getattr(provider, "official_review_receipt", None)
+    reads = _receipt_reads(receipt, lent)
+    if reads is None:
+        return incomplete("investigation_unserved", "receipt_mismatch")
+    matched = AgentResult(None, "investigation_reply_invalid", receipt["tool_count"], partial=(reads, reads),
+                          terminal_matched=True, paths=_paths(receipt))
     if verdict is not None:
-        # With the final-answer tool lent, a text answer is malformed: it is not read. The answer handed in
-        # is the gate's normalized one, read once more here; the repeats the gate read once are its receipt's.
-        accepted = read_submission(reply, submission)[0] if handed or constrained else None
+        # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
+        handed = receipt.get("terminal_tool") is True
+        if not handed and receipt.get("final_round_constrained") is not True:
+            return matched
+        accepted = read_submission(reply, submission)[0]
         if (accepted is None or handed and accepted != reply
                 or receipt.get("verdict_sha256") != verdict_digest(accepted)
                 or receipt.get("comment_chars") != len(accepted.get("comment") or "")):
-            return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
+            return incomplete("investigation_unserved", "receipt_mismatch")
         reply = accepted
         read = read_verdict(reply, verdict)._replace(deduped=receipt.get("verdict_deduped", 0),
                                                      comment_dropped=receipt.get("comment_dropped") is True)
-        return AgentResult(reply["answer"], None, len(calls),
-                           normalized_confidence(reply["confidence"]) if require_confidence else None,
-                           terminal_matched=True, verdict=read, paths=paths)
+        confidence = normalized_confidence(reply["confidence"]) if require_confidence else None
+        return matched._replace(answer=reply["answer"], reason=None, confidence=confidence, verdict=read)
     confidence = normalized_confidence(reply.get("confidence")) if isinstance(reply, dict) else None
     if (type(reply) is not dict or not set(schema["required"]) <= set(reply) <= set(schema["required"])
             or require_confidence and confidence is None or type(reply["answer"]) is not str
             or reply["answer"] not in options):
-        return AgentResult(None, "investigation_reply_invalid", len(calls), terminal_matched=True, paths=paths)
-    return AgentResult(reply["answer"], None, len(calls), confidence, terminal_matched=True, paths=paths)
+        return matched
+    return matched._replace(answer=reply["answer"], reason=None, confidence=confidence)
+
+
+def _receipt_reads(receipt, lent):
+    """Count delivered evidence in a matched exchange. A contradictory transcript proves nothing."""
+    from .. import official_review_wire as wire
+
+    if not isinstance(receipt, dict) or receipt.get("native_and_host_proposal_identical") is not True:
+        return None
+    calls, turns = receipt.get("tool_calls"), receipt.get("native_turns")
+    handed = receipt.get("terminal_tool") is True
+    constrained = receipt.get("final_round_constrained") is True
+    # Every call has one model turn. Only an accepted hand-in adds a synthetic closing turn.
+    if (not isinstance(calls, list) or not isinstance(turns, list) or len(turns) != len(calls) + 1
+            or any(not isinstance(turn, dict) or turn.get("synthetic", False) is not (handed and i == len(calls))
+                   for i, turn in enumerate(turns))):
+        return None
+    names = {tool.name for tool in lent}
+    if constrained and (handed or turns[-1].get("tools_withdrawn") is not True
+                        or not isinstance(turns[-1].get("added_fields"), list)
+                        or "json_schema" not in turns[-1]["added_fields"]):
+        return None
+    reads = refused = verdict_refused = 0
+    for index, call in enumerate(calls):
+        if (not isinstance(call, dict) or call.get("mcp_method") != "tools/call"
+                or not isinstance(call.get("tool"), str) or call["tool"] not in names
+                or not isinstance(call.get("summary"), dict)):
+            return None
+        if call["tool"] == wire.SUBMIT:
+            accepted = handed and index == len(calls) - 1
+            if call["summary"].get("accepted") is not accepted:
+                return None
+            if not accepted:
+                verdict_refused += 1
+        elif call["summary"].get("refused") is True:
+            refused += 1
+        else:
+            reads += 1
+    if handed and (not calls or calls[-1]["tool"] != wire.SUBMIT):
+        return None
+    # A completed transcript proves forwarding even for adapters that relay just the call list.
+    for actual, expected in ((receipt.get("tool_count"), len(calls)), (receipt.get("tools_executed", reads), reads),
+                             (receipt.get("tools_forwarded", reads), reads), (receipt.get("tool_refused", 0), refused),
+                             (receipt.get("verdict_refused", 0), verdict_refused)):
+        if type(actual) is not int or actual != expected:
+            return None
+    return reads
 
 
 def _paths(receipt):
@@ -546,6 +611,8 @@ class VerdictSpec(NamedTuple):
     # Option code -> the rivals that answer stands against (advisor 12-17: the competition follows the answer;
     # under ALL the candidate rows are the answer itself). An option not listed stands against every rival.
     against: Mapping[str, tuple[str, ...]] | None = None
+    # A domain may register the procedure that accompanies this question only.
+    procedure: str | None = None
 
 
 class Verdict(NamedTuple):
@@ -560,9 +627,10 @@ class Verdict(NamedTuple):
     comment_dropped: bool = False
 
 
-SUBMIT_PROMPT = ("\n查证结束后，单独一轮调用 submit_verdict 提交终答（不要和其它工具同轮），不要直接回复文字。"
-                 "basis 写结论所依据的记录号；excluded 逐项写出排除了竞争清单里的哪些代码、排除理由代码和所据记录号；"
-                 "先后分不出的竞争不能算排除，不要列。取证次数用完时工具会全部撤下，届时直接按 submit_verdict 的同样字段输出一个 JSON 对象。")
+SUBMIT_PROMPT = ("\n查证结束时若仍有工具，单独一轮调用 submit_verdict 提交终答，不夹带其他调用或文字。"
+                 "终答被退回后只可改正重交一次。工具全部撤下时，直接按 submit_verdict 的同样字段输出一个 JSON 对象，"
+                 "不得再调用工具或重交。basis 写结论所依据的记录或原格代码。excluded 逐项写明排除的竞争代码、"
+                 "理由代码和依据代码。先后分不出的竞争不能算排除，不要列。")
 
 
 def _never(_arguments):

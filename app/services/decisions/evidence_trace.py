@@ -387,6 +387,7 @@ def dossier(window, options):
 # --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
 
 COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v1"
+COUNTERPARTY_PROCEDURE = "trace-counterparty"
 COUNTERPARTY_OPTIONS = {"YES": "标出的号码是这笔钱的对方", "NO": "标出的号码不是这笔钱的对方（属第三方，或与本笔无关）",
                         "DEFER": "证据不足，保留待核"}
 _WAYS = {"in": "收入", "out": "支出"}
@@ -466,7 +467,7 @@ def counterparty_spec(row, found):
 
     cell = _cell_code(row.candidate)
     return VerdictSpec(tuple(found.refs), found.rivals, {"YES": (cell,)}, comment=True, abstain=(cell,),
-                       against={"YES": found.rivals, "NO": (), "DEFER": ()})
+                       against={"YES": found.rivals, "NO": (), "DEFER": ()}, procedure=COUNTERPARTY_PROCEDURE)
 
 
 # --- where a number appears in the case (the counterparty question's named query) ---------------------------
@@ -592,7 +593,10 @@ def _asked_number(case_id, own, place):
     if [(item.column, item.start, item.end) for item in listed] != [tuple(place)]:
         raise Unavailable("stale")
     column, start, end = place
-    entry, _cells_read, raw = originals(case_id, [own], allow_document_header=True)[int(own.id)]
+    found = originals(case_id, [own], allow_document_header=True)
+    if not found:
+        raise Unavailable("source_unavailable")
+    entry, _cells_read, raw = found[int(own.id)]
     return entry, raw[column - 1][2][start:end]
 
 
@@ -646,11 +650,16 @@ def _counterparty_question(binding):
     """The bound row and the place of its number, read under the bound revision."""
     from .evidence_pair import load
 
-    place = binding.get("candidate")
-    if (not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
+    if not isinstance(binding, Mapping):
+        raise Unavailable("binding_invalid")
+    case_id, revision, place = binding.get("case_id"), binding.get("analysis_revision"), binding.get("candidate")
+    if (type(case_id) is not int or not 0 < case_id < 2 ** 63 or not isinstance(revision, str)
+            or not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
             or not all(type(part) is int and part >= 0 for part in place) or place[0] < 1 or place[1] >= place[2]):
         raise Unavailable("binding_invalid")
-    [own] = load(binding["case_id"], [binding["record_id"]], neighbours=False).records
+    if _revision(case_id) != revision:
+        raise Unavailable("stale")
+    [own] = load(case_id, [binding["record_id"]], neighbours=False).records
     return own, tuple(place)
 
 
@@ -659,11 +668,13 @@ def _counterparty_run(name):
         fields = _COUNTERPARTY_TARGETS[name]
         if not isinstance(target, Mapping) or set(target) != set(fields):
             raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
-        case_id = binding["case_id"]
         own, place = _counterparty_question(binding)
+        case_id = binding["case_id"]
         if name == "counterpart_cells":
             result = counterparty_cells(case_id, own, place)
         elif name == "same_amount_rivals":
+            # This lookup is lent for the same original number, even though its query only needs the amount.
+            _asked_number(case_id, own, place)
             result = same_amount(case_id, own, "本行", {own.id: "本行"}, target["window"])
         else:
             result = number_places(case_id, _asked_number(case_id, own, place)[1])
