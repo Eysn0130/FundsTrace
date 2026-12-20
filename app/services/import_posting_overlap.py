@@ -2472,9 +2472,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     former_descriptions = set()
     earlier_readings = set()
     old = {}
+    other_number_columns = set()
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
-            where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case,src])
+            where case_id=? and import_id=? and stage='done'""", [case,src])
         if not saved and profile not in table.READING_PROFILES:
             continue
         readings = _registered_readings(saved[0] if saved else {"import_id": src})
@@ -2487,9 +2488,28 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
         documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
-        old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
-                                  readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
-                                  merged=source_merged_columns(case, src))
+        if saved[0]["source_state"] == "retained":
+            old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
+                                      readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
+                                      merged=source_merged_columns(case, src))
+        # A missing member's receipt can identify a second number column,
+        # never its value. Keep this veto local to the row's header region.
+        for path, numbers in positions.items():
+            doc = documents.get(path, {})
+            headers = doc.get("header_rows") or []
+            for number in numbers:
+                if (path, number) in old.get(src, {}):
+                    continue
+                index = bisect_right(headers, number) - 1
+                if index < 0:
+                    continue
+                header = headers[index]
+                labels = (doc.get("region_columns") or {}).get(str(header))
+                if index == 0 or labels == "same_as_first":
+                    labels = doc.get("columns")
+                if not labels or any(_issued(table._norm(name)) and name != doc.get("mapping", {}).get("trade_no")
+                                     for name in labels):
+                    other_number_columns.add((src, path, number))
     # Named holds only reach the plan when there are some: a plan this check
     # leaves unchanged stays a pure preview, eligible for reuse at commit.
     hold_reasons = {}
@@ -2907,6 +2927,51 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             """Whether a registered row's source decides its duplicates by comparing originals."""
             return previous[entry[2]][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
 
+        def serial_decides(item, numbers, heading, candidates):
+            """M5 applies only when the stored fields identify a single posting.
+
+            An own serial can be reused. Neither a second posting with these
+            facts nor an independent number awaiting comparison is resolved
+            by that serial. Multiple supports of one posting are not rivals.
+            """
+            if len(candidates) != 1 or numbers or trade_role(item.get("trade_no"), numbers, heading) != OWN:
+                return False
+            [entries] = candidates.values()
+            return not any((e[2], e[3], e[5]) in other_number_columns for e in entries)
+
+        # Replaying the row which originated a posting is conclusive. A
+        # duplicate of different bytes, however, can repeat a former bad
+        # link made on a reused serial. Check its other supports before the
+        # archive record-key and standalone replay shortcuts can use it.
+        for pos, fid in replays.items():
+            item, member, original = located[pos]
+            if (not stated_trade_no(item) or not original
+                    or fid in created.get((members[member], collision_records[pos].number), ())):
+                continue
+            mapped = region_mapped(member, original)
+            named = _named_cells(original, mapped)
+            if named is None:
+                continue
+            numbers = _issued_numbers(named[0])
+            candidates = defaultdict(list)
+            for entry in history[key]:
+                if _same_facts(item, entry[1]):
+                    candidates[entry[0]].append(entry)
+            for entry in candidates.get(fid, ()):
+                if entry[4] == members[member]:
+                    continue
+                other = registered_numbers(entry)
+                if other is None:
+                    if serial_decides(item, numbers, _trade_heading(item, original, mapped), candidates):
+                        continue
+                    hold_reasons[pos] = unknown_reason([entry])
+                elif vector_relation(numbers, other[1]) != "distinct":
+                    continue
+                held.add(pos)
+                plan.get("_card_existing_postings", {}).pop(pos, None)
+                copied_rows.discard(pos)
+                break
+
         def archive_targets(item, member, number, original, numbers, scope, unnamed=()):
             """The registered flows a record of this upload may join (B1), in their stable order.
 
@@ -2930,7 +2995,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             for entry in history.get(key, ()):
                 by_flow[entry[0]].append(entry)
             found_flows = []
-            for fid, entries in sorted(by_flow.items()):
+            candidates = {}
+            for fid, entries in by_flow.items():
                 if (fid in vouchered or any(by_original(entry) for entry in entries)
                         or any(facts(item) != (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
                                                entry[1].get("self_name") or "") for entry in entries)
@@ -2938,13 +3004,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         or any(_declared(scope) and _declared(scopes.get((entry[2], entry[3], entry[5])))
                                and scopes[entry[2], entry[3], entry[5]] != scope for entry in entries)):
                     continue
+                candidates[fid] = entries
+            heading = _trade_heading(item, original, mapped_here)
+            own_serial = serial_decides(item, numbers, heading, candidates)
+            own_numbered = states_own_number(item.get("trade_no"), numbers, heading)
+            for fid, entries in sorted(candidates.items()):
                 found = [registered_numbers(entry) for entry in entries]
-                # Unknown registered cells decide nothing, unless the stored
-                # transaction number is the record's own (M5).
-                own_serial = trade_role(item.get("trade_no"), numbers, None) == OWN
-                # Cells no heading names state the same text on both, unless
-                # the record's own number decides (H-b, M-b).
-                own_numbered = states_own_number(item.get("trade_no"), numbers, _trade_heading(item, original, mapped_here))
                 if (not own_serial and any(numbers_read is None for numbers_read in found)
                         and all(numbers_read is None or vector_relation(numbers, numbers_read[1]) == "same"
                                 and (own_numbered or numbers_read[3] == unnamed) for numbers_read in found)):
@@ -3332,9 +3397,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 for fid in [fid for fid, entries in flows.items() if any(by_original(entry) for entry in entries)]:
                     del flows[fid]
                 own_bytes = (members.get(member), number)
-                # The stored transaction number, when it is this row's own (F47).
-                own_serial = trade_role(item.get("trade_no"), own_numbers, _trade_heading(item, original, mapped)) == OWN
-                own_numbered = states_own_number(item.get("trade_no"), own_numbers, _trade_heading(item, original, mapped))
+                heading = _trade_heading(item, original, mapped)
+                own_serial = serial_decides(item, own_numbers, heading, flows)
+                own_numbered = states_own_number(item.get("trade_no"), own_numbers, heading)
 
                 def state(entries):
                     """How this row reads against one registered flow; None when only rows of
@@ -3360,11 +3425,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     # Numbers that can no longer be read are unknown, never
                     # the same and never "no number": nothing can be
                     # compared, so the row is held as an archive record is
-                    # (hotfix #162; coordinator ruling on 5781676). Unless
-                    # the stored fields decide (M5): the facts both rows
-                    # share include the transaction number, and as this
-                    # row's own number it names one posting, which no
-                    # original is needed to read.
+                    # (hotfix #162), unless the stored fields decide (M5).
                     relation = (("same" if own_serial else "unknown") if numbers is None
                                 else vector_relation(own_numbers, numbers[1]))
                     # A number of the row's own decides before unnamed cells
