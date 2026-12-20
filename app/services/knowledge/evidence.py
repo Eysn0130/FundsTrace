@@ -5,7 +5,7 @@ import re
 from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE, same_subject, subjects
+from .amount_binding import CODE, same_subject, subjects, visible_text
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -93,7 +93,7 @@ def matched_chunks(documents, evidence):
 
 
 def amounts_in_yuan(text):
-    return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY"}
+    return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY" and fact.value is not None}
 
 
 def _named_statements(text, pattern):
@@ -115,16 +115,26 @@ def _named_statements(text, pattern):
             prefix = ""
 
 
+_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未)")
+_RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
+
+
 def attributed_statements(text):
-    """A subject can continue after a comma, but never across a record or a new subject."""
-    text = FILE.sub(" ", text)
-    for row in re.findall(r"[^。；;！？!?\r\n]+[。！？!?]?", text.replace("**", "")):
-        if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
-            continue
-        owners = frozenset()
-        for clause in re.split(r"[，,]|但是|然而|实际上", row.rstrip("。!！")):
-            owners = amount_binding.subjects(clause) or owners
-            yield clause, owners
+    """A continuation can refer only to the immediately preceding record in the same block."""
+    for line in visible_text(FILE.sub(" ", text)).splitlines():
+        previous = frozenset()
+        for row in re.findall(r"[^。；;！？!?]+[。！？!?]?", line):
+            owners = previous if _CONTINUATION.match(row) else frozenset()
+            previous = frozenset()
+            if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
+                continue
+            # Keep a trailing qualification with the assertion it modifies.
+            row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
+            for clause in re.split(r"[，,]|但是|然而|实际上", row):
+                explicit = subjects(clause)
+                previous |= explicit
+                owners = explicit or owners
+                yield clause, owners
 
 
 def statements(text):
@@ -133,25 +143,27 @@ def statements(text):
 
 
 def _arrivals(text):
-    for clause, owners in attributed_statements(text):
-        for hit in re.finditer(r"已(?:经|成功)?到账|实际到账(?:金额)?(?:为|是)[ ¥￥]*[0-9]", clause):
-            if not re.search(r"无法|不能|尚未|不代表|未能|是否|未确认|不等于|不确定|不表示|能否|未收到|不足以|不证明|待核",
-                             clause[max(0, hit.start()-18):hit.start()]):
-                yield owners
+    for (kind, positive, owners, _), _phrase in results(text):
+        if kind == "arrival" and positive:
+            yield owners
 
 
 def asserts_paid(text):
     return any(True for _ in _arrivals(text))
 
 
+_RECEIPT = (r"(?:[到入][账帐]|收款(?!人|方|账户)|收到(?:了)?(?:该笔|这笔|此笔)?"
+            r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
     r"|(?P<refund>已(?:经|成功|完成)?退款|退款(?:已)?(?:完成|成功))"
-    r"|(?P<payment>已(?:经|成功|完成)?(?:支付|付款?)|支付(?:已)?(?:完成|成功))"
+    r"|(?P<payment>已(?:经|成功|完成)?(?:向[\u4e00-\u9fff]{1,24}?)?(?:支付|付款?)|支付(?:已)?(?:完成|成功))"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    r"|(?P<arrival>已(?:经|成功)?到账|(?<=未)到账|到账(?:已)?(?:完成|成功))"
+    rf"|(?P<arrival>(?:已经?(?:成功|实际|确认|完成)?|成功|确认|(?<=未)(?:实际)?|(?<=没有)|(?<=并非)|(?<=不曾)){_RECEIPT}"
+    rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
+    r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
     r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
-_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划")
+_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
 _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
 
 
@@ -160,7 +172,8 @@ def results(text):
         for match in _RESULT.finditer(clause):
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
-            if _UNCERTAIN.search(before) or re.match(r"(?:的说法|与否)?(?:尚未确认|仍待核实|待核|未证实|不详|存疑)", after):
+            if (_UNCERTAIN.search(before) or re.match(_RESERVATION, after.lstrip(" （("))
+                    or (match[0].startswith("确认") and before.endswith(("未", "待")))):
                 continue
             place = ""
             if match.lastgroup == "signing":
@@ -208,6 +221,8 @@ def unsupported_result(text, found, question=""):
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
+            if not target and refs and kind in ("arrival", "missing"):
+                continue
             # A signature alone supplies no place. Competing places on
             # the same record cannot establish a single location.
             if place and location and place != location and polarity:
@@ -225,6 +240,17 @@ def record_risk(text, records, question="", *, named=False):
     claims = amount_binding.claims(text, question)
     if claims and not amount_binding.supported(claims, records.amounts, question):
         return "amount"
+    # An unqualified "this sum arrived" cannot silently replace a smaller,
+    # separately itemised receipt. An explicit receipt amount is checked above.
+    for owners in _arrivals(text) if claims else ():
+        target = owners or subjects(question)
+        if any(f.role == "到账" and f.owners == owners for f in claims):
+            continue
+        receipts = [f for f in records.amounts if f.role == "到账" and same_subject(target, f.owners)]
+        for claim in claims:
+            if not claim.role and same_subject(target, claim.owners) and any(
+                    r.uncertain or (r.currency, r.value) != (claim.currency, claim.value) for r in receipts):
+                return "amount"
     # In a multi-file answer the entire question must be grounded, but each
     # named original need only establish the claims assigned to it.
     wanted = {s for s in subjects(text) if s.number}
