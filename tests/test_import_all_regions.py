@@ -1,7 +1,6 @@
 """Physical import mappings across ordinary uploads, interruptions and upgrade re-reads."""
 import io
 import json
-import shutil
 import threading
 from copy import deepcopy
 from decimal import Decimal
@@ -17,7 +16,7 @@ from test_automatic_table_import import preview
 from test_cross_source_support import cold_reopen
 from test_flag_fx import _books
 from test_folder_evidence import archive, complete
-from test_import_auto_resume import idle_thread
+from test_import_auto_resume import idle_thread, run as run_import_process
 from test_import_balance_rule import OPEN_BALANCE, OPEN_DIRECTION, ledger
 from test_signed_amount_direction import _observations
 from test_upgrade_reread import facts, status
@@ -445,21 +444,30 @@ def test_checkpointed_interruption_keeps_the_receipt_when_the_redo_is_recovered_
     iid = view["import_id"]
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
     database.x("checkpoint")
-    assert imports.recover_interrupted()["resumed"] == 1
-    imports.wait_resumed(30)
-    result = client.get(f"/api/v1/cases/{case}/imports/{iid}").raise_for_status().json()["result"]
-    assert result["ok"] == 48
-    saved = session(database, view)["result_json"]
-
-    # Closing the live database checkpoints it and hides the failure.
-    copy = tmp_path / "reopen.duckdb"
-    with database._lock:
-        shutil.copyfile(database.DB_PATH, copy)
-        shutil.copyfile(str(database.DB_PATH) + ".wal", str(copy) + ".wal")
-    with database._connect(copy) as reopened:
+    # Windows holds an exclusive lock on the live DuckDB file. Have the
+    # restarted test process exit after the redo, before it can checkpoint.
+    cold_reopen(database)
+    redo = run_import_process(r"""
+import os
+from app import db
+from app.services import imports
+db._start_ckpt = lambda: None
+assert imports.recover_interrupted()["resumed"] == 1
+imports.wait_resumed(30)
+[row] = db.q_raw("select result_json from import_sessions where import_id=?", [os.environ["TEST_IMPORT_ID"]])
+assert row["result_json"]
+(db.DATA_DIR / "before_exit.json").write_text(row["result_json"], encoding="utf-8")
+os._exit(79)
+""", database.DATA_DIR, tmp_path, crash=False, extra={"TEST_IMPORT_ID": iid})
+    assert redo.returncode == 79, redo.stderr
+    saved = (database.DATA_DIR / "before_exit.json").read_text(encoding="utf-8")
+    assert database.DB_PATH.with_suffix(".duckdb.wal").stat().st_size > 0
+    with database._connect(database.DB_PATH) as reopened:
         stage, receipt = reopened.execute(
             "select stage,result_json from import_sessions where import_id=?", [iid]).fetchone()
         assert reopened.execute("select count(*) from flow_sources where source_id=?", [iid]).fetchone() == (48,)
         assert stage == "done" and receipt is not None
         assert receipt == saved
-        assert ImportResult.model_validate_json(receipt).model_dump(mode="json") == result
+    result = client.get(f"/api/v1/cases/{case}/imports/{iid}").raise_for_status().json()["result"]
+    assert result["ok"] == 48
+    assert ImportResult.model_validate_json(receipt).model_dump(mode="json") == result

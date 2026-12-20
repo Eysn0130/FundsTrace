@@ -770,7 +770,9 @@ def _field_shape(field, column, region, profile):
         currencies = [n for n, label in region.headings.items() if n != column
                       and "currency" in table_import._model_confirm_headings(label, profile)]
     if field in table_financial.MONEY_FIELDS:
-        _, factor, unit = table_import._header_parts(heading, profile)
+        _, factor, unit = table_import._proof_money_parts(heading, profile)
+        if factor is None:
+            return "misfits"
         money = {"index": 0, "factor": factor, "unit": unit,
                  "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}
         units = [n for n, role in region.decided.items() if role == field + "_unit"]

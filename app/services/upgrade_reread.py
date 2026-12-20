@@ -135,13 +135,15 @@ from .cases import ServiceError
 #      members and mixed layouts. Ordinary standalone tables keep v1.
 #  32  amount-sign-reading-v8: compare posting and balance in the same currency
 #      and unit, respecting card ambiguity and the precision of each timestamp.
-REREAD_GENERATION = 32
+#  33  amount-sign-reading-v9: verify competing account spellings, posted scales,
+#      source currency and balance declarations before relying on a direction.
+REREAD_GENERATION = 33
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {32: "5a4df20c36bade0fe1545474ea833528"}
+READINGS_PINNED = {33: "ebc10d5821d39d1b671b69fc090888a5"}
 
 
 def readings_digest():

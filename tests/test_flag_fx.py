@@ -184,7 +184,7 @@ def test_old_posting_preview_must_be_rechecked_if_the_money_changed(client, make
     fresh, done = _import(client, case, "synthetic.csv", data)
     assert fresh["mapping"] == old["mapping"]
     assert done["result"]["ok"] == 21
-    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v8"
+    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v9"
     assert fresh["table_summary"]["currency_totals"] == {"EUR": "11.00", "USD": "10.00"}
 
 
@@ -195,7 +195,7 @@ def test_unchanged_v6_posting_preview_is_still_usable(client, make_case, monkeyp
     assert old["table_summary"]["currency_totals"] == {"EUR": "11.00", "USD": "10.00"}
     done = complete(client, case, old, ready=True)
     assert done["stage"] == "done" and done["result"]["ok"] == 21
-    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v8"
+    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v9"
 
 
 @pytest.mark.parametrize("version", [3, 4, 5, 6])
