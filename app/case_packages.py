@@ -1189,12 +1189,17 @@ def _table_journals(check, paths):
     # A standalone table read by amount-sign reading v2 or later ran the
     # strict cancellation pairing on a copy (table_cancellations.resolve_strict):
     # its unresolved rows may keep that pairing's finding (review of 2668a06).
+    order_readers = set()
     strict_readers = set()
     from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
                 where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
             readings = json.loads(value)
+            if readings.get(table_import.ORDER_KEY) == table_import.ORDER_READING:
+                if source_profiles.get(source_id) not in table_import.POSTING_ORDER_PROFILES:
+                    _invalid("记账顺序读法与登记的表格版本不符")
+                order_readers.add(source_id)
             if reading := readings.get(table_import.CELL_READING_RECEIPT_KEY):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
@@ -1754,7 +1759,7 @@ def _table_journals(check, paths):
                 detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
-            elif source_profiles[source_id] in table_import.POSTING_ORDER_PROFILES:
+            elif source_id in order_readers:
                 detail_fields |= {event_resolution.LEDGER_FIELD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (

@@ -446,12 +446,18 @@ READING_PROFILES = STRUCTURE_PROFILES | ARCHIVE_STRUCTURE_PROFILES
 # Ordinary financial tables may declare an order without acquiring
 # the event, identity or explicit balance authority of an evidence profile.
 POSTING_ORDER_PROFILES = READING_PROFILES - EVENT_PROFILES
+ORDER_KEY = "posting_order"
+ORDER_READING = "posting-order-v1"
+ORDER_VERSION = 1
 _POSTING_ORDER_READING = contextvars.ContextVar("posting_order_reading", default=True)
 
 
 @contextlib.contextmanager
 def posting_order_reading(enabled):
     """Old ordinary-table readings did not register this column."""
+    if enabled is None:  # Nested historical reads must keep the caller's scope.
+        yield
+        return
     token = _POSTING_ORDER_READING.set(enabled)
     try:
         yield
@@ -4913,6 +4919,11 @@ def historical_balance_reading(off=True):
         _BALANCE_READING_OFF.reset(token)
 
 
+def note_posting_order(plan):
+    if _POSTING_ORDER_READING.get() and plan.get("profile") in POSTING_ORDER_PROFILES:
+        plan[ORDER_KEY] = ORDER_READING
+
+
 def source_readings(plan):
     """The session-level readings a parsed plan was read by, as a source records them (name -> version).
 
@@ -4924,6 +4935,8 @@ def source_readings(plan):
     upgrade re-read (upgrade_reread.current_readings) asks this same test.
     """
     readings = dict(table_structure_reading.readings_of(plan))
+    if plan.get(ORDER_KEY) == ORDER_READING and plan.get("profile") in POSTING_ORDER_PROFILES:
+        readings[ORDER_KEY] = ORDER_READING
     if plan.get(BALANCE_AFFECTED):
         readings[BALANCE_READING_RECEIPT_KEY] = BALANCE_READING
     from .services import trial_trace_decision
@@ -10059,6 +10072,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
         plan[table_structure_reading.PLAN_FLAG] = rows_read
         if enabled and not rows_read and plan.get("profile") not in (*CSV_DIRECT_ORIGINAL_PROFILES, SHORT_TAB_PREFIX_PROFILE):
             plan[table_structure_reading.DECODED_AS] = profile
+        note_posting_order(plan)
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
         plan[unit_statement_reading.PLAN_FLAG] = unit_read

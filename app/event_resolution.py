@@ -14,7 +14,7 @@ import re
 import unicodedata
 
 from . import db, transaction_time
-from .table_import import POSTING_ORDER_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE
+from .table_import import ORDER_KEY, ORDER_READING, POSTING_ORDER_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
 BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
@@ -780,6 +780,38 @@ def ledger_metadata(case_id, flow_ids):
     return result
 
 
+def _unread_order_regions(case_id, sources):
+    """Old receipts can disprove the absence of an order column, never supply its values.
+
+    Until a reread, keep an unverified declaration out of time-only proofs.
+    No manifest (for instance, a restored legacy package) cannot clear the veto.
+    """
+    ids = [source for source, links in sources.items()
+           if next(iter(links.values()))["parser_version"] in POSTING_ORDER_PROFILES - PROFILES]
+    if not ids:
+        return {}
+    found = {}
+    for row in db.q_raw("""select s.source_id,i.result_json from import_sources s
+            left join import_sessions i on i.case_id=s.case_id and i.import_id=s.source_id
+            where s.case_id=? and s.source_id in (select unnest(?::varchar[]))
+            and json_extract_string(s.readings_json, ?) is distinct from ?""",
+            [case_id, ids, "$." + ORDER_KEY, ORDER_READING]):
+        regions = found[row["source_id"]] = {}
+        result = json.loads(row["result_json"] or "{}")
+        for doc in (result.get("table_summary") or {}).get("documents", ()):
+            member = doc["member_path"]
+            headers = doc.get("header_rows") or [doc.get("header_row")]
+            for header in headers:
+                if type(header) is not int:
+                    continue
+                labels = (doc.get("region_columns") or {}).get(str(header))
+                if labels is None and len(headers) == 1:
+                    labels = doc.get("columns")
+                regions.setdefault(member, {})[header] = not labels or any(
+                    str(label).strip() == "记账顺序号" for label in labels)
+    return found
+
+
 def _explicit_metadata(case_id, flow_ids):
     """Return explicit fields only when every retained declaration agrees.
 
@@ -814,19 +846,26 @@ def _explicit_metadata(case_id, flow_ids):
     sources = defaultdict(dict)
     for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
         sources[link["source_id"]][link["source_row"]] = link
+    unread = _unread_order_regions(case_id, sources)
+    waiting = set()
     for source, links in sources.items():
         # A flow can have several registrations. source_row here is the
         # journal's record_no, not the row within a member of an archive.
         numbers = sorted(links)
         for offset in range(0, len(numbers), 4096):
             page = numbers[offset:offset + 4096]
-            records = db.q_raw(f"""select record_no,member_path,
+            records = db.q_raw(f"""select record_no,member_path,source_row,
                     json_extract_string(details_json,'$.{LEDGER_FIELD}') evidence
                 from import_records where case_id=? and source_id=?
                   and record_no between ?::bigint and ?::bigint
                   and record_no in (select unnest(?::bigint[]))""", [case_id, source, page[0], page[-1], page])
             for record in records:
                 row = links[record["record_no"]]
+                if source in unread:
+                    regions = unread[source].get(record["member_path"], {})
+                    header = max((h for h in regions if h < record["source_row"]), default=None)
+                    if regions.get(header, True):
+                        waiting.add(str(row["flow_id"]))
                 # Absence on an ordinary source carries no ledger declaration.
                 if not record["evidence"] and row["parser_version"] not in PROFILES:
                     continue
@@ -854,4 +893,7 @@ def _explicit_metadata(case_id, flow_ids):
             witnesses = {(scope, int(value["posting_order"])) for _, value, scope in declarations if scope}
             if witnesses:
                 result[flow_id]["conflicting_orders"] = sorted(witnesses)
+    for flow_id in waiting:
+        result[flow_id] = {"policy": LEDGER_POLICY, "balance_kind": "unknown", "posting_order": "",
+                           "source_ids": [], "order_scopes": [], "conflict": True}
     return result

@@ -2342,6 +2342,7 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
+        table_import.note_posting_order(plan)
         plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
         plan[table_import.long_number_reading.PLAN_FLAG] = bool(long_numbers)
         plan[table_import.unit_statement_reading.PLAN_FLAG] = unit_read

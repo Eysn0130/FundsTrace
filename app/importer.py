@@ -830,7 +830,8 @@ def _ledger_key(books, r, default_currency=""):
 # of a table source (review of 8fd8bad, L3). "amount_sign": the amount-sign
 # reading (table_amount_sign, S0). All are written through
 # table_import.source_readings.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
+SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1"}),
+                   "table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2",
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8"}),

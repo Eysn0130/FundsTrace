@@ -86,7 +86,8 @@ from .table_import import _ISO_CURRENCIES
 # v40: only an independently declared posting order can exclude another closing sequence.
 # v41: require the complete posting order and recheck directory carrier identities.
 # v42: compare directory aliases and declared orders on both sides before folding.
-POLICY = "ledger-mirror-pairs-v42"
+# v43: recheck the full book, including ordinary tables and orders outside the time cut.
+POLICY = "ledger-mirror-pairs-v43"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait

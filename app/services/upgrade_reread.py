@@ -168,6 +168,8 @@ def current_readings(parser_version, *, amount_sign=None):
     from app import unit_statement_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
     readings = {}
+    if parser_version in table_import.POSTING_ORDER_PROFILES:
+        readings[table_import.ORDER_KEY] = table_import.ORDER_READING
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):

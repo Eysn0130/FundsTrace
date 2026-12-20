@@ -289,3 +289,39 @@ def test_ordinary_order_is_local_to_each_header_region(client, make_case):
     cid = make_case()
     CARRIERS["zip"](client, cid, *entries)
     assert state(client, cid) == (10, "608.00", 0)
+
+
+@pytest.mark.parametrize("order", [False, True])
+@pytest.mark.parametrize("cold", [False, True])
+def test_older_ready_cannot_add_unseen_posting_evidence(client, database, make_case, order, cold):
+    import json
+    from app import table_import
+    from app.services import imports, upgrade_reread
+    from test_amount_spellings import _preview, _commit
+    from test_reading_gate import _saved_readings
+
+    cid = make_case()
+    (_, content), _ = _books()
+    header, *rows = csv.reader(content.decode().splitlines())
+    if order:
+        content = book("payment.csv", [r + [i] for i, r in enumerate(rows, 1)], head=header + ["记账顺序号"])[1]
+    with table_import.posting_order_reading(False):
+        view = _preview(client, cid, content.decode())
+    previous = imports._current_readings()
+    assert previous.pop("posting_order") == 1
+    _saved_readings(view, previous)
+    if cold:
+        from app import import_preview_cache
+        import_preview_cache.discard()
+    result = _commit(client, cid, view)
+    if order:
+        assert (result["stage"], result["error_code"]) == ("error", "posting_order_repreview")
+        assert not database.q_raw("select 1 from import_sources where case_id=?", [cid])
+        view = _preview(client, cid, content.decode())
+        result = _commit(client, cid, view)
+    assert result["stage"] == "done"
+    [source] = database.q_raw("select parser_version,readings_json from import_sources where case_id=?", [cid])
+    recorded = json.loads(source["readings_json"])
+    assert recorded["posting_order"] == "posting-order-v1"
+    assert upgrade_reread.current_readings(source["parser_version"])["posting_order"] == recorded["posting_order"]
+    assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content

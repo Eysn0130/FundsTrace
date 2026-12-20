@@ -28,6 +28,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
+from app import event_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
@@ -129,6 +130,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
+           "posting_order_repreview": "原件记账顺序的读法发生变化。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -419,7 +421,8 @@ def _accounts(rows):
     return sorted(seen.values(), key=lambda entry: -entry["count"])
 
 
-def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, unit_statement=None, **options):
+def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_columns=None, unit_statement=None,
+           posting_order=None, **options):
     """Parse a source; ``identity_complement`` turns the same-class identity reading on or off (None: as the caller's).
 
     The plan records whether the reading read it and whether a header it
@@ -434,7 +437,8 @@ def _parse(source, mode=None, mapping=None, *, identity_complement=None, model_c
     import_progress.reading()
     frozen_columns = (contextlib.nullcontext() if model_columns is None
                       else table_import.model_columns(model_columns))
-    with (identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
+    with (table_import.posting_order_reading(posting_order),
+          identity_reading.reading(identity_complement), identity_reading.recording() as used, frozen_columns,
           unit_statement_reading.reading(unit_statement)):
         identity_version = identity_reading.version()
         parsed = _parse_read(source, mode, mapping, **options)
@@ -2659,6 +2663,7 @@ def _unit_version(request):
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
+            "posting_order": _session_reading(request, table_import.ORDER_KEY) == table_import.ORDER_VERSION,
             "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
@@ -3231,6 +3236,7 @@ def _reading_outcome(parsed, details=frozenset()):
 # their readings here.
 READINGS_KEY = "_readings"
 _READING_GATES = {
+    table_import.ORDER_KEY: (table_import.ORDER_VERSION, "posting_order_repreview"),
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
@@ -3248,6 +3254,7 @@ _READING_GATES = {
 _OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
                               "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
 _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
+_READING_DETAILS[table_import.ORDER_KEY] = _OUTCOME_DETAILS | {event_resolution.LEDGER_FIELD}
 # Structure reading v2 (F75) marks a counted row that reads like a total its
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
@@ -3273,6 +3280,8 @@ def _reading_off(name, request):
     compares against none; one saved under a retired version is never
     compared (_refuse_changed_readings).
     """
+    if name == table_import.ORDER_KEY:
+        return {"posting_order": False}
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
     if name == table_amount_sign.RECEIPT_KEY:
@@ -3298,7 +3307,8 @@ def _readings_off(names, request):
     return options
 
 
-_READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
+_READING_NAMES = {table_import.ORDER_KEY: "记账顺序读法",
+                  table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
                   table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
                   long_number_reading.RECEIPT_KEY: long_number_reading.LABEL,
@@ -3358,6 +3368,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     for name in pending:
         if name == same_ledger_repeat.RECEIPT_KEY:
             continue  # Read while binding: _refuse_same_ledger_repeats.
+        if name == table_import.ORDER_KEY and not (plan or {}).get(table_import.ORDER_KEY):
+            continue
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
         if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
@@ -3460,12 +3472,14 @@ def _parse_committed(session, request):
             run_mode = request["mode"] if not is_table or overrides else None
             run_mapping = (import_column_decision.mapping_without_frozen(request, request["mapping"])
                            if not is_table or overrides else None)
+            pending = _pending_readings(request) if is_table else []
+            # A cached preview does not bind its reading versions. Compare two
+            # independent parses whenever a frozen interpretation is older.
             try:
-                if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                if not pending and not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                     parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
             except (OSError, ValueError):
                 raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-            pending = _pending_readings(request) if is_table else []
 
             def former(**off):
                 source.seek(0)
@@ -3488,7 +3502,7 @@ def _parse_committed(session, request):
                     concerned = [name for name in pending if name not in {
                                  table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
-                                 same_ledger_repeat.RECEIPT_KEY} and (
+                                 same_ledger_repeat.RECEIPT_KEY, table_import.ORDER_KEY} and (
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
                                  name != table_structure_reading.RECEIPT_KEY
