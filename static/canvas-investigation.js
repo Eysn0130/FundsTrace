@@ -42,7 +42,7 @@
   const el = id => document.getElementById(id);
   let dialogContext = null, dialogSource = null, dialogRevision = 0, dialogToken = 0, kind = '';
   let cacheSource = null, cacheBinding = '', cache = new Map(), inflight = new Map(), errors = new Map();
-  let activeScopeKey = '';
+  let activeScopeKey = '', windowDraw = null;
   let preview = null, playback = null, frameToken = 0, timer = null, lastWindow = '';
   let lastScope = '', mounted = false, committing = false;
   const controllers = new Set();
@@ -69,13 +69,27 @@
     if (cacheSource === state.lastGraph && cacheBinding === key) return;
     for (const controller of controllers) controller.abort(); controllers.clear();
     cacheSource = state.lastGraph; cacheBinding = key; cache = new Map(); inflight = new Map(); errors = new Map();
-    activeScopeKey = '';
+    activeScopeKey = ''; windowDraw = null;
     resetPreview();
     if (dialogContext && !live(dialogContext, dialogSource)) closeDialog();
   }
   function effectiveWindow() { return normalizeWindow(preview || state.presentation.timeWindow); }
   function active() { return hasWindow(effectiveWindow()); }
   function projectionReady() { return (!active() || cache.has(windowKey(effectiveWindow()))) && (!activeScopeKey || cache.has(activeScopeKey)); }
+  async function waitForOpeningProjection() {
+    const context = caseContext(), source = state.lastGraph, key = windowKey(effectiveWindow());
+    const current = () => live(context, source) && key === windowKey(effectiveWindow());
+    // Rendering the time window may start a second projection for its visible
+    // subset. Join only those existing reads, never start or retry one here.
+    if (windowDraw?.key === key) await windowDraw.promise;
+    if (!current()) throw new Error('启动期间画布已更新');
+    const scope = activeScopeKey;
+    if (scope && inflight.has(scope)) await inflight.get(scope);
+    if (!current() || scope !== activeScopeKey) throw new Error('启动期间画布已更新');
+    if (!projectionReady() || errors.has(scope)) {
+      throw new Error(errors.get(scope) || errors.get(key) || '画布显示范围尚未载入');
+    }
+  }
   // The drawn view is narrower than the frame (a neighborhood or filter): frame figures are the whole canvas's.
   const narrower = () => !!activeScopeKey;
   // What a frame's point proves and, inside a day, what it reaches without proving.
@@ -166,13 +180,15 @@
       ledger_summary: found.ledger_summary, analysis_revision: found.analysis_revision || full.analysis_revision };
     if (!inflight.has(key) && !errors.has(key)) {
       const context = caseContext(), source = full;
-      void loadProjection(value).then(() => {
+      const promise = loadProjection(value).then(() => {
         if (live(context, source) && key === windowKey(effectiveWindow())) {
           const completeOpeningFit = state.graphView.openingFit?.beforeProjection(key);
           state.forceFit = false; renderGraph();
           completeOpeningFit?.();
         }
-      }).catch(() => sync());
+      });
+      windowDraw = { key, promise };
+      void promise.catch(() => sync());
     }
     // Never draw old/full-period totals under a narrower time label.
     return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
@@ -598,6 +614,6 @@
     sync();
   }
   root.FundsInvestigation = Object.freeze({ execute, sync, active, displayGraph, scopeGraph, description, exportWindow, resetPreview,
-    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady });
+    normalizeWindow, hasWindow, windowKey, requestBody, projectionReady, waitForOpeningProjection });
   if (document.readyState === 'loading') root.addEventListener('DOMContentLoaded', mount, { once: true }); else mount();
 })(window);

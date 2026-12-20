@@ -244,25 +244,44 @@ window.addEventListener('DOMContentLoaded', async () => {
     installNodeFinder();
     initGraph();
     installAnnotationDialog();
-    await loadCases();
+    // Only this opening can signal the desktop. A successful named-canvas
+    // activation hands back its own binding; never adopt a later one by ID.
+    let startupContext = await loadCases();
+    function checkOpening(requireGraph = false) {
+      if (!startupContext || !isCurrentCase(startupContext)) throw new Error('启动期间案件或画布已切换');
+      if (requireGraph && state.graphLoading) throw new Error('初始图谱尚未载入');
+    }
+    checkOpening();
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
+    checkOpening();
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
     const namedLink = !(scopedCanvas > 0) && pendingCanvasId > 0;
-    if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller', openingCase: true });
-    else if (namedLink) await refreshCanvasList(null, { openRequested: true, openingCase: true });
-    const startupContext = caseContext();
+    if (scopedCanvas > 0) startupContext = await loadCanvas(scopedCanvas, { tableQuery: 'caller', openingCase: true });
+    else if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
+    checkOpening();
     if (!(scopedCanvas > 0) && !(namedLink && state.canvasId)) {
       await loadGraph(true, startupContext, { tableQuery: 'caller' });
     }
+    checkOpening(true);
     try {
       await applyPendingFocusEdge();
-      if (!namedLink) await refreshCanvasList(null).catch(() => {});
     } catch (error) {
       try { if (isCurrentCase(startupContext) && !state.graphLoading) await doSearch(1, { refresh: true }); }
       finally { throw error; }
     }
-    await doSearch(namedLink && state.canvasId ? state.search.page || 1 : 1, { refresh: true });
+    checkOpening(true);
+    if (!namedLink) {
+      await refreshCanvasList(null);
+      checkOpening(true);
+    }
+    const loaded = await doSearch(namedLink && state.canvasId ? state.search.page || 1 : 1, { refresh: true });
+    checkOpening(true);
+    if (!loaded) throw new Error('首屏流水查询未完成');
+    if (window.FundsInvestigation) {
+      await window.FundsInvestigation.waitForOpeningProjection();
+      checkOpening(true);
+    }
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
@@ -318,7 +337,10 @@ function revokePendingGraphTarget() {
   window.history.replaceState(null, '', url);
 }
 async function loadCases() {
-  state.cases = await api('/api/cases');
+  const context = caseContext();
+  const cases = await api('/api/cases');
+  if (!isCurrentCase(context)) return;
+  state.cases = cases;
   const sel = $('#caseSelect');
   sel.innerHTML = state.cases.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const params = new URLSearchParams(window.location.search);
@@ -332,6 +354,7 @@ async function loadCases() {
     pendingCanvasId = requestedCanvasId = canvasId; pendingFocusEdge = focusEdge;
     if (canvasId || focusEdge) pendingGraphContext = { ...caseContext(), ready: false };
   }
+  return caseContext();
 }
 
 /* 出图后把第一笔资金流向选中并拉进视野：不改追踪事实，只动选择与相机。 */
@@ -3266,8 +3289,7 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
   const resolvedId = Number(sel.value) || 0;
   if (wanted && resolvedId === wanted && resolvedId !== state.canvasId) {
     if (openRequested) {
-      await loadCanvas(wanted, { tableQuery: 'caller', openingCase });
-      return;
+      return loadCanvas(wanted, { tableQuery: 'caller', openingCase });
     }
     // ?canvas_id=... 走与用户在下拉里切换完全一致的路径：激活画布、应用快照并重载图谱。
     // 直接 activateCanvas 只会清空图面，不会重新取数。
@@ -3283,6 +3305,7 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
   if (resolvedId !== state.canvasId) activateCanvas(resolvedId, { openingCase });
   state.canvasName = state.canvasId
     ? (lst.find(c => c.id === state.canvasId) || {}).name || '' : '';
+  return context;
 }
 
 function applyCanvasSnapshot(snap) {
@@ -3412,10 +3435,12 @@ async function loadOpeningGraph(context, snapshot, options) {
 }
 
 async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = {}) {
-  if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
   const context = caseContext();
+  if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
+  if (!isCurrentCase(context)) return;
   const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
+  if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
   activateCanvas(r.id, { openingCase });
   const activated = caseContext();
   const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
@@ -3431,6 +3456,7 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
   if (!isCurrentCase(activated)) return;
   state.canvasName = r.name;
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
+  return activated;
 }
 
 function externalImportPending(context = caseContext()) { return !!window.FundsImportWorkflow?.externalStatus?.(context)?.length; }

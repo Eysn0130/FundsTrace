@@ -140,6 +140,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
         assert.ok(accountOperations && fact, 'profile reads require a known synthetic account');
         return plain(fact);
       }
+      if (url.pathname === '/api/cases') return plain(state.cases);
       if (url.pathname === '/api/stats') return { flows: (authorities.get(`${url.searchParams.get('case_id')}:${state.canvasId}`)?.tracked_ids || []).length };
       if (url.pathname === '/api/graph') return plain(authorities.get(`${url.searchParams.get('case_id')}:${url.searchParams.get('canvas_id') || 0}`) || { nodes: [], edges: [], tracked_ids: [] });
       if (url.pathname === '/api/canvases') return canvasLists.get(url.searchParams.get('case_id')) || [];
@@ -426,6 +427,36 @@ for (const submit of ['draft','submitted','failed']) test(`returning through a n
   assert.ok(h.requests.every(r=>r.method==='GET'));
 });
 
+function startLinkedCanvas(h) {
+  const c = h.context;
+  c.window.location.search = '?case_id=1&canvas_id=7';
+  vm.runInContext(section(app, 'async function loadCases()', 'async function applyPendingFocusEdge()'), c);
+  let start;
+  c.window.addEventListener = (name, callback) => { if (name === 'DOMContentLoaded') start = callback; };
+  Object.assign(c, { initWatermark(){}, bindUI(){}, bindTrialLedgerLookup(){}, installNeighborhood(){},
+    installNodeFinder(){}, initGraph(){}, installAnnotationDialog(){} });
+  vm.runInContext(section(app,"window.addEventListener('DOMContentLoaded', async () => {",'async function refreshAll('),c);
+  return start();
+}
+
+for (const path of ['/api/cases', '/api/canvases?', '/api/canvases/7?', '/api/graph?']) test(
+  'a named opening cannot take over a replacement binding after ' + path, async () => {
+    const h = harness({ accountOperations: true }), gate = deferred(), signals = [];
+    h.context.window.addEventListener('funds-trace:workbench', event => signals.push(event.detail));
+    h.canvasLists.set('1', [{ id: 7, name: 'Synthetic canvas' }]);
+    h.beforeRequest(request => request.path.startsWith(path) ? gate.promise : undefined);
+    const opening = startLinkedCanvas(h);
+    await flush();
+    assert.ok(h.requests.at(-1).path.startsWith(path));
+    const canvas = h.state.canvasId;
+    h.switchCanvas(9); h.switchCanvas(canvas);
+    gate.resolve();
+    await assert.rejects(opening);
+    assert.deepEqual(signals, ['failed']);
+    assert.equal(flowQueries(h).length, 0);
+    assert.equal(h.state.canvasId, canvas);
+  });
+
 for (const submit of [false,true]) test('named startup draws the saved canvas first and keeps edits separate (submitted='+submit+')', async t => {
   const h=harness({accountOperations:true}),gate=deferred(),frames=[];
   t.after(()=>gate.resolve());
@@ -438,18 +469,14 @@ for (const submit of [false,true]) test('named startup draws the saved canvas fi
     return result;
   };
   c.renderGraph=(...args)=>{frames.push(plain(h.state.positions));render(...args)};
-  let start;
-  c.window.addEventListener=(name,callback)=>{if(name==='DOMContentLoaded')start=callback};
-  Object.assign(c,{initWatermark(){},bindUI(){},bindTrialLedgerLookup(){},installNeighborhood(){},installNodeFinder(){},
-    initGraph(){},installAnnotationDialog(){},async loadCases(){c.selectCase(1);vm.runInContext('pendingCanvasId=7',c)}});
-  vm.runInContext(section(app,"window.addEventListener('DOMContentLoaded', async () => {",'async function refreshAll('),c);
   h.beforeRequest(request=>request.path.startsWith('/api/canvases?') ? gate.promise : undefined);
-  const loading=start(); await flush();
+  const loading=startLinkedCanvas(h); await flush();
   assert.equal(h.state.graphLoading,true);
   if(submit){h.input('fKw','committed');assert.equal(await c.doSearch(1),true)}
   h.input('fKw','unsubmitted');
   const before=h.requests.length;
   gate.resolve();await loading;
+  assert.equal(c.window.fundsWorkbenchReady,true);
   assert.equal(h.state.canvasId,7);
   assert.deepEqual(frames,[{'node-a':{x:120,y:40}}]);
   assert.equal(h.requests.filter(r=>r.path.startsWith('/api/graph?')).length,1);
