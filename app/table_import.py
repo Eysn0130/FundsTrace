@@ -1689,9 +1689,24 @@ def _adopted_cells(row, candidates):
             for index, cell in enumerate(row)]
 
 
+_POSTING_UNITS = contextvars.ContextVar("posting_units", default=False)
+
+
+@contextlib.contextmanager
+def posting_units(active=True):
+    """Use the same physical units for a current parse and its balance proof, never a frozen replay."""
+    token = _POSTING_UNITS.set(active)
+    try:
+        yield
+    finally:
+        _POSTING_UNITS.reset(token)
+
+
 def _header_parts(value, profile=IDENTITY_PROFILE, *, money_headers=None):
     value = unicodedata.normalize("NFKC", _text(_header_value(value, profile)))
     if profile in FINANCIAL_PROFILES:
+        if _POSTING_UNITS.get() and "【" in value:
+            value = re.sub(r"【([^【】\[\]()]+)】\s*$", r"[\1]", value)
         normalized = _norm(value)
         if money_headers is None:
             money_headers = _FINANCIAL_MONEY_HEADERS | (_CONTRACT_MONEY_HEADERS if profile in CONTRACT_PROFILES else frozenset())
@@ -6794,7 +6809,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("missing_identity")
     # A second amount on a foreign-currency statement is the posting on
     # this book. The original amount still supplies the sign and receipt.
-    booked = reading.get("booked") if reading and amount else None
+    posting = amount_sign if _POSTING_UNITS.get() else reading
+    booked = posting.get("booked") if posting and amount else None
     book_amount = booked[0] if booked else amount
     if source_contract:
         # All semantic candidates remain active; the contract was compiled once
@@ -6973,7 +6989,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("invalid_currency")
     currency = currencies[0] if currencies else ("CNY" if default_cny or blank_cny else "")
     # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
-    unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
+    # The posting and both book balances have already been checked together.
+    # Only the original movement cells can state the transaction currency.
+    money_fields = (("amount", "income_amt", "expense_amt") if booked and _POSTING_UNITS.get() else
+                    (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())))
+    unit_currencies = {candidate.get("unit_currency") or "CNY" for name in money_fields
+                       for candidate in candidates.get(name, []) if _text(_value(row, candidate))
+                       and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
     if unit_currencies and unit_currencies != {currency}:
         issues.append("currency_unit_conflict")
     # Keep the conflict and unit checks above on their established inputs.
@@ -7271,16 +7293,18 @@ def _booked_amount(row, headers, candidates, declared=None):
     return amount.copy_abs(), currency
 
 
-def _posting_columns(headers):
-    """F53: bind posting units separately from the transaction and balance units."""
+def _posting_columns(headers, candidates=None):
+    """Without candidates, reproduce v7's heading-only split exclusion."""
     from .table_movement_units import MINOR_UNITS
 
     names = [_norm(_text(value)) for value in headers]
-    if any(name in BOOKED_PAIRED_HEADINGS for name in names):
+    if candidates is None and any(name in BOOKED_PAIRED_HEADINGS for name in names):
         return None
+    split = {item["index"] for field in ("income_amt", "expense_amt")
+             for item in (candidates or {}).get(field, ())}
     amounts = []
     for index, name in enumerate(names):
-        if not name.startswith(("入账金额", "记账金额")):
+        if index in split or not name.startswith(("入账金额", "记账金额")):
             continue
         base, factor, unit = _header_parts(headers[index], UNIT_DECLARATION_PROFILE,
                                            money_headers=BOOKED_AMOUNT_HEADINGS)
@@ -7289,18 +7313,30 @@ def _posting_columns(headers):
             if unit in MINOR_UNITS:
                 currency, factor = MINOR_UNITS[unit]
             amounts.append({"index": index, "factor": factor, "unit": unit, "unit_currency": currency})
+        elif candidates is not None and name not in {"入账金额单位", "记账金额单位"}:
+            # An unrecognised scale on an explicit posting is not a licence to use the original.
+            amounts.append({"index": index, "factor": None, "unit": name, "unit_currency": ""})
     if not amounts:
         return None
 
     def columns(headings):
         return [{"index": i} for i, name in enumerate(names) if name in headings]
 
+    if candidates is not None:
+        def currencies(prefixes):
+            return [{"index": i} for i, name in enumerate(names)
+                    if name.startswith(prefixes) and _currency_heading(name)]
+
+        return {"amount": amounts, "amount_unit": columns({"入账单位", "记账单位", "入账金额单位", "记账金额单位"}),
+                "currency": currencies(("入账", "记账")) or currencies(("账户", "帐户")),
+                "balance_currency": currencies(("余额", "交易余额", "交易前余额", "交易后余额",
+                                                "交易前账面余额", "交易后账面余额"))}
     return {"amount": amounts, "amount_unit": columns({"入账金额单位", "记账金额单位"}),
             "currency": columns(BOOKED_CURRENCY_HEADINGS | {"入账币别", "记账币别"})
                         or columns(ACCOUNT_CURRENCY_HEADINGS)}
 
 
-def _posting_money(row, columns, declared):
+def _posting_money(row, columns, declared, *, balances=None):
     """Amount, currency and error. Keep a known book even if the amount cannot be read."""
     currencies = {_source_currency(_text(_value(row, item))) for item in columns["currency"]}
     if not currencies:
@@ -7308,11 +7344,19 @@ def _posting_money(row, columns, declared):
     if len(currencies) != 1 or not currencies <= _ISO_CURRENCIES:
         return None, None, "invalid_currency"
     currency = currencies.pop()
+    if balances is not None:
+        for item in columns["balance_currency"]:
+            if _source_currency(_text(_value(row, item))) != currency:
+                return None, currency, "currency_unit_conflict"
+        for field in ("balance", "balance_before"):
+            for item in balances.get(field, ()):
+                cell = _value(row, item)
+                if _text(cell) and not _cell_currency_matches(cell, item, currency):
+                    return None, currency, "currency_unit_conflict"
     resolved, issues = _financial_candidates(row, columns)
     for item in resolved["amount"]:
         cell = _value(row, item)
-        if _text(cell) and ((item["unit_currency"] and item["unit_currency"] != currency)
-                            or (_written_cny(cell) and currency != "CNY")):
+        if _text(cell) and not _cell_currency_matches(cell, item, currency):
             return None, None, "currency_unit_conflict"
     amount = _amount_field(row, resolved, "amount", issues)
     if issues:
@@ -7320,6 +7364,11 @@ def _posting_money(row, columns, declared):
     if not amount:
         return None, currency, "missing_amount" if amount is None else "invalid_amount"
     return amount.copy_abs(), currency, None
+
+
+def _cell_currency_matches(cell, item, currency):
+    return (not item.get("unit_currency") or item["unit_currency"] == currency) and (
+        currency == "CNY" or not _written_cny(cell))
 
 
 def _status_columns(headers, _cache={}):
@@ -8555,10 +8604,29 @@ def summary_heading(heading):
         _norm(heading)))
 
 
+def _proof_money_parts(heading, profile):
+    """Read a potential rival's unit even if the heading cannot be adopted as a field."""
+    text = unicodedata.normalize("NFKC", _text(heading))
+    # A role need not be registered for a physical column to refute uniqueness.
+    match = re.fullmatch(r"(.+?)\s*(?:[(/\[【].+|(?:余额|结余|结存)[分元])", text)
+    if not match:
+        return _header_parts(heading, profile)
+    base = re.split(r"[(/\[【]", text, 1)[0]
+    if base == text:
+        base = text[:-1]
+    with posting_units():
+        return _header_parts(heading, profile, money_headers={_norm(base)})
+
+
 def _rule_money_binding(field, heading, profile):
     """A proved column carries its own scale. A balance cannot supply a movement unit."""
     if field not in table_financial.MONEY_FIELDS:
         return False
+    if _POSTING_UNITS.get():
+        base, factor, unit = _proof_money_parts(heading, profile)
+        if unit != "元/默认基础单位":
+            return (field == "balance" and factor is not None
+                    and _MODEL_CONFIRM_HEADINGS[field].fullmatch(base) is not None)
     if _header_parts(heading, profile)[2] == "元/默认基础单位":
         return True
     # Require the complete role and exact unit spelling, including matching brackets.
@@ -8607,7 +8675,8 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 or (candidates.get("payer_account") or candidates.get("payer_name"))
                 and (candidates.get("payee_account") or candidates.get("payee_name"))):
             raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
-        base, factor, unit = _header_parts(headers[index], profile)
+        parts = _proof_money_parts if basis == RULE_COLUMN_BASIS and _POSTING_UNITS.get() else _header_parts
+        base, factor, unit = parts(headers[index], profile)
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
                               "source_name": _text(headers[index]),
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "",
@@ -10334,7 +10403,10 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading
-    with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
+    if options.get("_amount_sign") == 8:
+        options["_amount_sign"] = True
+    with (posting_units(options.get("_amount_sign") is True),
+          table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
         unit_read = unit_statement_reading.version()
@@ -11186,8 +11258,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
-    posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
-    check_posting = sign_reading and amount_sign is True
+    # v7 scaled the posting but still compared all balance units to the original currency.
+    current_posting = sign_reading and amount_sign is True
+    check_posting = current_posting or sign_reading and amount_sign == 7
+    posting_facts = check_posting or sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
@@ -11675,9 +11749,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 booked = blocked_currency = None
                 if check_posting and row_money_candidates.get("amount"):
                     if posting_headers is not headers:
-                        posting_headers, posting_columns = headers, _posting_columns(headers)
+                        posting_headers = headers
+                        posting_columns = _posting_columns(headers, row_money_candidates if current_posting else None)
                     if posting_columns:
-                        value, currency, problem = _posting_money(row, posting_columns, declared_account_currency)
+                        balances = _financial_candidates(row, row_money_candidates)[0] if current_posting else None
+                        value, currency, problem = _posting_money(
+                            row, posting_columns, declared_account_currency, balances=balances)
                         if not problem:
                             booked = value, currency
                         elif not money_problem:
