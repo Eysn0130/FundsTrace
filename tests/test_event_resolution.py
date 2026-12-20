@@ -220,3 +220,19 @@ def test_late_event_member_batch_failure_restores_previous_projection(database, 
     assert batches == [("resolved_events", 2), ("resolved_events", 2), ("resolved_events", 1),
                        ("event_members", 2), ("event_members", 2)]
     assert {table: database.q_raw(f"select * from {table} where case_id=? order by 1,2", [cid]) for table in before} == before
+
+
+@pytest.mark.parametrize("cells", [["007"], ["7", "7"], ["7", "8"]])
+def test_historical_event_order_is_not_reconstructed_as_current(cells):
+    labels = ["本笔交易后账面余额"] + ["记账顺序号"] * len(cells)
+    values = ["101.00", *cells]
+    old = events.parse_fields(labels, values, accepted=True, posting_scope=3, physical_order=False)
+    new = events.parse_fields(labels, values, accepted=True, posting_scope=3)
+    before, after = [events.validate_ledger(x[events.LEDGER_FIELD]) for x in (old, new)]
+    assert before["balance_kind"] == after["balance_kind"] == "post_book"
+    assert not before["posting_order"] and "posting_cells" not in before
+    assert after["posting_cells"] == [[i, v] for i, v in enumerate(cells, 2)]
+    assert after["posting_order"] == ("7" if len(set(cells)) == 1 else "")
+    normal = {"accepted": True, "posting_scope": 3}
+    assert events.parse_fields(labels[:2], ["101.00", "7"], physical_order=False, **normal) == (
+        events.parse_fields(labels[:2], ["101.00", "7"], **normal))

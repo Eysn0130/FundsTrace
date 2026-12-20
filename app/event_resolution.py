@@ -48,7 +48,7 @@ def _text(value):
             and not any(unicodedata.category(char) in {"Cc", "Cf"} for char in value))
 
 
-def parse_fields(headers, cells, *, accepted, posting_scope=None, order_only=False):
+def parse_fields(headers, cells, *, accepted, posting_scope=None, order_only=False, physical_order=True):
     """Read only exact source declarations, never infer from generic fields.
 
     Incomplete or duplicate reference headers confer no event authority. A
@@ -72,6 +72,10 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None, order_only=Fal
             if name == "记账顺序号":
                 raw = cells[column - 1]
                 positions.append([column, raw if _order_number(raw) else ""])
+    # The original event reader and v1 ordinary tables accepted only
+    # a single unpadded sequence declaration. Keep frozen requests exact.
+    if not physical_order and (len(positions) != 1 or positions[0][1].startswith("0")):
+        positions = []
     numbers = {_order_number(raw) for _, raw in positions if raw}
     if balance_kind != "unknown" or numbers:
         # A repeated heading is several physical columns. Preserve their
@@ -966,7 +970,7 @@ def _unread_order_regions(case_id, sources):
     No manifest (for instance, a restored legacy package) cannot clear the veto.
     """
     ids = [source for source, links in sources.items()
-           if next(iter(links.values()))["parser_version"] in POSTING_ORDER_PROFILES - PROFILES]
+           if next(iter(links.values()))["parser_version"] in POSTING_ORDER_PROFILES]
     if not ids:
         return {}
     found = {}
@@ -986,8 +990,8 @@ def _unread_order_regions(case_id, sources):
                 labels = (doc.get("region_columns") or {}).get(str(header))
                 if labels is None and len(headers) == 1:
                     labels = doc.get("columns")
-                regions.setdefault(member, {})[header] = not labels or any(
-                    str(label).strip() == "记账顺序号" for label in labels)
+                regions.setdefault(member, {})[header] = (sum(
+                    str(label).strip() == "记账顺序号" for label in labels) if labels else None)
     return found
 
 
@@ -1040,12 +1044,16 @@ def _explicit_metadata(case_id, flow_ids):
                   and record_no in (select unnest(?::bigint[]))""", [case_id, source, page[0], page[-1], page])
             for record in records:
                 row = links[record["record_no"]]
+                evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
                 if source in unread:
                     regions = unread[source].get(record["member_path"], {})
                     header = max((h for h in regions if h < record["source_row"]), default=None)
-                    if regions.get(header, True):
+                    # A single already registered number remains evidence.
+                    # A missing column list cannot establish that it was unique.
+                    count = regions.get(header)
+                    if count != 0 and not (count == 1 and evidence and evidence["posting_order"]
+                                           and evidence["posting_scope"] == str(header)):
                         waiting.add(str(row["flow_id"]))
-                evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
                 ranks = {}
                 if evidence and row["own_account"]:
                     area = [source, record["member_path"], evidence["posting_scope"], row["own_account"], row["currency"]]

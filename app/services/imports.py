@@ -2680,10 +2680,15 @@ def _bank_endpoints(request):
     return saved if type(saved) is int and saved in (1, 2, *table_import.BANK_ENDPOINT_ROLES) else False
 
 
+def _posting_order(request):
+    saved = _session_reading(request, table_import.ORDER_KEY)
+    return saved if type(saved) is int and saved in table_import.ORDER_READINGS else False
+
+
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
-            "posting_order": _session_reading(request, table_import.ORDER_KEY) == table_import.ORDER_VERSION,
+            "posting_order": _posting_order(request),
             "bank_endpoints": _bank_endpoints(request),
             "structure_reading": table_structure_reading.session_reading(_session_reading(request, table_structure_reading.RECEIPT_KEY)),
             # L8: and by its amount-sign reading.
@@ -3333,7 +3338,7 @@ def _reading_off(name, request):
     compared (_refuse_changed_readings).
     """
     if name == table_import.ORDER_KEY:
-        return {"posting_order": False}
+        return {"posting_order": _posting_order(request)}
     if name == table_import.BANK_ENDPOINT_KEY:
         return {"bank_endpoints": _bank_endpoints(request)}
     if name == table_import.CELL_READING_RECEIPT_KEY:
@@ -3429,8 +3434,12 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     for name in pending:
         if name == same_ledger_repeat.RECEIPT_KEY:
             continue  # Read while binding: _refuse_same_ledger_repeats.
-        if name == table_import.ORDER_KEY and not (plan or {}).get(table_import.ORDER_KEY):
-            continue
+        if name == table_import.ORDER_KEY:
+            if not (plan or {}).get(name):
+                continue
+            if name in (request.get(READINGS_KEY) or {}) and not _posting_order(request):
+                changed.append(name)
+                continue
         if name == table_import.BANK_ENDPOINT_KEY:
             if not (plan or {}).get(name):
                 continue

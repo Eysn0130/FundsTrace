@@ -1189,17 +1189,20 @@ def _table_journals(check, paths):
     # A standalone table read by amount-sign reading v2 or later ran the
     # strict cancellation pairing on a copy (table_cancellations.resolve_strict):
     # its unresolved rows may keep that pairing's finding (review of 2668a06).
-    order_readers = set()
+    order_readers = {}
     strict_readers = set()
     from .table_amount_sign import RECEIPT_KEY as AMOUNT_SIGN_KEY, STRICT_READINGS
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
                 where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
             readings = json.loads(value)
-            if readings.get(table_import.ORDER_KEY) == table_import.ORDER_READING:
+            if readings.get(table_import.ORDER_KEY) in table_import.ORDER_READINGS.values():
                 if source_profiles.get(source_id) not in table_import.POSTING_ORDER_PROFILES:
                     _invalid("记账顺序读法与登记的表格版本不符")
-                order_readers.add(source_id)
+                if (readings[table_import.ORDER_KEY] == table_import.ORDER_READINGS[1]
+                        and source_profiles.get(source_id) in table_import.EVENT_PROFILES):
+                    _invalid("旧顺序读法与原表类型不符")
+                order_readers[source_id] = readings[table_import.ORDER_KEY]
             if reading := readings.get(table_import.CELL_READING_RECEIPT_KEY):
                 cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
             if readings.get(AMOUNT_SIGN_KEY) in STRICT_READINGS:
@@ -1947,6 +1950,8 @@ def _table_journals(check, paths):
                     _invalid("事件参考声明与来源处置不一致")
             if event_resolution.LEDGER_FIELD in details:
                 ledger_evidence = event_resolution.validate_ledger(details[event_resolution.LEDGER_FIELD])
+                if "posting_cells" in ledger_evidence and order_readers.get(source_id) != table_import.ORDER_READING:
+                    _invalid("多列顺序与登记的读法不符")
                 if (source_profiles[source_id] not in event_resolution.PROFILES
                         and (not event_resolution.posting_numbers(ledger_evidence) or ledger_evidence["balance_kind"] != "unknown")):
                     _invalid("普通表格只能登记明确的记账顺序号")

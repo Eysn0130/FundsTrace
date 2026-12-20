@@ -446,11 +446,12 @@ ARCHIVE_STRUCTURE_PROFILES = frozenset({BANK_SOURCE_ARCHIVE_PROFILE, BANK_SOURCE
 READING_PROFILES = STRUCTURE_PROFILES | ARCHIVE_STRUCTURE_PROFILES
 # Ordinary financial tables may declare an order without acquiring
 # the event, identity or explicit balance authority of an evidence profile.
-POSTING_ORDER_PROFILES = READING_PROFILES - EVENT_PROFILES
+POSTING_ORDER_PROFILES = READING_PROFILES | EVENT_PROFILES
 ORDER_KEY = "posting_order"
-ORDER_READING = "posting-order-v1"
-ORDER_VERSION = 1
-_POSTING_ORDER_READING = contextvars.ContextVar("posting_order_reading", default=True)
+ORDER_READINGS = {1: "posting-order-v1", 2: "posting-order-v2"}
+ORDER_VERSION = 2
+ORDER_READING = ORDER_READINGS[ORDER_VERSION]
+_POSTING_ORDER_READING = contextvars.ContextVar("posting_order_reading", default=ORDER_VERSION)
 
 
 @contextlib.contextmanager
@@ -459,6 +460,10 @@ def posting_order_reading(enabled):
     if enabled is None:  # Nested historical reads must keep the caller's scope.
         yield
         return
+    if enabled is True:
+        enabled = ORDER_VERSION
+    if enabled is not False and (type(enabled) is not int or enabled not in ORDER_READINGS):
+        raise ValueError("unknown posting order reader")
     token = _POSTING_ORDER_READING.set(enabled)
     try:
         yield
@@ -5071,8 +5076,10 @@ def historical_balance_reading(off=True):
 
 
 def note_posting_order(plan):
-    if _POSTING_ORDER_READING.get() and plan.get("profile") in POSTING_ORDER_PROFILES:
-        plan[ORDER_KEY] = ORDER_READING
+    version = _POSTING_ORDER_READING.get()
+    profile = plan.get("profile")
+    if version and profile in POSTING_ORDER_PROFILES and (version != 1 or profile not in EVENT_PROFILES):
+        plan[ORDER_KEY] = ORDER_READINGS[version]
 
 
 def _physical_endpoints(reading):
@@ -5103,8 +5110,8 @@ def source_readings(plan):
     upgrade re-read (upgrade_reread.current_readings) asks this same test.
     """
     readings = dict(table_structure_reading.readings_of(plan))
-    if plan.get(ORDER_KEY) == ORDER_READING and plan.get("profile") in POSTING_ORDER_PROFILES:
-        readings[ORDER_KEY] = ORDER_READING
+    if plan.get(ORDER_KEY) in ORDER_READINGS.values() and plan.get("profile") in POSTING_ORDER_PROFILES:
+        readings[ORDER_KEY] = plan[ORDER_KEY]
     if plan.get(BANK_ENDPOINT_KEY):
         readings[BANK_ENDPOINT_KEY] = plan[BANK_ENDPOINT_KEY]
     if plan.get(BALANCE_AFFECTED):
@@ -13273,7 +13280,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:
                         details[evidence_resolution.DETAIL_FIELD] = identity_evidence
-            read_order = (profile in POSTING_ORDER_PROFILES and _POSTING_ORDER_READING.get()
+            read_order = (profile not in EVENT_PROFILES and profile in POSTING_ORDER_PROFILES
+                          and _POSTING_ORDER_READING.get()
                           and "记账顺序号" in header_names)
             if ((profile in EVENT_PROFILES or read_order) and header_no is not None and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
@@ -13282,7 +13290,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details.update(event_resolution.parse_fields(
                     header_names,
                     [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in _adopted_cells(row, candidates)],
-                    accepted=result is not None, posting_scope=document["header_rows"][-1], order_only=read_order))
+                    accepted=result is not None, posting_scope=document["header_rows"][-1], order_only=read_order,
+                    physical_order=_POSTING_ORDER_READING.get() == ORDER_VERSION))
             if (profile in POSTING_PAIR_PROFILES and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
                     and reason not in {"preamble", "blank_record", "repeated_header", "ambiguous_region_header", DIRECTION_POSTING_REVIEW_REASON}):

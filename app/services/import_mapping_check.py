@@ -130,7 +130,7 @@ def _previous(old, frozen, *, posting, new, ready):
             return None
     else:
         order = readings[table_import.ORDER_KEY]
-        if type(order) is not int or order != table_import.ORDER_VERSION:
+        if type(order) is not int or order not in table_import.ORDER_READINGS:
             return None
     summary = None
     if old["stage"] == "done":
@@ -139,7 +139,7 @@ def _previous(old, frozen, *, posting, new, ready):
                 or receipt["table_summary"]["profile"] != frozen["_table_profile"]):
             return None
         summary = receipt["table_summary"]
-        if not absent and (not posting or posting_bindings(summary)):
+        if readings.get(table_import.ORDER_KEY) == table_import.ORDER_VERSION and (not posting or posting_bindings(summary)):
             previous = freeze(old, summary)
             return previous if frozen.get(KEY, previous) == previous else None
     elif old["stage"] not in ("parsing", "importing") or old["result_json"] is not None:
@@ -169,14 +169,14 @@ def _previous(old, frozen, *, posting, new, ready):
         previous = freeze(old, plan)
         # A pre-v12 seal only covers the former subset. Check that subset
         # against the actual frozen request before using the replayed roles.
-        if summary is not None or frozen.get(KEY, previous) != previous:
+        if (summary is not None and freeze(old, summary) != previous) or frozen.get(KEY, previous) != previous:
             version = readings.get(table_amount_sign.RECEIPT_KEY)
             if type(version) is not int or version >= 12:
                 return None
             legacy = freeze(old, plan, legacy=True)
             if (frozen.get(KEY, legacy) != legacy or summary is not None and freeze(old, summary) != legacy):
                 return None
-        if absent:
+        if readings.get(table_import.ORDER_KEY) != table_import.ORDER_VERSION:
             # Reparse each side under its own verified reading. Order is
             # record evidence, not a column in the public preview mapping.
             current = import_column_values._plan(new, ready, imports._table_profile(new))

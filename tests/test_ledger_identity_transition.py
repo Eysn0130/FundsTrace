@@ -39,6 +39,17 @@ def _export(client, cid, view):
         "case_id": cid, "expected_revision": view["analysis_revision"], "membership_digest": view["membership_digest"]})
 
 
+def _held_exports(client, cid, view):
+    from test_trace_stale_export import _files
+
+    assert view["trace_stale"] is True
+    for bound in (True, False):
+        files = _files(client, cid, view, bound=bound)
+        assert {name: r.status_code for name, r in files.items()} == dict.fromkeys(
+            ("html", "png", "pdf", "xlsx"), 409)
+        assert all("content-disposition" not in r.headers for r in files.values())
+
+
 def _workbook(client, cid, view, count, amount, originals):
     book = load_workbook(BytesIO(_export(client, cid, view).raise_for_status().content), read_only=True)
     try:
@@ -333,7 +344,11 @@ def test_package_drawings_wait_for_the_restored_ledger(client, database, make_ca
         assert view["ledgers_unread"] == ("memory" if outcome == "failed" else None)
         wanted = {int(anchor), int(manual)} | ({int(out)} if confirmed else set())
         assert set(view["tracked_ids"]) == wanted
-        _workbook(client, case, view, len(wanted), "242.06" if confirmed else "142.03", len(wanted))
+        if outcome == "failed":
+            _held_exports(client, case, view)
+        else:
+            assert view["trace_stale"] is False
+            _workbook(client, case, view, len(wanted), "242.06" if confirmed else "142.03", len(wanted))
         assert db.q_raw("select unnest(drawn_ids::bigint[]) id from trace_requests where case_id=?", [case]) == (
             [{"id": int(out)}] if confirmed else [])
     assert trace(client, case, anchor)["picked_ids"] == ([out] if confirmed else [])
@@ -361,7 +376,11 @@ def test_no_successful_reading_can_leave_a_stale_drawing(client, database, make_
         assert _export(client, cid, old).status_code == 409
         assert set(view["tracked_ids"]) == {int(anchor), int(manual)}
         assert view["analysis_revision"] == _stats(client, cid, 15, "1154.09")
-        _workbook(client, cid, view, 2, "142.03", 2)
+        if phase == "first":
+            _held_exports(client, cid, view)
+        else:
+            assert view["trace_stale"] is False
+            _workbook(client, cid, view, 2, "142.03", 2)
 
 
 def _automatic_join(client, make_case, *, redundant=None):

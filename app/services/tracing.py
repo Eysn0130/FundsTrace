@@ -751,7 +751,7 @@ def _refresh(case_id):
     def waiting_for_ledger():
         # Ownership survives a temporary split so a legitimate rejoin
         # cannot produce a withdrawal. Recheck on every change of epoch.
-        return account_identity.unread(case_id) and suspended_auto(case_id)
+        return account_identity.unread(case_id) and (needs_refresh(case_id) or suspended_auto(case_id))
 
     # Each transaction first sees that the case is still there: a deleted case stops the pass (Low 1).
     while True:
@@ -1011,7 +1011,11 @@ def take_mirror_changes(case_id):
         join trace_status using(case_id,updated_at) where case_id=? and stale""", [case_id])
     if not changes:
         return set()
-    if changes[0]["was_current"]:
+    # A ledger split can retire steps later in this same transaction.
+    # Its timestamp then equals the earlier mirror hint's timestamp. The
+    # hint must not clear the pending refresh or settle suspended ownership.
+    from app import account_identity
+    if changes[0]["was_current"] and not account_identity.unread(case_id):
         db.x("update trace_status set stale=false where case_id=? and policy=?", [case_id, TRACE_POLICY])
     db.x("drop table trace_mirror_changes")
     return {row["account"] for row in changes}

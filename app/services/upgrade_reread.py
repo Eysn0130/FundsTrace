@@ -146,7 +146,7 @@ from .cases import ServiceError
 #  37  amount-sign-reading-v11 and bank-endpoints-v6: check posting formats,
 #      both orders of declarations, rival balances, holders and all same-role columns.
 #  38  amount-sign-reading-v12, bank-endpoints-v7, import-balance-proof-v8
-#      and posting-order-v1: physical role conflicts, posting units, original
+#      and posting-order-v2: physical role conflicts, posting units, original
 #      currency and scoped order declarations across table and archive input.
 REREAD_GENERATION = 38
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
@@ -154,7 +154,7 @@ REREAD_GENERATION = 38
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {38: "eeeed51fd4f9c1672a9ebf10a002e514"}
+READINGS_PINNED = {38: "db78e8f91f7d541f8ef7e12162345c60"}
 
 
 def readings_digest():

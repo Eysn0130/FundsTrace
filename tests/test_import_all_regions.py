@@ -524,7 +524,7 @@ def test_missing_pre_table_evidence_requires_the_frozen_reading(
     request[check.KEY] = check.freeze(old, summary)
     old["request_json"] = json.dumps(request)
     assert check.matches(old, fresh) is equivalent
-    for unknown in (None, False, True, 0, 2, "1"):
+    for unknown in (None, False, True, 0, 3, "1"):
         readings["posting_order"] = unknown
         assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
     readings.pop("posting_order")

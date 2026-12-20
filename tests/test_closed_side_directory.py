@@ -308,7 +308,7 @@ def test_older_ready_cannot_add_unseen_posting_evidence(client, database, make_c
     with table_import.posting_order_reading(False):
         view = _preview(client, cid, content.decode())
     previous = imports._current_readings()
-    assert previous.pop("posting_order") == 1
+    assert previous.pop("posting_order") == 2
     _saved_readings(view, previous)
     if cold:
         from app import import_preview_cache
@@ -322,7 +322,7 @@ def test_older_ready_cannot_add_unseen_posting_evidence(client, database, make_c
     assert result["stage"] == "done"
     [source] = database.q_raw("select parser_version,readings_json from import_sources where case_id=?", [cid])
     recorded = json.loads(source["readings_json"])
-    assert recorded["posting_order"] == "posting-order-v1"
+    assert recorded["posting_order"] == "posting-order-v2"
     assert upgrade_reread.current_readings(source["parser_version"])["posting_order"] == recorded["posting_order"]
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
