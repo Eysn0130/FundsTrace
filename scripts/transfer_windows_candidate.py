@@ -5,6 +5,7 @@ GitHub's job token stays in gh's environment; no credentials enter reports.
 """
 from pathlib import Path, PurePosixPath
 import argparse
+import ast
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -36,6 +37,13 @@ WINDOWS_RAR_RESOURCES = frozenset({
     "resources/rar-decoder/LICENSE.txt",
     "resources/rar-decoder/LGPL-2.1.txt",
 })
+KNOWLEDGE_OUTPUTS = frozenset("static/knowledge/" + name for name in (
+    "rail.js", "desk.js", "desk.css", "reader.js", "reader.css", "inter.woff2",
+    "link-mask.mjs", "THIRD_PARTY_NOTICES.txt",
+))
+MARKED_SCRIPT = "static/knowledge/marked.umd.js"
+KNOWLEDGE_SOURCES = {MARKED_SCRIPT, "static/knowledge/MARKED-LICENSE"}
+BACKEND_PREFIX = candidate_recheck.PAYLOAD + "resources/backend/_internal/"
 GRAPH_CHECKS = (
     "installedGraphModulesLoaded", "installedCsvPreviewMapping", "installedCsvCommittedExact",
     "installedQueryExact", "installedFirstTrackExact", "installedSecondTrackVisible",
@@ -234,11 +242,22 @@ def upload_verified_installer(installer, tag, source, expected, archive, *, rele
 def standard_archive(standard, output, members):
     """Archive only declared evidence, preserving exact bytes and ZIP identity."""
     members = set(members)
+    diagnostics = {"native-update-preparation.json", "startup-close.json"}
+    assert members.isdisjoint(diagnostics), "Diagnostic files are not public evidence"
+    assert standard.is_dir() and not standard.is_symlink()
     files = {file.name: file for file in standard.iterdir()}
     assert members <= set(files), "Missing declared standard-user evidence"
-    assert set(files) - members <= {"native-update-preparation.json"}, "Unexpected standard-user evidence"
+    assert set(files) - members <= diagnostics, "Unexpected standard-user evidence"
     for file in files.values():
         assert file.is_file() and not file.is_symlink() and file.suffix in {".json", ".png"}
+    # The installer also keeps the helper's report on success. Its original
+    # checksum is checked with the artifact, but only the lifecycle is public.
+    if "startup-close.json" in files:
+        assert "native-installer-smoke.json" in members, "Missing startup-close lifecycle"
+        installer = candidate_recheck.read_json(files["native-installer-smoke.json"])
+        assert isinstance(installer, dict) and installer.get("status") == "passed", "Startup-close lifecycle did not pass"
+        verify_startup_close_gate(installer)
+        verify_startup_close_diagnostic(candidate_recheck.read_json(files["startup-close.json"]))
     with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(members):
             file = files[name]
@@ -268,17 +287,64 @@ def variants(value):
     return values
 
 
+def reviewed_backend_additions(source_file):
+    """Read the selected commit's declarations without running its Python code.
+
+    Earlier dual-entry commits at the same version lack one or both groups.
+    Their presence cannot be inferred from the candidate's own file list.
+    """
+    builder = ast.parse(source_file("scripts/build_desktop_backend.py"))
+    literals = {node.value for node in ast.walk(builder)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    knowledge = {"static/" + name for name in literals if name.startswith("knowledge/")}
+    assert not knowledge or knowledge == KNOWLEDGE_OUTPUTS | KNOWLEDGE_SOURCES, "Unknown knowledge resources"
+    skills = {}
+    if "review-skills" in literals:
+        module = ast.parse(source_file("app/services/decisions/procedures.py"))
+        registry, = (node.value for node in module.body if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == "REGISTRY" for target in node.targets))
+        assert isinstance(registry, ast.Dict) and registry.keys, "Missing review resource registry"
+        entries = ast.literal_eval(registry)
+        assert len(entries) == len(registry.keys), "Duplicate review resource registration"
+        for name, sha in entries.items():
+            assert isinstance(name, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name), "Invalid review resource name"
+            assert isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha), "Invalid review resource digest"
+            skills[f"resources/review-skills/{name}/SKILL.md"] = sha
+    return knowledge, skills
+
+
 def verify_backend_resources(resources, source_file, *, packaged=None):
-    """Verify the declared backend resources against their reviewed source bytes."""
+    """Bind source bytes and generated outputs to the original Windows payload."""
+    knowledge, skills = reviewed_backend_additions(source_file) if packaged is not None else (set(), {})
+    additions = {name for name in resources
+                 if name.casefold().startswith(("static/knowledge/", "resources/review-skills/"))}
+    assert additions == knowledge | skills.keys(), "Backend resources differ from reviewed declarations"
+    if packaged is not None:
+        # Other PyInstaller dependencies share _internal, outside the application resource trees.
+        roots = tuple(BACKEND_PREFIX + root for root in (
+            "static/", "frontend/dist/", "resources/review-skills/", "resources/rar-decoder/", "docs/", "licenses/"))
+        documents = {BACKEND_PREFIX + name.casefold() for name in SOURCE_DOCUMENT_NAMES}
+        actual = {path: item["sha256"] for path, item in packaged.items()
+                  if path.casefold().startswith(roots) or path.casefold() in documents}
+        expected = {BACKEND_PREFIX + name: sha for name, sha in resources.items()}
+        assert actual == expected, "Packaged backend resources differ"
+        assert all(packaged[path]["bytes"] > 0 for path in actual), "Empty packaged resource"
     sources_checked = 0
     for name, sha in resources.items():
-        assert not PurePosixPath(name).is_absolute() and ".." not in PurePosixPath(name).parts
-        if name.startswith("frontend/dist/"):
-            continue  # The Windows build verified these actual compiled resources, then installed them.
-        assert name in SOURCE_DOCUMENT_NAMES or name in WINDOWS_RAR_RESOURCES or name.startswith("static/")
+        path = PurePosixPath(name)
+        assert not path.is_absolute() and ".." not in path.parts and str(path) == name
+        assert "\\" not in name and ":" not in name
+        if name.startswith("frontend/dist/") or name in KNOWLEDGE_OUTPUTS:
+            continue  # Built on Windows, not independently readable as source files.
+        assert (name in SOURCE_DOCUMENT_NAMES or name in WINDOWS_RAR_RESOURCES
+                or name in skills or name.startswith("static/"))
         content = source_file(name)
-        if name in WINDOWS_RAR_RESOURCES and name.endswith((".exe", ".dll")):
+        if name in skills:
+            assert sha == skills[name], "Review resource differs from registry"
+        if name in skills or name == MARKED_SCRIPT or (name in WINDOWS_RAR_RESOURCES and name.endswith((".exe", ".dll"))):
             assert sha == hashlib.sha256(content).hexdigest()
+            if packaged is not None:
+                assert packaged[BACKEND_PREFIX + name]["bytes"] == len(content)
         else:
             assert sha in variants(content)
         sources_checked += 1
@@ -288,18 +354,13 @@ def verify_backend_resources(resources, source_file, *, packaged=None):
         # Historical single-entry builds did not declare a standalone import view.
         assert len(compiled) == 3 and "frontend/dist/index.html" in compiled
     else:
-        prefix = candidate_recheck.PAYLOAD + "resources/backend/_internal/"
-        actual = {path[len(prefix):]: item["sha256"] for path, item in packaged.items()
-                  if path.startswith(prefix + "frontend/dist/")}
-        assert actual == compiled, "Compiled frontend differs from the packaged payload"
         assert {"frontend/dist/index.html", "frontend/dist/assets/import-entry.js"} <= compiled.keys()
         assets = set(compiled) - {"frontend/dist/index.html", "frontend/dist/assets/import-entry.js"}
-        assert all(re.fullmatch(r"frontend/dist/assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:js|css)", name)
-                   for name in assets)
+        assert len(assets) == 4, "Unexpected compiled frontend resource set"
         for entry in ("main", "ImportDialog"):
             for ext in ("js", "css"):
-                assert any(name.startswith("frontend/dist/assets/" + entry + "-") and name.endswith("." + ext)
-                           for name in assets), f"Missing compiled {entry} {ext}"
+                pattern = rf"frontend/dist/assets/{entry}-[A-Za-z0-9_-]{{8}}\.{ext}"
+                assert any(re.fullmatch(pattern, name) for name in assets), f"Missing compiled {entry} {ext}"
     return sources_checked
 
 
@@ -366,8 +427,17 @@ def verify_startup_close_report(installer, version):
     assert installer["currentVersion"] == version
     if tuple(map(int, version.split("."))) < (0, 1, 12):
         return
-    assert installer["checks"].get("installedApplicationStartupClose") == "passed", "Startup-close installer gate did not pass"
-    checks = installer.get("startupCloseChecks")
+    verify_startup_close_gate(installer)
+
+
+def verify_startup_close_gate(installer):
+    checks = installer.get("checks")
+    assert (isinstance(checks, dict) and checks.get("installedApplicationStartupClose") == "passed"), (
+        "Startup-close installer gate did not pass")
+    verify_startup_close_checks(installer.get("startupCloseChecks"))
+
+
+def verify_startup_close_checks(checks):
     assert isinstance(checks, dict), "Startup-close checks are missing or invalid"
     for name in (
         "installedStartupCloseBusinessPaused", "installedStartupCloseNativeCaption",
@@ -375,6 +445,32 @@ def verify_startup_close_report(installer, version):
         "installedStartupCloseNoPageExceptions",
     ):
         assert checks.get(name) is True, f"Startup-close check did not pass: {name}"
+
+
+def verify_startup_close_diagnostic(helper):
+    """Reject a failed or contradictory installed-app-smoke --startup-close report."""
+    assert isinstance(helper, dict) and helper.get("status") == "passed" and helper.get("failedCheck") is None
+    assert type(helper.get("schemaVersion")) is int and helper["schemaVersion"] == 1
+    verify_startup_close_checks(helper.get("checks"))
+    assert all(value is True for value in helper["checks"].values()), "Startup-close helper check failed"
+    # A late instrumentation error can coexist with the earlier successful checks.
+    assert helper.get("instrumentationFailed", False) is False and helper.get("rendererFaults", []) == []
+    assert not {"startupNativeFailure", "failure", "failureDetail", "startupFailure"}.intersection(helper)
+    markers = helper.get("mainProcessErrorMarkers")
+    assert isinstance(markers, dict)
+    assert {"objectDestroyed", "javascriptErrorInMainProcess", "uncaughtException"} <= markers.keys()
+    assert all(value is False for value in markers.values())
+    close = helper.get("startupClose")
+    assert isinstance(close, dict) and all(close.get(key) is True for key in (
+        "businessRendererPausedBeforeScript", "backendOriginObserved", "keptPausedForNativeClose"))
+    caption = close.get("nativeCaption")
+    assert isinstance(caption, dict) and caption.get("status") == "passed" and caption.get("failedCheck") is None
+    assert type(caption.get("schemaVersion")) is int and caption["schemaVersion"] == 1
+    assert caption.get("processBound") is True
+    assert not {"failureCode", "failureDetail", "reason"}.intersection(caption)
+    interaction = caption.get("interaction")
+    assert isinstance(interaction, dict) and all(interaction.get(key) is True for key in (
+        "CloseButtonClicked", "WindowClosedObserved"))
 
 
 def verify_icon_report(icons, candidate, installer, expected_icon_sha):
@@ -554,6 +650,7 @@ def main():
         fresh_zip = None
         if fresh_declaration(candidate, args.tag):
             fresh = base / "fresh-standard-user"
+            verify_startup_close_report(data(fresh / "native-installer-smoke.json"), args.tag[1:])
             fresh_zip = base / "fresh-user-compatibility.zip"
             standard_archive(fresh, fresh_zip, fresh_evidence_files(
                 candidate, args.tag, data(fresh / "native-installed-app-smoke.json")))
