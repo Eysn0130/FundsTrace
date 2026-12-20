@@ -362,10 +362,8 @@ async def _rules_first(value):
     """Rules before any question: the import's balance-chain rule decides the columns it proves."""
     if not value.get("ready_evidence"):
         return value
-    from app.services.decisions import import_queue
-
     try:
-        return await run_in_threadpool(import_queue.apply_rules, value["case_id"], value["import_id"], value)
+        return await run_in_threadpool(imports.apply_preview_rules, value)
     except cases.ServiceError as refused:
         # The preview moved on or the proof no longer holds: the rules' preview stands as read.
         logging.getLogger(__name__).info("import rule not applied: %s", refused.code)

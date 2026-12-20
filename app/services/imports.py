@@ -395,8 +395,15 @@ def _session(case_id, import_id, surface="v1", bind=False):
     context = db.read_lock() if not bind and db.in_read_snapshot() else db.transaction()
     with context:
         cid = _cid(case_id) if case_id is not None else None
-        rows = db.q_raw(f"select * from import_sessions where import_id=? and surface=? and {_NOT_PROBE}",
-                        [import_id, surface])
+        # A probe stays hidden even while the recovery worker goes through
+        # the ordinary rule and repreview entry points on its own copy.
+        probe, original = getattr(_redo_rules, "binding", (None, None))
+        if surface == "v1" and import_id == probe:
+            rows = db.q_raw("""select * from import_sessions where import_id=? and surface='v1'
+                               and json_extract_string(request_json,'$._redo_probe_of')=?""", [import_id, original])
+        else:
+            rows = db.q_raw(f"select * from import_sessions where import_id=? and surface=? and {_NOT_PROBE}",
+                            [import_id, surface])
         if not rows:
             raise _missing()
         row = rows[0]
@@ -3267,7 +3274,10 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # code (total_line_pending), compared with every record's reason.
 _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
-_READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
+# A balance chain can establish a posting without the bank reporting
+# success. The latter is separate evidence for folding a pair of books.
+_READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS | {
+    "reported_status", "source_ledger_evidence"}
 # I1 (H3): the columns a row's own identity came from, its marks, and its own
 # card (in the source-ledger observation) are compared too.
 _READING_DETAILS[identity_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {
@@ -5519,6 +5529,7 @@ _REDO_PROBE_OF = "_redo_probe_of"
 _NOT_PROBE = "(request_json is null or json_extract_string(request_json,'$._redo_probe_of') is null)"
 _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
+_redo_rules = threading.local()
 
 
 # While an upgrade re-read holds the preview slot: the message a preview is refused with.
@@ -5586,6 +5597,7 @@ def _retire_probe(import_id):
         return False
     db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
          [import_id, rows[0]["suffix"], rows[0]["sha256"], _now()])
+    db.x("delete from import_column_decisions where import_id=?", [import_id])
     db.x("delete from import_sessions where import_id=?", [import_id])
     return True
 
@@ -5609,6 +5621,14 @@ def plain_upload_shape(session, frozen):
             and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
             and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
                                      _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH})
+
+
+def apply_preview_rules(preview):
+    """Finish a plain v1 upload with only its deterministic column rules."""
+    if not preview.get("ready_evidence"):
+        return preview
+    from .decisions import import_queue
+    return import_queue.apply_rules(preview["case_id"], preview["import_id"], preview)
 
 
 def _commit_after_update(case_id, import_id, surface, frozen):
@@ -5636,7 +5656,13 @@ def _commit_after_update(case_id, import_id, surface, frozen):
             preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface,
                                    redo_probe_of=import_id, replacing=frozenset({replaced}) if replaced else (),
                                    review_of=replaced)
-        fresh = preview["import_id"]
+            fresh = preview["import_id"]
+            if surface == "v1":
+                _redo_rules.binding = fresh, import_id
+                try:
+                    preview = apply_preview_rules(preview)
+                finally:
+                    del _redo_rules.binding
         with db.transaction():
             current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
                                   from import_sessions s where s.import_id=?""", [import_id])
