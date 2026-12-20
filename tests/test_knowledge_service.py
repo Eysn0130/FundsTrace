@@ -11,7 +11,7 @@ import pytest
 
 from app import paths as app_paths
 from app.services import knowledge as knowledge_package
-from app.services.knowledge import engine, library, paths, routes, service as service_module
+from app.services.knowledge import engine, library, lookup, paths, routes, service as service_module
 from app.services.knowledge.service import KnowledgeService
 
 P = routes.PREFIX
@@ -87,6 +87,19 @@ def opened(client, case="7", scope="case"):
     return window, res.json()
 
 
+def test_engine_smoke_binds_its_served_page_and_rejects_an_empty_entry(kb, monkeypatch):
+    from scripts.knowledge.smoke_engine import _open_window
+
+    assets = paths.web_assets()
+    open_page(kb)
+    window = _open_window(kb, P, assets)
+    open_page(kb)
+    assert bind(kb, window).raise_for_status().json()["allowed"]
+    monkeypatch.setattr(knowledge_package, "ENTRY_OPEN", False)
+    with pytest.raises(SystemExit, match="differs"):
+        _open_window(kb, P, assets)
+
+
 def test_window_token_is_required_and_a_new_page_takes_over_only_by_binding(kb):
     assert bind(kb, None).status_code == 409
     assert bind(kb, "0" * 32).json()["detail"] == "原页面已关闭。"
@@ -139,6 +152,92 @@ def test_deleted_and_recreated_case_is_not_read(kb):
     assert engine.read(root / "case.json")["created_at"] == CREATED
 
 
+def test_case_marker_is_rechecked_after_binding(kb):
+    from knowledge_fixtures import edition
+    _, bound = opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "e" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    assert lookup.wiki_page("7", "guide")
+    engine.write(root / "case.json", {"case_id": "7", "created_at": "other"})
+    res = kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 0})
+    assert res.status_code == 409
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+    engine.write(root / "case.json", {"case_id": "7", "created_at": CREATED})
+    assert kb.post(P + "/status", json={"case": "7", "session": bound["session"], "seq": 1}).status_code == 409
+
+
+def test_background_read_refuses_a_recreated_case(kb):
+    from knowledge_fixtures import edition
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "d" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    assert lookup.wiki_page("7", "guide")
+    kb.cases["7"] = "2026-12-19T10:30:00"
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+
+
+def test_lookup_rebind_and_undo_restore_require_fresh_permission(kb, monkeypatch):
+    from knowledge_fixtures import edition
+    window, first = opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "c" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    grant = lookup.bind("7")
+    assert lookup.wiki_page("7", "guide", binding=grant)
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("8", "guide", binding=grant)
+    # Only the cold external engine is substituted. Restore re-reads the snapshot and originals.
+    monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
+    body = {"case": "7", "session": first["session"], "seq": 1}
+    assert kb.post(P + "/rollback", json=body).json()["seq"] == 2
+    assert lookup.wiki_page("7", "guide") is None
+    assert kb.post(P + "/restore", json={**body, "seq": 2}).json()["seq"] == 3
+    assert lookup.bind("7").head == head
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide", binding=grant)
+    restored = lookup.bind("7")
+    assert lookup.wiki_page("7", "guide", binding=restored)
+    assert bind(kb, window, "8", request=2).json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+    assert bind(kb, window, "7", request=3).json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide", binding=restored)
+    assert lookup.wiki_page("7", "guide")
+    assert bind(kb, window, "7", request=4, scope="general").json()["allowed"]
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide")
+
+
+def test_a_reopened_service_must_bind_the_published_library_again(kb):
+    from knowledge_fixtures import edition
+    opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "a" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    grant = lookup.bind("7")
+    kb.service.close()
+    reopened = KnowledgeService(kb.service.engine, Models(), kb.service.case_lookup)
+    try:
+        with pytest.raises(lookup.Unavailable):
+            lookup.wiki_page("7", "guide")
+        window = re.fullmatch(r'window\.FTKB="([0-9a-f]{32})";', reopened.open_page())[1]
+        assert reopened.bind({"window": window, "generation": 0, "request": 1, "case": "7"})["seq"] == 1
+        with pytest.raises(lookup.Unavailable):
+            lookup.wiki_page("7", "guide", binding=grant)
+        assert "QH-GD-11" in lookup.wiki_page("7", "guide")["content"]
+    finally:
+        reopened.close()
+
+
 def test_general_and_case_libraries_are_separate(kb):
     window, case = opened(kb, "7")
     assert case["scope"] == "case" and case["seq"] == 0 and case["nine"] is True
@@ -155,17 +254,25 @@ def test_general_and_case_libraries_are_separate(kb):
         library.own(paths.case_root("8"))
 
 
+def home_ticket(client, key, scope="case", case="7"):
+    request = {"case": case, "case_key": case + "-" + client.cases[case], "scope": scope, "id": key}
+    response = client.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
+                           json={**request, "op": "catalog"}).json()
+    assert response["enabled"] and response["case_key"] == case + "-" + client.cases[case]
+    assert response["nine"] and re.fullmatch("[a-f0-9]{64}", response["binding"])
+    return {**request, "binding": response["binding"]}
+
+
 def test_unready_models_and_empty_libraries(kb):
     _, bound = opened(kb)
     body = {"case": "7", "session": bound["session"], "seq": 0, "id": "doc-1", "model": "4b"}
     assert kb.post(P + "/compile", json=body).status_code == 409
-    home = kb.post(P + "/home", json={"op": "catalog", "case": "7"}, headers={"x-ftkb-owner": "desktop-main"})
-    assert home.json() == {"enabled": True, "case_key": "7-" + CREATED, "nine": True}
+    ticket = home_ticket(kb, "0" * 36)
     assert kb.post(P + "/home", json={"op": "catalog", "case": "8"},
                    headers={"x-ftkb-owner": "desktop-main"}).json()["enabled"] is False
     assert kb.post(P + "/home", json={"op": "catalog", "case": "7"}).status_code == 403
     start = kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
-                    json={"op": "start", "case": "7", "scope": "case", "id": "0" * 36, "question": "退款",
+                    json={**ticket, "op": "start", "question": "退款",
                           "model": "4b", "skipped": 0})
     assert start.json() == {"text": "本案知识库还没有原文。请先在左侧知识库中添加文档。"}
 
@@ -258,13 +365,16 @@ def test_a_running_task_stays_with_its_page_and_passes_on_when_that_page_goes_qu
         refused = bind(kb, other, case, request=1, scope=scope)
         assert refused.status_code == 409 and refused.json()["detail"] == service_module.OTHER_WINDOW_BUSY
     assert proc.poll() is None and kb.service.task["run"] == run
-    # The first page closed or reloaded: once it is quiet, a page for the same library adopts the session and
-    # the task goes on; another case still waits for it.
+    # Once quiet, the original page loses access. The same library adopts the
+    # running task with a fresh session; another case still waits for it.
     monkeypatch.setattr(service_module, "PAGE_SILENT_SECONDS", 0)
     time.sleep(0.05)
     assert bind(kb, other, "8", request=2).status_code == 409
     adopted = bind(kb, other, request=3).json()
-    assert adopted["allowed"] is True and adopted["session"] == bound["session"]
+    assert adopted["allowed"] is True and adopted["session"] != bound["session"]
+    old = {"case": "7", "session": bound["session"], "seq": 0, "run": run}
+    assert kb.post(P + "/status", json=old).status_code == 409
+    assert kb.post(P + "/cancel", json=old).status_code == 409
     assert proc.poll() is None and kb.service.task["run"] == run
     assert kb.post(P + "/status", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"]}
                    ).json()["busy"] is True
@@ -355,13 +465,13 @@ def test_a_closed_entry_serves_the_empty_script_with_everything_installed(kb, mo
     assert "FTKB" in kb.get(P + "/rail.js").text
 
 
-def test_the_entry_is_closed_in_this_release_on_both_sides():
+def test_the_entry_is_open_in_this_release_on_both_sides():
     import re
     from pathlib import Path
 
-    assert knowledge_package.ENTRY_OPEN is False
+    assert knowledge_package.ENTRY_OPEN is True
     policy = (Path(__file__).resolve().parents[1] / "desktop" / "host-policy.cjs").read_text("utf8")
-    assert re.findall(r"^const KNOWLEDGE_ENTRY = (true|false);$", policy, re.M) == ["false"]
+    assert re.findall(r"^const KNOWLEDGE_ENTRY = (true|false);$", policy, re.M) == ["true"]
 
 
 def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):
@@ -398,7 +508,7 @@ def test_indexing_needs_the_embedding_model_but_not_qwen(kb, monkeypatch):
 def test_a_refused_question_from_the_agent_panel_says_why_and_is_journaled(kb, monkeypatch):
     window, first = opened(kb, "7")
     service = kb.service
-    ask = {"case": "7", "op": "start", "id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, "scope": "case",
+    ask = {**home_ticket(kb, "0" * 8 + "-0000-0000-0000-" + "0" * 12), "op": "start",
            "question": "合同编号是什么", "model": "9b", "skipped": 0}
     real = library.snapshot
     monkeypatch.setattr(service_module.library, "snapshot",
@@ -420,7 +530,7 @@ def test_a_question_that_ended_without_an_answer_tells_the_panel_why(kb):
     key = "1" * 8 + "-0000-0000-0000-" + "1" * 12
     session = service.active["session"]
     seq = service.current(session, service.workspaces["case"])["sequence"]
-    status = {"case": "7", "op": "status", "id": key, "scope": "case"}
+    status = {**home_ticket(kb, key), "op": "status"}
     for reason, text in [("harness_exit", service_module.ASK_FAILED["harness_exit"]),
                          ("no_evidence", service_module.ASK_FAILED["no_evidence"]),
                          ("other", "本次查询未能完成，没有可核对的答复。"), (None, "本次查询未能完成，没有可核对的答复。")]:
@@ -436,7 +546,7 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
     window, first = opened(kb)
     service = kb.service
     key = "a" * 36
-    status = {"op": "status", "id": key, "case": "7", "scope": "case"}
+    status = {**home_ticket(kb, key), "op": "status"}
     service.task.update(home_id=key, session=first["session"], scope="case", seq=0, busy=False,
                         answer={"ids": ["d"], "text": "SYN-RAW", "positions": {}, "blocked": False, "model": "9b"})
     headers = {"x-ftkb-owner": "desktop-main"}
@@ -453,6 +563,9 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
         assert poll() == refused
         m.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
         m.setattr(service, "current", lambda *_: {"head": "edition-test", "sequence": 0})
+        assert poll() == {"text": "查证请求已经失效。"}
+        status.update(home_ticket(kb, key))
+        service.task["answer"]["head"] = "edition-test"
         m.setattr(service_module.materials, "reread", unreadable)
         assert poll() == refused
         assert poll(op="SYN-RAW") == {"text": "无效操作。"}
@@ -463,8 +576,23 @@ def test_home_refuses_unreadable_original_and_old_answer_after_rebinding(kb, mon
     assert "SYN-RAW" not in service.journal.read_text("utf8")
 
 
+def panel_worker(kb, monkeypatch, mode):
+    def spawn(payload):
+        command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
+                   "from knowledge_fixtures import question_worker; question_worker(*sys.argv[1:])",
+                   mode, str(app_paths.DATA_DIR)]
+        proc = subprocess.Popen(command, cwd=app_paths.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        proc.stdin.write(json.dumps(payload).encode())
+        proc.stdin.close()
+        return proc
+
+    kb.service.harness = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
+    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+
+
 @pytest.mark.parametrize("mode", ["before", "before_changed", "during", "during_changed", "after", "after_changed",
-                                  "no_tool", "empty", "no_hit", "ok"])
+                                  "after_replaced", "no_tool", "empty", "no_hit", "ok"])
 def test_panel_question_through_worker(kb, monkeypatch, mode):
     from knowledge_fixtures import damage_original, document
 
@@ -481,22 +609,13 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     if mode.startswith("before"):
         damage_original(original, mode)
 
-    def spawn(payload):
-        command = [sys.executable, "-c", "import sys; sys.path.insert(0, 'tests'); "
-                   "from knowledge_fixtures import question_worker; question_worker(*sys.argv[1:])",
-                   mode, str(app_paths.DATA_DIR)]
-        proc = subprocess.Popen(command, cwd=app_paths.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                start_new_session=True)
-        proc.stdin.write(json.dumps(payload).encode())
-        proc.stdin.close()
-        return proc
+    panel_worker(kb, monkeypatch, mode)
 
-    kb.service.harness = {"node": "syn", "profile": app_paths.ROOT / "desktop/review-runtime/profile"}
-    monkeypatch.setattr(service_module, "spawn_worker", spawn)
+    ticket = home_ticket(kb, "b" * 36)
 
     def home(op):
         return kb.post(P + "/home", headers={"x-ftkb-owner": "desktop-main"},
-                       json={"case": "7", "scope": "case", "op": op, "id": "b" * 36, "model": "9b",
+                       json={**ticket, "op": op, "model": "9b",
                              "question": "SYN question", "skipped": 0}).json()
 
     assert home("start") == {"busy": True}
@@ -507,7 +626,12 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
     assert not kb.service.task["busy"]
     if mode.startswith("after"):
         assert kb.service.task["event"] == "answered"
-        damage_original(original, mode)
+        if mode == "after_replaced":
+            # Same id, file name, head and sequence, but a different registered original.
+            substitute = document(folder, 1, "SYN.txt", b"SYN different source")
+            engine.write(folder / "view.json", {"documents": [substitute], "pages": []})
+        else:
+            damage_original(original, mode)
     result = home("status")
     if mode.startswith(("before", "during", "after")):
         assert result == {"text": "未找到可核对的原件，或文件内容已改变。"}
@@ -533,7 +657,176 @@ def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatc
         raise OSError("SYN private path")
 
     monkeypatch.setattr(library, "snapshot", snapshot)
-    assert kb.service.home({"op": "start", "case": "7", "scope": "case", "id": "c" * 36, "model": "9b",
+    assert kb.service.home({**home_ticket(kb, "c" * 36), "op": "start", "model": "9b",
                             "skipped": 0, "question": "SYN question"}) == {"text": "未找到可核对的原件，或文件内容已改变。"}
     assert len(reads) == 2 and not kb.service.task["busy"]
     assert "SYN" not in kb.service.journal.read_text("utf8")
+
+
+def test_panel_delayed_start_cannot_claim_a_different_session_or_edition(kb, monkeypatch):
+    from knowledge_fixtures import edition
+
+    window, first = opened(kb)
+    root = paths.case_root("7")
+    head = "edition-" + "1" * 12
+    edition(root, head)
+    library.activate(root, library.state(root), head)
+    request = {"case": "7", "case_key": "7-" + CREATED, "id": "1" * 36, "scope": "case"}
+    headers = {"x-ftkb-owner": "desktop-main"}
+    for wrong in (None, "7-other"):
+        denied = kb.post(P + "/home", headers=headers, json={**request, "case_key": wrong, "op": "catalog"}).json()
+        assert not denied["enabled"] and "binding" not in denied
+    before = kb.post(P + "/home", headers=headers, json={**request, "op": "catalog"}).json()
+    start = {**request, "binding": before.get("binding"), "op": "start", "skipped": 0,
+             "model": "9b", "question": "SYN?"}
+    refused = {"text": "查证请求已经失效。"}
+    assert bind(kb, window, "8", generation=1, request=2).json()["allowed"]
+    rebound = bind(kb, window, "7", generation=2, request=3).json()
+    assert first["session"] != rebound["session"]
+    assert kb.post(P + "/home", headers=headers, json=start).json() == refused
+    fresh = home_ticket(kb, request["id"])
+    for patch in ({"scope": "general"}, {"id": "2" * 36}, {"binding": None}, {"binding": "0" * 64}):
+        assert kb.post(P + "/home", headers=headers, json={**start, **fresh, **patch}).json() == refused
+    monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
+    body = {"case": "7", "session": rebound["session"], "seq": 1}
+    assert kb.post(P + "/rollback", json=body).json()["seq"] == 2
+    assert kb.post(P + "/restore", json={**body, "seq": 2}).json()["seq"] == 3
+    assert kb.post(P + "/home", headers=headers, json={**start, **fresh}).json() == refused
+    assert not kb.service.task["busy"]
+
+
+@pytest.mark.parametrize("scope", ["case", "general"])
+def test_panel_worksheet_locator_survives_restart_only_with_verified_case_and_source(kb, monkeypatch, scope):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from knowledge_fixtures import document
+
+    window, first = opened(kb)
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "合成"
+    sheet["A1"], sheet["A4"], sheet["D4"] = "编号", "🚀AA-100-X", "AA-100 金额100元。"
+    data = BytesIO()
+    workbook.save(data)
+    head = "edition-" + "b" * 12
+    # The other scope has the same edition number, doc id and bytes.
+    for root in (paths.general_root(), paths.case_root("7")):
+        folder = root / head
+        folder.mkdir()
+        doc = document(folder, 1, "SYN.xlsx", data.getvalue())
+        engine.write(folder / "view.json", {"documents": [doc], "pages": [], "graph": {"nodes": [], "edges": []}})
+        engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+        library.activate(root, library.state(root), head)
+    panel_worker(kb, monkeypatch, "worksheet")
+    ticket = home_ticket(kb, "c" * 36, scope)
+    headers = {"x-ftkb-owner": "desktop-main"}
+    start = {**ticket, "op": "start", "model": "9b", "skipped": 0, "question": "AA-100 金额？"}
+    assert kb.post(P + "/home", headers=headers, json=start).json() == {"busy": True}
+    status = {**ticket, "op": "status"}
+    for _ in range(200):
+        result = kb.post(P + "/home", headers=headers, json=status).json()
+        if not result.get("busy"):
+            break
+        time.sleep(.05)
+    assert result["text"] == "AA-100 金额100元。"
+    ref, = result["references"]
+    assert result["scope"] == scope and result["binding"] == ticket["binding"]
+    offset = len("A4　🚀AA-100-X | D4　")
+    assert ref["position"] == [1, offset, offset + 6]
+    locator = ref["locator"]
+    assert locator.startswith(f"{scope}-v1-r0-b1-{offset}-{offset + 6}-")
+    assert all(s not in locator for s in (ticket["binding"], first["session"], "AA-100", "SYN", doc["sha256"]))
+    kb.service.close()
+    reopened = KnowledgeService(kb.service.engine, Models(), kb.service.case_lookup)
+    try:
+        app = FastAPI()
+        routes.mount_entry(app)
+        routes.attach(app, reopened)
+        app.state.knowledge = reopened
+        client = TestClient(app)
+        window = open_page(client)
+        base = {"case": "7", "window": window, "generation": 1}
+        background = client.post(P + "/bind", json={**base, "request": 1, "background": True}).json()
+        assert background["allowed"] and "session" not in background
+        refused = {"text": "查证请求已经失效。"}
+        for old in (start, status, {**ticket, "op": "cancel"}):
+            assert client.post(P + "/home", headers=headers, json=old).json() == refused
+        click = {**base, "page_binding": background["page_binding"], "request": 2, "scope": scope, "citation": locator}
+        other = "case" if scope == "general" else "general"
+        for patch in ({"scope": other, "citation": locator.replace(scope, other)},
+                      {"citation": locator.split("-b")[0]}, {"citation": locator.replace("-b1-", "-b0-")},
+                      {"citation": locator.replace("-r0-", "-r1-")}, {"generation": 2}, {"page_binding": first["page_binding"]}):
+            assert client.post(P + "/bind", json={**click, **patch}).status_code == 409
+        result = client.post(P + "/bind", json=click)
+        assert result.status_code == 200, result.text
+        bound = result.json()
+        assert (bound["source"], bound["sourceBlock"], bound["sourceTerm"]) == (doc["id"], 1, "AA-100")
+        source = dict(case="7", seq=1, id=doc["id"], scope=scope, session=bound["session"],
+                      page_binding=bound["page_binding"], citation=locator)
+        readback = client.post(P + "/source", json=source).json()
+        assert readback["position"] == [1, offset, offset + 6]
+        assert readback["blocks"][1]["cells"][1] == {"coordinate": "D4", "value": "AA-100 金额100元。"}
+        for patch in ({"session": first["session"]}, {"page_binding": background["page_binding"]},
+                      {"scope": other}, {"id": "unknown"},
+                      {"citation": locator + "a"}, {"seq": True}, {"page_binding": None}):
+            assert client.post(P + "/source", json={**source, **patch}).status_code == 409
+        original = reopened.root / head / "originals" / doc["sha256"]
+        original.write_bytes(b"changed")
+        assert client.post(P + "/source", json=source).status_code == 409
+        original.write_bytes(data.getvalue())
+        monkeypatch.setattr(library, "verify_candidate", lambda *args, **kw: None)
+        assert client.post(P + "/rollback", json=source).json()["seq"] == 2
+        assert client.post(P + "/restore", json={**source, "seq": 2}).json()["seq"] == 3
+        assert client.post(P + "/source", json={**source, "seq": 3}).status_code == 409
+        assert client.post(P + "/bind", json={**click, "page_binding": bound["page_binding"], "request": 3}).status_code == 409
+    finally:
+        reopened.close()
+
+
+def test_saved_document_link_needs_a_new_click_and_cannot_move_to_another_case(kb, monkeypatch):
+    from knowledge_fixtures import document
+
+    window, original = opened(kb)
+    root, head = paths.general_root(), "edition-000000000001"
+    folder = root / head
+    folder.mkdir()
+    doc = document(folder, 1, "SYN.txt", b"SYN answer from the source")
+    engine.write(folder / "view.json", {"documents": [doc], "pages": [], "graph": {"nodes": [], "edges": []}})
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    library.activate(root, library.state(root), head)
+    panel_worker(kb, monkeypatch, "ok")
+    ticket = home_ticket(kb, "d" * 36, "general")
+    headers = {"x-ftkb-owner": "desktop-main"}
+    assert kb.post(P + "/home", headers=headers, json={**ticket, "op": "start", "model": "9b",
+                   "question": "SYN question", "skipped": 0}).json() == {"busy": True}
+    wait(kb, original, lambda s: not s["busy"])
+    status = {**ticket, "op": "status"}
+    answer = kb.post(P + "/home", headers=headers, json=status).json()
+    ref, = answer["references"]
+    assert "position" not in ref
+    click = {"window": window, "case": "7", "generation": 0, "request": 2, "scope": "general",
+             "page_binding": original["page_binding"], "citation": ref["locator"]}
+
+    # The second case has access to exactly the same general document.
+    other_window, other = opened(kb, "8")
+    assert kb.post(P + "/bind", json={**click, "case": "8", "window": other_window,
+                   "page_binding": other["page_binding"]}).status_code == 409
+    # A replay cannot take the library back. Even with a fresh request number,
+    # the old click must fail until it carries the new page binding.
+    assert bind(kb, window, "7").status_code == 409
+    rebound = bind(kb, window, "7", request=2).json()
+    assert rebound["allowed"] and rebound["page_binding"] != original["page_binding"]
+    assert kb.post(P + "/bind", json=click).status_code == 409
+    click["request"] = 3
+    assert kb.post(P + "/bind", json=click).status_code == 409
+    assert kb.post(P + "/home", headers=headers, json=status).json() == {"text": "查证请求已经失效。"}
+    follow = kb.post(P + "/bind", json={**click, "page_binding": rebound["page_binding"]}).json()
+    assert follow["source"] == doc["id"] and "sourceBlock" not in follow
+
+    del kb.cases["7"]
+    assert kb.service.case_deleted("7") == 1
+    kb.cases["7"] = "2026-12-20T11:00:00"
+    recreated = bind(kb, window, "7", generation=1, request=4).json()
+    assert kb.post(P + "/bind", json={**click, "generation": 1, "request": 5,
+                   "page_binding": recreated["page_binding"]}).status_code == 409
+    assert not kb.post(P + "/home", headers=headers, json={**ticket, "op": "catalog"}).json()["enabled"]

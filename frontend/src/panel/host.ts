@@ -54,7 +54,7 @@ export interface FundsCaseClientV1 {
   cleanup(dryRun: boolean, signal?: AbortSignal): Promise<CleanupResult>;
   /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
   reread?(signal?: AbortSignal): Promise<RereadStatus>;
-  revertReread?(signal?: AbortSignal): Promise<RereadStatus>;
+  revertReread?(expectedRevision: string, signal?: AbortSignal): Promise<RereadStatus>;
   /** ``forceLarge``: re-read a case too large for one package member now (its package cannot be exported until then). */
   applyReread?(signal?: AbortSignal, options?: { forceLarge?: boolean }): Promise<RereadStatus>;
   /** A preview of an original the re-read left for review; confirming it replaces its old registration. */

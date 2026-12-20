@@ -9,6 +9,11 @@
   let page = 'home', surface = 'cases', loaded = false, busyOwner = null, pendingImportOpen = null;
   const feedbackInstances = { workspace: null, analysis: null };
   const feedbackModals = { workspace: false, analysis: false };
+  let workbenchOpen = true, panelImports = null;
+  function closePanelImports() {
+    panelImports?.abort();
+    panelImports = null;
+  }
   const applyFeedbackModal = () => window.FundsFeedback?.setModalBlocked?.(page === 'analysis' ? feedbackModals.analysis : ['cases','accounts'].includes(page) ? feedbackModals.workspace : false);
   const handled = new Set();
   const sourceCopyRequests = new Map();
@@ -95,6 +100,21 @@
     if ([...accountDataWrites].some(write=>String(write.caseId)===String(context.caseId)) || nodeWrites.size || pcState.binding || nodeConfirmation || nodeWorkspace?.confirming) return '账户资料正在处理，请稍后操作';
     if (state.graphLoading || cancelAnnotationDrag || layoutJob || state.graphView.exportDepth || state.graphSelection?.status?.().dragging || window.FundsCanvasEditor?.history?.status?.().busy) return '画布正在处理，请稍后操作';
     return '';
+  }
+  // The embedded document checks synchronously, including the interval
+  // between a binding change and delivery of its next context message.
+  // Browsing and settling an issued job never require this permission.
+  function panelAccess(child, caseId, generation) {
+    if (!workbenchOpen || !loaded || !feedbackInstances.workspace || window.closed || !child
+        || child !== frame.contentDocument || caseId !== String(state.caseId) || generation !== state.caseGeneration) return null;
+    return { canvasGeneration: state.canvasGeneration, revision, writable: page === 'cases' && !busyOwner
+      && !state.screenFailed && !state.screenRefreshRequired && !state.firstScreen && !state.graphLoading };
+  }
+  function importBlocker(context = caseContext()) {
+    if (!workbenchOpen || window.closed) return '工作台已关闭，请重新打开';
+    if (state.screenFailed) return '当前只读，编辑请重新打开';
+    if (state.firstScreen || state.screenRefreshRequired) return '画布正在载入，请稍后再导入';
+    return accountReason(context);
   }
   const accountActions=window.FundsAccountWorkspace?.create({
     context:caseContext,isCurrent:context=>isCurrentCase(context,false),request:caseRequest,
@@ -199,6 +219,7 @@
   }
   function show(next,{tableQuery='refresh'}={}) {
     if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
+    if (page === 'cases' && next !== page) closePanelImports();
     if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
@@ -259,8 +280,13 @@
   window.addEventListener('funds:import-state', syncFeedback);
   window.addEventListener('funds:operation-state', syncOperationFeedback);
   window.addEventListener('funds:account-state', syncOperationFeedback);
-  window.addEventListener('pagehide', () => feedbackObserver?.dispose());
+  window.addEventListener('pagehide', () => {
+    workbenchOpen = false; closePanelImports();
+    feedbackObserver?.dispose();
+  });
+  window.addEventListener('pageshow', event => { if (event.persisted) workbenchOpen = true; });
   function detachFeedbackInstance(key) {
+    if (key === 'workspace') closePanelImports();
     if (feedbackInstances[key]) feedbackObserver?.detachSource?.(key + ':' + feedbackInstances[key]);
     feedbackInstances[key] = null;
   }
@@ -283,6 +309,22 @@
       const key = fromAnalysis ? 'analysis' : 'workspace';
       if (message.caseId !== String(state.caseId) || message.generation !== state.caseGeneration ||
         message.instanceId !== feedbackInstances[key] || typeof message.open !== 'boolean') return;
+      if (key === 'workspace' && feedbackModals[key] !== message.open) {
+        // Keep the closed signal until a fresh dialog opens. A delayed
+        // request from this same iframe must not create its own lifetime.
+        if (!message.open) (panelImports ??= new AbortController()).abort();
+        else {
+          if (panelImports?.signal.aborted) panelImports = null;
+          // A reply may have reached another page while this dialog was
+          // closed. Reopening it can resume the deferred read, never the write.
+          if (page === 'cases' && state.screenRefreshRequired && !state.firstScreen && !state.screenFailed) {
+            const binding = caseContext();
+            void refreshAll().catch(() => {
+              if (page === 'cases' && isCurrentCase(binding)) toast('案件刷新未完成，请重新打开导入记录重试', 'err');
+            });
+          }
+        }
+      }
       feedbackModals[key] = message.open; applyFeedbackModal(); return;
     }
     if (message.type === 'feedback') {
@@ -351,8 +393,14 @@
         if (!await openManagedCase(target.id,caseContext())) throw new Error('当前操作未完成，请处理后再切换');
         sync(); reply(true);
       } else if (message.action==='import-acquire') {
-        const reason=accountReason(caseContext()); if(reason) throw new Error(reason);
-        await window.FundsImportWorkflow.acquireExternal(caseContext(),message.payload.importId); sync(); reply(true);
+        const binding = caseContext();
+        const reason = importBlocker(binding); if (reason) throw new Error(reason);
+        if (page !== 'cases' || !loaded || panelImports?.signal.aborted || !message.instanceId || message.instanceId !== feedbackInstances.workspace) {
+          throw new Error('导入窗口已变化，请重新打开');
+        }
+        panelImports ??= new AbortController();
+        await window.FundsImportWorkflow.acquireExternal(binding, message.payload.importId, 'v1', panelImports.signal);
+        sync(); reply(true);
       } else if (message.action==='import-release') {
         await window.FundsImportWorkflow.releaseExternal(caseContext(),message.payload.importId,message.payload.jobId,message.payload.rejected===true); sync(); reply(true);
       } else if (message.action==='data-changed') { await dataChanged(); reply(true);
@@ -429,19 +477,36 @@
     } catch(error) {reply(false,error?.message || '操作失败，请重试',{...(typeof error?.code==='string'?{code:error.code}:{}),...(typeof error?.operationId==='string'?{operationId:error.operationId}:{})});}
     finally {release();}
   });
-  async function dataChanged() {
+  function invalidateCaseData() {
     resetTrialLedgerLookup(false);
-    revision++; sync(); post({type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration});
-    if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration},location.origin);
-    if (page === 'home') await refreshAll();
+    revision++;
+    const change = {type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration};
+    // The canvas import dialog lives in this document, outside the iframe bridge.
+    window.dispatchEvent(new CustomEvent('funds:case-data-changed', { detail: change }));
+    sync(); post(change);
+    if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,...change},location.origin);
+  }
+  async function dataChanged() {
+    // A receipt retires the old home now, even if reading it again must
+    // wait for the user to return. An in-progress opening owns its retry.
+    // A receipt opened from history has no upload lease. It needs the
+    // same complete read as an import queue before the next file can change.
+    const refresh = page === 'home' || state.firstScreen || (page === 'cases' &&
+      (feedbackModals.workspace || (panelImports && !panelImports.signal.aborted)));
+    if (state.firstScreen) state.firstScreen.dirty = true;
+    else if (refresh) state.screenRefreshRequired = true;
+    else withdrawFirstScreen();
+    invalidateCaseData();
+    window.FundsUnifiedImport?.notifyChange?.(caseContext());
+    if (refresh) await refreshAll();
   }
   function registerPage(name, {element, shown}) {
     if (['home','cases','accounts','analysis'].includes(name) || extraPages.has(name) || !(element instanceof HTMLElement)) throw Error('Invalid page');
     element.hidden = page !== name; extraPages.set(name, {element, shown});
     return () => { if (page === name) show('home'); extraPages.delete(name); };
   }
-  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,registerPage,get page(){return page},
-    async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker:context=>accountReason(context || caseContext()),
+  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,invalidateCaseData,panelAccess,registerPage,get page(){return page},
+    async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker,
     receiveImportFeedback:(context,event)=>String(context.caseId)===String(state.caseId)&&context.generation===state.caseGeneration
       ? feedbackObserver?.receive(event,'canvas-import') ?? false : false,
     accountsChanged:()=>{sync();post({type:'accounts-changed',caseId:String(state.caseId),generation:state.caseGeneration});}});

@@ -1,22 +1,45 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { announceResumedImports } from './features/resumed-import';
-import type { Case } from '../../contracts/api-v1';
+import type { Case, RereadStatus } from '../../contracts/api-v1';
 import { api as defaultApi, ApiError, type FundsApi } from './lib/api';
 import { AccountWorkspace } from './accounts/AccountWorkspace';
 import type { AccountWorkspaceActions } from './accounts/types';
 import { Modal } from './components/Modal';
 import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker';
-import { createHttpFundsSession } from './adapters/http';
+import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
 import type { FundsQueryDraft } from './panel/FundsPanel';
 import { createWorkspaceBridge, type PendingImport, type WorkspaceBridge, type WorkspaceContext } from './standalone/workspaceBridge';
 import { createFeedbackChannel, FeedbackViewport, type FundsFeedbackPort } from './feedback/Feedback';
 
+// Only called for a context accepted by the same-origin workspace bridge.
+// A synchronous check closes the gap before the next postMessage arrives.
+function panelAccess(context: Pick<WorkspaceContext, 'caseId' | 'generation'>) {
+  const parent = window.parent as Window & { FundsAppNavigation?: {
+    panelAccess(child: Document, caseId: string, generation: number): { canvasGeneration: number; revision?: number; writable: boolean } | null;
+  } };
+  return parent.FundsAppNavigation?.panelAccess?.(document, context.caseId, context.generation);
+}
+
+async function reportReread(caseId: string, request: Promise<RereadStatus>) {
+  try {
+    const result = await request;
+    if (result.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
+    return result;
+  } finally {
+    // A lost reply or a closed panel cannot prove that the POST was rolled
+    // back. Ask for a read of the original case, never a second POST.
+    notifyChange(caseId, 'reread');
+  }
+}
+
 export function App({ api = defaultApi, actionsForCase, embedded = new URLSearchParams(window.location.search).get('embedded') === '1' && window.parent !== window }: { api?: FundsApi; actionsForCase?: (context: FundsCaseContextV1) => FundsHostActionsV1; embedded?: boolean }) {
   const [surface, setSurface] = useState<'cases'|'accounts'>(new URLSearchParams(window.location.search).get('surface') === 'accounts' ? 'accounts' : 'cases');
   const [accountRevision, setAccountRevision] = useState(0);
   const [dataRevision, setDataRevision] = useState(0);
+  const withdrawals = useRef(new Map<string, Map<string, WithdrawalCheck>>());
+  const [checkingWithdrawals, setCheckingWithdrawals] = useState(new Set<WithdrawalCheck>());
   const [localImports, setLocalImports] = useState<(PendingImport & { caseId: string })[]>([]);
   const [importError, setImportError] = useState<{ caseId: string; importId: string; message: string } | null>(null);
   const [checkingImport, setCheckingImport] = useState<string | null>(null);
@@ -47,7 +70,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [createBusy, setCreateBusy] = useState(false);
   const [createdCase, setCreatedCase] = useState<Case | null>(null);
   const [uncertainCreate, setUncertainCreate] = useState<{ name: string; checked: boolean; matches: Case[] } | null>(null);
-  const [hostContext, setHostContext] = useState<WorkspaceContext | null>(null);
+  const [hostContext, setHostContext] = useState<(WorkspaceContext & { canvasGeneration?: number }) | null>(null);
   const [operationBusy, setOperationBusy] = useState(false);
   const [openImportRequest, setOpenImportRequest] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
   const [importSettlement, setImportSettlement] = useState<{ caseId: string; generation: number; importId: string; sequence: number }>();
@@ -76,7 +99,9 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     const connection = createWorkspaceBridge({
       onContext: context => {
         if (currentBinding.current?.session.generation !== context.generation || currentBinding.current?.session.context.caseId !== context.caseId) currentBinding.current?.revoke();
-        setHostContext(context); if (context.surface) setSurface(context.surface); setSelectedId(context.caseId); setGeneration(context.generation); setError('');
+        setHostContext({ ...context, canvasGeneration: panelAccess(context)?.canvasGeneration });
+        if (context.surface) setSurface(context.surface);
+        setSelectedId(context.caseId); setGeneration(context.generation); setError('');
       },
       onCasesChanged: () => setListReload(value => value + 1),
       onAccountsChanged: () => setAccountRevision(value => value + 1),
@@ -97,6 +122,55 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     bridge.current = connection;
     return () => { connection.dispose(); bridge.current = null; currentBinding.current?.revoke(); };
   }, [embedded]);
+  const canvasGeneration = hostContext?.canvasGeneration;
+  const renderedRevision = useRef<number | undefined>(undefined);
+  // A fast host refresh may finish before the invalidation message arrives.
+  // Only acknowledge its revision after React retires the old confirmation.
+  useLayoutEffect(() => {
+    renderedRevision.current = embedded ? panelAccess({ caseId: selectedId, generation })?.revision : dataRevision;
+  }, [embedded, selectedId, generation, dataRevision]);
+  useEffect(() => {
+    if (embedded) return;
+    // Keep the original operation across case switches. Only its own
+    // terminal notification retires it, even with several writers.
+    const receive = (data: { caseId?: string; kind?: string; withdrawal?: WithdrawalCheck }) => {
+      const caseId = data?.caseId, check = data?.withdrawal;
+      if (!caseId || typeof caseId !== 'string') return;
+      const active = currentBinding.current?.session.context.caseId === caseId;
+      if (check && typeof check.id === 'string' && check.id && typeof check.batchId === 'string' && check.batchId
+          && (check.sourceId === undefined || typeof check.sourceId === 'string' && check.sourceId)) {
+        const pending = withdrawals.current.get(caseId) ?? new Map<string, WithdrawalCheck>();
+        const key = JSON.stringify([check.id, check.sourceId, check.batchId]);
+        if (data.kind === 'withdrawal-pending') {
+          if (pending.has(key)) return;
+          pending.set(key, check);
+          withdrawals.current.set(caseId, pending);
+        } else if (data.kind === 'data' || data.kind === 'withdrawal-not-applied') {
+          if (pending.delete(key) && active) {
+            if (data.kind === 'withdrawal-not-applied') {
+              setImportError({ caseId, importId: check.sourceId ?? check.id, message: '本次撤回未生效。请核对最新导入记录。' });
+            } else setImportError(current => current?.caseId === caseId
+              && (current.importId === check.id || current.importId === check.sourceId) ? null : current);
+          }
+          if (!pending.size) withdrawals.current.delete(caseId);
+        }
+      }
+      if (active) {
+        renderedRevision.current = undefined;
+        setDataRevision(value => value + 1);
+      }
+    };
+    const channel = typeof window.BroadcastChannel === 'function' ? new window.BroadcastChannel(changeChannel) : null;
+    const local = (event: Event) => {
+      event.preventDefault();
+      const data = (event as CustomEvent).detail;
+      receive(data);
+      channel?.postMessage(data);
+    };
+    window.addEventListener('funds:withdrawal', local);
+    if (channel) channel.onmessage = ({ data }) => receive(data);
+    return () => { channel?.close(); window.removeEventListener('funds:withdrawal', local); };
+  }, [embedded]);
   useEffect(() => {
     if (!selected) { setConnection(null); return; }
     const context = { caseId: selected.id, name: selected.name };
@@ -113,34 +187,58 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       setLocalImports(items => items.filter(item => item.caseId !== context.caseId || item.importId !== importId));
       setImportError(current => current?.caseId === context.caseId && current.importId === importId ? null : current);
     };
-    const withdrawImportSource = api.withdrawImportSource;
-    const transport: FundsApi = embedded ? { ...api,
-      withdrawImportSource: withdrawImportSource ? async (caseId, sourceId, batchId, signal) => {
-        const result = await withdrawImportSource(caseId, sourceId, batchId, signal);
-        if (signal?.aborted || result.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) return result;
-        if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
-          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+    const canWrite = () => {
+      if (!embedded) return !withdrawals.current.has(context.caseId) && renderedRevision.current !== undefined;
+      const access = panelAccess({ caseId: context.caseId, generation });
+      return isOwnContext() && !!access?.writable && access.canvasGeneration === canvasGeneration
+        && access.revision === renderedRevision.current;
+    };
+    const { reread, revertReread, applyReread } = api;
+    let offeredRevert = false;
+    // Once dispatched, a revision change belongs to its original case. A
+    // closed dialog must not suppress the invalidation of other windows.
+    const revisions: FundsApi = { ...api,
+      reread: reread && (async (id, signal) => {
         try {
-          await ownBridge().request('data-changed', {}, signal);
-        } catch {
-          if (!signal?.aborted && isOwnContext()) feedbackPort?.notify({ id: `withdraw-refresh:${sourceId}`, operation: 'import',
-            severity: 'warning', title: '已撤回导入，案件刷新未完成' });
+          const result = await reread(id, signal);
+          if (result.case_id !== id) throw new Error('升级重读状态与当前案件不一致。');
+          if (!signal?.aborted) offeredRevert = result.state === 'current' && result.revert_available;
+          return result;
+        } catch (error) {
+          // A failed follow-up must retire a previously offered confirmation.
+          // A failed initial read stays visible and never causes a retry loop.
+          if (!signal?.aborted && offeredRevert) {
+            offeredRevert = false;
+            setDataRevision(value => value + 1);
+          }
+          throw error;
         }
-        return result;
-      } : undefined,
+      }),
+      revertReread: revertReread && ((id, revision) => reportReread(id, revertReread(id, revision))),
+      applyReread: applyReread && ((id, _signal, options) => reportReread(id, applyReread(id, undefined, options))),
+    };
+    const pendingJobs = new Set<string>();
+    const transport: FundsApi = embedded ? { ...revisions,
       commit: async (caseId, importId, body, signal) => {
-        await ownBridge().request('import-acquire', { importId }, signal);
+        const owner = ownBridge();
+        await owner.request('import-acquire', { importId }, signal);
+        if (signal?.aborted || !canWrite()) {
+          if (isOwnContext()) await owner.request('import-release', { importId, rejected: true });
+          throw new DOMException('导入窗口已变化。', 'AbortError');
+        }
         settledImports.current.delete(JSON.stringify([caseId, generation, importId]));
         setImportSettlement(current => current?.caseId === caseId && current.generation === generation && current.importId === importId ? undefined : current);
         importFeedback(importId, 'running', '正在提交导入，请等待原任务结果。');
         setLocalImports(items => [...items.filter(item => item.caseId !== caseId || item.importId !== importId), { caseId, importId, phase: 'pending' }]);
         try {
           if (signal?.aborted) throw new DOMException('操作已中止。', 'AbortError');
+          pendingJobs.add(importId);
           return await api.commit(caseId, importId, body, signal);
         } catch (reason) {
           if (!isOwnContext() || importSettled(importId)) throw reason;
           const status = reason instanceof ApiError ? reason.status : undefined;
           if (status !== undefined && status >= 400 && status < 500) {
+            pendingJobs.delete(importId);
             importFeedback(importId, 'error', '导入提交已被拒绝。');
             try { await ownBridge().request('import-release', { importId, rejected: true }); forgetImport(importId); }
             catch { if (!importSettled(importId)) setImportError({ caseId, importId, message: '提交已被拒绝，但宿主尚未核对记录；请核对原任务后再操作。' }); }
@@ -155,10 +253,15 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       job: async (caseId, importId, signal) => {
         const job = await api.job(caseId, importId, signal);
         if (job.case_id !== caseId || job.import_id !== importId) throw new Error('导入进度与当前案件不一致。');
+        // Viewing an old receipt also requests its member journal. This is
+        // not a new commit and cannot settle a lease or invalidate a peer.
+        if (job.stage !== 'done' && job.stage !== 'error') pendingJobs.add(importId);
+        if (!pendingJobs.has(importId) && !bridge.current?.context?.pendingImports?.some(item => item.importId === importId)) return job;
         if (job.stage === 'done' || job.stage === 'error' || !importSettled(importId)) importFeedback(importId, job.stage === 'done' ? 'success' : job.stage === 'error' ? 'error' : 'running', job.stage === 'error' ? '任务未完成，请打开原任务核对结果。' : job.stage === 'done' ? '处理结果已保存，可打开原任务查看。' : '关闭进度后任务仍继续。', job.total > 0 ? { done: job.done, total: job.total } : undefined);
         if ((job.stage === 'done' || job.stage === 'error') && !importSettled(importId)) {
           try {
             await ownBridge().request('import-release', { importId, jobId: job.import_id }, signal); forgetImport(importId);
+            pendingJobs.delete(importId);
             const key = `${caseId}:${generation}:${importId}`;
             if (job.stage === 'done' && !notifiedImports.current.has(key)) {
               await ownBridge().request('data-changed', {}, signal); notifiedImports.current.add(key);
@@ -167,8 +270,26 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         }
         return job;
       },
-    } : api;
-    const binding = createHttpFundsSession({ context, scopeKey: `standalone:${selected.id}:${++nextBinding.current}`, generation, transport,
+    } : revisions;
+    const binding = createHttpFundsSession({ context, canWrite, scopeKey: `standalone:${selected.id}:${++nextBinding.current}`, generation, transport,
+      withdrawalRevision: () => renderedRevision.current,
+      onWithdrawn: async (result, signal) => {
+        const { case_id: caseId, source_id: sourceId } = result;
+        if (!embedded || !isOwnContext()) {
+          if (!embedded) setImportError(current => current?.caseId === caseId && current.importId === sourceId ? null : current);
+          notifyChange(caseId, 'data');
+          return;
+        }
+        if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
+          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+        try {
+          await ownBridge().request('data-changed', {}, signal);
+        } catch {
+          notifyChange(caseId, 'data');
+          if (!signal.aborted && isOwnContext()) feedbackPort?.notify({ id: `withdraw-refresh:${sourceId}`, operation: 'import',
+            severity: 'warning', title: '已撤回导入，案件刷新未完成' });
+        }
+      },
       actions: actionsForCase ? actionsForCase(context) : embedded ? {
         ...createBrowserFundsActions(context, api),
         openGraph: signal => bridge.current?.request('open-graph', {}, signal),
@@ -190,7 +311,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
         severity: 'success', title: line.slice(0, 150) })).catch(() => {});
     setConnection({ binding, feedback, transport: api, actionsFactory: actionsForCase });
     return () => { binding.revoke(); feedback.dispose(); };
-  }, [api, selected?.id, selected?.name, generation, actionsForCase, embedded, hostContext?.desktopSources]);
+  }, [api, selected?.id, selected?.name, generation, actionsForCase, embedded, hostContext?.desktopSources, canvasGeneration]);
   const binding = connection?.binding;
   const session = connection?.transport === api && connection.actionsFactory === actionsForCase && binding?.session.context.caseId === selectedId && binding.session.context.name === selected?.name && binding.session.generation === generation ? binding.session : null;
   useEffect(() => {
@@ -234,6 +355,11 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     event.preventDefault(); if (createBusy || uncertainCreate || !caseName.trim()) return;
     const signal = lifetime.current.signal;
     const startingContext = bridge.current?.context;
+    const access = startingContext && panelAccess(startingContext);
+    if (embedded && !createdCase && (!access?.writable || access.canvasGeneration !== canvasGeneration)) {
+      setCreateError('当前案件不可编辑，请等待读取完成或重新打开。');
+      return;
+    }
     let item = createdCase;
     let acknowledged = !!createdCase;
     setCreateBusy(true); setCreateError('');
@@ -299,6 +425,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
   };
   const pendingImports = [...new Map([...localImports.filter(item => item.caseId === selectedId), ...(hostContext?.pendingImports ?? [])].map(item => [item.importId, item])).values()];
+  const pendingWithdrawal = withdrawals.current.get(selectedId)?.values().next().value;
+  const checkWithdrawal = async () => {
+    if (!pendingWithdrawal || checkingWithdrawals.has(pendingWithdrawal) || !session || session.signal.aborted) return;
+    setCheckingWithdrawals(checks => new Set(checks).add(pendingWithdrawal));
+    const outcome = await withdrawalOutcome(api, selectedId, pendingWithdrawal).catch(() => undefined);
+    setCheckingWithdrawals(checks => {
+      const remaining = new Set(checks);
+      remaining.delete(pendingWithdrawal);
+      return remaining;
+    });
+    if (withdrawals.current.get(selectedId)?.values().next().value !== pendingWithdrawal) return;
+    if (outcome) notifyChange(selectedId, outcome === 'withdrawn' ? 'data' : 'withdrawal-not-applied', pendingWithdrawal);
+    else if (!session.signal.aborted) setImportError({ caseId: selectedId, importId: pendingWithdrawal.id, message: '撤回结果仍待核对，请稍后重新读取。' });
+  };
   const checkImport = async (importId: string) => {
     if (!bridge.current || checkingImport) return;
     const owner = bridge.current, starting = owner.context;
@@ -413,6 +553,10 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     </aside>
     <main className="standalone-main">
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setListReload(value => value + 1)}>重新加载案件</button></div>}
+      {pendingWithdrawal && <section className="warning-banner" aria-label="待核对撤回">
+        <p role="status">本案撤回结果尚未确认，核对期间只可查看。</p>
+        <button type="button" disabled={checkingWithdrawals.has(pendingWithdrawal)} onClick={() => void checkWithdrawal()}>核对撤回结果</button>
+      </section>}
       {pendingImports.length > 0 && <section aria-label="待核对导入" className="warning-banner"><p>本案导入尚未结束或提交结果未确认；请核对原任务后继续写入。</p>{pendingImports.map(item => <button key={item.importId} disabled={!!checkingImport} onClick={() => void checkImport(item.importId)}>{checkingImport === item.importId ? '正在核对…' : '核对导入结果'} · {item.importId}</button>)}</section>}
       {importError?.caseId === selectedId && <p role="alert" className="warning-banner">{importError.message}</p>}
       <FundsPanel feedback={session ? connection?.feedback.port : undefined} active={pageActive && surface === 'cases'} revision={dataRevision} host={{ version: FUNDS_PANEL_VERSION, session }} workspace={{ importSettlement: importSettlement?.caseId === selectedId && importSettlement.generation === generation ? importSettlement : undefined, openImportRequest: openImportRequest?.caseId === selectedId && openImportRequest.generation === generation ? openImportRequest : undefined, initialDraft: queryDrafts.current.get(selectedId), onDraftChange: draft => { if (selectedId) queryDrafts.current.set(selectedId, draft); }, caseActions, retained: retainedCaseIds.includes(selectedId), navigationPending: hostContext?.navigationPending ?? false }} />

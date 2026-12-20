@@ -1,6 +1,7 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from hashlib import sha256
 import json
 import re
@@ -97,12 +98,25 @@ def decode(raw):
     return json.loads(raw, object_pairs_hook=_object)
 
 
+def same_json(left, right):
+    """Object order and equivalent JSON numbers may differ, but true is never 1."""
+    if type(left) is dict and type(right) is dict:
+        return left.keys() == right.keys() and all(same_json(value, right[key]) for key, value in left.items())
+    if type(left) is list and type(right) is list:
+        return len(left) == len(right) and all(same_json(a, b) for a, b in zip(left, right))
+    return left == right and (type(left) is type(right) or type(left) in (int, float) and type(right) in (int, float))
+
+
 class TerminalFailure(ValueError):
     """A fixed stage code. Never constructed from response text."""
 
     def __init__(self, stage, message=None):
         super().__init__(message or stage)
         self.stage = stage
+
+
+class MixedSubmission(TerminalFailure):
+    """A complete stream attempted a final call with text. Neither part is a proposal."""
 
 
 def proposal(text):
@@ -180,7 +194,23 @@ def text_rule(rule):
             and type(rule["maxLength"]) is int and 1 <= rule["maxLength"] <= TEXT_LIMIT)
 
 
-def _closed_schema(schema, texts=()):
+# A bounded whole number (a column number, say): recorded as given, so its range stays small.
+INTEGER_LIMIT = 9999
+
+
+def integer_rule(rule, *, physical_row=False):
+    """Whether `rule` is exactly a bounded integer's: `{"type": "integer", "minimum": m, "maximum": n}`,
+    with a larger, one-based bound only for an import's physical row."""
+    lower, upper = 0, INTEGER_LIMIT
+    if physical_row:
+        from .. import table_archive
+        lower, upper = 1, table_archive.EVIDENCE_MAX_RECORDS
+    return (type(rule) is dict and rule.keys() == {"type", "minimum", "maximum"} and rule["type"] == "integer"
+            and type(rule["minimum"]) is int and type(rule["maximum"]) is int
+            and lower <= rule["minimum"] <= rule["maximum"] <= upper)
+
+
+def _closed_schema(schema, texts=(), *, tool_name=None):
     """Whether `schema` is a closed object, every key required, of enumerated integers and strings, pattern-bound
     handles and the declared open `texts`, each argument under exactly the rule of its kind."""
     if (type(schema) is not dict or schema.keys() != {"type", "additionalProperties", "required", "properties"}
@@ -203,6 +233,10 @@ def _closed_schema(schema, texts=()):
             if handle_pattern(rule) is None:
                 return False
             continue
+        if "minimum" in rule:
+            if not integer_rule(rule, physical_row=tool_name == "column_cell" and key == "row"):
+                return False
+            continue
         if (rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
                 or type(rule["enum"]) is not list or not rule["enum"]):
             return False
@@ -222,7 +256,7 @@ def _final_schema(tool, submission):
     if not isinstance(submission, investigate.Submission):
         return False
     try:
-        return tool.input_schema == investigate.submission_schema(submission)
+        return same_json(tool.input_schema, investigate.submission_schema(submission))
     except (TypeError, ValueError):
         return False
 
@@ -233,11 +267,6 @@ def read_submission(tool, arguments):
     from .decisions import investigate
 
     return investigate.read_submission(arguments, tool.submission)
-
-
-def final_tools(protocol, tools):
-    """The tool table of a review's last turn, once its budget is spent: the final-answer tool alone."""
-    return [_product_tool(protocol, tool) for tool in tools if tool.name == SUBMIT]
 
 
 # The closing turn asks no model: it uses no token.
@@ -269,21 +298,48 @@ def closing(protocol, answer):
 
 def fits(arguments, schema):
     """Whether a call's arguments are exactly one choice of the closed schema: an enumerated value, a handle its
-    pattern matches, or an open text within its length."""
+    pattern matches, a whole number in its range, or an open text within its length."""
+    return refusal(arguments, schema) is None
+
+
+def refusal(arguments, schema):
+    """Why a call's arguments are not one choice of the closed schema, as one fixed line naming the argument and
+    the rule it breaks, never what was sent; None when they fit. The model's server does not hold a tool call to
+    its schema (seen 12-17: values outside an enum, a pattern or a length came through), so this is the check."""
+    names = "、".join(schema["required"]) or "（不带参数）"
     if type(arguments) is not dict or arguments.keys() != set(schema["required"]):
-        return False
+        return f"参数须正好是：{names}。"
     for key, value in arguments.items():
         rule = schema["properties"][key]
         if "enum" in rule:
             if type(value) is not (int if rule["type"] == "integer" else str) or value not in rule["enum"]:
-                return False
+                return f"{key} 须是所列取值之一：{'、'.join(map(str, rule['enum']))}。"
         elif "pattern" in rule:
             if (type(value) is not str or len(value) > rule["maxLength"] or not value.isascii()
                     or not handle_pattern(rule).fullmatch(value)):
-                return False
+                return f"{key} 须是工具说明里的记录代码写法（如 R1、#2、@3.120），至多{rule['maxLength']}个字符。"
+        elif "minimum" in rule:
+            if type(value) is not int or not rule["minimum"] <= value <= rule["maximum"]:
+                return f"{key} 须是 {rule['minimum']} 到 {rule['maximum']} 之间的整数。"
         elif type(value) is not str or not rule["minLength"] <= len(value) <= rule["maxLength"]:
-            return False
-    return True
+            return f"{key} 须是 {rule['minLength']} 到 {rule['maxLength']} 个字的文字。"
+    return None
+
+
+def argument_shape(arguments, schema):
+    """What refused arguments looked like, without any value or a digest of one: the schema's own argument
+    names they carried with each one's JSON type and length, and how many other keys. Refused values are not
+    held to any rule, and may write a number."""
+    if type(arguments) is not dict:
+        return {"type": type(arguments).__name__}
+
+    def kind(value):
+        return {"type": type(value).__name__,
+                **({"length": len(value)} if isinstance(value, (str, list, dict)) else {})}
+
+    known = schema["properties"]
+    return {"fields": {key: kind(arguments[key]) for key in known if key in arguments},
+            "other_keys": sum(key not in known for key in arguments)}
 
 
 def recorded_target(tool, arguments):
@@ -304,6 +360,10 @@ def recorded_target(tool, arguments):
     return {key: kept(key, value) for key, value in arguments.items()}
 
 
+class InvalidTools(ValueError):
+    """The host cannot serve the proposed evidence tools."""
+
+
 def check_tools(tools):
     """The tools of one review, in their offering order. Refuses any that cannot be served exactly."""
     tools = tuple(tools)
@@ -316,15 +376,15 @@ def check_tools(tools):
             # The final-answer tool declares no open text: its own rules read and record what is handed in.
             texts = getattr(tool, "texts", ())
             shaped = (_final_schema(tool, submission) and texts == () if tool.name == SUBMIT
-                      else submission is None and _closed_schema(tool.input_schema, texts))
+                      else submission is None and _closed_schema(tool.input_schema, texts, tool_name=tool.name))
             if (type(tool.name) is not str or not _PRODUCT_NAME.fullmatch(tool.name) or tool.name == TOOL
                     or not callable(tool.run) or type(tool.description) is not str
                     or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT or not shaped):
-                raise ValueError("Invalid review tool")
+                raise InvalidTools("Invalid review tool")
     except AttributeError:
-        raise ValueError("Invalid review tool") from None
+        raise InvalidTools("Invalid review tool") from None
     if len(set(names)) != len(names):
-        raise ValueError("Invalid review tools")
+        raise InvalidTools("Invalid review tools")
     return tools
 
 
@@ -359,7 +419,7 @@ def _witness_call(name, call_id, arguments, item_id=None):
     if (name.startswith(_PRODUCT_PREFIX) and _PRODUCT_NAME.fullmatch(name[len(_PRODUCT_PREFIX):])
             and name[len(_PRODUCT_PREFIX):] != TOOL):
         return WitnessCall(call_id, None, item_id, name=name, target=args)
-    raise ValueError("Unexpected review tool call")
+    raise TerminalFailure("native_stream_rejected")
 
 
 def _parameters(pages):
@@ -400,6 +460,21 @@ def offered_tools(protocol, pages, tools, *, name):
     """
     offered = ([_tool(protocol, pages, name=name)] if pages else []) + [_product_tool(protocol, tool) for tool in tools]
     return sorted(offered, key=_visible)
+
+
+def _host_arguments(arguments):
+    """The pinned host replays tool arguments with JSON.stringify. Only top-level fields
+    (e.g. confidence) can be floating-point numbers. Keep every other byte fixed."""
+    def encode(value):
+        if type(value) is not float:
+            return _json(value)
+        if value == 0:
+            return "0"
+        if 1e-6 <= abs(value) < 1e21:
+            return format(Decimal(str(value)), "f").removesuffix(".0")
+        return str(value).replace("e-0", "e-")
+
+    return "{" + ",".join(_json(key) + ":" + encode(value) for key, value in arguments.items()) + "}"
 
 
 def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=(), tools=()):
@@ -448,11 +523,20 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
                 {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": name, "arguments": arguments},
                 {"type": "function_call_output", "call_id": done.call_id, "output": result},
             ])
-    return expected if payload == expected else None
+    if same_json(payload, expected):
+        return expected
+    # Compare against the host's other numeric spelling only after checking
+    # the original call and the MCP request. Never copy host bytes into a turn.
+    for index, (done, _) in enumerate(rounds):
+        if any(type(value) is float for value in done.arguments.values()):
+            message = expected[slot][2 * index + 1]
+            function = message["tool_calls"][0]["function"] if is_chat else message
+            function["arguments"] = _host_arguments(done.arguments)
+    return expected if same_json(payload, expected) else None
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
-                      reasoning_tokens=0, direction_choice=False, require_call=False):
+                      reasoning_tokens=0, direction_choice=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -472,13 +556,6 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
         # Ask llama-server for that shape, and still reject parallel replies.
         body["parallel_tool_calls"] = False
         added.append("parallel_tool_calls")
-    if require_call:
-        # The last turn of a review with the final-answer tool: that tool alone, which the model must call (the
-        # setting the bundled server was tried with; verdict-v2).
-        if not body.get("tools") or len(body["tools"]) != 1:
-            raise ValueError("Invalid final-answer turn")
-        body["tool_choice"] = "required"
-        added.append("tool_choice")
     if answer_budget is not None:
         # Keep the same local context allowance as the thinking experiment.
         # Do not send a reasoning budget in non-thinking mode.
@@ -598,9 +675,13 @@ def _chat_terminal(raw):
                 raise ValueError("Expected only one chat tool")
             # The gate asks for one call a turn (parallel_tool_calls false). Two in one turn end the review
             # under their own stage: with the final-answer tool lent it is a malformed answer, never retried.
-            if len(calls) != 1 or calls[0].get("index") != 0:
+            if len(calls) != 1:
                 raise TerminalFailure("native_parallel_calls")
             part = calls[0]
+            if type(part.get("index")) is not int or part["index"] < 0:
+                raise ValueError("Invalid chat tool index")
+            if part["index"] != 0:
+                raise TerminalFailure("native_parallel_calls")
             if (part.get("type", "function") != "function"
                     or part.keys() - {"index", "id", "type", "function"}):
                 raise ValueError("Unexpected chat tool fragment")
@@ -624,7 +705,14 @@ def _chat_terminal(raw):
         raise ValueError("Chat stream never named the model")
     if finish == "stop" and not names:
         return proposal("".join(parts))
-    if finish == "tool_calls" and not "".join(parts).strip():
+    if finish == "tool_calls" and names:
+        if "".join(parts).strip():
+            if "".join(names) == _PRODUCT_PREFIX + SUBMIT:
+                # Retain strict framing, ID and single-call validation. Never
+                # return the arguments or the text to the caller as an answer.
+                _witness_call("".join(names), call_id, "".join(arguments))
+                raise MixedSubmission("native_stream_rejected")
+            raise TerminalFailure("native_stream_rejected")
         return _witness_call("".join(names), call_id, "".join(arguments))
     raise ValueError("Unexpected chat terminal state")
 
@@ -657,7 +745,8 @@ def _responses_terminal(raw):
                 if holder["model"] != _RECHECK:
                     raise ValueError("Unexpected responses stream model")
                 named = True
-        if (kind in ("response.output_item.added", "response.output_item.done") and frame.get("output_index") != 0
+        if (kind in ("response.output_item.added", "response.output_item.done")
+                and type(frame.get("output_index")) is int and frame["output_index"] > 0
                 and type(frame.get("item")) is dict and frame["item"].get("type") == "function_call"):
             # A second call in one turn (see `_chat_terminal`).
             raise TerminalFailure("native_parallel_calls")

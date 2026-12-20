@@ -52,23 +52,23 @@ function FileDetails({book,doc,select,byFile,history}){
 function DraftDetails({draft,book,select,open}){
   const targets=[...new Set(candidates(draft.content).filter(m=>m.link)
     .map(m=>book.lookup(m.ref.split('|')[0].trim())).filter(p=>p&&p.id!==draft.id))]
-  const sources=[...new Set(targets.flatMap(p=>p.refs))]
+  const sources=draft.wiki?book.byId.get(draft.id).refs:[...new Set(targets.flatMap(p=>p.refs))]
   return <>
     <section className="properties first">
       <dl>
-        <dt><Stack size={14} aria-hidden/>类型</dt><dd><span className="kind-chip synthesis"><Type p={{page_type:'synthesis'}}/></span></dd>
+        <dt><Stack size={14} aria-hidden/>类型</dt><dd>{draft.wiki?'提炼页修订':<span className="kind-chip synthesis"><Type p={{page_type:'synthesis'}}/></span>}</dd>
         <dt><Circle size={14} aria-hidden/>状态</dt><dd>编辑中</dd>
         {draft.version&&<><dt><VersionHistoryIcon size={14} aria-hidden/>基于</dt><dd>第 {draft.version} 版</dd></>}
         <dt><BookOpenText size={14} aria-hidden/>正文字数</dt><dd>{Array.from(plain(draft.content).replace(/\s/g,'')).length}</dd>
       </dl>
     </section>
     {sources.length>0&&<section className="properties">
-      <h4><SourceTraceIcon size={14} aria-hidden/>关联页的原文</h4>
+      <h4><SourceTraceIcon size={14} aria-hidden/>{draft.wiki?'提炼原稿出处':'关联页的原文'}</h4>
       {sources.map(doc=><button type="button" key={doc.id} className="source-tag" onClick={()=>open(doc)}>
         <SourceTraceIcon size={13} aria-hidden/><span className="clip">{doc.name}</span></button>)}
     </section>}
     <section className="properties">
-      <h4><LinkSimple size={14} aria-hidden/>笔记中的双链 <small>{targets.length}</small></h4>
+      <h4><LinkSimple size={14} aria-hidden/>正文中的双链 <small>{targets.length}</small></h4>
       {targets.map(p=><button key={p.id} className={'source-tag '+p.page_type} type="button" title={p.label} onClick={()=>select(p)}>
         <Type p={p} iconOnly size={14}/><span className="clip">{p.label}</span></button>)}
       {!targets.length&&<small>输入 [[ 关联当前库的条目。</small>}
@@ -115,14 +115,14 @@ export function Inspector({mode,close,book,page,select,graph,showGraph,showOutli
               <option value="inbox">收件箱</option><option value="sorted">已整理</option></select></dd></>}
             {(tag||tags.length>0)&&<><dt><Tag size={14} aria-hidden/>标签</dt><dd>{tag?
               <button type="button" onClick={tag}>{tags.length?tags.join('、'):'添加标签'}</button>:tags.join('、')}</dd></>}
-            <dt><BookOpenText size={14} aria-hidden/>内容</dt><dd className={page.pending?'warn':''}>{page.pending?'待核对':page.reviewed?'已保留摘录':page.manual?'人工笔记':page.navigation?'导航':'模型提炼'}</dd>
+            <dt><BookOpenText size={14} aria-hidden/>内容</dt><dd className={page.pending?'warn':''}>{page.pending?'待核对':page.reviewed?'已保留摘录':page.manual?'人工笔记':page.navigation?'导航':page.edited?'用户修订':'模型提炼'}</dd>
             {Object.entries(properties).map(([k,v])=><React.Fragment key={k}><dt><Hash size={14} aria-hidden/>{k}</dt>
               <dd><button type="button" onClick={custom}>{v}</button></dd></React.Fragment>)}
           </dl>
           {custom&&<button type="button" className="prop-add" onClick={custom}><Plus size={14} aria-hidden/>{Object.keys(properties).length?'管理属性':'添加属性'}</button>}
         </section>
         {page.refs.length>0&&<section className="properties sources">
-          <h4><SourceTraceIcon size={14} aria-hidden/>原文出处</h4>
+          <h4><SourceTraceIcon size={14} aria-hidden/>{page.edited?'提炼原稿出处':'原文出处'}</h4>
           {page.refs.map(d=>
             <button key={d.id} type="button" className="source-tag" onClick={()=>open(d)} title={'对照 '+d.name}>
               <SourceTraceIcon size={13} aria-hidden/><span className="clip">{d.name}</span></button>)}

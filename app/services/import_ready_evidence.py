@@ -163,6 +163,26 @@ def remember_preview(import_id, result):
                 and not request.get(imports._CONFIRMED_LAYOUT)
                 and (columns := import_direction_role_decision.pending_scope(summary, layout_members, mode=result["mode"]))):
             manifest[import_direction_role_decision._PENDING] = columns
+    # The question position uses the original member index. Layouts may
+    # omit empty sheets, so their iteration order cannot reconstruct it.
+    ordinal = {m["member_path"]: i for i, m in enumerate(summary["members"])}
+    widths = {}
+    for doc in summary["documents"]:
+        sizes = widths[doc["member_path"]] = {}
+        for header, labels in doc.get("region_columns", {}).items():
+            if labels == "same_as_first":
+                labels = doc["columns"]
+            if isinstance(labels, list):
+                sizes[str(header)] = len(labels)
+    for entry in (*manifest["regions"], *layout_members):
+        member = entry["scope"]["member_path"]
+        entry["member_index"] = ordinal[member]
+        # A member can have a later, wider table. Store sizes, never
+        # duplicate the original labels or expand this manifest's grants.
+        if widths.get(member):
+            entry["document"]["physical_widths"] = {
+                str(header): widths[member][str(header)] for header in entry["document"]["header_rows"]
+                if str(header) in widths[member]}
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])
     import_source_money.remember(stored, request, manifest, summary["profile"])
     request.pop(_KEY, None)
@@ -193,15 +213,29 @@ def remember_preview(import_id, result):
     db.x("update import_sessions set request_json=? where import_id=?", [encoded, import_id])
 
 
-def require_revision(session, revision):
+def requires_revision(session, request):
+    """An absent caller revision does not make an expired manifest a legacy form.
+    After renewal, unversioned requests must not consume the new grant either."""
+    from . import imports
+
+    return bool(session.get("revoked_revision") or
+                (session["stage"] == "ready" and request.get(_KEY)
+                 and (not session["expires_at"] or session["expires_at"] <= imports._now())))
+
+
+def require_revision(session, revision, *, renew=False):
     from . import imports
 
     if (session["stage"] != "ready" or session["source_state"] != "retained"
-            or not session["expires_at"] or session["expires_at"] <= imports._now()):
+            or not session["expires_at"] or (not renew and session["expires_at"] <= imports._now())):
         raise ServiceError(409, "ready_evidence_unavailable", "导入预览已失效，请重新预览")
-    manifest = json.loads(session["request_json"] or "{}").get(_KEY)
+    request = json.loads(session["request_json"] or "{}")
+    imports.require_replacement(session, request)
+    manifest = request.get(_KEY)
     if not manifest or manifest["revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    if not renew and session.get("revoked_revision") == revision:
+        raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新预览")
     return manifest
 
 

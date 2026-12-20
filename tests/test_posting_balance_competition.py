@@ -341,6 +341,7 @@ def test_frozen_generation_32_reopens_once_with_the_original_flags(
         assert not _observations(client, case)
     else:
         assert status(client, case)["revert_available"]
-        assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+        from test_upgrade_reread import revert_current
+        assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
         cold_reopen(database)
         assert facts(database, case) == before

@@ -1,6 +1,6 @@
 """Window preferences for one seeded workspace. Nothing here modifies evidence or model input."""
 from .engine import read, write
-from . import notes
+from . import notes, review
 
 
 def load(root):
@@ -96,10 +96,26 @@ def save_draft(root, version, view, value):
     if not isinstance(value, dict):
         raise ValueError("无效草稿。")
     key = value.get("id")
+    previous = draft(root, version)
+    if previous and (previous.get("id") != key or previous.get("wiki") != value.get("wiki")):
+        raise ValueError("请先处理另一页的草稿。")
+    if value.get("wiki") is True:
+        visible = review.project(view, root / version["head"], workspace=True)["pages"] if version["head"] else []
+        page = notes.wiki_page(visible, value)
+        if (value.get("title") != page["title"] or value.get("aliases") != []
+                or not isinstance(value.get("content"), str) or len(value["content"]) > 30000):
+            raise ValueError("请检查页面草稿。")
+        path.parent.mkdir(exist_ok=True)
+        saved = dict(wiki=True, id=key, version=page["version"], title=page["title"],
+                     aliases=[], content=value["content"])
+        write(path, saved)
+        return saved
     old = next((p for p in view["pages"] if p["id"] == key), None)
     if key is not None and (not old or old["version"] != value.get("version")
                             or key not in view.get("note_ids", [])):
         raise ValueError("笔记版本已变化。")
     doc = notes.fields(value, draft=True)
     path.parent.mkdir(exist_ok=True)
-    write(path, dict(doc, id=key, version=old["version"] if old else None))
+    saved = dict(doc, id=key, version=old["version"] if old else None)
+    write(path, saved)
+    return saved

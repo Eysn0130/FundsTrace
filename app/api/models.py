@@ -868,9 +868,10 @@ class ImportSourceColumnEdit(ContractModel):
 class ColumnDecisionChoice(ContractModel):
     """Use one staged 2+1 column choice of this preview (`receipt_id` is its
     position). An unproved choice needs the user's confirmation in its mapping
-    cell and is then the user's own choice. A choice staged with `admission`
-    "auto" enters without it; `rejected_by_user` withdraws such a choice
-    instead (it is then only suggested again)."""
+    cell and is then the user's own choice. Only a currently eligible proof can
+    enter without confirmation. A qualified summary requires a separate
+    repreview with explicit `confirmed_by_user=false`. Use `rejected_by_user`
+    to withdraw an eligible agreement before commit."""
     receipt_id: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
     confirmed_by_user: bool = Field(default=False, strict=True)
     rejected_by_user: bool = Field(default=False, strict=True)
@@ -1089,6 +1090,11 @@ class RereadSummary(ContractModel):
     restored: bool = False
 
 
+class RereadRevertRequest(ContractModel):
+    """The particular P5 write the user reviewed, including any appended re-read."""
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class RereadApplyRequest(ContractModel):
     """``force_large``: re-read a case too large for one package member now; its package
     cannot be exported until case packages split large tables."""
@@ -1109,6 +1115,7 @@ class RereadStatus(ContractModel):
     summary: RereadSummary | None
     message: str | None
     revert_available: bool
+    revert_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     revert_blocked: str | None
     needs_review: list[RereadSkippedSource]
     queued: bool | None = None
@@ -2086,12 +2093,11 @@ class ColumnUseFirst(ContractModel):
 
 
 class ColumnUseDecision(ContractModel):
-    """One staged background 2+1 answer for an import column (v0): the column
-    both first models named for a field the rules left open, before any program
-    proof. `admission` is `auto` only where the three models named the column
-    independently in a field opened for it (or a program proof exists);
-    otherwise `confirm_required`. It is never a mapping by itself. Codes, positions,
-    counts and digests only."""
+    """A column decision or historical receipt. A staged decision is not a
+    mapping, even with `admission=auto`. Automatic repreview requires a current
+    program proof. Historical three-vote suggestions and unused summary offers
+    after commit require confirmation. Already frozen historical choices keep
+    their original receipt and may be withdrawn before import."""
     position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
     kind: Literal["column_use_decision"]
     version: Literal[1]
@@ -2106,8 +2112,7 @@ class ColumnUseDecision(ContractModel):
     header_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     proof: dict[str, Any]
     admission: Literal["auto", "confirm_required"]
-    # Whether three votes of three admitted the column without the user, and if
-    # not, why (import_agreement.REASONS). Absent on remembered confirmations.
+    # Audit evidence of an agreement, including historical votes. Not authority to apply.
     agreement: dict[str, Any] | None = None
     first: list[ColumnUseFirst]
     review: dict[str, Any] | None
@@ -2124,7 +2129,9 @@ class ColumnUseDecision(ContractModel):
 
 
 class ColumnApplyRequest(ContractModel):
-    """Use late 2+1 suggestions of an imported preview: the source is read again with them."""
+    """Re-read the imported source with confirmed late suggestions. Desktop clients
+    send the committed ready_revision and preview_only=true, then explicitly
+    confirm the replacement preview before it can replace the old batch."""
     column_decisions: Annotated[list[ColumnDecisionChoice], Field(min_length=1, max_length=64)]
     # A host acquires its write lease against the replacement's ready import ID.
     preview_only: bool = Field(default=False, strict=True)
@@ -2153,15 +2160,15 @@ class ColumnQuestionState(ContractModel):
     """Where one planned background question of this preview stands, for its
     original mapping cell: `deciding` (queued, running or not yet answered;
     the cell shows the busy hint), `decided` (an answer is staged or frozen)
-    or `undecided` (the attempt ended without one). An undecided cell stays a
-    red choice for the user and carries the program's reason code and its
+    or `undecided` (the attempt ended without one). Only a final unresolved
+    position gets a yellow dot. Leave the mapped field blank and retain the
+    source location. The question carries the program's reason code and its
     class: `improvable` (a rule, tool or material is missing), `undecidable`
     (the original cannot settle it) or `unfinished` (models unavailable, out
     of time or budget, or not investigated to the end). Cells past the
     question limit are listed (`question_limit`) and cannot be asked again in
-    0.2.1; cells offered from the user's confirmed memory are not listed. A
-    question that failed or went stale while queued is `undecided` until the
-    cell asks again; any other undecided cell is the user's own choice."""
+    0.2.1. Remembered suggestions are not listed here. Reopening a committed
+    receipt can show terminal questions without restoring a runnable plan."""
     position: str
     member_path: str
     header_row: int
@@ -2173,12 +2180,19 @@ class ColumnQuestionState(ContractModel):
 
 
 class ColumnUseDecisions(ContractModel):
+    """For a completed import, planned=false means publication is still pending.
+    A settled read can contain no questions. Polling never schedules a retry."""
     revision: str
     decisions: list[ColumnUseDecision]
+    read_only: bool = Field(default=False, exclude_if=lambda value: not value,
+                            description="Historical locations and answers only. Repreview before any new confirmation.")
+    source_issue: Literal["source_changed", "source_missing"] | None = Field(
+        default=None, exclude_if=lambda issue: issue is None,
+        description="Only historical receipts remain available. No current field location or operation is authorized.")
     # Planned questions of this revision with no answer yet.
     pending: int = 0
     planned: bool = False
-    # Each planned question of this revision (empty after a restart or once the preview moved on).
+    # Runtime questions or the retained terminal locations for this committed revision.
     questions: list[ColumnQuestionState] = Field(default_factory=list)
 
 

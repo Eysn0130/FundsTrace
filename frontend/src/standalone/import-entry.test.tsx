@@ -254,3 +254,113 @@ describe('the canvas import host', () => {
     expect(h.options.acquire).toHaveBeenCalledWith(importId, 'legacy'); expect(t.commit).not.toHaveBeenCalled(); expect(t.preview).not.toHaveBeenCalled();
   });
 });
+
+describe('direct canvas receipt menu', () => {
+  const resume: ImportSession = { case_id: '1', import_id: importId, filename: preview.filename, surface: 'v1',
+    mode: preview.mode, mapping: preview.mapping, stage: 'done', source_state: 'retained', source_available: true,
+    recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null, error_code: null, attempt: 1, request: null, result: job.result };
+  const receipt = { case_id: '1', source_id: importId, batch_id: '1' };
+  const metadata = { case_id: '1', source_id: importId, filename: preview.filename, sha256: 'a'.repeat(64), size_bytes: 9,
+    registered_at: resume.created_at, material_name: null, source_available: true, active_batch_id: '1', withdrawn: false };
+  function source() {
+    vi.spyOn(api, 'job').mockResolvedValue(job);
+    return { read: vi.spyOn(api, 'importSourceMetadata').mockResolvedValue(metadata),
+      withdraw: vi.spyOn(api, 'withdrawImportSource').mockResolvedValue(receipt) };
+  }
+  const changed = (caseId: string, generation: number) => act(() => {
+    window.dispatchEvent(new CustomEvent('funds:case-data-changed', { detail: { type: 'data-changed', caseId, generation } }));
+  });
+  const trigger = () => screen.getByRole('button', { name: '文件操作' });
+  async function confirm() {
+    fireEvent.click(trigger());
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除文件…' }));
+    return screen.getByRole<HTMLButtonElement>('button', { name: '删除导入' });
+  }
+  function expectOriginalWrite(withdraw: ReturnType<typeof source>['withdraw']) {
+    expect(withdraw).toHaveBeenCalledOnce();
+    const [caseId, sourceId, batchId, signal] = withdraw.mock.calls[0];
+    expect([caseId, sourceId, batchId, signal]).toEqual(['1', importId, '1', undefined]);
+  }
+
+  it('dismisses just the stale confirmation and requires a new read even for the same batch', async () => {
+    const { read, withdraw } = source();
+    let writable = true;
+    const { options } = await mount({ resume, canWrite: () => writable });
+    const old = await confirm();
+    changed('2', 1); changed('1', 0);
+    expect(old.isConnected && !old.disabled).toBe(true);
+    writable = false;
+    changed('1', 1);
+    writable = true;
+    expect(old.isConnected).toBe(false);
+    expect(trigger().getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger());
+    expect(options.close).not.toHaveBeenCalled();
+    const fresh = await confirm();
+    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(old);
+    expect(withdraw).not.toHaveBeenCalled();
+    fireEvent.click(fresh);
+    await screen.findByText('暂无导入文件');
+    expectOriginalWrite(withdraw);
+  });
+
+  it.each(['funds:feedback-binding', 'funds-trace:workbench'])('removes the menu command when %s invalidates the canvas', async event => {
+    const { withdraw } = source();
+    let writable = true;
+    await mount({ resume, canWrite: () => writable });
+    fireEvent.click(trigger());
+    const command = await screen.findByRole('menuitem', { name: '删除文件…' });
+    const detail = event === 'funds:feedback-binding' ? { caseId: 1, generation: 1, canvasGeneration: 2 } : 'failed';
+    writable = false;
+    act(() => { window.dispatchEvent(new CustomEvent(event, { detail })); });
+    expect(command.isConnected).toBe(false);
+    fireEvent.click(command);
+    expect(screen.queryByRole('button', { name: '删除导入' })).toBeNull();
+    expect(withdraw).not.toHaveBeenCalled();
+  });
+
+  it('retires an in-flight menu read without letting it overwrite the reopened menu', async () => {
+    const { read, withdraw } = source();
+    let finish!: (value: typeof metadata) => void;
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await mount({ resume });
+    fireEvent.click(trigger());
+    const pending = read.mock.calls[0][2]!;
+    changed('1', 1);
+    expect(pending.aborted).toBe(true);
+    expect(screen.queryByRole('menu', { name: '文件操作' })).toBeNull();
+    const fresh = await confirm();
+    await act(async () => finish({ ...metadata, withdrawn: true }));
+    expect(fresh.isConnected && !fresh.disabled).toBe(true);
+    fireEvent.click(fresh);
+    await screen.findByText('暂无导入文件');
+    expect(withdraw).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a dispatched withdrawal with A and never calls the retired view after A → B → A', async () => {
+    const { withdraw } = source();
+    const post = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+    let finish!: (value: typeof receipt) => void;
+    withdraw.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const first = await mount({ resume });
+    const old = await confirm();
+    vi.mocked(first.options.changed).mockClear();
+    fireEvent.click(old);
+    expectOriginalWrite(withdraw);
+    act(() => first.controller.abort());
+    expect(old.isConnected).toBe(false);
+    const second = await mount({ caseId: '2', generation: 2 });
+    act(() => second.controller.abort());
+    const back = await mount({ generation: 3, resume });
+    const current = await confirm();
+    changed('1', 1);
+    await act(async () => finish(receipt));
+    expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'data' });
+    expect(first.options.changed).not.toHaveBeenCalled();
+    expect(current.isConnected && !current.disabled).toBe(true);
+    expect(back.options.close).not.toHaveBeenCalled();
+    expect(withdraw).toHaveBeenCalledOnce();
+  });
+});

@@ -1,5 +1,6 @@
 import {shieldPipes} from './wiki-links.mjs'
 import React, {useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
+import {citationFocus} from './citation.mjs'
 import {PageFind} from './find.jsx'
 import {selectionInside,passageText,scanBlock} from './find.mjs'
 import {
@@ -28,7 +29,7 @@ const previewLinks='interestForElement' in HTMLButtonElement.prototype&&
   'popover' in HTMLElement.prototype&&CSS.supports('position-area: block-end')
 function WikiTarget({page,choose,children}){
   const id=useId()
-  const caption=page.pending?'待核对 · 原文摘录':page.reviewed?'仅保留摘录':page.manual?'人工笔记':kind(page)
+  const caption=page.pending?'待核对 · 原文摘录':page.reviewed?'仅保留摘录':page.manual?'人工笔记':page.edited?'用户修订':kind(page)
   const detail=page.summary.slice(0,116)
   return <>
     <button type="button" className="wikilink"
@@ -69,9 +70,15 @@ export function Cells({cells,query,links=null,choose=null}) {
   </div>)}</dl>
 }
 
+function Passage({text,query,focus,coordinate=null}){
+  if(!focus)return <Mark query={query}>{text}</Mark>
+  if(coordinate!==focus.coordinate)return text
+  return <>{focus.before}<mark>{focus.term}</mark>{focus.after}</>
+}
+
 // Columns and row numbers come exclusively from the source worksheet. A header
 // is never inferred from the first visible row (it may be a filtered data row).
-function Worksheet({blocks,query,inspect}){
+function Worksheet({blocks,query,inspect,focus}){
   const sheets=new Map()
   for(const row of blocks){
     const sheet=row.where.replace(/ · 第 \d+ 行$/,'')
@@ -98,8 +105,8 @@ function Worksheet({blocks,query,inspect}){
             {letters.map(l=>{
               const cell=fields.get(l)
               return <td key={l} title={l+index}>
-                {cell&&<><small><Mark query={query}>{cell.coordinate}</Mark></small>
-                <span><Mark query={query}>{cell.value}</Mark></span></>}</td>
+                {cell&&<><small><Mark query={focus?'':query}>{cell.coordinate}</Mark></small>
+                <span><Passage text={cell.value} coordinate={cell.coordinate} query={query} focus={focus}/></span></>}</td>
             })}
             {inspect&&<td><IconButton icon={QuoteCiteIcon} label={'引用'+title+'第 '+index+' 行到新笔记'} onClick={()=>inspect(row)}/></td>}
           </tr>)}</tbody>
@@ -217,7 +224,7 @@ function IndexContent({book,choose}){
         <h3><Type p={items[0]} size={16}/><small>{items.length}</small></h3>
         {items.map(p=><button type="button" key={p.id} onClick={()=>choose(p)}>
           <span>{p.label}</span>{p.pending&&<ReviewPendingIcon className="warn" size={14} role="img" aria-label="待核对"/>}
-          <span className="grow"/><small>{p.refs.length?p.refs.length+' 份原文':'人工笔记'}</small>
+          <span className="grow"/><small>{p.edited?'用户修订':p.refs.length?p.refs.length+' 份原文':'人工笔记'}</small>
           <ArrowUpRight size={13} aria-hidden/></button>)}
       </section>
     })}
@@ -262,12 +269,13 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
         <div className="byline">
           {page.manual?<><NotePencil size={15} aria-hidden/>人工笔记</>:page.navigation?<><TextAlignLeft size={15} aria-hidden/>本库索引</>:
             page.excerpt||page.pending?<><QuoteCiteIcon size={15} aria-hidden weight="fill"/>{page.risk==='scan'?'本机识别稿':'原文摘录'}</>:
-            <><Sparkle size={15} aria-hidden weight="duotone"/>自动提炼</>}
+            <><Sparkle size={15} aria-hidden weight="duotone"/>模型提炼{page.edited?' · 用户修订':''}</>}
           {!!page.updated_at&&<time title={page.updated_at}>{shortDate(page.updated_at)}更新</time>}
           {!!page.refs.length&&<button type="button" onClick={()=>page.refs.length===1?open(page.refs[0]):
-            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.refs.length} 份来源</button>}
+            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.edited?'原稿':''}{page.refs.length} 份来源</button>}
         </div>
       </header>
+      {page.edited&&<p className="prose-hint">正文由用户修订。原稿出处仅供回查，不能证明修订内容。</p>}
       {(page.pending||page.reviewed)&&<div className={'review-notice'+(page.reviewed?' resolved':'')}>
         {page.reviewed?<CheckCircle size={19} aria-hidden weight="duotone"/>:<ReviewPendingIcon size={19} weight="duotone" aria-hidden/>}
         <div>
@@ -284,7 +292,7 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
           excerpt={!page.manual&&edit?content=>edit(content):null}
           onTask={page.manual&&edit?(line,checked)=>edit('',{line,checked}):null}/>}
       {page.refs.length>0 && (!page.excerpt||page.refs.length>1||showSources) && <section className="origins">
-        <h3>引用来源</h3>
+        <h3>{page.edited?'提炼原稿出处':'引用来源'}</h3>
         {page.refs.map(d=>{
           const places=passages(page,d)
           const caption=places.length>1?places[0].where+' 等 '+places.length+' 处':places[0]?.where
@@ -312,7 +320,8 @@ function positionLabel(text){
 }
 
 export function Original({doc, api, page=null, main=false, full=false, enlarge=null, initialSearch='', inspect=null, goFilter=null, blockIndex=null}) {
-  const [source,setSource]=useState(null)
+  const [readback,setSource]=useState(null)
+  const source=readback?.blocks
   const [error,setError]=useState('')
   const [img,setImg]=useState(null)
   const [number,setNumber]=useState(null)
@@ -342,10 +351,10 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
     const first=sourceView.current?.querySelector('mark')
     if(first)first.scrollIntoView({block:'nearest',inline:'nearest'})
   },[source,filter,number,onlyCited])
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     let valid=true
     setSource(null);setError('');setNumber(null)
-    api('source',{id:doc.id}).then(r=>{if(valid)setSource(r.blocks)})
+    api('source',{id:doc.id}).then(r=>{if(valid)setSource(r)})
       .catch(e=>{if(valid)setError(e.message)})
     return ()=>{valid=false}
   },[doc.id,api])
@@ -362,6 +371,10 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
   const blocks=shown.filter(b=>(pinned===null||pinned===b.number-1)&&(passageText(b,filter)+' '+b.where).toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))
   if(error)return <p role="alert" className="error">{error}</p>
   if(!source)return <p role="status" className="muted">正在核对原件…</p>
+  const focus=pinned!==null&&readback.position?.[0]===pinned&&source[pinned]
+    ?citationFocus(source[pinned],readback.position):null
+  if(pinned!==null&&(!focus||focus.term!==filter))
+    return <p role="alert" className="error">引文位置已变化，请重新查证。</p>
   return <div ref={sourceView} className={'original'+(full?' full':'')+(main?' document':'')+(hasScan?' has-scan':'')}>
     <div className="source-info">{!main&&<DocIcon doc={doc} size={26}/>}<div>
       {main?<h1>{doc.name}</h1>:<b>{doc.name}</b>}
@@ -402,14 +415,14 @@ export function Original({doc, api, page=null, main=false, full=false, enlarge=n
       {!blocks.length&&<p className="muted">{onlyCited?'本页引用范围内没有匹配内容。':'原文中没有匹配内容。'}
         {onlyCited&&<button type="button" className="text-button" onClick={()=>showCited(false)}>在全文中查找</button>}</p>}
       {sourceType(doc)==='xlsx'&&blocks.length>0&&blocks.every(b=>b.cells?.length)?
-        <Worksheet blocks={blocks} query={filter} inspect={inspect}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
+        <Worksheet blocks={blocks} query={filter} inspect={inspect} focus={focus}/>:blocks.map(b=><section className="source-block" key={b.where}><div>
         <b>{positionLabel(b.where)}</b><span className="grow"/>
         {(!doc.frozen||doc.imagePreview)&&(sourceType(doc)==='pdf'||isImage) && <button type="button" onClick={()=>setNumber(b.number)}><Eye size={15} aria-hidden/>{scanBlock(b)?'图文对照':'原页'}</button>}
         {inspect&&selection?.original===b.where?<button type="button" className="quote-selection" onMouseDown={e=>e.preventDefault()}
           onClick={()=>inspect(selection.block)}><QuoteCiteIcon size={15} aria-hidden/>引用选段</button>:
           inspect&&<IconButton icon={QuoteCiteIcon} label="引用此段到新笔记" onClick={()=>inspect(b)}/>}</div>
         {b.cells?<Cells cells={b.cells} query={filter}/>:<pre onMouseUp={e=>chooseQuote(e.currentTarget,b)}
-          onKeyUp={e=>{if(e.shiftKey)chooseQuote(e.currentTarget,b)}}><Mark query={filter}>{passageText(b,filter)}</Mark></pre>}
+          onKeyUp={e=>{if(e.shiftKey)chooseQuote(e.currentTarget,b)}}><Passage text={passageText(b,filter)} query={filter} focus={focus}/></pre>}
       </section>)}
     </>}
     {goFilter&&!doc.index_only&&<button className="outline" type="button" onClick={()=>goFilter(doc)}><OriginalDocsIcon size={16} aria-hidden/>查看引用本文件的条目</button>}

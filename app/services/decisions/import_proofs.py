@@ -282,7 +282,7 @@ def summary_facts(plan, region=None, column=None):
 
 
 def summary(case_id, import_id, scope, column, material):
-    """Prove the v3 question against one complete, unedited text ledger."""
+    """Check the current column question against one complete, unedited text ledger."""
     from ... import mirror_pairs
     from .. import import_column_decision, import_column_values, imports
     from . import import_queue

@@ -9816,7 +9816,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
     for field, (column, basis) in sorted(chosen.items()):
         index = column - 1
         if field not in _MODEL_COVERS or not 0 <= index < len(headers) or not labels[index]:
-            raise ModelColumnError("模型列用途超出本表区")
+            raise ModelColumnError("所选列超出本表区")
         if basis is AGREED_SUMMARY:
             if (field != "summary" or len(chosen) != 1 or not summary_heading(headers[index])
                     or [i for i, h in enumerate(headers) if "summary" in _model_confirm_headings(_text(h), profile)] != [index]):
@@ -9832,9 +9832,9 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
-            raise ModelColumnError("模型列用途与规则已核的原列冲突")
+            raise ModelColumnError("所选列用途与已核对的原列冲突")
         if any(item["index"] == index for items in candidates.values() for item in items):
-            raise ModelColumnError("模型所选原列已有其他用途")
+            raise ModelColumnError("所选原列已有其他用途")
         name = names[index]
         if table_source_roles.query_condition(_text(headers[index])):
             raise ModelColumnError("查询条件注记不是交易事实字段")
@@ -9844,7 +9844,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
         # own side, never in a query-owner, two-ended, contract-owned or
         # payment layout, nor beside other identity headings the rules read.
         if name in _IDENTITY_TIERS or name in _QUERY_OWNER_HEADINGS or name in _CARD_HEADERS:
-            raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
+            raise ModelColumnError("请按原表核对本方或查询身份，不能用此建议指定原列")
         if field in {"self_account", "self_name"} and (
                 query_owner or not _MODEL_OWN_HEADINGS[field].match(name)
                 or _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
@@ -9852,7 +9852,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 or any(item.get("contract_owner") for items in candidates.values() for item in items)
                 or (candidates.get("payer_account") or candidates.get("payer_name"))
                 and (candidates.get("payee_account") or candidates.get("payee_name"))):
-            raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
+            raise ModelColumnError("请按原表核对本方或查询身份，不能用此建议指定原列")
         scaled = (basis == RULE_COLUMN_BASIS and _POSTING_UNITS.get()
                   or field == "balance" and _POSTING_UNITS.get() >= 9)
         parts = _proof_money_parts if scaled else _header_parts

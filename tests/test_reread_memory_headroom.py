@@ -14,7 +14,7 @@ import pytest
 
 from app import db, diagnostics
 from app.services import upgrade_reread
-from test_upgrade_reread import HEADER, ROWS, load, status, upgrade
+from test_upgrade_reread import revert_current, HEADER, ROWS, load, status, upgrade
 
 GiB = 1024**3
 
@@ -150,7 +150,7 @@ def test_every_way_a_write_ends_resets_the_budget(client, database, make_case, m
     assert status(client, cid)["state"] == "current" and seen == ["4.0 GiB"] and _limit() == "1.0 GiB"
     # The revert restores the revision under the same headroom, and resets it.
     reverted = _seen_limits(monkeypatch, "_remap_canvases")
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert reverted == ["4.0 GiB"] and _limit() == "1.0 GiB" and not _temporary()
 
 
@@ -183,7 +183,7 @@ def test_a_revert_failing_in_an_aborted_transaction_reports_its_own_error(
     monkeypatch.setattr(upgrade_reread, "_remap_canvases", lambda *args, **kwargs: _abort_statement())
     import duckdb
     with pytest.raises(duckdb.Error) as raised:
-        upgrade_reread.revert(cid)
+        upgrade_reread.revert(cid, expected_revision=status(client, cid)["revert_revision"])
     # The engine's own error, never the drop of a comparison table refused by the aborted transaction.
     assert "synthetic" in str(raised.value)
     assert _kept(cid) == before and status(client, cid)["state"] == "current"
@@ -316,7 +316,7 @@ def test_new_budget_covers_the_actual_reread_and_returns_to_two_gib(
     assert status(client, cid)["state"] == "current"
     assert seen == [expected] and _limit() == "2.0 GiB"
     assert db.con().execute("select current_setting('temp_directory')").fetchone() == ("",)
-    assert upgrade_reread.revert(cid)["state"] == "reverted"
+    assert upgrade_reread.revert(cid, expected_revision=status(client, cid)["revert_revision"])["state"] == "reverted"
     assert _limit() == "2.0 GiB" and _kept(cid) == before
 
 

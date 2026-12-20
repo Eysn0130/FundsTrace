@@ -264,7 +264,8 @@ def test_upgrade_keeps_the_old_receipt_and_reverts_flag_only_postings(client, da
         side for n, side in enumerate(actual_directions(30)) if n not in {0, 15, 16}]
     assert client.get(task).raise_for_status().json()["result"] == job["result"]
     assert client.get(base + f"/sources/{view['import_id']}/file").content == original
-    assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+    from test_upgrade_reread import revert_current
+    assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
     assert facts(database, cid) == before
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid}).raise_for_status()

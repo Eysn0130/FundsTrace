@@ -30,6 +30,16 @@ class Finding(NamedTuple):
     truncated: bool
 
 
+class OriginalCells(Finding):
+    """The granting reader rendered nonempty original values for this exact question.
+
+    A locator or a derived result may cite the same positions without
+    returning their contents. Only the reader of the retained cells can
+    distinguish that case, before the result is serialized.
+    """
+    __slots__ = ()
+
+
 class Tool(NamedTuple):
     # The most characters `text` may carry: 300 for profiles, comparisons and
     # declarations, 1500 for lists.
@@ -130,3 +140,71 @@ def dossier(version, head, records, rivals, options):
     extra = {"列号、表头": headings}
     packed = text(lambda cells: {"列号、原值": [[column, value] for column, _heading, value in cells]})
     return done(packed) if len(packed) <= room else done(packed, "chars")
+
+
+# --- handles: how the review names a record it has seen ---------------------------------------------------
+
+# A record of the question is named by its dossier code (R0, Rn for a trace question, #n for a same-pair group);
+# any other record by "@<source number>.<record number>", the source numbered within the case by import order.
+HANDLE_PATTERN = "^(R[0-9]{1,2}|#[0-9]{1,3}|@[1-9][0-9]{0,3}\\.[1-9][0-9]{0,8})$"
+HANDLE_SCHEMA = {"type": "string", "pattern": HANDLE_PATTERN, "maxLength": 16}
+# The most records one review may come to name by handle, and what a result says once it is reached.
+SEEN_LIMIT = 500
+SEEN_FULL = "（已见记录已达500条上限，本结果新出现的记录不能再点名）"
+
+_SOURCES_SQL = "select source_id from import_sources where case_id=? order by imported_at, source_id"
+
+
+def source_numbers(case_id):
+    """{source_id: its number in the case}, from 1 in import order: the first part of a record's handle."""
+    from ... import db
+
+    return {str(row["source_id"]): number for number, row in enumerate(db.q_raw(_SOURCES_SQL, [case_id]), 1)}
+
+
+def handle(numbers, place):
+    """The handle of a registered place (source_id, record_no) under `source_numbers`, or "" when it has none."""
+    source, record = place[0], place[1]
+    return f"@{numbers[source]}.{record}" if source in numbers and type(record) is int and record > 0 else ""
+
+
+def place_of(case_id, text):
+    """The registered place (source_id, record_no) a "@" handle names, or None."""
+    if not isinstance(text, str) or not text.startswith("@") or "." not in text:
+        return None
+    number, record = text[1:].split(".", 1)
+    if not (number.isdigit() and record.isdigit()):
+        return None
+    by_number = {value: key for key, value in source_numbers(case_id).items()}
+    source = by_number.get(int(number))
+    return None if source is None else (source, int(record))
+
+
+class Seen:
+    """The records one review has seen, by registered place: those its results cite, in the order first cited,
+    at most SEEN_LIMIT. A handle names only these (and the question's own records, by their codes)."""
+
+    def __init__(self, places=()):
+        self.places = {}
+        self.add(places)
+
+    def add(self, cited):
+        """Take the records a result cites; whether any could not be taken past the limit."""
+        full = False
+        for place in cited:
+            if len(place) < 2 or type(place[0]) is not str or type(place[1]) is not int:
+                continue
+            key = (place[0], place[1])
+            if key in self.places:
+                continue
+            if len(self.places) >= SEEN_LIMIT:
+                full = True
+                continue
+            self.places[key] = None
+        return full
+
+    def __contains__(self, place):
+        return tuple(place[:2]) in self.places
+
+    def frozen(self):
+        return frozenset(self.places)

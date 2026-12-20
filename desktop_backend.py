@@ -148,6 +148,7 @@ class DesktopBoundary:
 
     def __init__(self, application, token, port):
         self.application = application
+        self.canvas_queries = None
         self.token = token.encode("ascii")
         self.host = f"127.0.0.1:{port}".encode("ascii")
         self.origin = b"http://" + self.host
@@ -201,6 +202,14 @@ class DesktopBoundary:
         books = book_scope.active
         if books and not books.permits_http(scope):
             return await reply(403, {"error":"book_scope_required"})
+        if scope["path"] == "/__desktop/canvas-query" and scope["method"] == "POST":
+            if (books or origins or values(b"x-ft-canvas-owner") != [b"desktop-main"]
+                    or any(name.lower().startswith(b"sec-fetch-") for name, _ in headers)):
+                return await reply(403, {"error": "desktop_main_required"})
+            if self.canvas_queries is None:
+                from app.services.canvas_query import CanvasQueries
+                self.canvas_queries = CanvasQueries()
+            return await self.canvas_queries.serve(receive, reply)
         return await self.application(scope, receive, secured_send)
 
 

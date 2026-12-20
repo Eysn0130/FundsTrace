@@ -227,7 +227,8 @@ def test_revert_revalidates_duplicate_support_before_returning(client, database,
     assert upgrade_reread.reread_case(case) == "current"
     assert sorted(_facts(client, case, audit=0).values()) == [["one/a.csv", "selection.csv"], ["two/b.csv"]]
     _unreadable_b(monkeypatch)
-    assert client.post(url + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+    from test_upgrade_reread import revert_current
+    assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
     # The reverted version is visible without another boot. Its old
     # duplicate cannot become proof again while the key original is missing.
     assert _facts(client, case, audit=1) == {a: ["one/a.csv"], b: ["two/b.csv"]}

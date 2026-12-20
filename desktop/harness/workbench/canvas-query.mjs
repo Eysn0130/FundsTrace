@@ -1,0 +1,171 @@
+// Electron Main. The case Host is shared. Only the owner of the actual session/prompt
+// RPC can lend a registration, never whichever window happens to be focused later.
+import http from 'node:http';
+import {randomUUID} from 'node:crypto';
+
+function sidecar(port, bootstrap, body, timeout) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const fail = () => reject(Error('Case query unavailable'));
+    const req = http.request({hostname:'127.0.0.1', port, method:'POST', path:'/__desktop/canvas-query',
+      agent:false, signal:AbortSignal.timeout(timeout), headers:{'x-fundstrace-desktop':bootstrap,
+        'x-ft-canvas-owner':'desktop-main', 'content-type':'application/json', 'content-length':Buffer.byteLength(data)}},
+    res => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', s => { raw += s; if (raw.length > 65536) res.destroy(); });
+      res.on('error', fail);
+      res.on('end', () => {
+        try { resolve({status:res.statusCode, result:JSON.parse(raw)}); }
+        catch { fail(); }
+      });
+    });
+    req.on('error', fail);
+    req.end(data);
+  });
+}
+
+export function canvasBridge(port, bootstrap, caseKey, signal) {
+  const ask = (body, timeout = 4000) => sidecar(port, bootstrap, body, timeout);
+  return {
+    attach(child) {
+      let address;
+      const tasks = new Map();
+      const send = message => { if (child.connected) child.send(message, () => {}); };
+      function revoke(id) {
+        const task = tasks.get(id);
+        if (!task) return;
+        tasks.delete(id);
+        clearTimeout(task.timer);
+        task.owner.signal.removeEventListener('abort', task.close);
+        task.ready.resolve(false);
+        send({type:'ftdb.withdraw', id});
+        void ask({method:'revoke', grant:task.grant}).catch(() => {});
+      }
+      const stop = () => { for (const id of tasks.keys()) revoke(id); };
+      signal.addEventListener('abort', stop, {once:true});
+      child.once('exit', () => { signal.removeEventListener('abort', stop); stop(); });
+      child.on('message', async message => {
+        const task = tasks.get(message?.id);
+        if (!task) return;
+        const {type, id, call, params} = message;
+        if (type === 'ftdb.ready') return task.ready.resolve(true);
+        if (type === 'ftdb.end') return revoke(id);
+        if (type === 'ftdb.inserted' && !task.messageId) {
+          task.messageId = message.messageId;
+          clearTimeout(task.timer);
+          task.timer = setTimeout(task.close, 1800000);
+          return;
+        }
+        if (type === 'ftdb.claim') {
+          if (message.sessionId !== task.owner.sessionId || message.requestId !== task.requestId
+              || message.address !== address || task.claimed) return revoke(id);
+          task.claimed = true;
+          return;
+        }
+        if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;
+        const verify = type === 'ftdb.verify';
+        const response = await ask(verify ? {method:'verify', grant:task.grant}
+          : {method:'tools/call', grant:task.grant, params}, 60000).catch(() => null);
+        if (tasks.get(id) !== task) return;
+        if (!verify && response?.status === 400) {
+          send({type:'ftdb.result', id, call, result:{isError:true, content:[{type:'text', text:'请核对工具名称和参数。'}]}});
+        } else if (response?.status === 200 && (!verify || response.result?.current === true)) {
+          send({type:'ftdb.result', id, call, result:response.result});
+        } else revoke(id);
+      });
+      return {
+        get enabled() { return !!address; },
+        enable(url) {
+          if (address && address !== url) stop();
+          address = url;
+          send({type:'ftdb.route', address});
+        },
+        async prepare(owner, request, update) {
+          if (!address || !owner || owner.signal.aborted || signal.aborted || !child.connected
+              || request?.sessionId !== owner.sessionId) return;
+          // Editing and steering reuse the queued message id. Reconfirm only
+          // the original window's live queue item, never a reloaded old row.
+          let previous;
+          if (update) {
+            if (!['edit','steer'].includes(request.action?.kind) || !request.itemId) return;
+            previous = [...tasks.values()].find(t => t.owner === owner && !t.claimed && t.messageId === request.itemId);
+            if (!previous) return;
+          } else if (!request.content?.length) return;
+          const requestId = update ? previous.requestId : request.requestId;
+          if (typeof requestId !== 'string' || !requestId || requestId.length > 256) return;
+          const {sessionId, canvasId, generation, revision} = owner;
+          // Know which grant to retire even if the response is lost. The
+          // sidecar also checks the deadline under its registration lock.
+          const grant = randomUUID();
+          const reply = await ask({method:'tools/list', caseKey, canvasId, generation, revision, sessionId,
+            grant, deadline:Date.now()+4000}).catch(() => null);
+          if (reply?.status !== 200 || reply.result.grant !== grant) {
+            void ask({method:'revoke', grant}).catch(() => {});
+            return;
+          }
+          const {result} = reply;
+          const id = randomUUID(), ready = Promise.withResolvers();
+          const close = () => revoke(id);
+          const task = {owner, requestId, grant, ready, close, timer:setTimeout(close, 3000)};
+          tasks.set(id, task);
+          if (!child.connected || owner.signal.aborted || signal.aborted) return close();
+          owner.signal.addEventListener('abort', close, {once:true});
+          send({type:'ftdb.offer', id, sessionId, requestId, tools:result.tools, address,
+            replaces:previous?.id, itemId:update ? request.itemId : undefined});
+          if (!await ready.promise || !tasks.has(id)) return;
+          clearTimeout(task.timer);
+          // The plugin's acknowledgement precedes admission. Only inserted
+          // extends the short pending lifetime to cover a user queue.
+          task.timer = setTimeout(close, 30000);
+          return {close, settled:() => send({type:'ftdb.settled',id})};
+        },
+      };
+    },
+  };
+}
+
+// Leave other RPCs, file uploads, large prompts and unknown wire formats to the
+// official client. Never reserialize the prompt or keep its text in the grant.
+export async function preparePrompt(req, res, binding, next) {
+  const owner = binding.canvas;
+  const chunks = [];
+  try {
+    for await (const chunk of req) chunks.push(chunk);
+    const raw = Buffer.concat(chunks);
+    try {
+      const rpc = JSON.parse(raw);
+      const update = rpc.method === 'session/updateQueue';
+      if (rpc.type === 'client-request' && req.url === binding.path+'api/'+rpc.method) {
+        const registration = await binding.host.canvas.prepare(owner, rpc.payload?.args?.request, update);
+        if (registration) {
+          if (res.destroyed || next.destroyed) registration.close();
+          else {
+            next.once('error', registration.close);
+            next.once('response', response => settleAdmission(response, registration, rpc.rpcId));
+          }
+        }
+      }
+    } catch { /* No tools on a failed registration. Ordinary chat remains available. */ }
+    if (!next.destroyed && !res.destroyed) next.end(raw);
+  } catch { next.destroy(); }
+}
+
+// Observe a bounded copy while the unmodified upstream receipt is forwarded.
+// A successful duplicate may still have inserted nothing. The Host knows that
+// synchronously by the time the service has returned its receipt.
+function settleAdmission(response, {close, settled}, rpcId) {
+  if (response.statusCode !== 200) return close();
+  let raw = '';
+  response.on('data', chunk => { if (raw.length <= 32768) raw += chunk.toString('utf8'); });
+  response.once('error', close);
+  response.once('aborted', close);
+  response.once('end', () => {
+    try {
+      const rpc = JSON.parse(raw);
+      if (rpc.type === 'server-response' && rpc.rpcId === rpcId && rpc.result?.ok === true
+          && rpc.result.value?.accepted === true) return settled();
+    } catch { /* Unknown receipt. */ }
+    close();
+  });
+}

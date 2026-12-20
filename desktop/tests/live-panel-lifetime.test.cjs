@@ -43,8 +43,9 @@ test('the previous sidebar retention notification cannot undo a panel selection'
   const apply = live.slice(live.indexOf('let switching = null;'), live.indexOf('  const ready ='));
   const show = live.slice(live.indexOf('async function showSession('), live.indexOf('async function sessionFor('));
   const rows = ['SYN-old','SYN-requested','SYN-branch'].map(harnessId=>({harnessId}));
-  const selected = [];
+  const selected = [], published = [];
   const env = {
+    queryChanged:()=>published.push(env.state.current),
     state:{current:rows[0].harnessId}, active:rows[1], connected:()=>true,
     dock:()=>({}), creating:0, seen:new Set(), removed:new Set(), owners:()=>({}), known:new Map(), canvas:'0',
     sessions:new Map(rows.map(row=>[row.harnessId,row])), workspaceId:'SYN', onSessions:null,
@@ -62,6 +63,7 @@ test('the previous sidebar retention notification cannot undo a panel selection'
   assert.deepEqual(selected, ['SYN-branch']);
   api.apply({current:rows[0].harnessId,sessions:[]});
   assert.deepEqual(selected, ['SYN-branch','SYN-old']);
+  assert.deepEqual(published, ['SYN-old','SYN-branch','SYN-old']);
 });
 
 test('a cloned canvas never claims another canvas’s unsent draft', async () => {
@@ -288,4 +290,106 @@ test('cancelled quit keeps the live gateway and an approved update waits for the
   contents.emit('destroyed');
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,['close','gateway','settings','backend','install']);
+});
+
+test('only the current live Session lends a canvas, and folding leaves the same registration alone', () => {
+  const dock = fs.readFileSync(path.join(__dirname, '../../docs/prototypes/agent-workbench/dock.js'), 'utf8');
+  const subject = {caseId:'1', canvasId:'4', generation:2, canvasGeneration:7};
+  const liveSession = {id:'SYN1',workspaceId:'work'};
+  const owner = {SYN1:'4'};
+  const window = {addEventListener() {}};
+  const panel = {connected:()=>true, embed:{}, active:{harnessId:'SYN1'}, state:{current:'SYN1',state:{},sessions:[liveSession]},
+    caseId:'1',canvas:'4', workspaceId:'work', removed:new Set(), owners:()=>owner, dock:()=>({caseOf:()=> '1.born'}),
+    window, frame:{src:'http://127.0.0.1/__agent/fixture/'}, URL};
+  vm.runInNewContext(live.slice(live.indexOf('  const created = dock()'),live.indexOf('  async function readRemoved()')),panel);
+  const issued = [];
+  const current = {dataset:{caseId:'1',canvasId:'4'},contentDocument:{defaultView:window}};
+  const state = {lastGraph:{analysis_revision:'a'.repeat(32)}};
+  const sync = vm.runInNewContext(dock.slice(dock.indexOf('  let lastQuery'),dock.indexOf('  function bind()'))+';syncQuery',
+    {live:true,window:{FundsAgentWorkbench:{bindCanvas:s=>issued.push(s)}},state,current,scope:()=>subject,
+      caseContext:()=>subject,caseStamp:()=> 'born'});
+  sync();
+  current.hidden=true; sync(); current.hidden=false; sync();
+  assert.equal(issued.length,1);
+  assert.equal(issued[0].sessionId,'SYN1');
+  assert.equal(issued[0].path,'/__agent/fixture/');
+  subject.canvasGeneration += 2;
+  sync();
+  assert.equal(issued.length,2);
+  state.lastGraph.analysis_revision='b'.repeat(32);
+  sync();
+  assert.equal(issued.at(-1).revision,'b'.repeat(32));
+  for (const [target,key,value] of [[panel.state,'current','SYN2'],[owner,'SYN1','5'],[liveSession,'archived',true],
+    [subject,'caseId','2'],[subject,'canvasId','5'],[state,'lastGraph',{}],[panel,'connected',()=>false]]) {
+    const before=target[key];
+    target[key]=value; sync();
+    assert.deepEqual({...issued.at(-1)},{path:'/__agent/fixture/'});
+    target[key]=before; sync();
+    assert.equal(issued.at(-1).sessionId,'SYN1');
+  }
+});
+
+test('a sending composer keeps the original generation across paint, attachment serialization and ABA', async () => {
+  const {installTransport} = await import('../harness/workbench/canvas-plugin.mjs');
+  const start = bridge.indexOf('const generation = id => window.parent.FundsQueryGeneration');
+  const end = bridge.indexOf('let annotations;',start);
+  assert.ok(start > 0 && end > start);
+  let phase='plain', publish, generation=7;
+  const state={getSnapshot:()=>({phase}), subscribe:listener=>{publish=listener;return ()=>{};}};
+  const env={window:{parent:{FundsQueryGeneration:()=>generation}},current:'s1',previewing:false,Headers,
+    ctx:{conversation:{input:{for:()=>({state})}}},
+    fetch:(url,init)=>({url,body:init.body,generation:new Headers(init.headers).get('x-ft-canvas-generation')})};
+  const stop=vm.runInNewContext('('+installTransport.toString()+')();'+bridge.slice(start,end)+
+    ';watchSubmission({session:{sessionId:"s1"}})',env);
+  function post(requestId,method='session/prompt') {
+    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId}}}});
+    const result=env.__DSH_TRANSPORT__.fetch('api/'+method,{body});
+    assert.equal(result.body,body);
+    return result.generation;
+  }
+  for (const change of [1,2,0]) {
+    const before=generation;
+    phase='sending';publish();
+    await new Promise(resolve=>setImmediate(resolve));
+    generation+=change;publish();
+    assert.equal(post('first'),String(before));
+    assert.equal(post('other'),null);
+    phase='plain';publish();
+    assert.equal(post('late'),null);
+  }
+  assert.equal(post('edit','session/updateQueue'),String(generation));
+  assert.equal(post('other','session/rename'),null);
+  stop();
+});
+
+test('a panel send waiting for a Session cannot acquire the binding published after the click', async () => {
+  const submit = live.slice(live.indexOf('async perform(session,'),live.indexOf('// Text the panel kept'));
+  const lookup = bridge.slice(bridge.indexOf('const generation = id =>'),bridge.indexOf('let annotations;'));
+  const send = bridge.slice(bridge.indexOf('async send(id, text'),bridge.indexOf('async command(id, line)'));
+  for (const [id, before, after] of [['S', null, 2], [null, null, 2], ['S', 2, 4], ['S', 4, 4]]) {
+    const opening = Promise.withResolvers();
+    const active = {harnessId:id};
+    const frame = {contentWindow:{}};
+    let current = before, received;
+    const window = {FundsQueryGeneration:(sender,sessionId) =>
+      sender===frame.contentWindow && sessionId==='S' ? current : null};
+    const client = {parent:window};
+    frame.contentWindow = client;
+    const embed = vm.runInNewContext(lookup+';({'+send+'})', {
+      window:client, current:'S', previewing:false, crypto,
+      face:async()=>({prompt(_content,_mode,_signal,requestId){
+        received=client.FundsQueryRequest('session/prompt',{sessionId:'S',requestId});
+        return {ok:true};
+      }}),
+    });
+    const panel = vm.runInNewContext('({'+submit+'})', {window,frame,embed,active,invalidate(){},
+      sessionFor:()=>opening.promise,showSession:async()=>true});
+    const done = panel.perform(active,'run','',{text:'synthetic'});
+    assert.equal(active.submitting,true);
+    current=after;
+    active.harnessId='S';
+    opening.resolve('S');
+    assert.equal((await done).ok,true);
+    assert.equal(received,before);
+  }
 });

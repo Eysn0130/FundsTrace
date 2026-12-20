@@ -73,9 +73,30 @@ def _choice_questions(question, options):
     return {"choice": {"type": "choice", "instructions": question, "criteria": dict(options)}}
 
 
+def _first_packet(material, question, options):
+    return _json({"state": material, "questions": _choice_questions(question, options)}).encode()
+
+
 def first_request_sha256(material, question, options):
     """SHA-256 of the bytes each first model receives for this single-choice question (`single_choice`)."""
-    return sha256(_json({"state": material, "questions": _choice_questions(question, options)}).encode()).hexdigest()
+    return sha256(_first_packet(material, question, options)).hexdigest()
+
+
+def _transport_receipts(transport, digest, length):
+    """Return detached evidence only for an exact, complete pair of native responses."""
+    if set(transport) != set(_FIRST):
+        raise ProviderError("incomplete first transport")
+    checked = {}
+    for tag in _FIRST:
+        rec = transport[tag]
+        if (type(rec) is not dict or rec.get("request_sha256") != digest
+                or type(rec.get("request_bytes")) is not int or rec["request_bytes"] != length
+                or type(rec.get("output_tokens")) is not int or rec["output_tokens"] != 0
+                or "input_tokens" in rec and (type(rec["input_tokens"]) is not int or rec["input_tokens"] < 0)):
+            raise ProviderError("first transport mismatch")
+        checked[tag] = {key: rec[key] for key in ("request_sha256", "request_bytes", "input_tokens", "output_tokens")
+                        if key in rec}
+    return checked
 
 
 @contextmanager
@@ -97,11 +118,22 @@ def keeping_first_answers(store, key):
 def first_answers(provider, material, question, options, active):
     """Ask both first models for one live question, or return None on revocation."""
     kept = _kept_first.get()
-    asked = None
+    body = _first_packet(material, question, options)
+    digest = sha256(body).hexdigest()
+    transport = getattr(provider, "first_transport", None)
+    if transport is not None:
+        transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
     if kept is not None:
-        asked = (kept[1], first_request_sha256(material, question, options))
-        if (answers := kept[0].get(asked)) is not None:
-            return dict(answers) if active is None or active() else None
+        asked = (kept[1], digest)
+        if (saved := kept[0].get(asked)) is not None:
+            if active is not None and not active():
+                return None
+            answers, receipts = saved
+            if (transport is None) != (receipts is None):
+                raise ProviderError("first transport changed")
+            if transport is not None:
+                transport.update(_transport_receipts(receipts, digest, len(body)))
+            return dict(answers)
     token = _first_grant.set((provider, active))
     try:
         first = {}
@@ -111,9 +143,10 @@ def first_answers(provider, material, question, options, active):
             first[tag] = provider.single_choice(tag, material, question, options)
         if active is not None and not active():
             return None
+        receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
         if kept is not None:
             kept[0].clear()
-            kept[0][asked] = MappingProxyType(dict(first))
+            kept[0][asked] = MappingProxyType(dict(first)), receipts
         return first
     except _RevokedFirst:
         return None
@@ -611,9 +644,16 @@ class _LoopbackProvider:
                         self._remaining()  # Checking the live source can itself take the rest of the lease.
                     conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
                     with conn.getresponse() as response:
-                        if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
+                        length = response.getheader("Content-Length")
+                        transfer = response.getheader("Transfer-Encoding")
+                        if (response.status != 200
+                                or transfer is not None and transfer.lower() != "chunked"
+                                or length is not None and (response.length is None or not length.strip().isdecimal())
+                                or response.length is not None and response.length > _MAX_BYTES):
                             raise ProviderError("model HTTP response rejected")
-                        data = response.read(_MAX_BYTES + 1)
+                        # read(n) accepts a premature EOF even for a declared
+                        # length. Only use it for bounded, unknown-size bodies.
+                        data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
                 self._remaining()
             finally:
                 timer.cancel()
@@ -627,6 +667,18 @@ class _LoopbackProvider:
             conn.close()
         if not isinstance(value, dict):
             raise ProviderError("model response is not an object")
+        if route == "/v1/systemone" and hasattr(self, "first_transport"):
+            # Bind the receipt to the bytes passed to HTTPConnection, even if
+            # a caller mutates its dictionary during the request.
+            proof = {"request_sha256": sha256(body).hexdigest(), "request_bytes": len(body)}
+            usage = value.get("usage")
+            if isinstance(usage, dict):
+                for key in ("input_tokens", "output_tokens"):
+                    if key in usage:
+                        if type(usage[key]) is not int or usage[key] < 0:
+                            raise ProviderError("invalid first token count")
+                        proof[key] = usage[key]
+            self.first_transport[tag] = proof
         return value
 
     def _native_answers(self, tag, state, questions):

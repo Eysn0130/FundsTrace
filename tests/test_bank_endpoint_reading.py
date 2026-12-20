@@ -123,7 +123,8 @@ def _confirm_new_counter_column(client, database, cid, view, receipt, raw, check
     current = status(client, cid)
     [held] = current["needs_review"]
     assert (held["source_id"], held["reason"]) == (view["import_id"], "reread_needs_review")
-    assert not current["revert_available"] and client.post(api + "/reread/revert").status_code == 409
+    assert not current["revert_available"] and current["revert_revision"] is None
+    assert client.post(api + "/reread/revert", json={"expected_revision": "0" * 32}).status_code == 409
     assert facts(database, cid) == before
     assert client.get(card).raise_for_status().json()["result"] == receipt
     assert client.get(original).raise_for_status().content == raw

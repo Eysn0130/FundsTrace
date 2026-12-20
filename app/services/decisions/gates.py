@@ -42,12 +42,6 @@ def first_agreement(first: Mapping[str, Choice], *, threshold: float, abstain: C
     return Gate(True, choice, None)
 
 
-def _grounded(answer, threshold, abstain):
-    """A first answer that names an option and passes the confidence gate on its own."""
-    confidence = normalized_confidence(answer.confidence)
-    return answer.choice not in abstain and confidence is not None and confidence >= threshold
-
-
 def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abstain: Collection[str] = ()) -> bool:
     """Review disagreements and weak agreements, including a weak
     decision to abstain. Malformed replies stay on the retry path."""
@@ -56,18 +50,43 @@ def reviewable(first: Mapping[str, Choice], gate: Gate, *, threshold: float, abs
     return gate.reason in {"first_disagree", "confidence_below_gate"}
 
 
+class BlindTally(NamedTuple):
+    """The old vote count, deliberately a different type from an action Gate."""
+    passed: bool
+    choice: str | None
+    reason: str | None
+
+
 def review_vote(first: Mapping[str, Choice], review: str | None, *, threshold: float,
-                abstain: Collection[str] = ()) -> Gate:
-    """Two votes of three: the review's independent choice equals a first
-    choice that is grounded on its own. The review reports no confidence; its
-    reply only has to be one of the options. Two votes never replace the proof."""
+                abstain: Collection[str] = ()) -> BlindTally:
+    """Historical two-of-three tally only, including the original first-score cutoff.
+
+    This measures agreement with a first answer. The blind answer supplies
+    no confidence and this tally must never be used as an adoption gate.
+    """
     if type(review) is not str:
-        return Gate(False, None, "review_invalid")
+        return BlindTally(False, None, "review_invalid")
     if review in abstain:
-        return Gate(False, None, "review_abstained")
-    if not any(answer.choice == review and _grounded(answer, threshold, abstain) for answer in first.values()):
-        return Gate(False, None, "review_disagree")
-    return Gate(True, review, None)
+        return BlindTally(False, None, "review_abstained")
+    for answer in first.values():
+        confidence = normalized_confidence(answer.confidence)
+        if answer.choice == review and confidence is not None and confidence >= threshold:
+            return BlindTally(True, review, None)
+    return BlindTally(False, None, "review_disagree")
+
+
+def investigation_gate(answer: Choice, *, threshold: float, cited: bool) -> Gate:
+    """Only the investigating reviewer's own score can meet its calibrated threshold."""
+    if type(threshold) not in (int, float) or not 0 < threshold <= 1:
+        raise ValueError("gate threshold must be in (0, 1]")
+    confidence = normalized_confidence(answer.confidence)
+    if confidence is None:
+        return Gate(False, None, "investigation_reply_invalid")
+    if confidence < threshold:
+        return Gate(False, None, "confidence_below_gate")
+    if cited is not True:
+        return Gate(False, None, "review_evidence_missing")
+    return Gate(True, answer.choice, None)
 
 
 def unanimous(first: Mapping[str, Choice], gate: Gate, review: str | None, *, abstain: Collection[str] = ()) -> Gate:

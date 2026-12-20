@@ -685,6 +685,16 @@ def _review_material(material, options):
 
 def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False, expected=None):
     """Only tracing or opening a pending step starts a job. Polls are passive."""
+    def active():
+        with db._lock:
+            try:
+                if token:
+                    trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id)
+                return (analysis_snapshot.revision(case_id) == revision
+                        and _tickets(case_id, canvas_id, [anchor_id], revision).get(anchor_id) == ticket)
+            except HTTPException:
+                return False
+
     with db._lock:
         if card:
             step = next((item for item in card["review"]["trace_steps"] if item["direction"] == "target"), None)
@@ -707,7 +717,12 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
         token = card["review"]["token"] if card else None
         owner = trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id) if token else object()
         window = _read(case_id, anchor_id, revision)
-        if not window or window.material is None or rule_result(case_id, window):
+        if not window:
+            return
+        result = rule_result(case_id, window)
+        if result and (result["result"] != "range" or result["proof"]["basis"] != "balance_certain"):
+            return
+        if not result and window.material is None:
             return
         from . import pending_clock
         if pending_clock.over_budget(case_id):
@@ -717,6 +732,10 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
                 registry.record(case_id, "trace", position, binding_sha256=binding,
                                 reason="input_over_budget", outcome="over_budget")
             return {"domain": "trace", "position": position, "state": "unresolved"}
+        if result:
+            from . import trace_counterparty
+            return trace_counterparty.schedule(app, case_id, canvas_id, anchor_id, revision, ticket, owner, active,
+                                               check_only=check_only)
         material, digest = window.material, window.digest
         positions = [entry["原行"] for entry in material["全部候选出账"]]
         options = {f"R{index}": f"仅原第{number}行的出账全部来自本笔" for index, number in enumerate(positions, 1)}
@@ -729,16 +748,6 @@ def schedule(app, case_id, canvas_id, anchor_id, card=None, *, check_only=False,
     scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id)}
     if len(candidates) == len(positions):
         scope["record_ids"] = candidates
-
-    def active():
-        with db._lock:
-            try:
-                if token:
-                    trace_review._require(token, case_id, canvas_id, anchor_id=anchor_id)
-                return (analysis_snapshot.revision(case_id) == revision
-                        and _tickets(case_id, canvas_id, [anchor_id], revision).get(anchor_id) == ticket)
-            except HTTPException:
-                return False
 
     def reread():
         with db._lock:

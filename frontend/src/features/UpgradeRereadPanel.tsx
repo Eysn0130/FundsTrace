@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ImportSession, RereadFact, RereadStatus } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
@@ -29,17 +29,26 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   const [status, setStatus] = useState<RereadStatus | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ caseId: string; revision: string } | null>(null);
   const [reload, setReload] = useState(0);
   const [queued, setQueued] = useState(false);
   const lifetime = useRef(new AbortController());
   const lastState = useRef<string | null>(null);
-  useEffect(() => {
-    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
-    const controller = lifetime.current;
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const clear = () => {
+      lastState.current = null;
+      setStatus(null); setConfirmation(null); setError(''); setBusy(false); setQueued(false);
+    };
+    clear();
     const unlink = linkAbortSignal(scopeSignal, controller);
-    return () => { unlink(); controller.abort(); };
-  }, [scopeSignal]);
+    controller.signal.addEventListener('abort', clear, { once: true });
+    return () => {
+      controller.signal.removeEventListener('abort', clear);
+      unlink(); controller.abort();
+    };
+  }, [caseId, client, scopeSignal]);
   useEffect(() => {
     const read = client.reread;
     if (!read) return;
@@ -53,10 +62,15 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
         const busyNow = value.state === 'running' || value.state === 'pending' || value.restoring === true;
         const finished = lastState.current === 'busy' && !busyNow;
         lastState.current = busyNow ? 'busy' : value.state;
+        setConfirmation(previous => previous && value.revert_available && previous.caseId === value.case_id &&
+          previous.revision === value.revert_revision ? previous : null);
         setStatus(value); setError('');
         if (finished) onChanged?.();  // the re-read wrote receipts: the records list reads them
         if (value.state === 'running' || value.state === 'pending' || value.restoring) timer = setTimeout(() => void load(), interval);
-      } catch (reason) { if (active && !controller.signal.aborted && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
+      } catch (reason) {
+        if (!active || controller.signal.aborted || (reason as Error).name === 'AbortError') return;
+        setStatus(null); setConfirmation(null); setError((reason as Error).message);
+      }
     };
     void load();
     return () => { active = false; clearTimeout(timer); unlink(); controller.abort(); };
@@ -64,13 +78,15 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   const act = async (method?: (signal?: AbortSignal) => Promise<RereadStatus>) => {
     const signal = lifetime.current.signal;
     if (!method || busy || signal.aborted) return;
-    setBusy(true); setError(''); setConfirming(false);
+    setBusy(true); setError(''); setConfirmation(null);
     try {
       const value = await method(signal);
       if (signal.aborted) return;
       if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
       setStatus(value); setQueued(value.queued === true); onChanged?.(); setReload(count => count + 1);
-    } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
+    } catch (reason) {
+      if (!signal.aborted) { setStatus(null); setError((reason as Error).message); }
+    }
     finally { if (!signal.aborted) setBusy(false); }
   };
   const openReview = async (sourceId: string) => {
@@ -88,9 +104,13 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
     finally { if (!signal.aborted) setBusy(false); }
   };
-  if (!client.reread) return null;
+  if (!client.reread || scopeSignal.aborted) return null;
   const alert = error ? <div role="alert" className="error-banner">{error}</div> : null;
-  if (!status || status.case_id !== caseId) return alert;
+  if (!status || status.case_id !== caseId) return error ? <div>{alert}
+    <button className="text-button" onClick={() => { setError(''); setReload(n => n + 1); }}>重新读取重读状态</button>
+  </div> : null;
+  const revision = status.revert_revision;
+  const confirm = confirmation?.caseId === caseId && confirmation.revision === revision ? confirmation : null;
   const { state, summary, progress, needs_review: review } = status;
   if (state === 'none' && !review.length) return alert;
   // A case too large for one package member is re-read only when the user says so, knowing
@@ -116,11 +136,14 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
           + (row.before || row.after ? ` · ${fact(row.before)} → ${fact(row.after)}` : '')}</li>)}</ul>
     </details>}
     {state === 'current' && (status.revert_available
-      ? (confirming
-        ? <div className="upgrade-reread-confirm"><p>退回后本案恢复到升级前的流水和认定，画布布局不变；之后可以重新应用升级。</p>
-          <button className="button secondary" disabled={busy} onClick={() => void act(client.revertReread)}>确认退回</button>
-          <button className="text-button" disabled={busy} onClick={() => setConfirming(false)}>取消</button></div>
-        : <button className="button secondary" disabled={busy || !client.revertReread} onClick={() => setConfirming(true)}>退回上一修订</button>)
+      ? (!revision || !/^[a-f0-9]{32}$/.test(revision)
+        ? <p className="source-note">缺少退回所需的修订信息，请更新客户端后重新查看。</p>
+        : confirm ? <div className="upgrade-reread-confirm"><p>退回后本案恢复到升级前的流水和认定，画布布局不变。之后可以重新应用升级。</p>
+          <button className="button secondary" disabled={busy || !client.revertReread}
+            onClick={() => void act(client.revertReread && (signal => client.revertReread!(confirm.revision, signal)))}>确认退回</button>
+          <button className="text-button" disabled={busy} onClick={() => setConfirmation(null)}>取消</button></div>
+        : <button className="button secondary" disabled={busy || !client.revertReread}
+            onClick={() => setConfirmation({ caseId, revision })}>退回上一修订</button>)
       : status.revert_blocked && <p className="source-note">{status.revert_blocked}</p>)}
     {state === 'reverted' && <><p>已退回升级前的修订；之后启动不再自动重读这一版本。</p>
       {applyButton(large ? '立即重读' : '重新应用升级')}</>}

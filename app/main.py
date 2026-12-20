@@ -49,9 +49,21 @@ from .main_account_routes import CaseIdIn, router as main_account_router
 from .money import money_decimal, money_string, money_display
 from .import_coverage import import_coverage
 
+_CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
+    (select 1 from analysis_state a where a.case_id=c.id)"""
+
+
 @asynccontextmanager
 async def application_lifespan(application):
     try:
+        # Even the empty default case can be the first one opened. Initialize only
+        # missing generations before recovery or refresh can take the writer lock.
+        from . import analysis_snapshot
+        from .services import book_scope
+        for row in db.q_raw(_CASES_WITHOUT_REVISION):
+            if book_scope.active is None or row["id"] == book_scope.active.case_id:
+                with db.transaction():
+                    analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
     except Exception as error:
         # The startup failure otherwise reaches only stderr, which the desktop discards.
@@ -199,34 +211,53 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # Borrow write headroom for a large case's projections (see services.cases.stats).
-    with db.memory_headroom("case_stats"), db._lock:
-        from . import funds_projection
-        # Accounts are counted below (account_count); the facts need only these columns.
-        result = db.q(funds_projection.cte(
-            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
-            select
-              (select count(*) from ordinary_facts) as flows,
-              0 as accounts,
-              (select count(*) from batches where case_id = ?) as batches
-        """, [case_id, case_id])[0]
-        result["import_coverage"] = import_coverage(case_id)
-        if not db.q_raw("select 1 from cases where id=?", [case_id]):
-            return result  # Preserve the legacy empty response for a missing case.
-        from . import event_resolution, analysis_snapshot
-        result["event_summary"] = event_resolution.summary(case_id)
-        result["analysis_revision"] = analysis_snapshot.revision(case_id)
-        current_resolution = evidence_resolution.summary(case_id)
-        if current_resolution:
-            result["resolution"] = current_resolution
-            result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-        result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
-        result["statistics_policy"] = funds_projection.SELECTION_POLICY
-        from . import source_ledger
-        result["source_ledger"] = source_ledger.summary(case_id)
-        from .services.cases import account_count
-        result["accounts"] = account_count(case_id)
-        return result
+    # Select the case and read its totals in the same view, including a missing
+    # case's legacy empty response. A newly created case may still need a write.
+    try:
+        with db.read_snapshot():
+            if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                return _stats(case_id)
+        # Release reader admission before taking the writer lock to initialize.
+        with db.transaction():
+            return _stats(case_id)
+    except db.duckdb.OutOfMemoryException:
+        # The interactive budget is short for this case's projections: borrow the write headroom,
+        # which only a writer can (see services.cases.stats), and read under the lock as before.
+        with db.memory_headroom("case_stats"), db.transaction():
+            return _stats(case_id)
+
+
+def _stats(case_id):
+    from . import analysis_snapshot, event_resolution, funds_projection
+    from .services import book_scope
+    if books := book_scope.active:
+        books.require_projection(case_id)
+    # Missing generations initialize the source index before any facts are read.
+    revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
+    # Accounts are counted below (account_count); the facts need only these columns.
+    result = db.q(funds_projection.cte(
+        "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
+        select
+          (select count(*) from ordinary_facts) as flows,
+          0 as accounts,
+          (select count(*) from batches where case_id = ?) as batches
+    """, [case_id, case_id])[0]
+    result["import_coverage"] = import_coverage(case_id)
+    if revision is None:
+        return result  # Preserve the legacy empty response for a missing case.
+    result["event_summary"] = event_resolution.summary(case_id)
+    result["analysis_revision"] = revision
+    current_resolution = evidence_resolution.summary(case_id)
+    if current_resolution:
+        result["resolution"] = current_resolution
+        result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
+    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    result["statistics_policy"] = funds_projection.SELECTION_POLICY
+    from . import source_ledger
+    result["source_ledger"] = source_ledger.summary(case_id)
+    from .services.cases import account_count
+    result["accounts"] = account_count(case_id)
+    return result
 
 
 @app.get("/api/cases")
@@ -234,9 +265,11 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
-                    [books.canvas_id, books.case_id])
-    return db.q("select id, name, created_at from cases order by id")
+        with db.read_snapshot():
+            return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
+                        [books.canvas_id, books.case_id])
+    with db.read_snapshot():
+        return db.q("select id, name, created_at from cases order by id")
 
 
 @contextmanager
@@ -248,7 +281,7 @@ def _case_transaction(case_id):
 
 def _require_canvas(case_id, canvas_id):
     if canvas_id != 0 and not db.q("select id from canvases where id=? and case_id=?", [canvas_id, case_id]):
-        raise HTTPException(404, "画布不存在")
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
 
 
 def _require_flows(case_id, flow_ids, *, effective=False):
@@ -341,9 +374,19 @@ def batches(case_id: int = 1):
 
 
 @app.delete("/api/batches/{batch_id}")
-def del_batch(batch_id: int, case_id: int = Query(...)):
+def del_batch(batch_id: int, case_id: int = Query(...), x_fundstrace_withdrawal: str | None = Header(None)):
     try:
-        return import_service.withdraw_batch(case_id, batch_id)
+        return import_service.withdraw_batch(case_id, batch_id, operation_id=x_fundstrace_withdrawal)
+    except ServiceError as error:
+        detail = "案件不存在" if error.code == "case_not_found" else error.message
+        raise HTTPException(error.status, detail) from None
+
+
+@app.get("/api/batches/{batch_id}/withdrawal")
+def withdrawal_status(batch_id: int, case_id: int, operation_id: str, response: Response, source_id: str | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return import_service.withdrawal_status(operation_id, case_id, batch_id, source_id)
     except ServiceError as error:
         detail = "案件不存在" if error.code == "case_not_found" else error.message
         raise HTTPException(error.status, detail) from None
@@ -432,7 +475,7 @@ def account_registry_profile(case_id: int = Query(1, ge=1, le=2147483647),
 def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           min_amount: Optional[str] = None, max_amount: Optional[str] = None,
           tfrom: str = "", tto: str = "", ids: Optional[str] = None, case_id: int = 1,
-          tracked: int = 0, canvas_id: int = 0,
+          tracked: int = 0, canvas_id: int | None = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
           counter_exact: bool = False, entity: str = "", granularity: str = "events"):
     try:
@@ -450,6 +493,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         conds.append(f"id in ({','.join(id_list)})" if id_list else "false")
     if tracked:
         # 仅已上图：限定当前画布的追踪集合
+        canvas_id = canvas_id or 0
         conds.append("id in (select flow_id from tracked_flows where case_id = ? and canvas_id = ?)")
         params += [case_id, canvas_id]
 
@@ -529,7 +573,21 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     except (ValueError, TypeError):
         raise HTTPException(422, "时间格式无效，或时间边界混用了来源壁钟与显式偏移") from None
     from . import analysis_snapshot
+    from .services import book_scope
     with analysis_snapshot.case_read_snapshot(case_id):
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+            if canvas_id is None:
+                canvas_id = books.canvas_id
+        # Even unfiltered table rows offer canvas actions. Bind those to the
+        # full membership in this read, independent of page and filters. An
+        # ID-only detail (including /by-ids) makes no claim about a canvas.
+        canvas = {}
+        if canvas_id is not None or not ids:
+            canvas_id = canvas_id or 0
+            _require_canvas(case_id, canvas_id)
+            canvas = {"case_id": case_id, "canvas_id": canvas_id,
+                      "membership_digest": trace_review.canvas_membership(case_id, canvas_id)}
         if time_filter_basis == "utc" and not db.q_raw(
                 "select 1 from effective_visible_flows as flows where " + " and ".join(conds) + " and trade_time_utc is not null limit 1", params):
             raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
@@ -582,7 +640,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         events = event_resolution.summary(case_id)
         from . import source_ledger
         source_ledger.decorate(case_id, rows)
-        return {"total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
+        return {**canvas, "total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 
@@ -695,7 +753,7 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
     stream = False
     with analysis_snapshot.case_read_snapshot(case_id):
         if books := book_scope.active:
-            books.bind_live(case_id,canvas_id)
+            books.require_projection(case_id, canvas_id)
         if books is None and frame and re.fullmatch(r"rows-v1(:[0-9a-f]{32})?", frame):
             from . import graph_transfer
             _require_canvas(case_id, canvas_id)
@@ -718,7 +776,10 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
 
 @app.post("/api/canvas/investigation/time")
 def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
-    with db._lock:
+    # Reopening a saved time window is part of the workbench's first screen.
+    # The binding, observed rows and resulting totals must share its snapshot.
+    from . import analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(body.case_id):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return _time_graph(body, ledger_display=decisions.product_cards(app.state))
@@ -1156,11 +1217,13 @@ def canvases_list(case_id: int = 1):
     """画布列表（不含快照体，避免大响应）"""
     from .services import book_scope
 
-    if books := book_scope.active:
-        return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
-                    [case_id, books.canvas_id])
-    return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
-                [case_id])
+    with db.read_snapshot():
+        if books := book_scope.active:
+            books.require_projection(case_id)
+            return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
+                        [case_id, books.canvas_id])
+        return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
+                    [case_id])
 
 
 @app.post("/api/canvases/save")
@@ -1172,10 +1235,7 @@ def canvas_save(body: CanvasSaveIn):
             raise HTTPException(400, "画布名称不能为空")
         snap = json.dumps(body.snapshot, ensure_ascii=False)
         if body.canvas_id:
-            row = db.q("select id from canvases where id = ? and case_id = ?",
-                       [body.canvas_id, body.case_id])
-            if not row:
-                raise HTTPException(404, "画布不存在")
+            _require_canvas(body.case_id, body.canvas_id)
             db.x("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
                  [name, snap, body.canvas_id])
             return {"ok": True, "canvas_id": body.canvas_id, "name": name}
@@ -1223,10 +1283,14 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
 @app.get("/api/canvases/{canvas_id}")
 def canvas_load(canvas_id: int, case_id: int = 1):
     """调阅画布：返回快照 JSON"""
-    row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
-               [canvas_id, case_id])
+    from .services import book_scope
+    with db.read_snapshot():
+        if books := book_scope.active:
+            books.require_projection(case_id, canvas_id)
+        row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
+                   [canvas_id, case_id])
     if not row:
-        raise HTTPException(404, "画布不存在")
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
     return {"id": row[0]["id"], "name": row[0]["name"],
             "snapshot": json.loads(row[0]["snapshot"])}
 
@@ -1271,11 +1335,23 @@ def canvas_rename(body: CanvasRenameIn):
         return {"ok": True}
 
 @app.delete("/api/canvases/{canvas_id}")
-def canvas_delete(canvas_id: int, case_id: int = 1):
+def canvas_delete(canvas_id: int, case_id: int = 1,
+                  expected_revision: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{32}$")] = None,
+                  membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with _case_transaction(case_id):
         if canvas_id <= 0:
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
+        # Older clients do not send either field. A bound confirmation must
+        # still match both the case facts and this canvas inside the delete.
+        if expected_revision is not None or membership_digest is not None:
+            from . import analysis_snapshot
+            if expected_revision != analysis_snapshot.revision(case_id):
+                raise HTTPException(409, "画布依据已更新，请刷新后重新确认删除",
+                                    headers={"X-FundsTrace-Canvas-Error": "revision"})
+            if membership_digest != trace_review.canvas_membership(case_id, canvas_id):
+                raise HTTPException(409, "画布追踪已变更，请刷新后重新确认删除",
+                                    headers={"X-FundsTrace-Canvas-Error": "membership"})
         db.x("delete from canvases where id = ? and case_id = ?", [canvas_id, case_id])
         # 画布删除时连同该画布的追踪记录（含未判定的追踪步骤）一起清理
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
@@ -1356,7 +1432,7 @@ def restore_track_state(body: TrackStateIn):
             "select flow_id from tracked_flows where case_id=? and canvas_id=?",
             [body.case_id, body.canvas_id])}
         if current != set(body.expected_ids):
-            raise HTTPException(409, "画布追踪已变更，请刷新后重试")
+            raise HTTPException(409, "画布追踪已变更，请刷新后重试", headers={"X-FundsTrace-Canvas-Error": "membership"})
         desired = set(_require_flows(body.case_id, body.desired_ids))
         removed, added = sorted(current - desired), sorted(desired - current)
         review = None
@@ -1422,7 +1498,7 @@ def track_bulk(body: BulkTrackIn):
                 "select flow_id from tracked_flows where case_id=? and canvas_id=?",
                 [body.case_id, body.canvas_id])}
             if current != set(body.expected_ids):
-                raise HTTPException(409, "画布追踪已变更，请刷新后重试")
+                raise HTTPException(409, "画布追踪已变更，请刷新后重试", headers={"X-FundsTrace-Canvas-Error": "membership"})
         _require_flows(body.case_id, body.flow_ids, effective=True)
         from . import source_ledger
         if source_ledger.information(body.case_id, body.flow_ids):
@@ -3258,7 +3334,8 @@ def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
     if tracing.needs_refresh(case_id):
         raise HTTPException(409, "追踪结果待更新，请在画布更新后重新导出")
     if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
-        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
+        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出",
+                            headers={"X-FundsTrace-Canvas-Error": "membership"})
     # Older case-bound snapshots omit canvas_id when they show the default canvas.
     if flow_ids:
         # A refresh can retract a relation without changing the case revision.

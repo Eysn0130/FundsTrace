@@ -284,6 +284,49 @@ def test_real_harness_decides_directly(subset):
 
 
 @installed
+def test_real_host_checks_one_original_role_without_changing_the_closed_shares(subset, client, make_case, import_models):
+    """Ordinary bulk trace, real MCP and DuckDB, scripted local endpoints, synthetic source only."""
+    from app.services.decisions import procedures, queue
+    from test_official_review_tools import calls
+    from test_proven_destinations import C, graph, trace
+    from test_trace_counterparty import _book
+    from test_trace_role_entry import _attempt
+
+    case, anchor, _ = _book(client, make_case)
+    first, rule = import_models
+    assert not first
+    rule["answer"] = lambda role, _: [("NO", .91), ("DEFER", .82)][role]
+    stub = client.app.state.model_runtime
+    stub._host = host.ReviewHost(subset, NODE, PROFILE)
+    answer = {"answer": "YES", "basis": ["C10"], "confidence": .96,
+              "excluded": [{"rival": "own:self", "why": "account_differs", "refs": ["C2", "C10"]}]}
+    replies = [gate.says({"choice": "DEFER"}), calls("case_db_schema", {}, "one"),
+               calls("case_db_query", {"sql": "select count(*) from ledger_rows"}, "two"),
+               calls("original_role_cells", {}, "three"), calls("same_amount_rivals", {"window": "10days"}, "four"),
+               calls(wire.SUBMIT, answer, "five")]
+    with gate._model(replies) as (port, seen):
+        stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
+        assert not trace(client, case, anchor, x=1)["picked_ids"]
+        assert queue.for_app(client.app).wait_idle(120)
+    assert len(first) == 2 and first[0][1] == first[1][1]
+    material = json.loads(first[0][1])["state"]
+    assert json.loads(material)["标出的号码"] == C and len(seen) == len(replies)
+    blind, investigate = (entry["messages"][0]["content"] for entry in seen[:2])
+    procedure = procedures.block("trace-counterparty")
+    assert material in blind and material in investigate and "首判候选" not in blind and "tools" not in seen[0]
+    assert procedure not in blind and procedure in investigate and "first_disagree" in investigate
+    assert "转账给 " + C in seen[4]["messages"][-1]["content"]
+    assert [x["messages"][-1]["tool_call_id"] for x in seen[2:]] == ["one", "two", "three", "four"]
+    record, counts = _attempt(client, case, anchor)
+    assert (record["outcome"], record["reason"]) == ("undecided", "review_vote_unmeasured")
+    assert counts["review_sql_queries"] == counts["review_schema_reads"] == 1
+    assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 4
+    assert counts["review_tool_calls"] == 5 and counts["review_terminal_matched"] == 1
+    assert counts["review_cited"] == counts["verdict_rivals_matched"] == counts["claim_excluded"] == 1
+    assert C not in str(record) and graph(client, case)["tracked_ids"] == [int(anchor)]
+
+
+@installed
 def test_real_harness_reads_one_page_then_decides(subset):
     done = _review(subset, [gate.asks("P1"), gate.says(gate.ANSWER)])
 
@@ -337,6 +380,47 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
     assert attempt["outcome"] == "undecided" and not attempt["gate_passed"]
     assert staged(client, case, view).raise_for_status().json()["decisions"] == []
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+@installed
+@pytest.mark.parametrize("final", ["ALL", "R1"])
+def test_real_harness_investigation_can_correct_both_first_answers_only_with_proof(
+        subset, client, make_case, import_models, monkeypatch, final):
+    """The complete synthetic window has two proven outflows. Neither alone is the answer."""
+    from app.services.decisions import queue, trace_route
+    from test_official_review_tools import calls
+    from test_trace_route import _case, _ended, _measured, graph, trace
+
+    case, anchor, out, _ = _case(client, make_case)
+    first, rule = import_models
+    assert not first
+    rule["answer"] = lambda role, _: [("R1", .99), ("R2", .97)][role]
+    monkeypatch.setattr(trace_route, "MODEL_PATH", True)
+    monkeypatch.setattr(trace_route, "rule_result", lambda *_: None)
+    stub = _measured(monkeypatch, lambda: client.app.state.model_runtime)
+    stub._host = host.ReviewHost(subset, NODE, PROFILE)
+    replies = [gate.says({"choice": "R1"}), calls("route_bounds", {}),
+               gate.says({"answer": final, "confidence": .94})]
+    with gate._model(replies) as (port, seen):
+        stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
+        assert trace(client, case, anchor)["picked_ids"] == []
+        assert queue.for_app(client.app).wait_idle(120)
+    assert len(first) == len({port for port, _ in first}) == 2 and first[0][1] == first[1][1]
+    blind, lookup, verdict = seen
+    prompt = blind["messages"][0]["content"]
+    assert prompt.startswith(json.loads(first[0][1])["state"]) and "tools" not in blind
+    assert "首判候选" not in prompt and "d1-2b" not in prompt and "d3-nano" not in prompt
+    handoff = lookup["messages"][0]["content"]
+    assert all(word in handoff for word in ("d1-2b", "d3-nano", "0.99", "0.97", "first_disagree"))
+    reading = verdict["messages"][-1]
+    assert reading["role"] == "tool" and "原第5行 30.02至30.02" in reading["content"]
+    row = _ended(client, case, anchor)
+    counts = json.loads(row["counts_json"])
+    assert counts["review_asked"] == counts["review_tools_forwarded"] == counts["review_cited"] == 1
+    assert (row["outcome"], row["reason"]) == (("adopted", None) if final == "ALL" else ("undecided", "proof_failed"))
+    live = graph(client, case)
+    assert set(live["tracked_ids"]) == set(map(int, [anchor, *out] if final == "ALL" else [anchor]))
+    assert bool(live["trace_pending"]) is (final != "ALL")
 
 
 @installed

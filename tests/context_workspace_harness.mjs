@@ -162,7 +162,7 @@ function harness() {
   const requests = [], trackCalls = [], reviewWrites = [], notices = [];
   let network = async () => { throw new Error('Unexpected request'); }, tracker = async () => true;
   const state = { caseId: 1, caseGeneration: 1, canvasId: 0, canvasGeneration: 1, ctx: null, tracked: new Set([12]),
-    lastGraph: { nodes: [], edges: [], analysis_revision: 'a'.repeat(32), membership_digest: 'b'.repeat(64) }, graphView: { revision: 0 }, search: { page: 1 }, cases: [{ id: 1, name: '合成甲案' }, { id: 2, name: '合成乙案' }] };
+    lastGraph: { nodes: [], edges: [], analysis_revision: 'b'.repeat(32), membership_digest: 'b'.repeat(64) }, graphView: { revision: 0 }, search: { page: 1 }, cases: [{ id: 1, name: '合成甲案' }, { id: 2, name: '合成乙案' }] };
   const window = new Element('#window'); window.appendChild(document.root);
   window.location = { href: 'http://synthetic.invalid/?case_id=1' }; window.history = { replaceState(_state, _title, url) { window.location.href = String(url); } };
   const fetch = async (path, options) => {
@@ -170,7 +170,7 @@ function harness() {
     const value = options?.method === 'DELETE' ? { ok: true } : await network(path, options);
     return { ok: true, status: 200, json: async () => value, text: async () => JSON.stringify(value) };
   };
-  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, Event, AbortController, fetch,
+  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, Event, AbortController, crypto, fetch,
     $: selector => document.querySelector(selector), $$: selector => document.querySelectorAll(selector),
     api: async (path, options) => (await fetch(path, options)).json(),
     jsonOpts: body => ({ headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }),
@@ -188,6 +188,7 @@ function harness() {
   vm.runInContext(section('function esc(', 'function toast('), context);
   vm.runInContext(section('let pendingCanvasId = 0;', 'async function loadCases()'), context);
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
+  vm.runInContext(section('async function reconcileCanvasError(', 'function bindCanvases('), context);
   vm.runInContext(section('let contextTableScroll = null;', 'async function loadBatches()'), context);
   vm.runInContext('bindContextUI()', context);
   vm.runInContext(workflow, context);
@@ -228,7 +229,15 @@ function result(account = 'SYN-CURRENT') {
       conditional_group_share: { min: '0.00', max: '0.40' }, basis: '12:33:56 的 1 条流水是锚点前的候选入账。' } }],
       targets: [{ ids: ['13'], account: 'SYN-TARGET', name: '合成去向', score: 62 }] } };
 }
-async function opened(h, data = result()) { h.network(async () => data); await h.open(); }
+async function opened(h, data = result()) {
+  // A case switch clears graph authority. Complete the new binding's read
+  // before acting on its table, just as the workbench does.
+  if (h.state.graphLoading) {
+    h.state.lastGraph = { nodes: [], edges: [], analysis_revision: 'b'.repeat(32), membership_digest: 'b'.repeat(64) };
+    h.state.graphLoading = false;
+  }
+  h.network(async () => data); await h.open();
+}
 
 test('bounded unknown posting windows disclose omitted ties in the existing detail', async () => {
   const h = harness(), data = result();
@@ -408,6 +417,38 @@ test('overlapping window requests publish only the latest response', async () =>
   newer.resolve(result('SYN-NEW')); await second; older.resolve(result('SYN-OLD')); await first;
   assert.match(h.element('ctxAnchor').textContent, /SYN-NEW/); assert.equal(h.element('ctxAnchor').textContent.includes('SYN-OLD'), false);
   assert.equal(h.state.ctx.x, 9);
+});
+
+test('ordinary review rejects a different analysis revision and a replaced membership, returning the ticket', async () => {
+  for (const cut of ['revision', 'membership', 'response']) {
+    const h = harness(), reply = deferred(), card = result();
+    h.run('let refreshes = 0; const refreshChangedScreen = async () => { refreshes++; };');
+    h.network(() => reply.promise);
+    const opening = h.open();
+    if (cut === 'revision') h.state.lastGraph.analysis_revision = 'a'.repeat(32);
+    if (cut === 'membership') h.state.lastGraph.membership_digest = 'c'.repeat(64);
+    if (cut === 'response') card.analysis_revision = 'a'.repeat(32);
+    reply.resolve(card); await opening;
+    assert.equal(h.run('refreshes'), cut === 'response' ? 1 : 0);
+    assert.equal(h.element('ctxModal').style.display, 'none');
+    assert.equal(h.rows().length, 0);
+    assert.equal(h.element('ctxTrack').disabled, true);
+    assert.equal(h.requests.at(-1).options.method, 'DELETE');
+    assert.equal(h.requests.at(-1).options.headers['X-FundsTrace-Review'], card.review.token);
+  }
+});
+
+test('a raw detail cannot publish after the same canvas changes its membership', async () => {
+  const h = harness(), reply = deferred();
+  await opened(h);
+  h.network(() => reply.promise);
+  const pending = h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]').click();
+  h.state.lastGraph.membership_digest = 'd'.repeat(64);
+  reply.resolve({ originals: [{ filename: 'SYN-WITHDRAWN', cells: [] }] });
+  await pending;
+  assert.doesNotMatch(h.element('ctxDetailContent').textContent, /SYN-WITHDRAWN/);
+  await h.submit();
+  assert.deepEqual(h.trackCalls, []);
 });
 
 test('close and reopen revoke both old GET responses and retained recommendation controls', async () => {
@@ -893,7 +934,12 @@ test('local batch withdrawal revokes pending original citation display before aw
     const closeBatchMenu = () => {}, setBatchBusy = () => {}, renderBatchRows = () => {}, showBatchFeedback = () => {};
     const confirm = () => true, refreshAll = async () => {};
     let removalStarted = false;`);
-  h.run('const batchRequest = async () => { removalStarted = true; await window.testBatchRemoval; };');
+  h.run(`const batchRequest = async (path, options) => {
+    removalStarted = path === '/api/batches/51?case_id=1' && options.method === 'DELETE'
+      && !!options.headers['X-FundsTrace-Withdrawal'];
+    await window.testBatchRemoval;
+    return { ok:true };
+  };`);
   h.run('window').testBatchRemoval = removed.promise;
   const removal = h.run('deleteBatch(batchForWithdrawal, caseContext())');
   await flush();

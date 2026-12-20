@@ -843,3 +843,77 @@ test('blank select-all action rechecks the history lock at execution',async()=>{
   assert.deepEqual([...f.state.graphSelection.ids],['A']);
   release();await pending;
 });
+
+test('an idle retry is not a busy camera or an editable graph, even with the same selection', async () => {
+  const f = harness({ relationController: true });
+  f.select(['A']);
+  const snapshot = () => JSON.stringify([f.camera, f.state.presentation, f.editor.history.status(), [...f.state.tracked]]);
+  const initial = snapshot();
+  f.run('window.FundsCanvasDisplay = { preset() { throw new Error("unexpected style write"); } };');
+  f.state.graphLoading = true;
+  f.state.screenRefreshRequired = true;
+  f.state.firstScreen = { context: f.run('caseContext()') };
+  f.commands.sync();
+  assert.equal(f.ribbonStatus.busy, true);
+  delete f.state.firstScreen;
+  f.commands.sync();
+  assert.equal(f.ribbonStatus.busy, false);
+  assert.match(f.ribbonStatus.retryReason, /重试/);
+  assert.equal(f.element('#btnNodeBorder').getAttribute('aria-description'), f.ribbonStatus.retryReason);
+  assert.equal(f.relationOptions.blocker(), f.ribbonStatus.retryReason);
+  assert.equal(f.relationOptions.read().ready, false);
+  assert.equal(await f.commands.execute('canvasAction', 'save'), false);
+  assert.equal(await f.commands.execute('presetReport'), false);
+  assert.equal(await f.commands.execute('zoomIn'), false);
+  assert.equal(snapshot(), initial);
+  // The graph has returned while the table and projection still belong to the opener.
+  f.state.firstScreen = { context: f.run('caseContext()') };
+  f.state.graphLoading = false;
+  f.commands.sync();
+  assert.equal(f.ribbonStatus.busy, true);
+  assert.equal(f.ribbonStatus.retryReason, '');
+  assert.equal(await f.commands.execute('presetReport'), false);
+  assert.equal(await f.commands.execute('labelBold', true), false);
+  assert.equal(snapshot(), initial);
+  delete f.state.screenRefreshRequired;
+  delete f.state.firstScreen;
+  f.commands.sync();
+  assert.equal(f.ribbonStatus.busy, false);
+  assert.equal(f.ribbonStatus.retryReason, '');
+  assert.equal(f.relationOptions.blocker(), '');
+  assert.equal(f.element('#btnNodeBorder').disabled, false);
+  assert.equal(await f.commands.execute('inspectSelection'), true);
+  assert.equal(await f.commands.execute('labelBold', true), true);
+  assert.equal(f.editor.history.status().count, 1);
+  assert.deepEqual(f.requests, []);
+});
+
+test('a removal confirmation cannot cross a refresh failure or an incomplete retry', async () => {
+  for (const command of ['removeNodeFromCanvas', 'removeEdgeFromCanvas']) {
+    const f = harness();
+    if (command === 'removeNodeFromCanvas') f.select(['A']); else f.selectEdge('A=>B');
+    f.run(`globalThis.writes = [];
+      window.FundsFeedbackDialogs = { confirm: () => new Promise(resolve => { globalThis.answer = resolve; }) };
+      untrackFlows = ids => { writes.push(ids); return true; };`);
+    const removal = f.commands.execute(command);
+    assert.equal(f.run('typeof answer'), 'function');
+    f.state.screenRefreshRequired = true;
+    if (command === 'removeEdgeFromCanvas') f.state.firstScreen = { context: f.run('caseContext()') };
+    f.run('answer(true)');
+    assert.equal(await removal, false);
+    assert.equal(f.run('writes.length'), 0);
+  }
+});
+
+test('layout computation keeps the camera responsive without unlocking editing', async () => {
+  const f = harness(), zoom = f.camera[0];
+  f.run("layoutJob = { phase: 'computing' }");
+  f.commands.sync();
+  assert.equal(f.ribbonStatus.busy, true);
+  assert.equal(f.ribbonStatus.cameraReady, true);
+  assert.equal(f.ribbonStatus.retryReason, '');
+  assert.equal(await f.commands.execute('zoomOut'), true);
+  assert.ok(f.camera[0] < zoom);
+  assert.equal(await f.commands.execute('canvasAction', 'save'), false);
+  assert.equal(f.editor.history.status().count, 0);
+});

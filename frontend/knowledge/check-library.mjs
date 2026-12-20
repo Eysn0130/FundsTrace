@@ -1,12 +1,17 @@
 // Uses the JSDOM locked by the frontend package. All examples are synthetic.
 import {createRequire} from 'node:module'
+import {readFileSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
+import {build} from 'vite'
+import {checkHistory} from './check-history.mjs'
 import assert from 'node:assert/strict'
 import {readingText,matchRanges,snippet,passageText} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
-import {sourceLink} from './citation.mjs'
+import {sourceLink,citationFocus} from './citation.mjs'
 const {JSDOM}=createRequire(new URL('../package.json',import.meta.url))('jsdom')
+const origin='http://127.0.0.1:34265'
 const {window}=new JSDOM('<article><p>编号 <b>00</b><a>08</a>72 <span popover>000872</span> 与 A+B.</p>'+
-  '<p>不能跨段</p><p>查找</p><table><tr><td>34.00</td><td>元</td></tr></table></article>')
+  '<p>不能跨段</p><p>查找</p><table><tr><td>34.00</td><td>元</td></tr></table></article>',{url:origin+'/host/'})
 globalThis.NodeFilter=window.NodeFilter
 const checks=[]
 function test(name,run){
@@ -47,21 +52,42 @@ test('label_does_not_cover_neighbor',()=>{
   assert.ok(captions.get('a').y<0)
   assert.ok(captions.get('b').y>0)
 })
-const origin='http://127.0.0.1:34265'
-function click(href,isTrusted=true,button=0){
+function click(href,isTrusted=true,button=0,expected=origin){
   const link=window.document.createElement('a')
   link.href=href
   link.append(window.document.createElement('span'))
   let stops=0
   const result=sourceLink({target:link.firstChild,isTrusted,button,
-    preventDefault(){stops++},stopImmediatePropagation(){stops++}},origin)
+    preventDefault(){stops++},stopImmediatePropagation(){stops++}},expected)
   return [result,stops]
 }
 const route=origin+'/api/knowledge/cite'
-test('general_physical_link',()=>assert.deepEqual(click(route+'#general-v1-r0-b0-4-11'),[
-  {revision:1,ordinal:0,scope:'general',point:[0,4,11]},2]))
-test('older_document_link',()=>assert.deepEqual(click(route+'#v42-r12'),[
-  {revision:42,ordinal:12,scope:'case',point:null},2]))
+const locator='general-v1-r0-b0-4-11-'+'f'.repeat(64)
+const href='ftkb:'+locator
+test('general_physical_link',()=>assert.deepEqual(click(href),[{scope:'general',locator},2]))
+test('code_point_offsets_choose_the_physical_cell_not_the_first_substring',()=>{
+  const row={text:'A4　🚀AA-100-X | D4　AA-100 金额100元。',cells:[
+    {coordinate:'A4',value:'🚀AA-100-X'},{coordinate:'D4',value:'AA-100 金额100元。'}]}
+  const offset=Array.from('A4　🚀AA-100-X | D4　').length
+  assert.deepEqual(citationFocus(row,[1,offset,offset+6]),{coordinate:'D4',before:'',term:'AA-100',after:' 金额100元。'})
+  assert.equal(citationFocus(row,[1,offset-1,offset+6]),null)
+  assert.deepEqual(citationFocus({text:'🚀AA-100-X AA-100'},[0,10,16]),
+    {coordinate:null,before:'🚀AA-100-X ',term:'AA-100',after:''})
+})
+test('legacy_cannot_locate_by_ordinal',()=>{
+  for(const hash of ['#v42-r12','#general-v1-r0-b0-4-11'])assert.deepEqual(click(route+hash),[{legacy:true},2])
+})
+test('wrong_frame_or_untrusted',()=>{
+  for(const expected of ['null',origin+'0',origin.replace('34265','34266'),'https://127.0.0.1:34265'])
+    assert.deepEqual(click(href,true,0,expected),[null,2])
+  assert.deepEqual(click(href,false),[null,2])
+  assert.deepEqual(click(href,true,1),[null,2])
+})
+test('malformed_or_network_locator',()=>{
+  for(const url of [href+'?',href+'#x',href.slice(0,-1),href.replace('-4-11-','-11-4-'),'ftkb://host/'+locator])
+    assert.deepEqual(click(url),[null,2])
+  assert.deepEqual(click(route+'#'+locator),[null,2])
+})
 test('foreign_or_ordinary_link',()=>{
   for(const url of [route.replace('34265','34266')+'#v1-r0',origin+'/help#v1-r0'])
     assert.deepEqual(click(url),[null,0])
@@ -74,5 +100,219 @@ test('untrusted_click',()=>{
   assert.deepEqual(click(route+'#case-v2-r1',false),[null,2])
   assert.deepEqual(click(route+'#case-v2-r1',true,1),[null,2])
 })
+// Exercise the actual rail entry while its desk scripts are still loading.
+const {document}=window
+document.body.innerHTML='<div id="appPageHost"></div><button id="navAnalysis"></button><a id="ref">SYN</a>'
+const target=document.querySelector('#ref')
+target.href=href
+const event={target,isTrusted:true,button:0,preventDefault(){},stopImmediatePropagation(){}}
+let generation=1,shown
+const located=[]
+window.FundsAppNavigation={page:'home',registerPage(name,config){shown=config.shown},show(){}}
+Object.assign(globalThis,{window,document,caseContext:()=>({caseId:7,generation}),
+  isCurrentCase:context=>context.generation===generation})
+await import('./rail.mjs')
+window.FTKB.handlers.locate=(id,link)=>located.push([id,link])
+window.FundsKnowledgeLocate('7',event)
+generation+=2
+document.head.querySelector('script').onload()
+await Promise.resolve()
+document.head.querySelectorAll('script')[1].onload()
+await new Promise(resolve=>setImmediate(resolve))
+test('case_changed_during_load',()=>assert.deepEqual(located,[]))
+window.FundsKnowledgeLocate('7',event)
+shown(false)
+await Promise.resolve()
+test('navigation_superseded_click',()=>assert.deepEqual(located,[]))
+window.FundsKnowledgeLocate('7',event)
+await Promise.resolve()
+test('fresh_click',()=>assert.deepEqual(located,[['7',{scope:'general',locator}]]))
+// Exercise the real desk bundle and history dialogs with a synthetic HTTP boundary.
+// Only layout, native popovers and modal presentation are stubbed in JSDOM.
+const {window:w}=new JSDOM('<section id="desk"></section>',{url:origin,runScripts:'outside-only',pretendToBeVisual:true})
+const host=w.document.querySelector('#desk'),handlers={},requests=[],notices=[]
+const manifest={allowed:true,scope:'case',seq:1,case_name:'合成资料',draft_context:'ctx',embedding:true,
+  history:[{names:['合成资料'],pages:0,edges:0}],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
+  reading:{font:15,widths:{},model:'9b'},view:{documents:[],pages:[],graph:{nodes:[],edges:[]}}}
+const reply=(data,status=200)=>Response.json(data,{status})
+const pending=Promise.withResolvers()
+let expired=false
+const revoked=()=>Response.json({detail:'会话已失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+let status=()=>reply({busy:false})
+Object.assign(w,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
+  FundsFeedback:{notify:item=>notices.push(item)},caseContext:()=>({caseId:'7',generation:1}),isCurrentCase:()=>true,
+  TextDecoder,TextEncoder,ResizeObserver:class {observe(){} disconnect(){}},
+  async fetch(path,init){
+    const op=path.split('/').at(-1),body=JSON.parse(init.body)
+    requests.push({op,...body})
+    if(op==='bind')return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request})
+    if(op==='status')return status(body)
+    if(op==='usage')return reply({versions:1})
+    if(op==='reading')return reply(manifest.reading)
+    if(expired)return revoked()
+    if(op==='rollback'&&body.session==='s1')return pending.promise
+    if(op==='rollback')return reply({...manifest,seq:2,history:[],redo:true,restorable:1})
+    if(op==='restore')return reply({...manifest,seq:3})
+    throw Error('Unexpected request '+op)
+  }})
+w.HTMLElement.prototype.hidePopover=()=>{}
+w.HTMLElement.prototype.scrollIntoView=()=>{}
+w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+w.HTMLDialogElement.prototype.close=function(){this.open=false}
+w.eval(readFileSync(new URL('../../static/knowledge/marked.umd.js',import.meta.url),'utf8'))
+const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
+  logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
+  build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
+const bundle=desk[0].output.find(x=>x.type==='chunk').code
+w.eval(bundle)
+const until=async (find)=>{
+  for(let i=0;i<200;i++){
+    const value=find()
+    if(value)return value
+    await new Promise(resolve=>setTimeout(resolve,10))
+  }
+  throw Error('Desk did not reach the expected state: '+host.shadowRoot.textContent.slice(0,190))
+}
+const press=async label=>(await until(()=>[...host.shadowRoot.querySelectorAll('button')].find(b=>
+  (b.getAttribute('aria-label')||b.textContent.trim())===label))).click()
+handlers.shown(true)
+await until(()=>requests.find(x=>x.op==='status'))
+await press('整库历史v1')
+await press('撤回最近一次')
+await press('确认撤回')
+const undo=await until(()=>requests.find(x=>x.op==='rollback'))
+assert.deepEqual(undo,{op:'rollback',steps:1,case:'7',session:'s1',seq:1,scope:'case',page_binding:'p1'})
+// Rebind while the first confirmation is still in flight.
+handlers.shown(true)
+await until(()=>requests.find(x=>x.op==='status'&&x.page_binding==='p2'))
+pending.resolve(reply({...manifest,seq:2}))
+await press('整库历史v1')
+await until(()=>requests.find(x=>x.op==='usage'&&x.page_binding==='p2'))
+assert.equal(requests.at(-1).seq,1)
+assert.equal(notices.length,0)
+checks.push('late_rollback_ignored_after_rebind')
+await press('撤回最近一次')
+await press('确认撤回')
+await press('整库历史v2')
+await press('恢复上次撤回 (1)')
+await press('确认恢复')
+const restore=await until(()=>requests.find(x=>x.op==='restore'))
+assert.equal(restore.page_binding,'p2')
+assert.equal(restore.seq,2)
+checks.push('fresh_history_actions')
+await press('整库历史v3')
+expired=true
+await press('撤回最近一次')
+await press('确认撤回')
+await until(()=>host.shadowRoot.textContent.includes('重新打开'))
+assert.equal(host.shadowRoot.querySelector('.workspace'),null)
+expired=false
+await press('重新打开')
+await until(()=>requests.find(x=>x.op==='status'&&x.page_binding==='p3'))
+const panel=w.document.createElement('div')
+const unmount=handlers.settings.mount(panel)
+await until(()=>requests.find(x=>x.op==='reading'&&x.page_binding==='p3'))
+unmount()
+checks.push('revoked_desk_removed_and_reopened')
+
+// Same edition and same case number do not revive a revoked window. Exercise the
+// built UI with no peer notification, as when another client takes the binding.
+manifest.view.pages=[{id:'p',slug:'page',title:'合成登记',content:'登记金额 8600.00 元',editable:true,page_type:'concept'}]
+manifest.view.graph.nodes=[{slug:'page'}]
+const root=host.shadowRoot,container=root.querySelector('#root')
+const live=()=>root.querySelector('button[aria-label="编辑提炼页"]')
+const removed=async()=>{
+  await until(()=>root.textContent.includes('当前案件或会话已经改变。'))
+  assert.equal(root.querySelector('.workspace,dialog,input,[role=option]'),null)
+  assert.ok(!root.textContent.includes('合成登记'))
+}
+const reopen=async()=>{
+  status=()=>reply({busy:false})
+  await press('重新打开')
+  await until(live)
+}
+const firstStatus=Promise.withResolvers()
+const context={caseId:'7',generation:1,canvasId:3,canvasGeneration:1}
+w.caseContext=()=>({...context})
+w.isCurrentCase=(c,canvas)=>c.caseId===context.caseId&&c.generation===context.generation&&
+  (!canvas||c.canvasId===context.canvasId&&c.canvasGeneration===context.canvasGeneration)
+status=()=>firstStatus.promise
+handlers.shown(true)
+await until(()=>requests.some(r=>r.op==='status'&&r.page_binding==='p4'))
+assert.equal(root.querySelector('.workspace'),null)
+status=()=>reply({busy:false})
+firstStatus.resolve(status())
+await until(live)
+await press('搜索整个知识库')
+const input=await until(()=>root.querySelector('dialog input'))
+const slow=Promise.withResolvers()
+status=()=>slow.promise
+Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,'8600.00')
+input.dispatchEvent(new w.Event('input',{bubbles:true}))
+await new Promise(resolve=>setImmediate(resolve))
+assert.equal(root.querySelector('dialog [role=option]'),null)
+assert.equal(input.value,'8600.00')
+status=()=>reply({busy:false})
+slow.resolve(status())
+await until(()=>root.querySelector('[role=option]')?.textContent.includes('8600.00'))
+checks.push('open_palette_waits_for_authority_before_showing_matches')
+const beforeFocus=Promise.withResolvers(),afterFocus=Promise.withResolvers()
+status=()=>beforeFocus.promise
+w.dispatchEvent(new w.Event('focus'))
+assert.ok(container.hidden&&container.inert)
+status=()=>afterFocus.promise
+w.document.dispatchEvent(new w.Event('visibilitychange'))
+beforeFocus.resolve(reply({busy:false}))
+await new Promise(resolve=>setImmediate(resolve))
+assert.ok(container.hidden&&container.inert)
+afterFocus.resolve(revoked())
+await removed()
+assert.equal(requests.filter(r=>r.op==='bind').length,4)
+checks.push('takeover_during_search_disallows_late_foreground_reply')
+for(const action of ['搜索整个知识库','编辑提炼页','整库历史v1','导出知识库…']){
+  await reopen()
+  const delayed=Promise.withResolvers(),start=requests.length
+  status=()=>delayed.promise
+  await press(action)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(requests.slice(start).map(r=>r.op),['status'])
+  assert.equal(root.querySelector('dialog,.writing'),null)
+  delayed.resolve(revoked())
+  await removed()
+}
+checks.push('revoked_local_entries_check_before_open')
+await reopen()
+status=revoked
+await removed()
+checks.push('idle_takeover_without_focus')
+await reopen()
+const late=Promise.withResolvers()
+status=()=>late.promise
+w.dispatchEvent(new w.Event('pageshow'))
+status=()=>reply({busy:false})
+for(const next of [{canvasGeneration:2},{caseId:'8',generation:2},{caseId:'7',generation:3}]){
+  Object.assign(context,next)
+  w.dispatchEvent(new w.Event('funds:feedback-binding'))
+  assert.equal(root.querySelector('.workspace'),null)
+  await until(live)
+}
+late.resolve(revoked())
+await new Promise(resolve=>setImmediate(resolve))
+assert.ok(live()&&!container.hidden)
+assert.deepEqual(requests.filter(r=>r.op==='bind').slice(-3).map(r=>r.case),['7','8','7'])
+checks.push('old_expiry_after_canvas_and_case_roundtrip_is_ignored')
+status=()=>reply({busy:false,manifest:{...manifest,seq:2,draft_context:'different'}})
+w.dispatchEvent(new w.Event('focus'))
+await removed()
+checks.push('unrelated_revision_cannot_keep_old_view')
+await reopen()
+status=()=>reply({detail:'未连接'},503)
+w.dispatchEvent(new w.Event('focus'))
+await until(()=>root.textContent.includes('无法核对知识库会话'))
+assert.equal(root.querySelector('.workspace'),null)
+checks.push('unverifiable_foreground_fails_closed')
+handlers.shown(false)
+w.close()
 console.log('Library interaction checks',checks.length,'passed')
 window.close()
+await checkHistory(bundle)

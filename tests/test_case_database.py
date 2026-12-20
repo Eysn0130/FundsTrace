@@ -58,7 +58,8 @@ def test_snapshot_holds_only_the_case_with_exact_money_and_the_cited_source(case
         # The same original record the review evidence tools cite, flow by flow.
         cited = evidence_pair._sources(first, [r[0] for r in rows])
         assert {r[0]: (r[1], r[2]) for r in rows} == {k: v[:2] for k, v in cited.items()}
-        assert snap.rows == {"ledger_rows": 3, "accounts": 1, "pairs_known": 0}
+        assert snap.rows == {"ledger_rows": 3, "accounts": 1, "pairs_known": 0,
+                             "source_records": 3, "pending_members": 0}
         account = snap.connection.execute("select account,records,main_mark from accounts").fetchall()
         assert account == [("SYN-A", 3, "auto")]
         assert "case_id" not in case_database.schema_text(snap)

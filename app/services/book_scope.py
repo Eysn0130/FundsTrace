@@ -149,6 +149,28 @@ class BookScope:
                 or member[0]["member_path"]!=self.part or info["revision"]!=revision
                 or flow_id is not None and int(info["anchor_id"])!=flow_id):
             raise HTTPException(409,"当前案件账簿或所选原行已变化")
+        return info["source_id"]
+
+    def require_projection(self, case_id, canvas_id=None):
+        """Authorize a full-case view inside its actual snapshot, including a new read after memory relief."""
+        from app import db
+        from .cases import ServiceError
+
+        try:
+            source = self.bind_live(case_id, self.canvas_id if canvas_id is None else canvas_id)
+        except (HTTPException, ServiceError, RuntimeError, OSError, ValueError, KeyError, TypeError):
+            raise HTTPException(403, "账簿范围已失效") from None
+        # A borrowed case or a package with other sources must not obtain this view.
+        if self.canvas_id and not db.q_raw("select 1 from canvases where case_id=? and id=?",
+                                            [case_id, self.canvas_id]):
+            raise HTTPException(403, "账簿画布已失效")
+        if db.q_raw("""select 1 from import_sources where case_id=? and source_id<>?
+                union all
+                select 1 from flows f where f.case_id=? and not exists (
+                    select 1 from flow_sources s where s.case_id=f.case_id
+                    and s.flow_id=f.id and s.source_id=?)
+                limit 1""", [case_id, source, case_id, source]):
+            raise HTTPException(403, "账簿范围已失效")
 
     def permits_http(self, scope):
         """The owner profile exposes only the ordinary actions needed by this case."""
@@ -166,20 +188,9 @@ class BookScope:
             if (query.get("case_id") != [str(self.case_id)]
                     or "canvas_id" in query and query["canvas_id"] != [str(self.canvas_id)]):
                 return False
-            try:
-                self.bind_live(self.case_id, self.canvas_id)
-            except (HTTPException, RuntimeError):
-                return False
-            bound = json.loads((self.directory / "pair-live.json").read_bytes())["source_id"]
-            # The UI's case readers project the whole scoped case. A borrowed
-            # case or a package with other sources must not obtain that view.
-            return not db.q_raw("""select 1 from import_sources
-                    where case_id=? and source_id<>?
-                union all
-                select 1 from flows f where f.case_id=? and not exists (
-                    select 1 from flow_sources s where s.case_id=f.case_id
-                    and s.flow_id=f.id and s.source_id=?)
-                limit 1""", [self.case_id, bound, self.case_id, bound])
+            # Only the route, exact owner and existence of a binding are
+            # known here. The handler checks the live ledger before it reads.
+            return (self.directory / "pair-live.json").is_file()
         if method == "DELETE" and path == "/api/context/review":
             query = parse_qs(scope["query_string"].decode("ascii"), keep_blank_values=True)
             return query.get("case_id") == [str(self.case_id)] and query.get("canvas_id") == [str(self.canvas_id)]

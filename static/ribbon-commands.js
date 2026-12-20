@@ -7,8 +7,12 @@
   const availability = new Map();
   const selected = () => [...(state.graphSelection?.ids || [])];
   const selectedEdge = () => state.graphView.selectedEdge && state.graphView.edgeItems.get(state.graphView.selectedEdge);
-  const ready = () => !!state.caseId && !!state.graph && !state.graphLoading && !layoutJob
-    && !root.FundsCanvasEditor?.history.status().busy;
+  // Withdrawal keeps graphLoading set to lock the retired graph. Only the
+  // current opener owns work in flight; the gap between attempts is idle.
+  const waitingForRetry = () => state.screenRefreshRequired && !state.firstScreen;
+  const retryReason = () => state.screenFailed ? '请点击“查询”重试，成功后仍为只读' : '刷新失败，请点击“查询”重试';
+  const graphReady = () => !!state.caseId && !!state.graph && !state.graphLoading && !state.firstScreen && !state.screenRefreshRequired;
+  const ready = () => graphReady() && !layoutJob && !root.FundsCanvasEditor?.history.status().busy;
   const currentGesture = gesture => gesture && gesture.graph === state.graph && gesture.view === state.graphView
     && isCurrentCase(gesture.context);
   const inspectingAllowed = () => ready() && !state.graphSelection?.status?.().dragging
@@ -89,10 +93,12 @@
         link.href=`/analysis?case_id=${encodeURIComponent(state.caseId)}&algorithm=${encodeURIComponent(link.dataset.analysisAlgorithm)}`;
       }
     }
-    const cameraReady=graphCameraInteractionAllowed();
-    const nextStatus = JSON.stringify([ids.length,!!edge,!ready(),cameraReady]);
+    const retry = waitingForRetry() ? retryReason() : '', available = ready();
+    const status = { selectionCount: ids.length, edgeSelectionCount: edge ? 1 : 0,
+      busy: !retry && !available, cameraReady: !retry && graphCameraInteractionAllowed(), retryReason: retry };
+    const nextStatus = JSON.stringify(status);
     if (lastStatus !== nextStatus) {
-      root.FundsRibbon.setStatus({selectionCount:ids.length,edgeSelectionCount:edge ? 1 : 0,busy:!ready(),cameraReady}); lastStatus=nextStatus;
+      root.FundsRibbon.setStatus(status); lastStatus = nextStatus;
     }
     const hasNodes = !!state.graphView.index?.nodeIds.size;
     for (const command of ['selectAll','invertSelection','findNode']) enable(command, hasNodes);
@@ -116,8 +122,8 @@
     ]) {
       const button = $('#' + id);
       if (!button) continue;
-      button.disabled = !ready() || !allowed;
-      button.setAttribute('aria-description', button.disabled ? !ready() ? '画布正在更新' : reason : '');
+      button.disabled = !available || !allowed;
+      button.setAttribute('aria-description', retry || (!available ? '画布正在更新' : !allowed ? reason : ''));
     }
     for (const command of ['edgeColor','edgeDash']) enable(command, !!edge);
     enable('edgeWidth', !!edge && !p.amountWidth.enabled);
@@ -144,7 +150,7 @@
       root.FundsRibbon.setValues({amountWidthCk:p.amountWidth.enabled});
       if (p.amountWidth.currency !== null) root.FundsRibbon.setValues({widthCurrency:currencyOption(p.amountWidth.currency)});
     }
-    const widthCk = $('#amountWidthCk'); if (widthCk) widthCk.disabled = !ready() || !$('#widthCurrency')?.options.length;
+    const widthCk = $('#amountWidthCk'); if (widthCk) widthCk.disabled = !available || !$('#widthCurrency')?.options.length;
     const labelValues = selectedLabelValues(ids, edge);
     const edgeStyle = edge ? p.edgeStyles[edgeKey(edge.getModel())] || {} : {};
     const nodeValues={};
@@ -180,6 +186,8 @@
   function filterBlocker(ignoreHistory = false) {
     const context = caseContext();
     if (!context.caseId || !state.graph) return '请先打开案件画布';
+    if (waitingForRetry()) return retryReason();
+    if (state.firstScreen) return '画布正在更新';
     if (root.FundsDataToolsActions?.blocked(context) || root.FundsMainAccountsActions?.blocked(context)) return '案件资料操作尚未结束，请先完成或核对';
     const cases = caseWorkspace?.status(), canvas = root.FundsCanvasActions?.status(), exported = exportWorkspace?.status();
     if (cases?.pending || cases?.phase === 'unknown' || canvas?.pending || canvas?.unknown || exported?.pending || batchView.deleting) return '案件或画布正在处理，请稍后应用';
@@ -194,7 +202,7 @@
     relationFilter = root.FundsRelationFilter.create({
       read: () => ({ binding: JSON.stringify(caseContext()), filter: state.presentation.relationFilter,
         graph: root.FundsInvestigation?.displayGraph?.(state.lastGraph) || state.lastGraph, presentation: state.presentation, visibleIds: state.graphView.visibleIds,
-        view: state.graphView, currencies: relationChoices, ready: !!state.caseId && !!state.graph && !state.graphLoading }),
+        view: state.graphView, currencies: relationChoices, ready: graphReady() }),
       preview: (filter, snapshot) => {
         const result = FundsGraphPresentation.displayData(snapshot.graph, { ...snapshot.presentation, relationFilter: filter }, snapshot.visibleIds);
         return { nodes: result.stats.visibleNodes, edges: result.stats.visibleEdges };
@@ -323,16 +331,18 @@
     return false;
   }
   async function execute(command,value) {
+    const shell=$('#workspace')?.fundsWorkspaceShell;
+    if(command==='toggleSidebar'){shell?.setSidebarCollapsed(!shell.getState().sidebarCollapsed);return true;}
+    if(command==='focusCanvas'&&shell){shell.toggleFocus();return true;}
+    const cameraCommand=['zoomIn','zoomOut','zoomReset','fitSelection','focusSelection','locateNew'].includes(command);
+    // Menu, keyboard and radial commands can arrive after their last DOM sync.
+    if (waitingForRetry() || (state.firstScreen && !cameraCommand)) return false;
     if (['createGroup','addToGroup','manageGroups','findGraphPaths','timeWindow','timePlayback','nodeShape','nodeIcon'].includes(command)) return root.FundsInvestigation?.execute(command);
     if (command === 'labelUnderline') return root.FundsCanvasDisplay?.setUnderline(value);
     if (command === 'fixLayout' || command === 'unfixLayout') return root.FundsCanvasDisplay?.setPinned(command === 'fixLayout');
     if (command === 'presetDefault' || command === 'presetReport') return root.FundsCanvasDisplay?.preset(command === 'presetReport' ? 'report' : 'default');
     if (command === 'findNode') return root.FundsNodeFinderActions?.search(value) ?? false;
     if (command === 'canvasAction') return executeCanvasAction(value);
-    const shell=$('#workspace')?.fundsWorkspaceShell;
-    if(command==='toggleSidebar'){shell?.setSidebarCollapsed(!shell.getState().sidebarCollapsed);return true;}
-    if(command==='focusCanvas'&&shell){shell.toggleFocus();return true;}
-    const cameraCommand=['zoomIn','zoomOut','zoomReset','fitSelection','focusSelection','locateNew'].includes(command);
     if (!(cameraCommand?graphCameraInteractionAllowed():ready())) { sync(); return false; }
     const ids=selected(),edge=selectedEdge();
     if (command === 'traceEdge') {
@@ -378,7 +388,7 @@
       const confirmed=await confirmFeedback({title:data.kind==='source_ledger'?'移出来源记账关系？':'移出该关系？',
         message:`将移出「${sourceName} → ${targetName}」关系下的 ${flowIds.length} 条已追踪记录。原始流水保留，可通过撤销恢复。`,
         accept:'移出关系',danger:true,scope:context});
-      if(!confirmed||!isCurrentCase(context)||state.graphView.selectedEdge!==key)return false;
+      if(!confirmed||!isCurrentCase(context)||!ready()||state.graphView.selectedEdge!==key)return false;
       return await untrackFlows(flowIds)===true;
     }
     if(command==='removeNodeFromCanvas'){
@@ -396,7 +406,7 @@
       const confirmed=await confirmFeedback({title:'从图谱移出账户？',
         message:`将移出「${name}」关联的 ${flowIds.length} 条已追踪记录。原始流水保留，可通过撤销恢复。`,
         accept:'移出图谱',danger:true,scope:context});
-      if(!confirmed||!isCurrentCase(context)||!state.graphView.nodeItems?.has(id))return false;
+      if(!confirmed||!isCurrentCase(context)||!ready()||!state.graphView.nodeItems?.has(id))return false;
       if(fingerprint(nodeRelatedIds(id))!==before){toast('图谱已变化，请重新打开菜单确认移出范围','err');return false;}
       return await untrackFlows(flowIds)===true;
     }

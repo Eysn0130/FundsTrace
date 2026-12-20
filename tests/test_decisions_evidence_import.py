@@ -378,7 +378,7 @@ def test_schema_closes_each_column_key_to_the_question_candidates():
     ("compare_columns", {"column": 2}, [5, 2], 'compare_columns 参数只要 column、other，例：{"column": 2, "other": 5}。'),
     ("compare_columns", {"column": 2, "other": 5}, [2], "本题可查的列不足2列，不能用 compare_columns。"),
     ("declarations", {"column": 2}, [5, 2], "declarations 不带参数，传 {}。"),
-    ("lookup", {}, [5, 2], "没有工具 lookup；可用：column_profile、compare_columns、declarations、direction_balance。"),
+    ("lookup", {}, [5, 2], "没有这个工具，可用：column_profile、compare_columns、declarations、direction_balance。"),
 ])
 def test_a_wrong_call_gets_one_line_saying_what_to_send(name, target, columns, message):
     with pytest.raises(evidence_import.ArgumentError) as raised:
@@ -442,6 +442,21 @@ def test_tools_read_the_bound_region_of_a_ready_preview_and_refuse_a_moved_previ
     assert profile.numbers["rows"] == 3
     with pytest.raises(evidence.Unavailable):
         evidence_import.TOOLS["declarations"].run({**binding, "preview_revision": "0" * 64}, {})
+
+
+def test_every_cached_tool_checks_retained_bytes_even_at_the_same_size(client, make_case, tmp_path):
+    binding = _binding(preview(client, make_case(), _ORIGINAL))
+    source = tmp_path / "data" / "uploads" / (binding["import_id"] + ".csv")
+    assert source.read_bytes() == _ORIGINAL
+    tools = [("column_profile", {"column": 3}), ("compare_columns", {"column": 2, "other": 3}),
+             ("direction_balance", {"column": 3}), ("declarations", {})]
+    before = [evidence_import.TOOLS[name].run(binding, args) for name, args in tools]
+    source.write_bytes(_ORIGINAL.replace(b",J,", b",X,"))
+    for name, args in tools:
+        with pytest.raises(evidence.Unavailable, match="stale"):
+            evidence_import.TOOLS[name].run(binding, args)
+    source.write_bytes(_ORIGINAL)
+    assert [evidence_import.TOOLS[name].run(binding, args) for name, args in tools] == before
 
 
 def test_a_later_page_reads_the_sheet_head_not_the_previous_page(client, make_case):

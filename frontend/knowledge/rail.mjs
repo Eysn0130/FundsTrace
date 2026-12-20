@@ -52,14 +52,30 @@ function install(){
   if(window.fundsWorkbenchReady)idle()
   else window.addEventListener('funds-trace:workbench',idle,{once:true})
 
+  let navigation=0
   nav.registerPage('knowledge',{element:host,shown(active){
+    const request=++navigation
     if(handlers.shown)return handlers.shown(active)
-    if(active)load().then(()=>handlers.shown?.(nav.page==='knowledge')).catch(()=>{})
+    if(active)load().then(()=>{
+      if(request===navigation&&nav.page==='knowledge')handlers.shown?.(true)
+    }).catch(()=>{})
   }})
   // Called in the Agent frame's capture phase: the link is claimed (preventDefault) before anything loads.
   window.FundsKnowledgeLocate=(caseId,event)=>{
     const target=sourceLink(event,window.location.origin)
-    if(target)load().then(()=>handlers.locate?.(caseId,target)).catch(()=>{})
+    if(!target||nav.page!=='home')return
+    const context=caseContext(),node=/** @type {Element} */(event.target)
+    const doc=node.ownerDocument
+    if(String(context.caseId)!==caseId)return
+    if(target.legacy){
+      window.FundsFeedback.notify({scope:context,severity:'warning',dedupeKey:'knowledge:legacy',title:'旧引文无法核对来源，请重新查证。'})
+      return
+    }
+    const request=++navigation
+    load().then(()=>{
+      if(request===navigation&&isCurrentCase(context,false)&&node.isConnected&&doc.defaultView?.document===doc)
+        handlers.locate?.(caseId,target)
+    }).catch(()=>{})
   }
   // Nothing can be unsaved before the desk has loaded.
   window.FundsKnowledgeSaveDraft=async()=>handlers.saveDraft?handlers.saveDraft():true

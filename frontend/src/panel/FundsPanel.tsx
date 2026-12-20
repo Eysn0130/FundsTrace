@@ -38,8 +38,8 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const { context, client, actions } = session;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
-  const [stats, setStats] = useState<CaseStats | null>(null);
-  const [page, setPage] = useState<FlowPage | null>(null);
+  const [ledgerRead, setLedgerRead] = useState<{ stats: CaseStats; page: FlowPage; revision: number } | null>(null);
+  const { stats, page } = ledgerRead?.revision === revision ? ledgerRead : { stats: null, page: null };
   const [loading, setLoading] = useState(false);
   const ledger = useRef<HTMLDivElement>(null);
   const accountInput = useRef<HTMLInputElement>(null);
@@ -72,11 +72,21 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const controller = new AbortController(); let live = true, correctingPage = false;
     const unlink = linkAbortSignal(session.signal, controller);
     if (controller.signal.aborted) return unlink;
-    setPage(null); setStats(null); setSelectedFlow(null); setLoading(true); setError('');
-    Promise.all([runUnlessAborted(controller.signal, () => client.stats(controller.signal)), runUnlessAborted(controller.signal, () => client.flows(filters, controller.signal))])
-      .then(([nextStats, nextPage]) => {
+    setLedgerRead(null); setSelectedFlow(null); setLoading(true); setError('');
+    // The two endpoints can straddle a commit. Retry the submitted pair,
+    // never an edited draft or just the response that happened to finish first.
+    const read = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const [nextStats, nextPage] = await Promise.all([
+          runUnlessAborted(controller.signal, () => client.stats(controller.signal)),
+          runUnlessAborted(controller.signal, () => client.flows(filters, controller.signal)),
+        ]);
         if (!live || controller.signal.aborted) return;
         if (nextStats.case_id !== context.caseId || nextPage.case_id !== context.caseId || nextPage.items.some(row => row.case_id !== context.caseId)) throw new Error('返回的案件与当前案件不一致，请重新加载。');
+        // Older hosts may omit both optional revisions.
+        const stamp = nextPage.analysis_revision ?? null;
+        if ((nextStats.analysis_revision ?? null) !== stamp ||
+            nextPage.items.some(row => row.analysis_revision != null && row.analysis_revision !== stamp)) continue;
         // A withdrawal may retire the saved page while this case is hidden.
         // Re-read only the submitted query, never the text still being edited.
         const lastPage = Math.max(1, Math.ceil(nextPage.total / nextPage.page_size));
@@ -86,8 +96,12 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           return;
         }
         if (nextPage.total && !nextPage.items.length) throw new Error('本页流水未完整返回，请重新加载。');
-        setStats(nextStats); setPage(nextPage);
-      }).catch(reason => { if (live && !controller.signal.aborted && reason.name !== 'AbortError') setError(reason.message); })
+        setLedgerRead({ stats: nextStats, page: nextPage, revision });
+        return;
+      }
+      throw new Error('案件汇总与流水修订不一致，请重新加载。');
+    };
+    void read().catch(reason => { if (live && !controller.signal.aborted && reason.name !== 'AbortError') setError(reason.message); })
       .finally(() => { if (live && !controller.signal.aborted && !correctingPage) setLoading(false); });
     return () => { live = false; unlink(); controller.abort(); };
   }, [client, context.caseId, filters, reload, session.signal, active, revision]);
@@ -212,9 +226,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {!workspace && <footer className="workspace-footnote">金额保留原始精度，可在流水核对中查看来源。</footer>}
 
     </section>
-    {active && historyOpen && <ImportHistoryDialog key={historyImportId ?? 'recent'} target={context} client={client} scopeSignal={session.signal} importId={historyImportId} actions={actions} onShowAll={openHistory} onClose={() => { setHistoryOpen(false); setHistoryImportId(undefined); setReload(value => value + 1); }} onOpen={session => { setImportOpen(true); setResumeSession(session); setReturnToHistory(true); setHistoryOpen(false); }} />}
+    {active && historyOpen && <ImportHistoryDialog key={JSON.stringify([historyImportId, revision])} target={context} client={client} scopeSignal={session.signal} importId={historyImportId} actions={actions} onShowAll={openHistory} onClose={() => { setHistoryOpen(false); setHistoryImportId(undefined); setReload(value => value + 1); }} onOpen={session => { setImportOpen(true); setResumeSession(session); setReturnToHistory(true); setHistoryOpen(false); }} />}
     {importOpen && <ImportDialog key={resumeSession?.import_id ?? 'new'} target={context} client={client} scopeSignal={session.signal} resume={resumeSession} settlementHint={workspace?.importSettlement} actions={actions} active={active} onClose={closeImport} onImported={() => setReload(value => value + 1)} onOpenImport={openOriginalImport} onOpenNewImport={openImport} />}
-    {active && selectedFlow && <Modal title="流水核对" className="modal verification-dialog" onClose={() => setSelectedFlow(null)}>
+    {active && page && selectedFlow && <Modal title="流水核对" className="modal verification-dialog" onClose={() => setSelectedFlow(null)}>
       <FlowDetails row={selectedFlow} caseName={context.name} />
       <FlowSources key={`${selectedFlow.case_id}:${selectedFlow.id}`} caseId={selectedFlow.case_id} flowId={selectedFlow.id} client={client} scopeSignal={session.signal} actions={actions} />
       <footer className="modal-footer"><button className="button primary" onClick={() => setSelectedFlow(null)}>核对完成</button></footer>

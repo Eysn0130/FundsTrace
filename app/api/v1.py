@@ -19,7 +19,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadRevertRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import DecisionReasonClasses
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
@@ -144,8 +144,10 @@ def source_metadata(case_id: CaseId, source_id: ImportId):
 
 
 @router.delete("/cases/{case_id}/sources/{source_id}/operation", response_model=WithdrawnImport, operation_id="v1_withdraw_source")
-def withdraw_source(case_id: CaseId, source_id: ImportId, expected_batch_id: str = Query(..., pattern=r"^[1-9][0-9]{0,18}$")):
-    return imports.withdraw_source(case_id, source_id, expected_batch_id)
+def withdraw_source(case_id: CaseId, source_id: ImportId, request: Request,
+                    expected_batch_id: str = Query(..., pattern=r"^[1-9][0-9]{0,18}$")):
+    return imports.withdraw_source(case_id, source_id, expected_batch_id,
+                                   operation_id=request.headers.get("X-FundsTrace-Withdrawal"))
 
 
 @router.post("/cases/{case_id}/mirror-decisions", response_model=MirrorDecisionResult, operation_id="v1_mirror_decision")
@@ -327,8 +329,8 @@ def reread_status(case_id: CaseId):
 
 
 @router.post("/cases/{case_id}/reread/revert", response_model=RereadStatus, operation_id="v1_reread_revert")
-def reread_revert(case_id: CaseId):
-    return upgrade_reread.revert(int(case_id))
+def reread_revert(case_id: CaseId, body: RereadRevertRequest):
+    return upgrade_reread.revert(int(case_id), expected_revision=body.expected_revision)
 
 
 @router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply")

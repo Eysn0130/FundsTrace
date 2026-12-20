@@ -400,7 +400,8 @@ def test_an_fx_upgrade_waits_for_a_changed_mapping_but_can_revert_an_equivalent_
         assert [r["amount"] for r in rows if r["currency"] == currency] == ["1.00"] * count
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     if same:
-        assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+        from test_upgrade_reread import revert_current
+        assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
         cold_reopen(database)
         assert facts(database, case) == before
     assert client.get(base + "/imports/" + view["import_id"]).raise_for_status().json()["result"] == receipt

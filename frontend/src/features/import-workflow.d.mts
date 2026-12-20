@@ -2,6 +2,7 @@ import type { ColumnUseDecisions, ImportJob, ImportPreview, ImportSession } from
 import type { FundsCaseClientV1, FundsCaseContextV1 } from '../panel/host';
 import type { FundsFeedbackPort } from '../feedback/Feedback';
 
+export function sourceIssueMessage(code: string): string;
 export type ImportPhase = 'queued' | 'uploading' | 'previewing' | 'ready' | 'committing' | 'polling' | 'done' | 'failed' | 'unknown' | 'skipped';
 export interface ImportItem {
   id: string; filename: string; directory: boolean; phase: ImportPhase; importId: string | null;
@@ -24,10 +25,12 @@ export interface ImportItem {
   columnsPending?: number;
   checkedColumns?: string[];
   columnError?: string;
+  columnHistory?: boolean;
   autoHeld?: boolean;
   replacement?: { batchId: string; rowsChanged: boolean };
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
+export function canWithdrawColumn(row: ColumnUseDecisions['decisions'][number]): boolean;
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
 /** Folder requests to send, or null when the folder is over one request's limits (ask for a ZIP). */
 export function folderBatches<T extends { size: number }>(files: T[]): T[][] | null;

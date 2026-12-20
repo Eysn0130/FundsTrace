@@ -13,7 +13,7 @@ runtime could not serve costs no model call and is asked on its next trigger.
 """
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 import logging
@@ -27,6 +27,7 @@ from ... import db
 from ..desktop_model_trial import _RECHECK, Choice, ProviderError, keeping_first_answers
 from . import registry
 from .gates import FIRST, Gate
+from .knowledge_review import ReviewLibrary
 
 
 _log = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ OVER_BUDGET = "input_over_budget"
 SUGGESTION_ONLY = "suggestion_only"
 # The check completed. Its calibration permits a suggestion, pending a qualified write rule.
 registry.register_reasons({SUGGESTION_ONLY}, kind="improvable")
+registry.register_reasons({"review_evidence_missing"})
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
@@ -77,10 +79,12 @@ class Decision:
     counts: Mapping[str, int]
     material_sha256: str
     payload: Any = None
-    # The first round of review, when it was asked: its option code (None for
-    # an invalid reply) and the two-of-three gate.
+    wiki: ReviewLibrary = field(default_factory=ReviewLibrary, repr=False, compare=False, kw_only=True)
+    # On cards, keep the blind option separate from the investigated conclusion.
+    # Import suggestions use review for the option shown for confirmation.
     review: str | None = None
     review_gate: Gate | None = None
+    investigation: Choice | None = None
 
 
 @dataclass(eq=False)
@@ -518,6 +522,13 @@ class DecisionQueue:
         if not isinstance(decision, Decision) or set(decision.first) != set(FIRST):
             raise ValueError("decision answer must be a Decision with both first answers")
         gate = decision.review_gate or decision.gate
+        # A historical blind tally is never a publication grant. Import staging
+        # has its own confirmation-only path and cannot publish card decisions.
+        if (decision.review_gate is not None and gate.passed and not item.suggestion_only
+                and (not isinstance(gate, Gate) or decision.investigation is None
+                     or decision.investigation.choice != gate.choice or item.authorize is None)):
+            gate = Gate(False, None, "review_evidence_missing")
+            decision = replace(decision, review_gate=gate)
         if not gate.passed:
             if self._gave_way(runtime, item, gate.reason):
                 return
@@ -528,9 +539,11 @@ class DecisionQueue:
         # borrows write headroom first, outside the transaction, and a large case asks the models to make
         # way, which never waits for anything (this item's lease has already ended).
         try:
-            with db.case_headroom("decision_adopt", item.case_id), db.transaction():
+            with decision.wiki.lock(), db.case_headroom("decision_adopt", item.case_id), db.transaction():
                 if (cut := self._cut_reason(item)) is not None:
                     raise _Refused(cut)
+                if not decision.wiki.valid_for(item.case_id):
+                    raise _Refused("stale")
                 if item.evidence() != item.snapshot:
                     raise _Refused("evidence_changed")
                 refused = item.authorize(decision) if item.authorize is not None else None

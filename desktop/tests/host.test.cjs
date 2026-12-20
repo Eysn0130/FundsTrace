@@ -746,11 +746,13 @@ test('empty-case minimap disables camera commands while preserving disclosure an
   run('selectCase(2)');
   assert.equal(wrap.classList.contains('case-empty'), true, 'case selection revokes the previous graph before statistics arrive');
   assert.ok(camera.every(control => control.disabled), 'empty/loading graph cannot receive camera commands');
+  assert.equal(node('#emptyHint').style.display, 'none', 'a case in flight has no verified zero');
   assert.equal(button.disabled, false); assert.equal(toggle.disabled, false, 'disclosure remains usable');
   assert.equal(button.attributes['aria-pressed'], 'true');
   assert.equal(panel.hidden, false, 'the capsule stays available across case changes');
   stats.resolve({ flows: 3 }); await pending;
   assert.equal(wrap.classList.contains('case-empty'), true, 'late results from the old case cannot restore its graph');
+  assert.equal(node('#emptyHint').style.display, 'none', 'the old result cannot establish emptiness either');
   assert.ok(camera.every(control => control.disabled));
   populated();
   assert.equal(wrap.classList.contains('case-empty'), false);

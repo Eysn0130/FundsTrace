@@ -1,6 +1,6 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react'
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react'
 import {BlockNoteView} from '@blocknote/mantine'
-import {filterSuggestionItems} from '@blocknote/core/extensions'
+import {filterSuggestionItems, SuggestionMenu} from '@blocknote/core/extensions'
 import {zh} from '@blocknote/core/locales'
 import {
   BasicTextStyleButton, BlockTypeSelect, blockTypeSelectItems, DragHandleMenu, FormattingToolbar,
@@ -32,10 +32,28 @@ function Format(){
 }
 const BlockActions=()=><DragHandleMenu><RemoveBlockItem>删除此块</RemoveBlockItem></DragHandleMenu>
 const Handle=()=><SideMenu dragHandleMenu={BlockActions}/>
+// The workbench stops editor keystrokes at its shadow host. Let the Wiki
+// picker see Escape before that boundary without deleting the typed query.
+const wikiPopover={useDismissProps:{capture:{escapeKey:true}}}
 
 export function RichNote({initial,book,own,disabled,update,follow,methods,autoFocus}){
   const node=useRef(null)
   const editor=useMemo(()=>newEditor(initial),[])
+  const lastDoc=useRef(editor.prosemirrorState.doc)
+  useLayoutEffect(()=>{
+    // Changing BlockNoteView's editable prop remounts its DOM while a
+    // closing suggestion menu still measures it. Lock the mounted view.
+    const menu=editor.getExtension(SuggestionMenu)
+    if(disabled&&menu.shown())menu.closeMenu()
+    editor.isEditable=!disabled
+  },[editor,disabled])
+  function changed(){
+    // The editable setter also emits an update, even without a document edit.
+    const doc=editor.prosemirrorState.doc
+    if(doc===lastDoc.current||!editor.isEditable)return
+    lastDoc.current=doc
+    update(writeBlocks(editor))
+  }
   const [ime,setIme]=useState(false)
   /** @returns {'dark'|'light'} */
   const theme=()=>document.documentElement.dataset.ftTheme==='dark'?'dark':'light'
@@ -102,13 +120,13 @@ export function RichNote({initial,book,own,disabled,update,follow,methods,autoFo
         e.preventDefault();e.stopPropagation()
       }
     }}>
-    <BlockNoteView editor={editor} theme={color} editable={!disabled} onChange={()=>update(writeBlocks(editor))}
+    <BlockNoteView editor={editor} theme={color} onChange={changed}
       formattingToolbar={false} sideMenu={false} slashMenu={false} linkToolbar={false} emojiPicker={false} filePanel={false}>
       {!ime&&<FormattingToolbarController formattingToolbar={Format}/>}
       <SideMenuController sideMenu={Handle}/>
       <SuggestionMenuController triggerCharacter="/" getItems={insertion}/>
-      <SuggestionMenuController triggerCharacter="[[" getItems={suggestions}/>
-      <SuggestionMenuController triggerCharacter="@" getItems={suggestions}/>
+      <SuggestionMenuController triggerCharacter="[[" getItems={suggestions} floatingUIOptions={wikiPopover}/>
+      <SuggestionMenuController triggerCharacter="@" getItems={suggestions} floatingUIOptions={wikiPopover}/>
     </BlockNoteView>
   </div>
 }

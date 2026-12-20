@@ -329,7 +329,11 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
     # The restored revision owns its old IDs again. The undone reread keeps
     # its separate historical receipt, without becoming another active batch.
     base = f"/api/v1/cases/{cid}"
-    assert client.post(f"{base}/reread/revert").json()["state"] == "reverted"
+    available = client.get(f"{base}/reread").raise_for_status().json()
+    assert available["revert_available"] and available["revert_revision"]
+    assert client.post(f"{base}/reread/revert").status_code == 422
+    confirmed = client.post(f"{base}/reread/revert", json={"expected_revision": available["revert_revision"]})
+    assert confirmed.raise_for_status().json()["state"] == "reverted"
     revision = client.get(f"{base}/stats").json()["analysis_revision"]
     assert revision and revision not in {rows[0]["analysis_revision"], current[0]["analysis_revision"]}
     assert sorted(flows(client, cid), key=lambda row: row["trade_no"]) == [

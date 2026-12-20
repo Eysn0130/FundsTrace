@@ -1,5 +1,6 @@
 """Import 2+1 after a ready preview, end to end through the model runtime's stub
 (loopback answer servers, no model process). Synthetic originals only."""
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
@@ -48,6 +49,27 @@ def serve(answer, seen):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+@contextmanager
+def first_endpoints(choose):
+    """Exercise the real native transport on both sides of a scripted review."""
+    def answer(port, text):
+        body = json.loads(text)
+        question = body["questions"]["choice"]
+        return choose(roles[port], body["state"], question["instructions"], question["criteria"])
+
+    roles, servers, seen = {}, [], []
+    try:
+        for tag in ("d1-2b", "d3-nano"):
+            server = serve(answer, seen)
+            servers.append(server)
+            roles[server.server_port] = tag
+        yield {tag: ("127.0.0.1", port) for port, tag in roles.items()}
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
 
 
 @pytest.fixture

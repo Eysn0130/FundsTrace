@@ -192,7 +192,7 @@ export function ListPane({book,desk,view,query,setQuery,sort,setSort,select,orig
             {p.pending&&<ReviewPendingIcon className="warn" weight="fill" size={15} aria-hidden={!compact || undefined} aria-label={compact?'待核对':undefined}/>}</span>
           {!compact&&<><span className="snippet"><Mark query={query}>{snippet(p.summary||p.label,query).slice(0,200)}</Mark></span>
             <span className="item-meta"><Type p={p} size={14}/>
-              {p.pending?<span className="warn">待核对</span>:p.reviewed?<span>已保留摘录</span>:desk.tags[p.id]?.length?<span className="clip"># {desk.tags[p.id][0]}</span>:
+              {p.pending?<span className="warn">待核对</span>:p.reviewed?<span>已保留摘录</span>:p.edited?<span>用户修订</span>:desk.tags[p.id]?.length?<span className="clip"># {desk.tags[p.id][0]}</span>:
                 <span>{p.navigation?'按类型浏览':p.refs.length?p.refs.length+' 份原文':p.degree+' 个关联'}</span>}
               <time title={'更新于 '+fullDate(p.updated_at)}>{updateTime(p.updated_at)}</time>
             </span>

@@ -272,7 +272,8 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
         assert not _observations(client, case)
     else:
         assert result == receipt
-        assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+        from test_upgrade_reread import revert_current
+        assert revert_current(client, case).raise_for_status().json()["state"] == "reverted"
         cold_reopen(database)
         assert facts(database, case) == before
 

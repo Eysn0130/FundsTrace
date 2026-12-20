@@ -34,10 +34,10 @@ import zlib
 
 from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
     table_tiered_headers
-from .evidence import Finding, Tool, Unavailable, render
+from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
 
-VERSION = "evidence-import-v2"
+VERSION = "evidence-import-v11"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -174,7 +174,7 @@ def _column(region, column):
     if type(column) is not int or column not in region.headings:
         columns = sorted(region.headings)
         listed = "、".join(map(str, columns[:20])) + ("等" if len(columns) > 20 else "")
-        raise ArgumentError(f"第{column}列不在本表区内，本表区的列：{listed}。")
+        raise ArgumentError(f"所选列不在本表区内，本表区的列：{listed}。")
     return column
 
 
@@ -200,6 +200,23 @@ def _fit(head, parts, tail, limit):
             cut_text, cut = render(text, limit)
             return cut_text, cut or dropped > 0, shown
         shown -= 1
+
+
+class _ColumnValues(Finding):
+    """The reader rendered a nonblank physical value, not just a count or position.
+
+    This is evidence for a column hint only. It does not change gateway
+    correction rights or substitute for the whole-column check.
+    """
+    __slots__ = ()
+
+
+def shows_column(finding, target, column):
+    if not isinstance(finding, (_ColumnValues, OriginalCells)) or finding.truncated:
+        return False
+    return any(member == target["member_path"] and col == column
+               and target["header_row"] < row <= target["region_last_row"]
+               for member, row, col in finding.cited)
 
 
 def column_profile(region, column):
@@ -238,7 +255,8 @@ def column_profile(region, column):
     numbers.update({f"length_{length}": lengths[length] for length in common})
     cited = ((region.member_path, region.header_row, column),) + tuple(
         (region.member_path, first[value], column) for value in top[:shown])
-    return Finding(text, numbers, cited, cut)
+    result = _ColumnValues if any(len(value) <= _VALUE_CHARS for value in top[:shown]) else Finding
+    return result(text, numbers, cited, cut)
 
 
 def compare_columns(region, left, right):
@@ -441,7 +459,8 @@ def direction_balance(region, column):
     basis = sorted(other for other, field in region.decided.items() if field in _CHAIN_FIELDS and other != column)
     cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
         (region.member_path, first[value], column) for value in values[:shown])
-    return Finding(text, numbers, cited, cut)
+    result = _ColumnValues if any(0 < len(value) <= _VALUE_CHARS for value in values[:shown]) else Finding
+    return result(text, numbers, cited, cut)
 
 
 def chain_steps(entries):
@@ -692,7 +711,7 @@ def _load(session, member_path, header_row, last):
                   written=written, accepted_rows=accepted, doubted=doubted)
 
 
-def _read(binding, *, allow_committed=False):
+def _read(binding, *, allow_committed=False, explain_source=False):
     """The region a binding names, read whole from the retained original of the bound preview.
 
     The preview revision is checked before and after the read and on every
@@ -711,6 +730,14 @@ def _read(binding, *, allow_committed=False):
     key = tuple(binding[name] for name in _BOUND)
     case_id, import_id, revision, digest, member_path, header_row, last = key
 
+    def unavailable(error, reason):
+        # The field history consumer must distinguish an observed file
+        # conflict from a stale choice, even on the final cache-hit check.
+        if explain_source and isinstance(error, ServiceError) and error.code in (
+                "source_missing", "source_changed", "source_unreadable", "reread_source_changed"):
+            raise error
+        raise Unavailable(reason) from None
+
     def current():
         try:
             session = imports._session(case_id, import_id)
@@ -718,13 +745,12 @@ def _read(binding, *, allow_committed=False):
                 # Only the program's late shape check can read this source.
                 # MCP and the ordinary preview endpoints retain ready-only grants.
                 from . import import_queue
-                if import_queue._bound_revision(session) != revision:
+                if import_queue._bound_revision(session, explain=explain_source) != revision:
                     raise Unavailable("stale")
-                imports._source(session)
             else:
                 import_ready_evidence.require_revision(session, revision)
-        except ServiceError:
-            raise Unavailable("stale") from None
+        except ServiceError as error:
+            unavailable(error, "stale")
         if session["sha256"] != digest:
             raise Unavailable("stale")
         return session
@@ -732,14 +758,22 @@ def _read(binding, *, allow_committed=False):
     session = current()
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
-    if cached is None:
+    missing = cached is None
+    if missing:
         try:
             cached = _load(session, member_path, header_row, last)
         except Unavailable:
             raise
-        except (*_READ_ERRORS, ServiceError):
-            raise Unavailable("source_unreadable") from None
-        current()
+        except (*_READ_ERRORS, ServiceError) as error:
+            unavailable(error, "source_unreadable")
+    # Verify the retained bytes even on a hit. The preview can be replaced
+    # while the file is being read, so check the revision again afterwards.
+    try:
+        imports._source(session)
+    except ServiceError as error:
+        unavailable(error, "stale")
+    current()
+    if missing:
         with _CACHE_LOCK:
             _CACHE[key] = cached
             while len(_CACHE) > _CACHE_SIZE:
@@ -777,7 +811,7 @@ def schema(name, columns):
 def check(name, target, columns):
     """The target as the tool takes it, or ArgumentError naming the fix in one line."""
     if name not in _TARGETS:
-        raise ArgumentError(f"没有工具 {name}；可用：{'、'.join(_TARGETS)}。")
+        raise ArgumentError(f"没有这个工具，可用：{'、'.join(_TARGETS)}。")
     keys, columns = _TARGETS[name], sorted(set(columns))
     if len(columns) < len(keys):
         raise ArgumentError(f"本题可查的列不足{len(keys)}列，不能用 {name}。")
