@@ -150,19 +150,28 @@ def _unit_boundary(text, end, unit):
             or text.startswith(tuple(table_import._IN | table_import._OUT), end))
 
 
-def _separate_amount(prefix, tail):
-    """Both adjacent declarations must be explicit. A label suffix
-    (e.g. 非付款账号) or punctuation alone cannot settle the number."""
+def _account_declaration(prefix, tail):
+    """The label must cover the whole field (not e.g. 非付款账号).
+    A following field needs its own boundary, amount label and value."""
     from ... import table_import
 
     label = re.split("[,;]", prefix)[-1]
+    # Normalize assignments only for this boundary check. ROLE also
+    # participates in the independent proof of a payment instruction.
+    if label.endswith("="):
+        label = label[:-1] + ":"
     if not (_ACCOUNT_LABEL.fullmatch(label) or any(role.fullmatch(label) for role in ROLE.values())):
         return False
+    if not tail.strip():
+        return True
     entry = re.match(r"(?:\s*[,;]|\s)([^,;:=]+)[:=]([^,;]+)", unicodedata.normalize("NFKC", tail))
     if not entry or table_import._norm(entry[1]) not in table_import._ALIASES["amount"]:
         return False
+    # The independent amount need not be a bookable decimal. Check its
+    # written extent without interpreting the value or moving either span.
     value = entry[2].strip()
-    return table_import._money_cell(table_import._plain_amount(value) or value)
+    return (table_import._money_cell(table_import._plain_amount(value) or value)
+            or bool(re.fullmatch(r"[+-]?\d+\s*[元圆圓](?:\s*\d+\s*角)?(?:\s*\d+\s*分)?", value)))
 
 
 def _disputed_extensions(text, own):
@@ -177,10 +186,7 @@ def _disputed_extensions(text, own):
         if not span["fraction"]:
             prefix = "".join(account_keys._unwrapped(text[:span.start()]).split())
             tail = text[span.end():]
-            if tail.strip():
-                if _separate_amount(prefix, tail):
-                    continue
-            elif not prefix or _ACCOUNT_LABEL.search(prefix) or any(role.search(prefix) for role in ROLE.values()):
+            if (not prefix and not tail.strip()) or _account_declaration(prefix, tail):
                 continue
         if _key(text) != key:
             yield span
