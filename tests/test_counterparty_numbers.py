@@ -251,3 +251,19 @@ def test_the_projection_alone_cannot_refute_the_original_grouped_payer(monkeypat
     monkeypatch.setattr(numbers, "own_numbers", lambda *_args: {"6222000010000001"})
     mirror = SimpleNamespace(counterpart="6222000020000002", way="in", ends=ends)
     assert numbers.names_us(1, None, mirror) == "blank"
+
+
+def test_only_a_complete_independent_number_can_rule_out_a_shorter_alias(monkeypatch):
+    alias = "6222000010000001"
+    own = {"9999000011112222", alias}
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: own)
+    for group in ("6222 0000 1000 0001", "０６２２２－００００－１０００－０００１", alias):
+        # A bare longer identifier can share digits with a known alias.
+        longer = group + "20"
+        assert numbers.excludes_own(longer, own)
+        assert numbers.names_us(1, None, SimpleNamespace(counterpart=longer)) == "other"
+        for value in (longer + "块零1分", longer + "块", "1.01 " + longer + "块"):
+            assert not numbers.excludes_own(value, own)
+            assert numbers.names_us(1, None, SimpleNamespace(counterpart=value)) == "blank"
+            assert not numbers.numbers_in([(1, value)], _all, own)
+    assert numbers.excludes_own("6222 0000 2000 0002 20块零1分", own)

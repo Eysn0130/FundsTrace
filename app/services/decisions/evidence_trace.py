@@ -517,7 +517,7 @@ _CELLS_SQL = """select c.source_id,r.record_no,c.heading,c.literal from source_n
     order by c.source_id,r.record_no,c.column_index"""
 
 
-def _contains(text, key):
+def _contains(text, key, *, aliases=()):
     """Whether `text` writes the whole number `key` (separators the identity vocabulary drops ignored), not as
     a part of a longer run of letters and digits."""
     from ... import account_keys
@@ -529,7 +529,7 @@ def _contains(text, key):
     # misses. Folding spaces again could attach an amount to a number.
     if key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS:
         return any(found == key and not counterparty_numbers.multiple_accounts(text[start:end])
-                   for start, end, _, found in counterparty_numbers.runs(text, identity_cards=False))
+                   for start, end, _, found in counterparty_numbers.runs(text, identity_cards=False, own=aliases))
     plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
     start = plain.find(key)
     while start >= 0:
@@ -541,8 +541,12 @@ def _contains(text, key):
     return False
 
 
-def number_occurrences(case_id, number):
-    """All registered places and their roles, before the tool's display limit."""
+def number_occurrences(case_id, number, *, aliases=()):
+    """All registered places and their roles, before the tool's display limit.
+
+    Bind sources conservatively without discarding possible occurrences.
+    The bound lookup withholds spans disputed by the original row's aliases.
+    """
     from ... import account_keys, db
     from . import counterparty_numbers
 
@@ -554,7 +558,7 @@ def number_occurrences(case_id, number):
         if account_keys.spelling_key(value) == key:
             return not (key.isdigit() and counterparty_numbers.multiple_accounts(value))
         # A complete span in a composite cell is a lookup location only.
-        return key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS and _contains(value, key)
+        return key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS and _contains(value, key, aliases=aliases)
 
     columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
     where = " or ".join([_SIEVE_ACCOUNT.format("f." + column) for column, _label, _group in _PLACES_ACCOUNTS]
@@ -571,19 +575,20 @@ def number_occurrences(case_id, number):
                 continue
             if account_cell(row[column]):
                 places.append(((*here, label), group))
-        places += [((*here, label), "text") for column, label in _PLACES_TEXT if _contains(row[column], key)]
+        places += [((*here, label), "text") for column, label in _PLACES_TEXT
+                   if _contains(row[column], key, aliases=aliases)]
     places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
                for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
-               if _contains(row["literal"], key)]
+               if _contains(row["literal"], key, aliases=aliases)]
     return places
 
 
-def number_places(case_id, number, name="标出的号码"):
+def number_places(case_id, number, name="标出的号码", *, aliases=()):
     """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
     grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
     column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
     stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
-    places = number_occurrences(case_id, number)
+    places = number_occurrences(case_id, number, aliases=aliases)
     counts = Counter(group for _place, group in places)
     head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
             + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))
@@ -698,7 +703,10 @@ def _counterparty_run(name):
             _asked_number(case_id, own, place)
             result = same_amount(case_id, own, "本行", {own.id: "本行"}, target["window"])
         else:
-            result = number_places(case_id, _asked_number(case_id, own, place)[1])
+            from . import counterparty_numbers
+
+            result = number_places(case_id, _asked_number(case_id, own, place)[1],
+                                   aliases=counterparty_numbers.own_numbers(case_id, own))
         if _revision(case_id) != binding["analysis_revision"]:
             raise Unavailable("stale")
         return result

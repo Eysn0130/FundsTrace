@@ -36,13 +36,17 @@ FREE_TEXT = frozenset({"summary", "remarks", "channel"})
 # Match the original span, including repeated and wide separators, without
 # normalizing its offsets. Only account_keys can validate the resulting key.
 SEPARATORS = re.compile(r"[\s'＇－-]+")
-_RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
-                  rf"(?:(?:{SEPARATORS.pattern})?[0-9０-９])+"
+_GROUPED = rf"[0-9０-９]+(?:{SEPARATORS.pattern}[0-9０-９]+)*"
+_RUN = re.compile(rf"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．]){_GROUPED}"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
+# Consume a decimal's fractional digits here, before looking for the next
+# spelling. Otherwise "1.01 6222 ..." would hide an alias behind "01".
+_SPAN = re.compile(rf"(?P<digits>{_GROUPED})(?P<fraction>[.．][0-9０-９]+)?")
+_CONTINUATION = re.compile(r"\s*\w")
 # A unit starts a possible monetary reading even when the rest cannot
 # be parsed as a decimal. This is a boundary check, not an amount parser.
 _AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?(?P<whole>[0-9０-９]+)"
-                     r"(?:[.．][0-9０-９]+|\s*(?P<unit>[元圆圓角分]))")
+                     r"(?:[.．][0-9０-９]+|\s*(?P<unit>[^\W\d_]))")
 _ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号):?$")
 # The same role statement that can support a number must also veto
 # exclusion when an adjacent amount makes the end of that number unclear.
@@ -133,6 +137,14 @@ def _unit_boundary(text, end):
     a stated movement. A word such as 分红 or 元旦 is not a unit."""
     from ... import table_import
 
+    if text[end - 1] not in "元圆圓角分":
+        # Even without a known major unit, a following minor amount
+        # prevents a lookup from attaching the whole part to an account.
+        numeral = False
+        while end < len(text) and (text[end].isnumeric() or text[end].isspace()):
+            numeral |= text[end].isnumeric()
+            end += 1
+        return numeral and text.startswith(("角", "分"), end)
     following = text[end:end + 1]
     return (not following.isalpha() or following.isnumeric() or following in "整正"
             or text.startswith(tuple(table_import._IN | table_import._OUT), end))
@@ -141,6 +153,14 @@ def _unit_boundary(text, end):
 def _amount_spans(text, *, account_column=False, own=()):
     """Yield the physical span to withhold and whether a number is unresolved.
     Never borrow fractional digits from the preceding amount."""
+    # Look for the known shorter reading before trying to recognise money.
+    # A standalone longer account may share a prefix. When more text is
+    # attached to the extra digits, neither length is established.
+    if own:
+        for span in _SPAN.finditer(text):
+            if ((span["fraction"] or _CONTINUATION.match(text, span.end()))
+                    and _alias_prefix(_key(span["digits"]).lstrip("0"), own)):
+                yield span.start(), span.end(), True
     previous = 0
     for match in _AMOUNT.finditer(text):
         start = last = match.start()
@@ -154,10 +174,6 @@ def _amount_spans(text, *, account_column=False, own=()):
         head = text[start:last].rstrip()
         key = _key(head + whole)
         if match["unit"] and not _unit_boundary(text, match.end()):
-            # An unparsed suffix cannot refute a known shorter spelling.
-            # Do not manufacture a shorter location from card length alone.
-            if key and _alias_prefix(key.lstrip("0"), own):
-                yield start, match.end(), True
             continue
         previous = match.end()
         # Only an already complete number followed by a distinct amount
@@ -180,14 +196,14 @@ def ambiguous_amount(text, *, account_column, own=()):
     return any(uncertain for _, _, uncertain in _amount_spans(text or "", account_column=account_column, own=own))
 
 
-def runs(text, identity_cards=True):
+def runs(text, identity_cards=True, *, own=()):
     """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``. ``identity_cards``
     False keeps runs shaped as identity card numbers (an account or card column's own value)."""
     found = []
     # Neither an amount nor a possible fragment of its adjoining account
     # is a complete number. Preserve the offsets of independent spans.
     masked = list(text or "")
-    for start, end, _ in _amount_spans(text or ""):
+    for start, end, _ in _amount_spans(text or "", own=own):
         masked[start:end] = "，" * (end - start)
     text = "".join(masked)
     for match in _RUN.finditer(text):
@@ -246,7 +262,7 @@ def numbers_in(cells, read, own, reused=lambda _key: False):
         role = read(column)
         if not role or not isinstance(text, str):
             continue
-        for start, end, kind, key in runs(text, identity_cards=role != NUMBER_COLUMN):
+        for start, end, kind, key in runs(text, identity_cards=role != NUMBER_COLUMN, own=own):
             if key not in own:
                 found.append(Number(column, start, end, kind, bool(reused(key))))
     return tuple(found)
@@ -396,7 +412,7 @@ def excludes_own(value, own):
     if not own or account_keys.unusable_identifier(value) or ambiguous_amount(value, account_column=True, own=own):
         return False
     candidates = {value}
-    for start, end, _, _ in runs(value, identity_cards=False):
+    for start, end, _, _ in runs(value, identity_cards=False, own=own):
         span = value[start:end]
         if multiple_accounts(span):
             return False
