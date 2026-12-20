@@ -77,8 +77,10 @@
       try {
         const rows = await options.request(`/api/canvases?case_id=${value.context.caseId}`);
         if (unknown !== value || !options.isCurrent(reader)) return null;
-        value.reconciled = true;
+        if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(row?.id) || row.id <= 0)
+            || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('画布列表无效');
         await options.reconciled?.(rows, value.context);
+        value.reconciled = true;
         return rows;
       } catch (error) {
         if (options.isCurrent(reader)) options.failure?.('画布列表未能读取，请稍后再次核对。', true);

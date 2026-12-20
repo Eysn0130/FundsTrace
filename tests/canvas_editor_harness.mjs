@@ -1705,3 +1705,52 @@ test('bulk route review starts after membership is read back and never resubmits
   assert.deepEqual(calls, ['bulk', { case_id: 1, canvas_id: 0, trace_reviews: tickets }, 'status']);
   assert.ok(f.state.tracked.has(3));
 });
+
+for (const offline of [false, true]) test('clear CAS rejection withdraws the old amounts until a complete reread, offline=' + offline, async () => {
+  const f = editor(), read = deferred(), responseGate = deferred();
+  const revision = 'a'.repeat(32);
+  const graph = (ids, amounts) => ({ ...f.state.lastGraph, analysis_revision: revision, membership_digest: ids.join('-'),
+    tracked_ids: ids, edges: ids.map((id, index) => ({ source: 'SYN-A', target: 'SYN-' + id, ids: [id], amount: amounts[index] })) });
+  f.state.tracked = new Set([1, 2]); f.state.lastGraph = graph([1, 2], ['10.00', '15.00']);
+  f.tracked.set('1:0', [2, 4]);
+  let conflict = true, fail = offline, revoked = 0, table = [1, 2];
+  f.env.window.FundsTableDrafts = { withdrawOpening() { table = []; }, openingCurrent: () => true };
+  f.env.doSearch = async () => {
+    table = [...f.state.tracked];
+    return f.state.firstScreen?.follow(Promise.resolve(true)) ?? true;
+  };
+  f.h.run('exportWorkspace = { refresh() {}, revoke() { globalThis.retireFile(); } }');
+  f.env.retireFile = () => revoked++;
+  f.intercept((path, options) => {
+    if (path === '/api/track/state' && conflict) {
+      assert.deepEqual(JSON.parse(options.body).expected_ids, [1, 2]); conflict = false;
+      return response({ detail: '画布追踪已变更，请刷新后重试' }, 409);
+    }
+    if (path.startsWith('/api/graph?') && f.tracked.get('1:0').length) {
+      read.resolve();
+      return responseGate.promise.then(() => fail ? response({ detail: 'offline' }, 503) : response(graph([2, 4], ['15.00', '31.00'])));
+    }
+  });
+  const clear = f.h.element('#btnClearGraph').onclick();
+  await Promise.race([read.promise, clear]);
+  assert.deepEqual(table, []);
+  assert.equal(f.state.tracked.size, 0, JSON.stringify(f.messages));
+  assert.equal(f.h.element('#btnCanvasSave').disabled, true);
+  assert.ok(revoked > 0);
+  responseGate.resolve();
+  assert.equal(await clear, false);
+  if (offline) {
+    assert.equal(f.state.screenRefreshRequired, true);
+    assert.deepEqual(table, []);
+    fail = false;
+    assert.equal(await f.env.refreshChangedScreen({ retry: true }), true);
+  }
+  assert.deepEqual([...f.state.tracked], [2, 4]); assert.deepEqual(table, [2, 4]);
+  assert.deepEqual(f.state.lastGraph.edges.map(edge => edge.amount), ['15.00', '31.00']);
+  assert.equal(f.h.requests.filter(r => r.options?.method === 'PUT').length, 1);
+  assert.equal(f.history.status().count, 0);
+  assert.equal(f.h.element('#btnCanvasSave').disabled, false);
+  await f.h.element('#btnClearGraph').onclick();
+  assert.deepEqual(f.tracked.get('1:0'), []);
+  assert.equal(f.h.requests.filter(r => r.options?.method === 'PUT').length, 2);
+});

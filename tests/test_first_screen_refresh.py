@@ -5,7 +5,7 @@ import subprocess
 
 from app.services import upgrade_reread
 from test_canvas_management import create_canvas
-from test_export_integrity import imported
+from test_export_integrity import imported, records, workbook
 from test_upgrade_reread import revert_current, counted, old_case, upgrade
 
 
@@ -52,7 +52,14 @@ def named_swap(client, make_case):
     # The table sends a newly added observation ID as text; the legacy
     # mutation compares the whole current set before accepting that command.
     stale = dict(binding, expected_ids=[b, c], desired_ids=[b])
-    assert client.put("/api/track/state", json=stale).status_code == 409
+    conflict = client.put("/api/track/state", json=stale)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "画布追踪已变更，请刷新后重试"
+    # An Excel export still uses the entire verified tracking set, even
+    # when the saved time window draws only the first of those members.
+    exported = records(workbook(client, cid, canvas)["追踪流水"])
+    assert sorted((row["流水ID"], row["交易金额"], row["币种"]) for row in exported) == sorted([
+        (str(b), "100.00", "CNY"), (str(d), "20.00", "CNY")])
     for desired in ([b, str(c), d], [b]):
         command = dict(binding, expected_ids=[b, d], desired_ids=desired)
         client.put("/api/track/state", json=command).raise_for_status()
@@ -65,6 +72,35 @@ def named_swap(client, make_case):
                 stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
                 canvases=client.get(f"/api/canvases?case_id={cid}").raise_for_status().json(),
                 saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
+
+
+def batch_screens(client, make_case):
+    cid = make_case("SYN batch withdrawal")
+    headers = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"]
+    first = imported(client, cid, headers, [
+        ["2026-03-01 10:00:00", "SYN-1", "SYN-A", "SYN-B", "10.00", "CNY"],
+        ["2026-03-01 11:00:00", "SYN-2", "SYN-A", "SYN-C", "15.00", "CNY"]])
+    keep = imported(client, cid, headers, [
+        ["2026-03-01 12:00:00", "SYN-3", "SYN-A", "SYN-D", "31.00", "CNY"]])
+
+    def read():
+        def get(path):
+            return client.get(f"/api/{path}", params={"case_id": cid}).raise_for_status().json()
+
+        return dict(stats=get("stats"), graph=get("graph"), batches=get("batches"), flows=get("flows"), canvases=[],
+                    confirmed=client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json())
+
+    ids = [row["id"] for row in client.get(f"/api/flows?case_id={cid}").json()["rows"]]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).raise_for_status()
+    before = read()
+    assert sorted(row["amount"] for row in before["flows"]["rows"]) == ["10.00", "15.00", "31.00"]
+    client.delete(f"/api/batches/{first['batch_id']}?case_id={cid}").raise_for_status()
+    after = read()
+    assert [str(row["id"]) for row in after["batches"]] == [keep["batch_id"]]
+    assert [row["amount"] for row in after["flows"]["rows"]] == ["31.00"]
+    assert [edge["total"] for edge in after["graph"]["edges"]] == ["31.00"]
+    assert after["stats"]["analysis_revision"] != before["stats"]["analysis_revision"]
+    return dict(cid=cid, batchId=first["batch_id"], before=before, after=after)
 
 
 def test_opening_joins_current_graph_table_and_projections(
@@ -105,7 +141,8 @@ def test_opening_joins_current_graph_table_and_projections(
     harness = (here / "workspace_session_harness.mjs").read_text(encoding="utf-8")
     driver = (here / "first_screen_refresh_harness.mjs").read_text(encoding="utf-8")
     swap = named_swap(client, make_case)
-    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, before=before, after=after,
+    batches = batch_screens(client, make_case)
+    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, before=before, after=after,
                 reverted=reverted, edited=edited)
     program = harness[:harness.index("const data = (ids")] + "const wire = " + json.dumps(data) + ";\n" + driver
     result = subprocess.run(["node", "--input-type=module"], cwd=here, input=program, capture_output=True,

@@ -150,7 +150,7 @@ function harness() {
   const window = new Element('#window'); window.innerWidth = 1000; window.innerHeight = 800;
   window.appendChild(document.root);
   window.location = { href: 'http://synthetic.invalid/?case_id=1' }; window.history = { replaceState(_state, _title, url) { window.location.href = String(url); } };
-  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, AbortSignal,
+  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, AbortSignal, crypto,
     $: selector => document.querySelector(selector), $$: selector => document.querySelectorAll(selector),
     api: (path, options) => { requests.push({ path, options }); return network(path, options); },
     fetch: async (path, options) => {
@@ -163,7 +163,7 @@ function harness() {
     loadGraph: async () => { refreshStages.push('graph'); await refreshStage('graph'); },
     doSearch: async () => { refreshStages.push('search'); await refreshStage('search'); },
     preferenceStorage: { setItem() {} }, cancelGraphLayout() {}, resetGraphView() {}, newGraphPresentation: () => ({}),
-    revokePhotoCrop() {}, resetNodeWorkspace() {}, syncEdgeTypeControl() {}, closeDrawer() {}, syncFlowCkCount() {}, updateHeader() {},
+    updateGraphViewStatus() {}, revokePhotoCrop() {}, resetNodeWorkspace() {}, syncEdgeTypeControl() {}, closeDrawer() {}, syncFlowCkCount() {}, updateHeader() {},
     // Shared horizontal geometry has its own harness. Keep this boundary small
     // while requiring the actual batch control elements to be passed through.
     bindTableHorizontalScroll(parts) { for (const node of Object.values(parts)) assert.ok(node); return { sync() {} }; },
@@ -173,12 +173,24 @@ function harness() {
   vm.runInContext(section('function esc(', 'function toast('), context);
   vm.runInContext(section('let pendingCanvasId = 0;', 'async function loadCases()'), context);
   vm.runInContext(section('function caseContext()', '/* ---------------- 初始化'), context);
+  vm.runInContext(section('function activateCanvas(', 'function graphMetric('), context);
+  vm.runInContext(section('function syncScreenAccess(', 'async function refreshAll('), context);
   vm.runInContext(section('async function refreshAll(', '/* ---------------- 线标注'), context);
   vm.runInContext(section('async function loadBatches()', '/* ---------------- 事件绑定'), context);
   vm.runInContext(section('function switchTab(name)', 'function bindWorkspaceActions('), context);
   vm.runInContext('bindBatchUI()', context);
   vm.runInContext(section('  // 左侧 tab', '  // 查询\n  $(\'#btnSearch\')'), context);
   return { state, document, window, requests, notices, confirmations, refreshStages,
+    switchCanvas(id) { context.activateCanvas(id); state.graphLoading = false; context.syncScreenAccess(); },
+    connect(peer) {
+      window.BroadcastChannel = class {
+        constructor() { window.channel = this; }
+        postMessage(data) { peer.window.channel.onmessage({ data: structuredClone(data) }); }
+      };
+      window.FundsAppNavigation = { invalidateCaseData() {} };
+      context.refreshChangedScreen = async () => { refreshStages.push('screen'); };
+      vm.runInContext(readFileSync(new URL('../static/unified-import.js', import.meta.url), 'utf8'), context);
+    },
     get importClicks() { return importClicks; }, element: id => document.getElementById(id),
     network(handler) { network = handler; }, confirm(handler) { confirmation = handler; }, refresh(handler) { refreshStage = handler; },
     load() { return vm.runInContext('loadBatches()', context); }, refreshAll() { return vm.runInContext('refreshAll()', context); },
@@ -324,7 +336,7 @@ test('a confirmed deletion stays bound to its original case and batch and reject
   assert.deepEqual(retired, [[1, 1]]);
 });
 
-for (const outcome of ['withdrawn', 'still present', 'wrong case', 'partial', 'new revision']) {
+for (const outcome of ['withdrawn', 'still present', 'wrong case', 'partial', 'duplicate', 'new revision']) {
   test('lost batch DELETE checks the complete original list without replay: ' + outcome, async () => {
     const h = harness(), hints = [];
     h.window.FundsUnifiedImport = { notifyWithdrawal: (context, pending = false) => hints.push([context.caseId, pending]) };
@@ -334,9 +346,10 @@ for (const outcome of ['withdrawn', 'still present', 'wrong case', 'partial', 'n
       if (options?.method === 'DELETE') throw new Error('lost receipt');
       if (path === '/api/v1/cases/1/stats') {
         reads++;
-        return { case_id: '1', batches: 1, analysis_revision: (reads === 2 && outcome === 'new revision' ? 'b' : 'a').repeat(32) };
+        return { case_id: '1', batches: outcome === 'duplicate' ? 2 : 1, analysis_revision: (reads === 2 && outcome === 'new revision' ? 'b' : 'a').repeat(32) };
       }
       if (path !== '/api/batches?case_id=1') throw Error('unexpected path');
+      if (outcome === 'duplicate') return [31, 31].map(id => batch(id, { case_id: 1 }));
       return outcome === 'partial' ? [] : [batch(outcome === 'still present' ? 17 : 31, { case_id: outcome === 'wrong case' ? 2 : 1 })];
     });
     await menuFor(h); await h.click('batchDelete');
@@ -384,4 +397,87 @@ test('refreshAll stops its old-case continuation immediately after a case switch
   const h = harness(), stats = deferred(); h.refresh(stage => stage === 'stats' ? stats.promise : Promise.resolve());
   const refresh = h.refreshAll(); h.selectCase(2); h.selectCase(1); stats.resolve(); await refresh;
   assert.deepEqual(h.refreshStages, ['stats']); assert.equal(h.requests.length, 0);
+});
+
+for (const retained of [false, true]) test('two failed checks keep the original batch retry and release both lists: ' + retained, async () => {
+  const h = harness(), peer = harness();
+  h.connect(peer); peer.connect(h);
+  const keep = retained ? [batch(31, { case_id: 1 })] : [];
+  let attempts = 0, removed = false;
+  const network = async (path, options) => {
+    if (options?.method === 'DELETE') { removed = true; throw Error('lost'); }
+    if (path === '/api/v1/cases/1/stats') {
+      if (++attempts <= 2) throw Error('offline');
+      return { case_id: '1', batches: keep.length, analysis_revision: 'b'.repeat(32) };
+    }
+    if (path.endsWith('/reread')) return { case_id: '1', state: 'none' };
+    assert.equal(path, '/api/batches?case_id=1');
+    return removed ? keep : [batch(17), ...keep];
+  };
+  for (const page of [h, peer]) { page.network(network); await page.switchTab('batches'); }
+  await menuFor(h); await h.click('batchDelete');
+  assert.equal(attempts, 1);
+  await h.click('batchRetry');
+  assert.equal(attempts, 2);
+  for (const page of [h, peer]) {
+    await page.switchTab('search'); await page.switchTab('batches');
+    assert.equal(page.element('batchRetry').hidden, false);
+    assert.match(page.element('batchMessage').textContent, /待核对|暂未确认/);
+    assert.equal(page.rows().length, 0);
+  }
+  h.selectCase(2); h.selectCase(1); h.state.graphLoading = false;
+  await h.switchTab('batches');
+  await h.click('batchRetry'); await flush();
+  assert.equal(attempts, 4);
+  for (const page of [h, peer]) {
+    assert.deepEqual(page.rows().map(row => row.dataset.batchId), retained ? ['31'] : []);
+    assert.equal(page.element('batchRetry').hidden, true);
+    if (retained) {
+      page.confirm(() => false); await menuFor(page); await page.click('batchDelete');
+      assert.match(page.confirmations.at(-1), /31/);
+    }
+  }
+  assert.equal(writes(h).length, 1); assert.equal(writes(peer).length, 0);
+});
+
+test('visible batch menus and pending confirmations are retired and rebound on each canvas switch', async () => {
+  const h = harness(), delayed = deferred(), accepted = deferred();
+  h.network(async () => [batch(17)]);
+  await h.switchTab('batches');
+  const old = await menuFor(h);
+  h.switchCanvas(7); await flush();
+  assert.equal(h.element('batchMenu').hidden, true);
+  old.onclick(); await h.click('batchDelete');
+  assert.equal(h.confirmations.length, 0);
+  h.confirm(() => accepted.promise);
+  await menuFor(h); const pending = h.click('batchDelete'); await flush();
+  assert.equal(h.confirmations.length, 1);
+  h.network(() => delayed.promise);
+  const list = h.load();
+  h.network(async () => [batch(31)]);
+  h.switchCanvas(0);
+  accepted.resolve(true); delayed.resolve([batch(17)]);
+  await pending; await list; await flush();
+  assert.deepEqual(h.rows().map(row => row.dataset.batchId), ['31']);
+  h.confirm(() => false); await menuFor(h); await h.click('batchDelete');
+  assert.equal(h.confirmations.length, 2); assert.equal(writes(h).length, 0);
+  h.network(async (_path, opts) => opts?.method === 'DELETE' ? { ok: true } : []);
+  h.confirm(() => true); await menuFor(h); await h.click('batchDelete');
+  assert.equal(h.confirmations.length, 3);
+  assert.deepEqual(writes(h).map(r => r.path), ['/api/batches/31?case_id=1']);
+});
+
+test('an explicit refusal never reports a withdrawal or starts verification', async () => {
+  const h = harness(), peer = harness();
+  h.connect(peer); peer.connect(h);
+  h.network(async (_path, opts) => {
+    if (opts?.method === 'DELETE') throw Object.assign(Error('conflict'), { status: 409 });
+    return [batch(17)];
+  });
+  await h.switchTab('batches'); await menuFor(h); await h.click('batchDelete');
+  assert.match(h.element('batchMessage').textContent, /未能删除/);
+  assert.equal(h.window.FundsUnifiedImport.pendingWithdrawal(), undefined);
+  assert.deepEqual(peer.refreshStages, []);
+  assert.equal(writes(h).length, 1);
+  assert.equal(h.requests.some(item => item.path.endsWith('/stats')), false);
 });

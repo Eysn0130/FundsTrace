@@ -15,13 +15,18 @@
     }
     return window.FundsAppNavigation.receiveImportFeedback(context, event);
   }
+  function importModule() {
+    return modulePromise ||= import('/workspace/assets/import-entry.js').catch(error => {
+      modulePromise = null;
+      throw error;
+    });
+  }
   async function display(context, resume) {
     revoke(); const token = intent, controller = new AbortController();
     const element = document.createElement('div'); element.className = 'funds-trace ft-import-mount';
     document.body.append(element); const owner = view = { context, controller, element, mount: null };
     try {
-      modulePromise ||= import('/workspace/assets/import-entry.js');
-      const module = await modulePromise;
+      const module = await importModule();
       if (token !== intent || !current(context) || controller.signal.aborted) return;
       const name = state.cases.find(item => String(item.id) === String(context.caseId))?.name || '当前案件';
       const canWrite = () => view === owner && isCurrentCase(context) && !state.screenFailed && !state.screenRefreshRequired && !state.firstScreen && !state.graphLoading;
@@ -132,7 +137,28 @@
   function notifyCanvasDeleted(context) {
     changes?.postMessage({ caseId: String(context.caseId), canvasId: String(context.canvasId), kind: 'canvas-deleted' });
   }
+  // Keep unconfirmed operations through queries, tab changes and A -> B -> A.
+  // A case can have multiple writers. A later import or another withdrawal
+  // says nothing about whether this particular transaction has committed.
+  const withdrawals = new Map();
+  function pendingWithdrawal(context = caseContext()) {
+    return withdrawals.get(String(context.caseId))?.values().next().value;
+  }
   function receiveChange(data) {
+    const check = data?.withdrawal;
+    if (check && typeof data.caseId === 'string' && typeof check.id === 'string' && check.id
+        && typeof check.batchId === 'string' && check.batchId
+        && (check.sourceId === undefined || typeof check.sourceId === 'string' && check.sourceId)) {
+      const pending = withdrawals.get(data.caseId) ?? new Map();
+      const key = JSON.stringify([check.id, check.sourceId, check.batchId]);
+      if (data.kind === 'withdrawal-pending') {
+        if (!pending.has(key)) pending.set(key, { check });
+        withdrawals.set(data.caseId, pending);
+      } else if (data.kind === 'data') {
+        pending.delete(key);
+        if (!pending.size) withdrawals.delete(data.caseId);
+      }
+    }
     const context = caseContext();
     if (context.caseId == null || data?.caseId !== String(context.caseId)) return;
     if (data.kind === 'canvas-deleted') {
@@ -141,19 +167,38 @@
     }
     // Read our own current snapshot immediately. Never wait on the optional
     // upgrade status to withdraw a confirmation or an editable old scene.
-    const provisional = data.kind === 'withdrawal-pending';
-    resetBatchView({ refresh: true, reload: !provisional });
-    void refreshChangedScreen({ retry: true, provisional });
+    resetBatchView({ refresh: true });
+    void refreshChangedScreen({ retry: true });
     window.FundsAppNavigation.invalidateCaseData();
     if (data.kind === 'reread') void noticeReread(context, true);
   }
   if (changes) changes.onmessage = ({ data }) => receiveChange(data);
   // A dispatched batch belongs to the original case, even after A → B → A.
   // Like a peer, a new local binding gets only a hint and reads its own data.
-  function notifyWithdrawal(context, pending = false) {
-    const data = { caseId: String(context.caseId), kind: pending ? 'withdrawal-pending' : 'data' };
+  function notifyWithdrawal(context, pending = false, withdrawal) {
+    const data = { caseId: String(context.caseId), kind: pending ? 'withdrawal-pending' : 'data', withdrawal };
     changes?.postMessage(data);
     receiveChange(data);
+  }
+  async function retryWithdrawal(context, entry) {
+    if (!entry || !isCurrentCase(context) || pendingWithdrawal(context) !== entry || entry.reading) return;
+    const { check } = entry;
+    entry.reading = true;
+    try {
+      // A read already dispatched belongs to the original case, just like
+      // the DELETE. Never reuse an old panel's write callback for recovery.
+      const confirmed = check.sourceId
+        ? await (await importModule()).checkSourceWithdrawal(String(context.caseId), check.sourceId, check.batchId)
+        : await batchWithdrawalConfirmed(context, check.batchId);
+      if (confirmed && pendingWithdrawal(context) === entry) {
+        notifyWithdrawal(context, false, check);
+        return;
+      }
+    } catch { /* Keep the same read-only retry until the evidence is complete. */ }
+    finally { entry.reading = false; }
+    if (isCurrentCase(context) && pendingWithdrawal(context) === entry) {
+      toast('撤回结果仍待核对，请稍后重新读取。', 'warn', context);
+    }
   }
   const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
   const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);
@@ -190,7 +235,7 @@
     if (context.caseId == null) { toast('请先选择案件，再导入流水。', 'err'); return; }
     return display(context);
   }
-  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal });
+  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal, pendingWithdrawal, retryWithdrawal });
   window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);

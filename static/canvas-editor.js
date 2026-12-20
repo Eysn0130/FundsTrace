@@ -197,7 +197,14 @@
       if (isCurrentCase(context)) revokeGraphReads();
     });
     trackedWrites.add(record);
-    return record.promise.finally(() => { trackedWrites.delete(record); });
+    return record.promise.finally(() => { trackedWrites.delete(record); }).catch(async error => {
+      // Only the complete-set comparison on state/bulk proves the displayed
+      // membership stale. A rejected command must never enter compensation.
+      if (isCurrentCase(context) && error.status === 409 && error.message === '画布追踪已变更，请刷新后重试') {
+        await refreshChangedScreen({ retry: true });
+      }
+      throw error;
+    });
   }
   const replaceTracked = (context, expected, desired, review, authorized) => trackedWrite(context, () => {
     if (authorized && !authorized()) throw new Error('画布已变化，请重新确认。');

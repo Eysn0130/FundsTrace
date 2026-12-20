@@ -924,3 +924,180 @@ for (const recover of [false, true]) {
   timers.shift()(); await flush();
   assert.equal(h.reads.length, count);
 }
+
+// Generate against a named, time-filtered graph, then hold delivery after
+// hiding the exporter. Exercise the actual unknown-delete reconciliation.
+for (const format of ['xlsx', 'html', 'png', 'pdf']) for (const missing of [false, true]) test('hidden ' + format + ' delivery after canvas reconciliation, missing=' + missing, async () => {
+  const { canvas, fresh, canvases, cid } = wire.swap;
+  const h = savedWorkbench(key => fresh[key]), c = h.context, reply = deferred(), files = [], sent = [];
+  await h.start();
+  vm.runInContext(source('canvas-workspace'), c);
+  c.window.FundsCanvasWorkspace = { ...c.window.FundsCanvasWorkspace,
+    createView: () => ({ ask: async () => true, attach() {}, onState() {}, showStatus() {} }) };
+  let gone = false, peerChannel;
+  const peer = savedWorkbench(key => {
+    if (gone && key === 'graph') throw Object.assign(Error('missing'), { status: 404 });
+    return fresh[key];
+  });
+  await peer.start();
+  peer.context.window.BroadcastChannel = class { constructor() { peerChannel = this; } };
+  vm.runInContext(source('unified-import'), peer.context);
+  c.window.BroadcastChannel = class {
+    postMessage(data) { sent.push(plain(data)); peerChannel.onmessage({ data }); }
+  };
+  vm.runInContext(source('unified-import'), c);
+  let deletes = 0, malformed = true;
+  c.caseRequest = async (path, options) => {
+    if (options?.method === 'DELETE') { deletes++; throw new Error('lost receipt'); }
+    assert.equal(path, '/api/canvases?case_id=' + cid);
+    if (malformed) return [{ name: 'invalid' }];
+    gone = missing;
+    return missing ? [] : canvases;
+  };
+  h.installCanvases();
+  const actions = c.window.FundsCanvasActions;
+  const dialog = h.element('exportActions');
+  Object.assign(dialog, { toggleAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; } });
+  const requests = [];
+  Object.assign(c, { downloadBlob(blob, name) { files.push([blob, name]); }, jsonOpts: JSON.stringify,
+    graphImageExportLines: () => [], graphImageExportFlowIds: () => [], exportHiResPng: async () => 'data:image/png,synthetic',
+    fetch: async path => { requests.push(path); return { ok: true, blob: () => reply.promise }; } });
+  c.window.__collectSnapshot = async () => fresh.graph;
+  vm.runInContext(section(app, 'function installExportWorkspace(', 'function downloadBlob(')
+    + section(app, '  async function exportResponse(', '  exportWorkspace = installExportWorkspace('), c);
+  const output = c.exportWorkspace = c.installExportWorkspace({ getContext: c.caseContext, isCurrent: c.isCurrentCase,
+    getLabels: () => ({}), getScope: () => ({ graphReady: true, graphAccounts: 2, trackedFlows: h.state.tracked.size }),
+    execute: c.executeExportFormat });
+  output.open();
+  const writing = output.submit(format);
+  await flush();
+  assert.equal(requests.length, 1, format);
+  if (format === 'xlsx') assert.ok(requests[0].includes('membership_digest=' + fresh.graph.membership_digest));
+  h.element('btnExportCancel').click();
+  assert.equal(dialog.open, false);
+  await actions.run('delete');
+  assert.equal(actions.status().unknown, true);
+  assert.equal(await actions.reconcile(), null);
+  assert.equal(actions.acknowledge(), false);
+  check(h, fresh);
+  assert.equal(output.status().pending, true);
+  malformed = false;
+  await actions.reconcile();
+  assert.equal(actions.acknowledge(), true);
+  reply.resolve('file'); await writing;
+  assert.equal(deletes, 1);
+  assert.equal(files.length, missing ? 0 : 1, format);
+  assert.equal(output.status().phase, missing ? 'idle' : 'done');
+  assert.equal(h.element('exportFeedback').textContent, missing ? '' : '已开始下载');
+  assert.deepEqual(sent, missing ? [{ kind: 'canvas-deleted', caseId: String(cid), canvasId: String(canvas) }] : []);
+  await flush();
+  if (missing) {
+    assert.equal(peer.state.tracked.size, 0); assert.deepEqual(peer.rows(), []);
+    assert.equal(h.state.tracked.size, 0); assert.deepEqual(h.rows(), []);
+    assert.equal(h.state.lastGraph.edges.length, 0);
+    assert.equal(h.element('btnCanvasSave').disabled, true);
+  } else { check(h, fresh); check(peer, fresh); }
+});
+
+// Ordinary reads can still return the prior commit. Only the matching
+// withdrawal settlement releases this case, even across A -> B -> A.
+for (const settle of ['receipt', 'retry']) test('queries remain blocked until source verification by ' + settle, async () => {
+  let channel, epoch = after;
+  const h = workbench(key => epoch[key]), c = h.context, sent = [];
+  c.window.BroadcastChannel = class {
+    constructor() { channel = this; }
+    postMessage(data) { sent.push(plain(data)); }
+  };
+  c.fetch = async () => ({ ok: true, json: async () => ({ case_id: String(cid), state: 'none' }) });
+  const checks = [];
+  c.loadImportModule = async () => ({ checkSourceWithdrawal: async (...args) => {
+    checks.push(args);
+    return epoch === reverted;
+  } });
+  vm.runInContext(source('unified-import').replace("import('/workspace/assets/import-entry.js')", 'loadImportModule()'), c);
+  await h.start(); check(h, after);
+  const first = { id: 'source-one', sourceId: 'a'.repeat(16), batchId: '9007199254740994' };
+  const second = { id: 'source-two', sourceId: 'b'.repeat(16), batchId: '17' };
+  const receive = (kind, withdrawal, caseId = String(cid)) => channel.onmessage({ data: { caseId, kind, withdrawal } });
+  const blocked = () => {
+    assert.equal(h.state.graphLoading, true);
+    assert.equal(h.state.screenRefreshRequired, true);
+    assert.equal(h.state.tracked.size, 0); assert.deepEqual(h.rows(), []);
+    assert.match(h.element('resultInfo').title, /待核对/);
+  };
+  receive('withdrawal-pending', first);
+  await flush(); blocked();
+  const paints = h.paints.length;
+  await h.element('btnSearch').onclick(); blocked();
+  assert.deepEqual(checks, [[String(cid), first.sourceId, first.batchId]]);
+  receive('data'); receive('withdrawal-pending', second);
+  receive('data', first); receive('data', second, 'another');
+  receive('data', { ...second, batchId: '18' });
+  await flush(); blocked();
+  assert.equal(h.paints.length, paints);
+  h.nav.show('cases'); h.nav.show('home'); await flush(); blocked();
+  c.selectCase(1);
+  assert.equal(h.state.screenRefreshRequired, undefined);
+  await h.openCase(cid); blocked();
+  epoch = reverted;
+  if (settle === 'receipt') receive('data', second);
+  else {
+    await h.element('btnSearch').onclick();
+    assert.deepEqual(checks.at(-1), [String(cid), second.sourceId, second.batchId]);
+    assert.deepEqual(sent, [{ caseId: String(cid), kind: 'data', withdrawal: second }]);
+  }
+  await flush(); check(h, reverted);
+  assert.ok(!h.state.screenFailed && !h.state.screenRefreshRequired);
+});
+
+// Use actual API responses before and after the same batch withdrawal.
+// A successful ordinary list read cannot stand in for the two locked stats.
+test('both workbenches recover the remaining 31.00 and its batch after repeated read failures', async () => {
+  const { cid, batchId, before, after } = wire.batches;
+  let epoch = before, stats = 0;
+  const pages = [], channels = [];
+  for (let n = 0; n < 2; n++) {
+    const h = workbench(key => epoch[key]), c = h.context;
+    c.window.location.search = '?case_id=' + cid;
+    c.AbortSignal = AbortSignal;
+    c.window.BroadcastChannel = class {
+      constructor() { channels.push(this); }
+      postMessage(data) { for (const peer of channels) if (peer !== this) peer.onmessage({ data: plain(data) }); }
+    };
+    c.fetch = async (path, options) => {
+      assert.ok(!options?.method);
+      if (path.endsWith('/reread')) return { ok: true, json: async () => ({ case_id: String(cid), state: 'none' }) };
+      if (path === '/api/v1/cases/' + cid + '/stats') {
+        if (++stats <= 2) throw Error('stats offline');
+        return { ok: true, json: async () => epoch.confirmed };
+      }
+      assert.equal(path, '/api/batches?case_id=' + cid);
+      return { ok: true, json: async () => epoch.batches };
+    };
+    vm.runInContext(source('unified-import'), c);
+    vm.runInContext(section(app, 'async function loadBatches()', '/* ---------------- 事件绑定'), c);
+    await h.start(); check(h, before);
+    await c.switchTab('batches');
+    pages.push(h);
+  }
+  const writer = pages[0], scope = writer.context.caseContext();
+  writer.context.window.FundsUnifiedImport.notifyWithdrawal(scope, true, { id: 'withdrawal', batchId });
+  epoch = after;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await writer.element('batchRetry').onclick();
+    for (const page of pages) {
+      await page.context.loadBatches();
+      assert.equal(page.element('batchRetry').hidden, false);
+      assert.equal(page.element('batchList').innerHTML, '');
+      assert.deepEqual(page.rows(), []);
+    }
+  }
+  await writer.element('batchRetry').onclick(); await flush();
+  assert.equal(stats, 4);
+  for (const h of pages) {
+    check(h, after);
+    assert.equal(h.element('batchRetry').hidden, true);
+    assert.match(h.element('batchList').innerHTML, new RegExp('data-batch-id="' + after.batches[0].id + '"'));
+    assert.deepEqual(h.rows().map(row => row.amount), ['31.00']);
+  }
+});

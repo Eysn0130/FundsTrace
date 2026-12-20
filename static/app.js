@@ -345,7 +345,12 @@ function withdrawFirstScreen(error) {
 // endpoints (for example reread status in a restricted book) may deny access.
 function rejectedScreenRead(error, context) {
   if (![403, 404].includes(error?.status) || !isCurrentCase(context)) return false;
-  if (!state.firstScreen) {
+  retireScreen(error, context);
+  return true;
+}
+
+function retireScreen(error, context, { missing = false } = {}) {
+  if (missing || !state.firstScreen) {
     // Retire captured callbacks, including a late graph or page for this ID.
     state.graphLoading = true;
     activateCanvas(context.canvasId);
@@ -357,7 +362,6 @@ function rejectedScreenRead(error, context) {
   window.FundsCanvasActions?.revoke();
   window.FundsAppNavigation?.invalidateCaseData?.();
   syncScreenAccess();
-  return true;
 }
 
 async function reconcileReread(context, watching, speculative = false) {
@@ -384,18 +388,26 @@ async function reconcileReread(context, watching, speculative = false) {
 
 // P5 completion, or a page from a different snapshot. Use the same bounded
 // graph/table/projection read after ready, without a second desktop signal.
-async function refreshChangedScreen({ retry = false, verifiedStats = null, provisional = false } = {}) {
+async function refreshChangedScreen({ retry = false, verifiedStats = null } = {}) {
   if (state.screenFailed && !retry) return false;
   const active = state.firstScreen;
   if (active && isCurrentCase(active.context)) {
-    active.provisional = provisional;
-    if (!active.refresh) { active.dirty = true; return false; }
+    if (!active.refresh) {
+      active.dirty = true;
+      if (window.FundsUnifiedImport?.pendingWithdrawal?.()) withdrawFirstScreen();
+      return false;
+    }
     // The opener owns settlement and reporting, including failed reloads.
     active.refresh();
     return false;
   }
   const context = caseContext();
-  const screen = state.firstScreen = { context, dirty: true, verifiedStats, provisional };
+  if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) {
+    withdrawFirstScreen();
+    syncScreenAccess();
+    return false;
+  }
+  const screen = state.firstScreen = { context, dirty: true, verifiedStats };
   try {
     await settleFirstScreen(screen, state.search.page || 1);
     return isCurrentCase(context);
@@ -440,6 +452,7 @@ async function settleFirstScreen(opening, page) {
   opening.refresh = (retry = true) => {
     withdrawFirstScreen();
     const read = async () => {
+      if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) throw new Error('撤回结果待核对');
       await refreshStats();
       if (!isCurrentCase(context) || current?.task !== task) return false;
       const saved = state.pendingCanvasRestore;
@@ -473,9 +486,7 @@ async function settleFirstScreen(opening, page) {
       if (read !== current) continue;
       if (result?.error && !result.error.screenChanged) throw result.error;
       if (!result && !opening.dirty && window.FundsTableDrafts.openingCurrent()) {
-        // An early disconnect can still read the state before COMMIT. Do
-        // not re-enable that screen on the strength of an invalidation.
-        if (opening.provisional) throw new Error('撤回结果待核对，请重新读取。');
+        if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) throw new Error('撤回结果待核对');
         delete state.screenRefreshRequired;
         return;
       }
@@ -495,6 +506,7 @@ function syncScreenAccess() {
 }
 
 async function refreshAll({ tableQuery = 'refresh' } = {}) {
+  if (window.FundsUnifiedImport?.pendingWithdrawal?.()) return refreshChangedScreen({ retry: true });
   if (state.screenFailed) {
     if (!state.graphLoading && !state.firstScreen && tableQuery !== 'caller') await refreshChangedScreen({ retry: true });
     return;
@@ -622,7 +634,8 @@ async function refreshStats() {
     if (request === state.statsRequest && opening === state.firstScreen) rejectedScreenRead(error, context);
     throw error;
   }
-  if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)) return;
+  if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)
+      || window.FundsUnifiedImport?.pendingWithdrawal?.(context)) return;
   if (!opening && stats.analysis_revision && state.lastGraph?.analysis_revision
       && stats.analysis_revision !== state.lastGraph.analysis_revision) {
     if (!await refreshChangedScreen({ retry: true, verifiedStats: stats })) throw new Error('画布刷新未完成');
@@ -953,6 +966,9 @@ function activateCanvas(id) {
   if (state.graph) state.graph.clear();
   state.graphInited = false;
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
+  // Batch data is case-wide, but every row, menu and confirmation also
+  // captures this canvas generation. Retire those callbacks before yielding.
+  resetBatchView({ refresh: true });
   updateHeader(); updateGraphViewStatus();
 }
 function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale) {
@@ -3713,6 +3729,10 @@ async function openBoundCanvas(context, prepare, restore = true) {
     if (isCurrentCase(target)) return target;
   } catch (error) {
     if (!isCurrentCase(opening.context)) return;
+    if (window.FundsUnifiedImport?.pendingWithdrawal?.(opening.context)) {
+      withdrawFirstScreen();
+      return;
+    }
     state.screenFailed = true;
     // A failed query after switching retains the restored display and
     // submitted filters for a read-only retry or another case round trip.
@@ -3776,9 +3796,14 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
 
 function externalImportPending(context = caseContext()) { return !!window.FundsImportWorkflow?.externalStatus?.(context)?.length; }
 function bindCanvases() {
-  let missingCanvasId = null;
+  let missingCanvas = null;
+  const missingHere = () => missingCanvas && isCurrentCase(missingCanvas);
   const named = () => !!state.canvasId;
-  const ready = () => !state.screenFailed && !state.firstScreen && !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && state.canvasId !== missingCanvasId && !layoutJob && !state.graphLoading
+  function forgetCanvas(context) {
+    window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
+    window.FundsUnifiedImport?.notifyCanvasDeleted?.(context);
+  }
+  const ready = () => !state.screenFailed && !state.firstScreen && !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && !missingHere() && !layoutJob && !state.graphLoading
     && window.FundsInvestigation?.projectionReady?.() !== false
     && !window.FundsMainAccountsActions?.blocked(caseContext())
     && !window.FundsCanvasEditor?.history?.status?.().busy && !cancelAnnotationDrag
@@ -3795,7 +3820,7 @@ function bindCanvases() {
       const removeDisabled = unavailable || !named();
       removeCanvas.disabled = removeDisabled;
       removeCanvas.title = removeDisabled
-        ? (state.canvasId === missingCanvasId ? '画布已不存在，请在顶栏选择其他画布'
+        ? (missingHere() ? '画布已不存在，请在顶栏选择其他画布'
           : !named() ? '默认画布不可删除；如需分离请先“另存为”' : '画布正在处理或结果待核对')
         : `删除画布「${state.canvasName || '当前画布'}」`;
     }
@@ -3803,7 +3828,7 @@ function bindCanvases() {
       const row = $('#' + id);
       const disabled = unavailable || (id !== 'btnCanvasMenuClone' && !named());
       row.setAttribute('aria-disabled', String(disabled));
-      row.title = disabled ? (state.canvasId === missingCanvasId ? '画布已不存在，请在顶栏选择其他画布' : !named() && id !== 'btnCanvasMenuClone' ? '默认画布请使用另存为' : '画布正在处理或结果待核对') : '';
+      row.title = disabled ? (missingHere() ? '画布已不存在，请在顶栏选择其他画布' : !named() && id !== 'btnCanvasMenuClone' ? '默认画布请使用另存为' : '画布正在处理或结果待核对') : '';
     }
     // Keep the menu trigger usable so an uncertain result can be reconciled.
     $('#btnCanvasActions').setAttribute('aria-busy', 'false');
@@ -3816,14 +3841,24 @@ function bindCanvases() {
     request: caseRequest, notify: toast, onState: sync,
     dismiss: view.dismiss, complete: view.complete, failure: view.failure, showStatus: view.showStatus,
     reconciled: async (rows, context) => {
+      // The complete list is for the operation's case. A later selection
+      // cannot turn this acknowledgement into a deletion of another canvas.
+      const missing = context.canvasId && !rows.some(row => row.id === context.canvasId);
+      if (missing && state.caseId === context.caseId && state.canvasId === context.canvasId) {
+        retireScreen(new Error('画布已删除，请选择其他画布'), caseContext(), { missing: true });
+        // The screen binding was retired, but the unknown write still
+        // belongs to the original case and needs a read-only acknowledgement.
+        view.showStatus(actions.status(), $('#btnCanvasActions'));
+      }
+      if (missing) forgetCanvas(context);
       if (state.caseId !== context.caseId) return;
       const select = $('#canvasSel');
       select.innerHTML = '<option value="0">默认画布</option>' + rows.map(row => `<option value="${row.id}">${esc(row.name)}</option>`).join('');
-      if (state.canvasId && !rows.some(row => String(row.id) === String(state.canvasId))) {
-        missingCanvasId = state.canvasId;
-        const missing = document.createElement('option'); missing.value = String(state.canvasId);
-        missing.textContent = '画布已删除，请选择其他画布'; missing.disabled = true;
-        select.appendChild(missing);
+      if (missing && state.canvasId === context.canvasId) {
+        missingCanvas = caseContext();
+        const option = document.createElement('option'); option.value = String(state.canvasId);
+        option.textContent = '画布已删除，请选择其他画布'; option.disabled = true;
+        select.appendChild(option);
       }
       select.value = String(state.canvasId);
     },
@@ -3840,10 +3875,7 @@ function bindCanvases() {
       }
       const id = action === 'delete' ? 0 : result.canvas_id;
       activateCanvas(id);
-      if (action === 'delete') {
-        window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
-        window.FundsUnifiedImport?.notifyCanvasDeleted?.(context);
-      }
+      if (action === 'delete') forgetCanvas(context);
       const activated = caseContext();
       state.canvasName = action === 'delete' ? '' : result.name;
       try {
@@ -3874,7 +3906,7 @@ function bindCanvases() {
     if (v === state.canvasId || actions.status().pending || externalImportPending(context) || window.FundsAccountActions?.blocked(context)) return;
     if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
     if (!isCurrentCase(context) || actions.status().pending || externalImportPending(context)) return;
-    missingCanvasId = null;
+    missingCanvas = null;
     event.target.value = String(v);
     activateCanvas(v);
     state.canvasName = v ? (event.target.selectedOptions[0] || {}).textContent || '' : '';
@@ -4205,6 +4237,7 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
 }
 
 async function loadGraph(retry = true, context = caseContext()) {
+  if (window.FundsUnifiedImport?.pendingWithdrawal?.(context)) return;
   if ((state.screenFailed || state.screenRefreshRequired) && !state.firstScreen) return;
   if (state.pendingCanvasRestore && !state.pendingCanvasRestore.snapshot) return;
   let read;
@@ -9030,9 +9063,17 @@ function bindContextDisplay() {
 async function loadBatches() {
   const context = caseContext(), sequence = ++batchView.request;
   closeBatchMenu(true);
-  batchView.context = context; batchView.phase = 'loading';
+  batchView.context = context;
+  const pending = window.FundsUnifiedImport?.pendingWithdrawal?.(context);
+  if (pending) {
+    batchView.phase = 'pending';
+    showBatchFeedback('撤回结果待核对，请重新读取。', () => window.FundsUnifiedImport.retryWithdrawal(context, pending));
+    setBatchBusy();
+    return false;
+  }
+  batchView.phase = 'loading';
   showBatchFeedback('正在读取导入批次…'); setBatchBusy();
-  const current = () => sequence === batchView.request && isCurrentCase(context, false);
+  const current = () => sequence === batchView.request && isCurrentCase(context);
   try {
     const rows = await batchRequest(`/api/batches?case_id=${encodeURIComponent(context.caseId)}`);
     if (!current()) return;
@@ -9051,8 +9092,7 @@ async function loadBatches() {
 
 let batchView = { request: 0, context: null, rows: [], phase: 'empty', menu: null, deleting: null, scroll: null, bound: false };
 const batchError = error => String(error?.message || error || '请求失败').slice(0, 200);
-const batchCurrent = context => context && isCurrentCase(context, false)
-  && batchView.context?.caseId === context.caseId && batchView.context?.generation === context.generation;
+const batchCurrent = context => context && isCurrentCase(context) && batchView.context && isCurrentCase(batchView.context);
 
 async function batchRequest(path, options) {
   if ((state.screenFailed || state.firstScreen || state.screenRefreshRequired || state.graphLoading) && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
@@ -9083,7 +9123,7 @@ function setBatchBusy() {
   batchView.scroll?.sync();
 }
 
-function resetBatchView({ refresh = false, reload = refresh } = {}) {
+function resetBatchView({ refresh = false } = {}) {
   closeBatchMenu(false);
   // Retire the confirmation with the list, but a DELETE already sent
   // still owns its settlement in this case.
@@ -9095,7 +9135,7 @@ function resetBatchView({ refresh = false, reload = refresh } = {}) {
   $('#batchListScroll').hidden = true; $('#batchHorizontalScroll').hidden = true;
   $('#batchListScroll').scrollLeft = 0; $('#batchListScroll').scrollTop = 0;
   showBatchFeedback(''); setBatchBusy();
-  if (reload && $('#tab-batches').style.display === 'flex') void loadBatches();
+  if ((refresh || window.FundsUnifiedImport?.pendingWithdrawal?.()) && $('#tab-batches').style.display === 'flex') void loadBatches();
 }
 
 function renderBatchRows(context) {
@@ -9125,7 +9165,7 @@ function closeBatchMenu(restoreFocus = false) {
 }
 
 function openBatchMenu(trigger, batch, context) {
-  if (!batchCurrent(context) || batchView.deleting || batchView.phase !== 'ready' || !trigger.isConnected
+  if (!batchCurrent(context) || batchView.deleting || batchView.phase !== 'ready' || trigger.disabled || !trigger.isConnected
     || !$('#batchList').contains(trigger)) return;
   const toggling = batchView.menu?.trigger === trigger;
   closeBatchMenu(false); if (toggling) { trigger.focus(); return; }
@@ -9177,7 +9217,8 @@ async function deleteBatch(batch, context) {
       answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`, { method: 'DELETE' });
     } catch (error) {
       if (error.status >= 400 && error.status < 500) throw error;
-      window.FundsUnifiedImport?.notifyWithdrawal?.(context, true);
+      task.check = { id: crypto.randomUUID(), batchId: String(task.id) };
+      window.FundsUnifiedImport?.notifyWithdrawal?.(context, true, task.check);
       // Check the complete original list between two reads of one case
       // revision. A missing row on a filtered page is not a receipt.
       if (!await batchWithdrawalConfirmed(context, task.id).catch(() => false)) throw error;
@@ -9185,7 +9226,7 @@ async function deleteBatch(batch, context) {
     }
     deleted = true;
     if (answer === null || !current() || !isCurrentCase(context)) {
-      window.FundsUnifiedImport?.notifyWithdrawal?.(context);
+      window.FundsUnifiedImport?.notifyWithdrawal?.(context, false, task.check);
       return;
     }
     batchView.request += 1; // Reads started before deletion cannot restore the removed batch.
@@ -9205,17 +9246,15 @@ async function deleteBatch(batch, context) {
   } catch (error) {
     if (current()) {
       const rejected = error.status >= 400 && error.status < 500;
+      const pending = window.FundsUnifiedImport?.pendingWithdrawal?.(context);
       showBatchFeedback(rejected ? '批次未能删除：' + batchError(error)
-        : '删除结果暂未确认，请重新读取批次：' + batchError(error), async () => {
-        if (!rejected && task.sent && await batchWithdrawalConfirmed(context, task.id).catch(() => false)) {
-          window.FundsUnifiedImport?.notifyWithdrawal?.(context);
-        } else if (batchCurrent(context)) await loadBatches();
-      });
+        : '删除结果暂未确认，请重新读取批次：' + batchError(error),
+        pending ? () => window.FundsUnifiedImport.retryWithdrawal(context, pending) : () => loadBatches());
     }
   } finally {
-    if (current()) {
+    if (batchView.deleting === task) {
       batchView.deleting = null; setBatchBusy();
-      if (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false) {
+      if (batchCurrent(context) && (!document.activeElement || document.activeElement === document.body || document.activeElement.isConnected === false)) {
         const target = !deleted && trigger?.isConnected ? trigger : $('#btnBatchImport'); target.focus();
       }
     }

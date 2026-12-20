@@ -774,6 +774,12 @@
     }
   }
   doSearch = function (...args) {
+    const pending = window.FundsUnifiedImport?.pendingWithdrawal?.();
+    if (pending && !args[1]?.refresh) {
+      // A query can retry the original check, never publish an earlier
+      // committed page. A successful verification starts its own refresh.
+      return window.FundsUnifiedImport.retryWithdrawal(caseContext(), pending).then(() => false);
+    }
     if (state.screenRefreshRequired && !state.firstScreen) return refreshChangedScreen({ retry: true });
     const task = search(...args), opening = state.firstScreen;
     return opening?.follow && isCurrentCase(opening.context) && !state.graphLoading ? opening.follow(task) : task;
@@ -1029,7 +1035,10 @@
       if (!membershipChanged) anchors.clear();
       anchorStatus();
       $('#flowTableScroll').setAttribute('aria-busy', 'false');
-      if (error) {
+      const context = caseContext(), pending = window.FundsUnifiedImport?.pendingWithdrawal?.(context);
+      if (pending) {
+        status('撤回结果待核对 · 请重试', () => window.FundsUnifiedImport.retryWithdrawal(context, pending));
+      } else if (error) {
         const detail = retry ? $('#resultInfo').title : error.message;
         status(state.screenFailed ? '查询失败 · 只读重试，编辑请重新打开' : '刷新失败 · 请重试',
           () => refreshChangedScreen({ retry: true }));

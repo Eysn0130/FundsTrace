@@ -859,6 +859,14 @@ test('rename acknowledgement survives a failed canvas-list refresh and a later s
 
 test('recovered deletion keeps a missing-canvas placeholder and prevents writes until explicitly selecting a surviving canvas', async () => {
   const h = harness(); h.state.canvasId = 7; h.state.canvasName = '合成删除目标';
+  h.run(section('function withdrawFirstScreen(', 'async function reconcileReread('));
+  h.run('let graphRequestSequence = 0, latestGraphRead;' + section('function revokeGraphReads()', 'async function readGraphData('));
+  // The account fixture has no table. Include the table adapter's binding
+  // invalidation before each real activateCanvas, and observe withdrawal.
+  const table = readFileSync(new URL('../static/table-workspace.js', import.meta.url), 'utf8');
+  const invalidate = table.slice(table.indexOf('  function invalidate() {'), table.indexOf('    hideFlowValue(); activeRowId'));
+  h.run(invalidate + '} const activate = activateCanvas; activateCanvas = id => { invalidate(); activate(id); };');
+  h.run('window.FundsTableDrafts.withdrawOpening = error => { state.withdrawnMessage = error.message; };');
   const select = h.element('canvasSel'); select.innerHTML = '<option value="0">默认画布</option><option value="7">合成删除目标</option><option value="9">合成保留画布</option>'; select.value = '7';
   const actions = h.run('window.FundsCanvasActions');
   h.network((path, options) => {
@@ -870,6 +878,8 @@ test('recovered deletion keeps a missing-canvas placeholder and prevents writes 
   });
   await h.element('btnCanvasDel').click(); assert.equal(actions.status().unknown, true);
   assert.equal((await actions.reconcile()).length, 1); assert.equal(actions.acknowledge(), true);
+  assert.match(h.state.withdrawnMessage, /画布已删除/);
+  assert.equal(h.state.graphLoading, true);
   assert.equal(h.state.canvasId, 7); assert.equal(select.value, '7'); assert.equal(select.selectedOptions.length, 1);
   assert.equal(select.selectedOptions[0].disabled, true); assert.match(select.selectedOptions[0].textContent, /已删除.*选择其他/);
   const before = canvasRequests(h).length;

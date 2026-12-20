@@ -4,17 +4,19 @@ import type { FundsCaseContextV1, FundsHostActionsV1, FundsPanelSessionV1, Funds
 
 export const changeChannel = 'fundstrace:reread:v1';
 
-export function notifyChange(caseId: string, kind: 'data' | 'reread' | 'withdrawal-pending') {
+interface WithdrawalCheck { id: string; sourceId: string; batchId: string }
+
+export function notifyChange(caseId: string, kind: 'data' | 'reread' | 'withdrawal-pending', withdrawal?: WithdrawalCheck) {
   if (typeof window.BroadcastChannel !== 'function') return;
   const channel = new window.BroadcastChannel(changeChannel);
-  channel.postMessage({ caseId, kind });
+  channel.postMessage(withdrawal ? { caseId, kind, withdrawal } : { caseId, kind });
   channel.close();
 }
 
 // A lost DELETE response is not a receipt. Check the exact historical batch
 // and the current registration between two reads of the same case revision.
 // Use imports, not job: the latter can also settle a pending import lease.
-async function withdrawnAtCurrentRevision(api: FundsApi, caseId: string, sourceId: string, batchId: string) {
+export async function withdrawnAtCurrentRevision(api: FundsApi, caseId: string, sourceId: string, batchId: string) {
   if (!api.importSourceMetadata) return false;
   const signal = AbortSignal.timeout(120_000);
   const before = await api.stats(caseId, signal);
@@ -157,14 +159,15 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
           }
         } catch (error) {
           if (error instanceof ApiError && error.status !== undefined && [400, 403, 404, 409, 422].includes(error.status)) throw error;
-          notifyChange(caseId, 'withdrawal-pending');
+          const check = { id: crypto.randomUUID(), sourceId, batchId };
+          notifyChange(caseId, 'withdrawal-pending', check);
           if (!await withdrawnAtCurrentRevision(transport, caseId, sourceId, batchId).catch(() => false)) {
             if (result) throw error;
             throw new Error('撤回结果尚未确认，请重新打开原件信息核对。', { cause: error });
           }
-          // The invalidation above may have read the pre-commit snapshot.
-          // All windows, including this host, must now read committed facts.
-          notifyChange(caseId, 'data');
+          // Only settle this operation. Ordinary data changes can overtake
+          // the original transaction while another window is still waiting.
+          notifyChange(caseId, 'data', check);
           return { case_id: caseId, source_id: sourceId, batch_id: batchId };
         }
         if (combined.aborted) notifyChange(caseId, 'data');
