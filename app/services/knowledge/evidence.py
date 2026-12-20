@@ -2,15 +2,30 @@
 from html import unescape
 import json
 import re
+from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE
+from .amount_binding import CODE, same_subject, subjects
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 TECH = re.compile(r"(?i)[（(]?\s*(?:(?:knowledge(?:_base)?[_ ]?id|chunk[_ ]?id|(?:知识(?:库)?|分块|文档)\s*ID)"
                   r"\s*[:=：]\s*)?[\x60]?" + UUID + r"[\x60]?\s*[)）]?")
-QUOTED_FILE = re.compile(r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g))[》」』”"\x60〉]', re.I)
+_EXT = r"\.(?:docx|xlsx|md|txt|pdf|csv|png|jpe?g)"
+_QUOTED = r'[《「『“"\x60〈]([^》」』”"\x60〉\n\r]{1,180}' + _EXT + r')[》」』”"\x60〉]'
+_BARE = r"[\w.-]{1,180}" + _EXT
+
+
+def _file_pattern(names=()):
+    # Registered labels can have spaces (including the engine's part suffix).
+    # Also capture unknown filenames in full, never a registered suffix of one.
+    choices = [re.escape(name) for name in sorted(names, key=len, reverse=True)]
+    bare = "|".join([*choices, _BARE])
+    end = r"(?:(?![\w-]|\.[\w.])|(?=中|内|的|记载|显示|载明|合同|订单|编号))"
+    return re.compile(_QUOTED + r"|(?<![\w.-])(?:" + bare + ")" + end, re.I)
+
+
+FILE = _file_pattern()
 CHUNK = re.compile(r"<chunk\s+([^>]{1,2048})>(.*?)</chunk>", re.S)
 ATTR = re.compile(r'\b([a-z_]+)="([^"]+)"')
 
@@ -81,66 +96,28 @@ def amounts_in_yuan(text):
     return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY"}
 
 
-def unsupported_amount(text, source, question=""):
-    """A matching number elsewhere cannot supply the owner, currency or relationship."""
-    question = QUOTED_FILE.sub(" ", question)
-    claims = amount_binding.claims(QUOTED_FILE.sub(" ", text), question)
-    return bool(claims) and not amount_binding.supported(claims, set(amount_binding.facts(source)), question)
-
-
-def misattributed_amount(text, sources, question=""):
-    """A named assertion must also hold in its own original, not just the union."""
-    if not QUOTED_FILE.search(text):
-        return False
-    sources = list(sources)
-    for row in re.split(r"[。；;！？!?\r\n]", text):
-        parts = QUOTED_FILE.split(row)
-        if len(parts) == 1:
+def _named_statements(text, pattern):
+    """A filename on its own line scopes subsequent statements until the next citation."""
+    active = None
+    for row in re.split(r"[。；;！？!?\r\n]", text.replace("**", "")):
+        hits = list(pattern.finditer(row))
+        if not hits:
+            if active and row.strip():
+                yield active, row
             continue
-        # One file may precede or follow the assertion. With several files in
-        # one sentence, each leading citation starts its own scope.
-        if len(parts) == 3:
-            parts[2] = parts[0] + " " + parts[2]
-        elif amount_binding.claims(parts[0], question):
-            return True
-        for name, body in zip(parts[1::2], parts[2::2]):
-            claims = amount_binding.claims(body, question)
-            if not claims:
-                continue
-            matched = [facts for title, facts in sources if title.casefold() == name.casefold()]
-            if len(matched) != 1 or not amount_binding.supported(claims, matched[0], question):
-                return True
-    return False
-
-
-def _verified_amounts(folder, pairs, cited, question, claims, answer):
-    # A model-facing chunk can omit a competing value, or even lose a physical row
-    # boundary. Require the fact in the reply AND in the same original section.
-    retrieved, physical, common = {}, set(), []
-    for doc, chunk in pairs:
-        part = chunk.get("knowledge_id", doc["id"])
-        retrieved.setdefault(part, set()).update(amount_binding.facts(chunk["content"]))
-    for doc in {d["id"]: d for d, _ in pairs}.values():
-        spans = []
-        blocks = reread(folder, doc, spans=spans)
-        local = set()
-        for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
-            facts = {fact for i, start, end in locations
-                     for fact in amount_binding.facts(blocks[i]["text"][start:end])}
-            physical.update(facts)
-            local.update(facts.intersection(retrieved.get(part["id"], ())))
-        if not cited or doc["id"] in cited:
-            common.append((doc["name"], local))
-    if misattributed_amount(answer, common, question):
-        return False
-    matched = set().union(*(facts for _, facts in common))
-    return all(amount_binding.supported(claims, facts, question)
-               for facts in (matched, physical, set().union(*retrieved.values())))
+        # With one filename, also accept a trailing attribution. Each additional
+        # leading filename starts a new scope within the same sentence.
+        prefix = row[:hits[0].start()]
+        for i, hit in enumerate(hits):
+            active = hit[1] or hit[0]
+            end = hits[i+1].start() if i+1 < len(hits) else len(row)
+            yield active, prefix + " " + row[hit.end():end]
+            prefix = ""
 
 
 def attributed_statements(text):
     """A subject can continue after a comma, but never across a record or a new subject."""
-    text = QUOTED_FILE.sub(" ", text)
+    text = FILE.sub(" ", text)
     for row in re.findall(r"[^。；;！？!?\r\n]+[。！？!?]?", text.replace("**", "")):
         if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
             continue
@@ -165,6 +142,142 @@ def _arrivals(text):
 
 def asserts_paid(text):
     return any(True for _ in _arrivals(text))
+
+
+_RESULT = re.compile(
+    r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
+    r"|(?P<refund>已(?:经|成功|完成)?退款|退款(?:已)?(?:完成|成功))"
+    r"|(?P<payment>已(?:经|成功|完成)?(?:支付|付款?)|支付(?:已)?(?:完成|成功))"
+    r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
+    r"|(?P<arrival>已(?:经|成功)?到账|(?<=未)到账|到账(?:已)?(?:完成|成功))"
+    r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
+_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划")
+_DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+
+
+def results(text):
+    for clause, codes in attributed_statements(text):
+        for match in _RESULT.finditer(clause):
+            before = clause[max(0, match.start()-30):match.start()]
+            after = clause[match.end():match.end()+12]
+            if _UNCERTAIN.search(before) or re.match(r"(?:的说法|与否)?(?:尚未确认|仍待核实|待核|未证实|不详|存疑)", after):
+                continue
+            place = ""
+            if match.lastgroup == "signing":
+                place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
+            positive = not _DENIED.search(before) and match[0] != "审批未通过"
+            yield (match.lastgroup, positive, codes, place), match[0]
+
+
+class Records(NamedTuple):
+    """Comparable observations. Never carry an owner between blocks or documents."""
+    identifiers: set
+    outcomes: set
+    amounts: set
+
+    @classmethod
+    def read(cls, blocks):
+        records = cls(set(), set(), set())
+        for text in blocks:
+            records.identifiers.update(s for s in subjects(text) if s.number)
+            records.outcomes.update(outcome for outcome, _ in results(text))
+            records.amounts.update(amount_binding.facts(text))
+        return records
+
+    @classmethod
+    def combine(cls, records):
+        combined = cls(set(), set(), set())
+        for record in records:
+            combined.identifiers.update(record.identifiers)
+            combined.outcomes.update(record.outcomes)
+            combined.amounts.update(record.amounts)
+        return combined
+
+    def common(self, other):
+        return Records(self.identifiers & other.identifiers, self.outcomes & other.outcomes,
+                       self.amounts & other.amounts)
+
+
+def unsupported_result(text, found, question=""):
+    asked = subjects(question)
+    for (kind, positive, codes, place), phrase in results(text):
+        target = codes or asked
+        if codes and asked and not any(same_subject(codes, {s}) for s in asked):
+            return phrase
+        related = set()
+        for name, polarity, refs, location in found:
+            if kind != name or (target and not same_subject(target, refs)):
+                continue
+            # A signature alone supplies no place. Competing places on
+            # the same record cannot establish a single location.
+            if place and location and place != location and polarity:
+                return phrase
+            if not place or place == location:
+                related.add(polarity)
+        if related != {positive}:
+            return phrase
+    return ""
+
+
+def record_risk(text, records, question="", *, named=False):
+    if unsupported_result(text, records.outcomes, question):
+        return "result"
+    claims = amount_binding.claims(text, question)
+    if claims and not amount_binding.supported(claims, records.amounts, question):
+        return "amount"
+    # In a multi-file answer the entire question must be grounded, but each
+    # named original need only establish the claims assigned to it.
+    wanted = {s for s in subjects(text) if s.number}
+    asked = {s for s in subjects(question) if s.number}
+    for owner in wanted:
+        # An answer may supply a different field (e.g. a supplement code
+        # for an application), but cannot silently replace the asked record.
+        if owner.kind and any(s.kind == owner.kind for s in asked) and not any(owner.matches(s) for s in asked):
+            return "identifier"
+    if not named:
+        wanted |= asked
+    for owner in wanted:
+        matches = [s for s in records.identifiers if owner.matches(s)]
+        if not matches or (not owner.kind and len({s.kind for s in matches if s.kind}) > 1):
+            return "identifier"
+    return None
+
+
+def citation_risk(text, sources, question=""):
+    """Check each attribution before accepting the combined set of facts."""
+    pattern = _file_pattern(name for name, _ in sources)
+    for name, body in _named_statements(text, pattern):
+        matches = [record for title, record in sources if title.casefold() == name.casefold()]
+        if len(matches) != 1:
+            return "identifier"
+        if reason := record_risk(body, matches[0], question, named=True):
+            return reason
+    return record_risk(pattern.sub(" ", text), Records.combine(r for _, r in sources), question)
+
+
+def _verified_records(folder, pairs, cited, question, answer):
+    # Prove each fact in a returned chunk AND in the corresponding physical
+    # section. Other sections may contradict it but cannot provide the proof.
+    chunks = {}
+    for doc, chunk in pairs:
+        chunks.setdefault(chunk.get("knowledge_id", doc["id"]), []).append(chunk["content"])
+    retrieved = {key: Records.read(texts) for key, texts in chunks.items()}
+    physical, common = [], []
+    for doc in {d["id"]: d for d, _ in pairs}.values():
+        spans = []
+        blocks = reread(folder, doc, spans=spans)
+        local = []
+        for part, locations in zip(doc.get("parts") or [doc], spans, strict=True):
+            records = Records.read(blocks[i]["text"][start:end] for i, start, end in locations)
+            physical.append(records)
+            if part["id"] in retrieved:
+                local.append(records.common(retrieved[part["id"]]))
+        if not cited or doc["id"] in cited:
+            common.append((doc["name"], Records.combine(local)))
+    plain = FILE.sub(" ", answer)
+    return (citation_risk(answer, common, question)
+            or record_risk(plain, Records.combine(physical), question)
+            or record_risk(plain, Records.combine(retrieved.values()), question))
 
 
 def cross_document_heading(answer, pairs):
@@ -205,15 +318,11 @@ def document_mentions(documents, answer, allowed, *, unverified=None):
             if ident in allowed:
                 cited.add(ident)
                 return match[0][0] + name + match[0][-1] if quoted else name
-        if quoted and unverified is not None:
+        if unverified is not None:
             unverified.append(True)
         return match[0]
 
-    # Match a delimited file as a whole, including an unregistered name. A filename
-    # suffix inside another name never turns a retrieval into a formal citation.
-    bare = "|".join(re.escape(name) for name in sorted(owners, key=len, reverse=True))
-    pattern = QUOTED_FILE.pattern + r"|(?<![\w.-])(?:" + bare + r")(?![\w-]|\.[\w.])"
-    return re.sub(pattern, display, answer, flags=re.I), cited
+    return _file_pattern(owners).sub(display, answer), cited
 
 
 def identifier_spellings(documents, wanted):
@@ -234,7 +343,7 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         return message, refs, True
     pairs = matched_chunks(documents, proof)
     original_question = question
-    question = QUOTED_FILE.sub(" ", question)
+    question = FILE.sub(" ", question)
     for key in {doc["id"]: doc for doc, _ in pairs}.values():
         read_original(folder, key)
     available = {value.casefold() for _, c in pairs for value in CODE.findall(c["content"])}
@@ -264,21 +373,22 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
         if not set(spellings.values()).issubset(retrieved):
             return hold("identifier_spelling_mismatch", "原件编号与检索结果不一致，请核对原文。", refs)
         answer = CODE.sub(lambda match: spellings.get(match[0].casefold(), match[0]), answer)
-    unsupported = {v for v in CODE.findall(answer) if v.casefold() not in available}
-    if arrivals := list(_arrivals(answer)):
-        asked = amount_binding.subjects(question)
+    _, requested = document_mentions(documents, original_question, set(refs), unverified=unknown)
+    if unknown or (requested and not cited.issubset(requested)):
+        return hold("file_number_mismatch", "所问文件与答复出处无法对应，请核对原件。", refs)
+    plain = FILE.sub(" ", answer)
+    unsupported = {v for v in CODE.findall(plain) if v.casefold() not in available}
+    if arrivals := list(_arrivals(plain)):
+        asked = subjects(question)
         found = [owners for _, c in pairs for owners in _arrivals(c["content"])]
-        if not found or any(target and not any(amount_binding.same_subject(target, ref) for ref in found)
+        if not found or any(target and not any(same_subject(target, ref) for ref in found)
                             for target in (owners or asked for owners in arrivals)):
             return hold("payment_not_proven", "检索到的材料无法证明实际到账，请核对收款方银行回单。", refs)
-    claims = amount_binding.claims(QUOTED_FILE.sub(" ", answer), question)
-    if claims:
-        _, requested = document_mentions(documents, original_question, set(refs), unverified=unknown)
-        if (unknown or (requested and not cited.issubset(requested))
-                or not _verified_amounts(folder, pairs, cited or requested, question, claims, answer)):
-            return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
-    reason = ("unverified_identifier" if unsupported else "no_text" if not answer else
-              "file_number_mismatch" if cross_document_heading(answer, pairs) else None)
+    issue = _verified_records(folder, pairs, cited or requested, question, answer)
+    if issue == "amount":
+        return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
+    reason = ("unverified_identifier" if unsupported or issue == "identifier" else "no_text" if not answer else
+              "file_number_mismatch" if cross_document_heading(answer, pairs) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
     return answer, refs, False
@@ -290,7 +400,7 @@ def source_positions(pairs, question):
     A position is only a navigation aid, never evidence of a payment or an identity.
     Return code-point offsets, not fragments of the user's question.
     """
-    wanted = amount_binding.subjects(QUOTED_FILE.sub(" ", question))
+    wanted = amount_binding.subjects(FILE.sub(" ", question))
     if len(wanted) != 1:
         return {}
     target = next(iter(wanted))

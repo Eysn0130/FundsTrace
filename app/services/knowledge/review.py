@@ -1,11 +1,12 @@
 """Keep generated hypotheses apart from source evidence. No write to upstream Wiki pages."""
+from functools import cache
 import hashlib
 import json
 import re
 
-from .amount_binding import facts, same_subject, subjects
-from .evidence import (CODE, QUOTED_FILE, asserts_paid, attributed_statements, check_citations,
-                       misattributed_amount, statements, unsupported_amount)
+from .amount_binding import claims
+from .evidence import (CODE, FILE, Records, asserts_paid, check_citations, citation_risk, record_risk,
+                       statements, unsupported_result)
 from .materials import reread
 from .wiki_links import rewrite
 
@@ -32,53 +33,20 @@ def custody_claims(text):
     return claims
 
 
-_RESULT = re.compile(
-    r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已)?通过|(?:已)?通过审批|批准通过)"
-    r"|(?P<refund>已(?:经|成功|完成)?退款|退款(?:已)?(?:完成|成功))"
-    r"|(?P<payment>已(?:经|成功|完成)?支付|支付(?:已)?(?:完成|成功))"
-    r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    r"|(?P<arrival>已(?:经|成功)?到账|到账(?:已)?(?:完成|成功))")
-_UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划")
-_DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
-
-
-def results(text):
-    for clause, codes in attributed_statements(text):
-        for match in _RESULT.finditer(clause):
-            before = clause[max(0,match.start()-30):match.start()]
-            after = clause[match.end():match.end()+12]
-            if _UNCERTAIN.search(before) or re.match(r"(?:的说法|与否)?(?:尚未确认|仍待核实|待核|未证实|不详|存疑)",after):
-                continue
-            yield match.lastgroup, not bool(_DENIED.search(before)), match[0], codes
-
-
-def unsupported_result(text, evidence, question=""):
-    stated=list(results(text))
-    if not stated:
-        return ""
-    found=list(results(evidence))
-    for kind,positive,phrase,codes in stated:
-        # A positive for another identifier cannot establish this one. If multiple
-        # alternatives conflict without an identifier, retain the excerpt for review.
-        target = codes or subjects(QUOTED_FILE.sub(" ", question))
-        related = [polarity for name, polarity, _, refs in found
-                   if kind == name and (not target or same_subject(target, refs))]
-        if not related or set(related)!={positive}:
-            return phrase
-    return ""
-
-
 def risk(text, evidence, question=""):
-    if unsupported_result(text, evidence, question):
-        return "result"
+    text, question = FILE.sub(" ", text), FILE.sub(" ", question)
+    if reason := record_risk(text, Records.read([evidence]), question):
+        return reason
+    return _language_risk(text, evidence)
+
+
+def _language_risk(text, evidence):
     if any(term in text and term not in evidence for term in TERMS):
         return "qualification"
     if _CUSTODY.search(text) and custody_claims(text) - custody_claims(evidence):
         return "custody"
     if asserts_paid(text) and not asserts_paid(evidence):
         return "payment"
-    if unsupported_amount(text, evidence, question):
-        return "amount"
     if set(CODE.findall(text)) - set(CODE.findall(evidence)):
         return "identifier"
     return None
@@ -86,7 +54,7 @@ def risk(text, evidence, question=""):
 
 def risk_text(reason, text, evidence):
     if reason == "result":
-        return unsupported_result(text,evidence)
+        return unsupported_result(text, Records.read([evidence]).outcomes)
     if reason == "qualification":
         return next((term for term in TERMS if term in text and term not in evidence), "")
     if reason == "identifier":
@@ -245,9 +213,43 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # A "本次登记" reference may not bridge physical blocks or originals.
         return "\n\n".join(b["text"] for name, blocks in items for b in blocks)
 
-    def named_facts(items):
-        for name, blocks in items:
-            yield name, {fact for block in blocks for fact in facts(block["text"])}
+    @cache
+    def records(key):
+        doc, spans, _ = docs[key]
+        blocks = by_id[doc["id"]]["locations"]
+        return Records.read(blocks[i]["text"][start:end] for i, start, end in spans)
+
+    def page_evidence(p):
+        # Preserve the original engine part ids before replacing them with
+        # document-level navigation anchors. Other parts can only veto a claim.
+        return evidence_for(frozenset(r.partition("|")[0] for r in p.get("source_refs") or []),
+                            frozenset(p.get("chunk_refs") or []))
+
+    @cache
+    def evidence_for(cited_parts, chunks):
+        evidence, complete = [], []
+        for doc_id in {docs[key][0]["id"] for key in cited_parts}:
+            doc = by_id[doc_id]
+            selected = []
+            for part in doc.get("parts") or [doc]:
+                key = part["id"]
+                physical = records(key)
+                complete.append(physical)
+                if key not in cited_parts:
+                    continue
+                if chunks:
+                    used = Records.read(c["content"] for c in doc["chunks"]
+                                        if c["id"] in chunks and c.get("knowledge_id", doc_id) == key)
+                    physical = physical.common(used)
+                selected.append(physical)
+            evidence.append((doc["name"], Records.combine(selected)))
+        return evidence, Records.combine(complete)
+
+    def page_risk(text, original, proof):
+        selected, complete = proof
+        plain = FILE.sub(" ", text)
+        return (citation_risk(text, selected) or record_risk(plain, complete)
+                or _language_risk(plain, original))
 
     # An assertion in a generated title or slug can reappear in the graph,
     # other pages' link labels, the index and Markdown aliases.
@@ -263,8 +265,12 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         original = body(sources)
         # WeKnora normalizes machine slugs to lower case. The visible title
         # still has to match source case for case-sensitive identifiers.
-        if (ungrounded_claim(p["title"], original) or ungrounded_claim(p["slug"].upper(), original.upper())
-                or misattributed_amount(p["title"], named_facts(sources))):
+        proof = page_evidence(p)
+        slug = p["slug"]
+        # A numbered ASCII route alone need not be a record number.
+        slug_risk = (_language_risk(slug.upper(), original.upper())
+                     if slug.isascii() and not claims(slug, "") else page_risk(slug, original, proof))
+        if page_risk(p["title"], original, proof) or slug_risk:
             code = hashlib.sha256(p["slug"].encode()).hexdigest()[:10]
             title, key = "待核条目 " + code, "review/" + code
             neutral[p["slug"]] = key
@@ -300,7 +306,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
 
-    def apply_revision(page, edit, sources, origin):
+    def apply_revision(page, edit, proof, origin):
         if not isinstance(edit, dict):
             raise ValueError("无法读取页面修订。")
         if (edit["base"] != page_base(raw[page["id"]], view)
@@ -321,7 +327,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         text = rewrite(edit["content"], label, allow_helper=allow_helper)
         if targets != edit["targets"]:
             raise ValueError("修订中的双链目标已改变。")
-        if risk(text, origin) or misattributed_amount(text, named_facts(sources)):
+        if page_risk(text, origin, proof):
             raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
         outgoing[page["slug"]] = list(targets)
         page.update(content=edit["content"], summary="", edited=True)
@@ -346,6 +352,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                               for name, blocks in sources for block in blocks)
         origin = body(sources)
         plain = rewrite(p["content"], lambda m: m[1].split("|")[-1], allow_helper=allow_helper)
+        proof = page_evidence(p)
         spans = anchors(p)
         where = {key:sorted({i for i, _, _ in entries}) for key,entries in spans.items()}
         slices = {key:entries for key, entries in spans.items() if any(
@@ -356,9 +363,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if len(doc.get("parts", [])) > 1:
                 p["part"] = number
         ocr = any(by_id[key].get("scans") for key in where)
-        reason = ("scan" if ocr else "title" if p.get("masked") else risk(plain, origin))
-        if not reason and misattributed_amount(plain, named_facts(sources)):
-            reason = "amount"
+        reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
         if reason:
             links = [f"[[{key}|{by_slug[key]['title']}]]" for key in dict.fromkeys(p.get("out_links") or [])
                      if key in by_slug]
@@ -372,10 +377,12 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                           "pending": not resolved, "excerpt": True, "reviewed": resolved})
         else:
             p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
+            if p.get("summary") and page_risk(p["summary"], origin, proof):
+                p["summary"] = ""
             if workspace:
                 p["editable"] = True
                 if p["id"] in edits:
-                    apply_revision(p, edits[p["id"]], sources, origin)
+                    apply_revision(p, edits[p["id"]], proof, origin)
             pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:

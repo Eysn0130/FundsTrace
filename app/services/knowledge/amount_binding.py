@@ -46,7 +46,8 @@ _RECORD = re.compile(
     rf"|[、与及和或][ \t]*(?P<additional>{_KEY})"
     rf"|(?<![A-Za-z0-9_-])(?P<bare>[A-Za-z](?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]*|{_CHINESE})(?![A-Za-z0-9_-])"
     r"|(?:^|(?<=[，,；;。\n])|请问)[ \t]*(?P<short>\d+|[A-Za-z])"
-    r"(?=[ \t　]*(?:$|[，,]?[ \t　]*的?\s*(?:金额|余额|支付|退款|到账|转入|转出|开票|实收|总额)))"
+    r"(?=[ \t　]*(?:$|[，,]?[ \t　]*的?\s*(?:金额|余额|支付|退款|到账|转入|转出|开票|实收|总额"
+    r"|(?:是否|已经?|尚未|未)?(?:审批|批准|到账|付款?|签署|签订|[在于][^，,。；;\n]{0,32}签[署订]))))"
 )
 
 # Match the carrier prefix even on a single-cell row. The worksheet reader
