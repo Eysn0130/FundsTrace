@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,7 +9,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { preferenceStore } = require('../preferences.cjs');
 const { expectedDefaultCaseSha256 } = require('./installed-presentation-baseline.cjs');
-const { fixtureRuns, priorLibrary } = require('./upgrade-data-smoke.cjs');
+const { fixtureRuns, priorLibrary, restoredExpectation, assertRestored, canvasSnapshot } = require('./upgrade-data-smoke.cjs');
+const { expectedStartupBounds } = require('./installed-startup-journey.cjs');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const sentinel = 'FundsTrace synthetic installer lifecycle v1\n';
@@ -30,7 +32,8 @@ async function synthetic(t) {
   }
   const bundle = path.join(fixture, 'legacy.fundcase');
   await fs.writeFile(bundle, 'prior package');
-  await fs.writeFile(path.join(fixture, 'snapshot.json'), JSON.stringify({ sources, packageSha256:hash('prior package') }));
+  await fs.writeFile(path.join(fixture, 'snapshot.json'), JSON.stringify({ sources, packageSha256:hash('prior package'),
+    priorDatabaseSha256:hash('closed prior database') }));
   return { user, prior, current, fixture, bundle, sources };
 }
 
@@ -152,7 +155,170 @@ test('both old UI journeys require the selected populated case, and only the new
   for (const values of [[3,'3','3'], [1,'1','3'], [1,'3','1']]) await assert.rejects(run('defaultCaseSelected', ...values));
 });
 
-test('the installer freezes both exit paths before new startup and verifies both libraries through uninstall', async () => {
+test('a racing automatic relaunch may create its default without replacing the closed prior library', async t => {
+  const { user, prior, current, fixture } = await synthetic(t);
+  await fs.mkdir(current);
+  const file = path.join(current, 'fund.duckdb');
+  await fs.writeFile(file, 'independent current library');
+  await assert.rejects(priorLibrary(user, fixture, true));
+  await priorLibrary(user, fixture, true, true);
+  await priorLibrary(user, fixture, false);
+  assert.equal(await fs.readFile(file, 'utf8'), 'independent current library');
+  await fs.writeFile(path.join(prior, 'fund.duckdb'), 'late installer write');
+  await assert.rejects(priorLibrary(user, fixture, false));
+});
+
+test('both first starts wait for the actual workspace and reject failed starts, exits and leaked backends', async () => {
+  const source = (await fs.readFile(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8')).replaceAll('\r\n', '\n');
+  const start = source.indexOf("  if (config.freshStartup) {\n    await check('authenticatedWorkspaceLoaded'");
+  const end = source.indexOf('  if (config.presentationBaseline) {', start);
+  assert.ok(start > 0 && end > start);
+  for (const upgradeStartup of [true,false]) {
+    for (const fault of ['none','no-entry','covered','failed','wrong-page','wrong-case','unusable','exit','backend']) {
+      const events = { 'workbench-ready':3 };
+      const primary = { done:false, startupEvents:events, child:{ pid:123 } };
+      let polls = 0, closed = false, released = false, inspected = false;
+      const report = { checks:{} };
+      const context = { assert, primary, report, config:{freshStartup:true,upgradeStartup}, path,
+        page:{origin:'http://127.0.0.1',targetId:'workspace'}, startupTarget:url => url === 'startup',
+        businessOrigin:url => url, errorCount:0, instrumentationFailed:false,
+        check:async (_, run) => run(), bounded:promise => promise,
+        process:{env:{APPDATA:'synthetic'}}, AbortSignal,
+        fs:{stat:async file => {
+          if (file.endsWith('license.dat')) throw Object.assign(Error('absent'),{code:'ENOENT'});
+          return {isFile:() => true};
+        }},
+        until:async run => {
+          for (let step=0;step<5;step++) {
+            polls++;
+            if (polls === 2 && fault !== 'no-entry') {
+              if (fault !== 'failed') Object.assign(events, {'session-bound':4,'input-ready':5});
+              events.entered = 6;
+            }
+            if (await run()) return true;
+          }
+          throw Error('not ready');
+        },
+        cdp:{ send:async () => ({ targetInfos:[
+          { type:'page',targetId:fault === 'wrong-page' ? 'other':'workspace',url:'http://127.0.0.1' },
+          ...((polls < 3 || fault === 'covered') ? [{type:'page',url:'startup'}] : []),
+        ] }) },
+        evaluate:async expression => {
+          if (expression.includes('getAttribute')) return fault !== 'unusable';
+          if (expression.includes('fund_case')) return fault !== 'wrong-case';
+          return true;
+        },
+        clickElement:async () => { assert.ok(polls >= 3); inspected = true; },
+        fetch:async () => ({status:403,arrayBuffer:async () => null}),
+        observeInstalledBackend:async () => async () => {
+          if (fault === 'backend') throw Error('still running');
+          released = true;
+        },
+        nativeStartupWindow:async () => {
+          assert.ok(inspected && events.entered);
+          closed = true;
+          primary.exited = Promise.resolve({code:fault === 'exit' ? 1:0,signal:null});
+          return { status:'passed',interaction:{CloseButtonClicked:true,WindowClosedObserved:true} };
+        },
+      };
+      // Compile with the same realm as the mocked process exit record.
+      const run = vm.compileFunction('return (async () => {' + source.slice(start,end) + '})()',Object.keys(context));
+      if (fault === 'none') await run(...Object.values(context));
+      else await assert.rejects(run(...Object.values(context)), undefined, fault);
+      assert.equal(closed, ['none','exit','backend'].includes(fault), fault);
+      assert.equal(released, fault === 'none', fault);
+      assert.equal(report.status === 'passed', fault === 'none', fault);
+    }
+  }
+});
+
+test('both automatic relaunches gate normal close on the same bound workbench and zero exits', async () => {
+  for (const file of ['test-windows-updater.ps1','test-windows-installer.ps1']) {
+    const script = await fs.readFile(path.resolve(__dirname,'../../scripts',file),'utf8');
+    const ready = script.indexOf('Wait-UpdatedWorkspace $Relaunched');
+    const close = script.indexOf('$Relaunched.CloseMainWindow()',ready);
+    const exited = script.indexOf('$Relaunched.WaitForExit(30000)',close);
+    const verified = script.indexOf('Assert-UpdatedExit $Relaunched $UpdatedBackend',exited);
+    assert.ok(ready > 0 && close > ready && exited > close && verified > exited);
+    assert.ok(script.indexOf('.processExitedZero = $true',verified) > verified);
+    assert.ok(script.indexOf('.backendReleased = $true',verified) > verified);
+  }
+});
+
+test('PowerShell rejects a nonzero updated Main, failed or surviving owned backend, or a replacement child',
+  { skip:process.platform !== 'win32' }, () => {
+    const result = spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',`
+      $ErrorActionPreference = 'Stop'
+      Set-StrictMode -Version Latest
+      . ./installed-update-relaunch.ps1
+      function Get-UpdatedBackend { if ($Replacement) { 1 } }
+      foreach ($Failure in @('none','main','backend','timeout','replacement')) {
+        $Replacement = $Failure -eq 'replacement'
+        $Client = [pscustomobject]@{ Id=1; HasExited=$true; ExitCode=[int]($Failure -eq 'main') }
+        $Child = [pscustomobject]@{ ExitCode=[int]($Failure -eq 'backend') }
+        $Child | Add-Member ScriptMethod WaitForExit { $Failure -ne 'timeout' }
+        $Accepted = $true
+        try { Assert-UpdatedExit $Client $Child 'synthetic' } catch { $Accepted = $false }
+        if ($Accepted -ne ($Failure -eq 'none')) { throw 'Incorrect exit decision.' }
+      }
+    `],{ cwd:__dirname,encoding:'utf8',timeout:15000 });
+    assert.equal(result.status,0,result.stderr);
+  });
+
+test('private update reads the resized prior window, with no permission to restore it', async () => {
+  const source = (await fs.readFile(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8')).replaceAll('\r\n', '\n');
+  const preflight = source.slice(source.indexOf('    if (!value.freshStartup && !value.updateFixture'),
+    source.indexOf('    // Synthetic test data: long current-client'));
+  for (const [width, height, resized] of [[1920,1040,1360],[1024,728,1024]]) {
+    const raw = JSON.stringify({ bounds:{ x:0, y:0, width:resized, height:725 }, maximized:false });
+    const native = { workArea:{width,height}, scaleFactor:1 };
+    assert.notEqual(expectedStartupBounds(native).height, 725);
+    for (const updateFixture of [true,false]) {
+      const prefs = await vm.runInNewContext('(async () => { let presentationPreferences;\n' + preflight +
+        '\nreturn presentationPreferences; })()', { value:{updateFixture}, userRoot:'SYN',
+        readPresentationPreferences:async () => ({ saved:{fund_window_state:raw} }) });
+      const expected = expectedStartupBounds(native, prefs.saved.fund_window_state);
+      assert.deepEqual([expected.source,expected.width,expected.height], ['saved',resized,725]);
+      assert.equal(!!prefs.restore, !updateFixture);
+    }
+  }
+  assert.match(source, /if \(presentationPreferences\?\.restore\) \{\s*try \{\s*await restorePresentationPreferences/);
+});
+
+test('each old package restores its own flows, batch, tracking and both same-name canvases', () => {
+  const amounts = ['9999999999999999.99','0.01','0.02','20.10','30.20'];
+  const rows = amounts.map((amount, i) => ({ id:String(i+1), case_id:'3', batch_id:'7', trade_no:'SYN-UP-' + (i+1),
+    amount, currency:i<3?'CNY':'USD' }));
+  const ids = ['1','2','3'];
+  const prior = { caseId:'3', rows, mains:[{account:'A'}], identities:[{account:'A',id_no:'000'}],
+    stats:{case_id:'3',flows:5,accounts:3,batches:1,import_coverage:{unresolved_records:0},amount_totals:[{currency:'CNY',amount:'10000000000000000.02'},
+      {currency:'USD',amount:'50.30'}]}, defaultTrackedIds:ids,
+    canvases:[{ id:'2', name:'SYN prior compatibility saved canvas', trackedIds:ids, snapshot:canvasSnapshot(rows) }] };
+  const expected = restoredExpectation(prior,{caseId:'8',canvases:[{id:'4'}],stats:{analysis_revision:'a'.repeat(32)}},'5');
+  const actual = structuredClone(expected);
+  for (const row of actual.rows) { row.id = '9'+row.id; row.batch_id='42'; }
+  actual.defaultTrackedIds = ids.map(id => '9'+id);
+  for (const canvas of actual.canvases) {
+    canvas.trackedIds = ids.map(id => '9'+id);
+    for (const edge of canvas.snapshot.edges) edge.data.ids = edge.data.ids.map(id => '9'+id);
+  }
+  assertRestored(actual,expected);
+  for (const change of [
+    item => { item.rows[1].amount = '900.01'; }, // keep aggregate totals unchanged
+    item => { item.stats.analysis_revision = 'b'.repeat(32); }, item => { item.stats.import_coverage.unresolved_records++; },
+    item => { item.rows[0].case_id = '3'; }, item => { item.rows[2].batch_id = '99'; },
+    item => { item.rows[1].currency = 'USD'; }, item => { item.defaultTrackedIds.pop(); },
+    item => { item.canvases[0].trackedIds.pop(); }, item => { item.canvases[1].snapshot.edges[1].data.ids = ['91']; },
+    item => { item.canvases[0].id = '9'; }, item => { item.canvases.pop(); },
+    item => { item.mains = []; }, item => { item.identities = []; },
+  ]) {
+    const damaged = structuredClone(actual);
+    change(damaged);
+    assert.throws(() => assertRestored(damaged,expected));
+  }
+});
+
+test('the installer binds the checkpoint before confirmation and verifies both libraries through uninstall', async () => {
   const script = (await fs.readFile(path.resolve(__dirname, '../../scripts/test-windows-installer.ps1'), 'utf8')).replaceAll('\r\n', '\n');
   const ordered = (...steps) => {
     let offset = 0;
@@ -164,14 +330,17 @@ test('the installer freezes both exit paths before new startup and verifies both
   };
   assert.doesNotMatch(script, /New-Item[^\n]*-Path \$DataDirectory\b/);
   ordered("$PriorDirectory = Join-Path $UserRoot 'data'", "if ($FreshInstallOnly) { 'seed-current' } else { 'seed' }",
-    "'--presentation-baseline'", "'priorPresentationCleanExit'", "'--production-update'",
-    "Invoke-Compatibility 'freeze-prior'", "$Stage = 'productionUpdateAutoRelaunch'",
+    'Assert-PriorCheckpoint $PriorSnapshot.priorDatabaseSha256', "'--presentation-baseline'", "'priorPresentationCleanExit'",
+    'Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256', "'--production-update'",
+    'Assert-PriorCheckpoint $UpdateReport.priorCheckpointSha256', "Invoke-Compatibility 'freeze-relaunch'",
+    'Assert-PriorCheckpoint $UpdateReport.priorCheckpointSha256', "$Stage = 'productionUpdateAutoRelaunch'",
+    'Wait-UpdatedWorkspace', '$Relaunched.CloseMainWindow()', 'Assert-UpdatedExit',
     "Invoke-Compatibility 'freeze-prior'", "Invoke-Nsis 'upgrade'", "'--upgrade-startup'",
     "Invoke-Compatibility 'check-prior'", '$PreferenceSha256 = $PriorPresentationBaseline.expectedDefaultCaseSha256',
     'Assert-PresentationPreferences', "Invoke-Compatibility 'seed-current' $CurrentFixture",
     '$UpgradedData = Invoke-Compatibility $VerifyMode', "Invoke-Nsis 'reinstall'", "Invoke-Compatibility 'check-prior'",
     '$ReinstalledData = Invoke-Compatibility $VerifyMode', '$AfterUpdate = Invoke-Compatibility $VerifyMode',
     'Invoke-Uninstall', '-cne $UninstallDatabaseSha256', "Join-Path $CurrentFixture 'snapshot.json'",
-    "Invoke-Compatibility 'check-prior'", '$PythonEnvironment.FUND_DATA_DIR = $PriorDirectory',
+    "Invoke-Compatibility 'check-prior'", "'copy'", '$PythonEnvironment.FUND_DATA_DIR = $PriorDirectory',
     "Join-Path $UpgradeFixture 'snapshot.json'", "$Report.checks.priorLibraryRetained = 'passed'");
 });

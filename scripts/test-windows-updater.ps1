@@ -5,6 +5,7 @@ param([string]$InstallRoot,
     [Parameter(Mandatory=$true)][string]$ReportPath,
     [string]$ScreenshotPath,
     [string]$TrustedCertificateFixture,
+    [string]$ExpectedCaseId,
     [switch]$PrepareOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -24,6 +25,7 @@ function Write-PreparationStage([string]$Name) {
 }
 if (-not [IO.Path]::IsPathRooted($ReportPath)) { throw 'Absolute CI report path required.' }
 if (-not $PrepareOnly) {
+if ($ExpectedCaseId -cnotmatch '^[1-9][0-9]*$') { throw 'Expected synthetic case identity required.' }
 $UserRoot = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'FundsTrace'
 if ([IO.File]::ReadAllText((Join-Path $UserRoot 'installer-lifecycle-sentinel.txt')) -cne "FundsTrace synthetic installer lifecycle v1`n") {
     throw 'Synthetic installation ownership is required.'
@@ -73,7 +75,8 @@ try {
             foreach ($Owned in @(Get-CimInstance Win32_Process -Filter "ExecutablePath='$QueryPath'")) {
                 $Process = Get-Process -Id $Owned.ProcessId -ErrorAction SilentlyContinue
                 if ($null -ne $Process -and $Process.MainWindowHandle -ne [IntPtr]::Zero -and
-                    $Process.MainWindowTitle -ceq '循迹 FundsTrace') { $Relaunched = $Process; break }
+                    $Process.MainWindowTitle -ceq '循迹 FundsTrace' -and $Process.Path -ieq $Executable -and
+                    $Process.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) { $Relaunched = $Process; break }
             }
         }
         if ($null -eq $Relaunched) { Start-Sleep -Milliseconds 200 }
@@ -85,6 +88,10 @@ try {
             throw 'Installed update differs from the private candidate.'
         }
     }
+    $Stage = 'updatedWorkspace'
+    . (Join-Path $ProjectRoot 'desktop/tests/installed-update-relaunch.ps1')
+    $ReadyWindow = $Relaunched.MainWindowHandle
+    $UpdatedBackend = Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot $ExpectedCaseId 'SYN prior installer lifecycle case'
     $Report.checks['installedUpdateAutoRelaunch'] = $true
     $Report.checks['installedUpdateExactResources'] = $true
     $Stage = 'updatedNormalClose'
@@ -104,10 +111,19 @@ public static class FundsTracePrivateUpdateWindowState {
         windowEnabled=[FundsTracePrivateUpdateWindowState]::IsWindowEnabled($Relaunched.MainWindowHandle)
         windowVisible=[FundsTracePrivateUpdateWindowState]::IsWindowVisible($Relaunched.MainWindowHandle)
         responding=$Relaunched.Responding; requestSent=$false; exited=$false }
+    if (-not ($Report.updateRelaunchClose.windowPresent -and $Report.updateRelaunchClose.workspaceTitle -and
+        $Report.updateRelaunchClose.windowEnabled -and $Report.updateRelaunchClose.windowVisible -and
+        $Report.updateRelaunchClose.responding) -or $UpdatedBackend.HasExited -or
+        $Relaunched.MainWindowHandle -ne $ReadyWindow) {
+        throw 'Updated workspace changed before close.'
+    }
     $Report.updateRelaunchClose.requestSent = $Relaunched.CloseMainWindow()
     if (-not $Report.updateRelaunchClose.requestSent) { throw 'Updated application did not accept a normal close request.' }
     $Report.updateRelaunchClose.exited = $Relaunched.WaitForExit(30000)
     if (-not $Report.updateRelaunchClose.exited) { throw 'Updated application did not finish its normal close.' }
+    Assert-UpdatedExit $Relaunched $UpdatedBackend $InstallRoot
+    $Report.updateRelaunchClose.processExitedZero = $true
+    $Report.updateRelaunchClose.backendReleased = $true
     $Report.checks['installedUpdateRelaunchNormalClose'] = $true
     }
 } catch {

@@ -380,7 +380,7 @@ function Invoke-Compatibility([string]$Mode, [string]$Fixture) {
     $Result = (Invoke-Native -FileName $NodeExe -Arguments @(
         $UpgradeHelper, $InstallRoot, '--mode', $Mode, '--fixture', $Fixture
     ) -Environment $CompatibilityEnvironment -TimeoutSeconds $(if ($Mode -like 'verify*') { 420 } else { 180 })) | ConvertFrom-Json
-    if ($Mode -in @('freeze-prior', 'check-prior')) {
+    if ($Mode -in @('freeze-prior', 'freeze-relaunch', 'check-prior')) {
         $Required = @('priorLibraryFiles')
     } elseif ($Mode -in @('seed', 'seed-current')) {
         $Required = @('priorBackendSeeded', 'priorExactMoneyAndCurrency', 'priorCanvasAndTracking', 'priorPackageExported', 'priorEofReopened')
@@ -393,6 +393,13 @@ function Invoke-Compatibility([string]$Mode, [string]$Fixture) {
         if ($Result.$Name -isnot [bool] -or -not $Result.$Name) { throw 'Installed compatibility check failed.' }
     }
     return $Result
+}
+function Assert-PriorCheckpoint([string]$Sha256) {
+    if ($Sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        (Get-Sha256 (Join-Path $PriorDirectory 'fund.duckdb')) -cne $Sha256 -or
+        (Test-Path -LiteralPath (Join-Path $PriorDirectory 'fund.duckdb.wal'))) {
+        throw 'The prior library changed outside the observed backend lifetime.'
+    }
 }
 function Assert-PresentationPreferences {
     Assert-Sentinel
@@ -530,10 +537,10 @@ try {
         $FreshStartup = (Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $FreshStartupPath, '--fresh-startup'
-        ) -TimeoutSeconds 180) | ConvertFrom-Json
+        ) -TimeoutSeconds 840) | ConvertFrom-Json
         if ($FreshStartup.status -cne 'passed' -or $FreshStartup.mode -cne 'fresh-startup') { throw 'First installed GUI startup failed.' }
         foreach ($Name in @('freshStateInitiallyAbsent', 'installedExecutableStarted', 'authenticatedWorkspaceLoaded',
-            'defaultCaseEmpty', 'activationFree', 'noPageExceptions', 'normalClose', 'backendReleasedAfterClose', 'clientCreatedDefaultData')) {
+            'firstWorkspaceEntered', 'defaultCaseSelected', 'defaultCaseEmpty', 'activationFree', 'noPageExceptions', 'normalClose', 'backendReleasedAfterClose', 'clientCreatedDefaultData')) {
             if ($FreshStartup.checks.$Name -isnot [bool] -or -not $FreshStartup.checks.$Name) { throw 'First installed GUI startup check is missing.' }
         }
         Assert-Sentinel
@@ -659,6 +666,8 @@ try {
     if (-not $FreshInstallOnly) {
         if ($PublishedInAppUpdate -and $NextInstaller) { throw 'Published and private update modes cannot be combined.' }
         $Stage = 'priorUiPresentationBaseline'
+        Assert-PriorCheckpoint $PriorSnapshot.priorDatabaseSha256
+        if ($PriorSnapshot.priorContentsSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing prior table baseline.' }
         $PriorPresentationConfig = Join-Path $TemporaryRoot 'prior-presentation-baseline.json'
         @{ version=$Baseline.prior.version; preferences=($PreferenceJson | ConvertFrom-Json) } |
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $PriorPresentationConfig -Encoding utf8
@@ -677,6 +686,7 @@ try {
             }
         }
         $PriorPresentationBaseline = $PriorPresentation.presentationBaseline
+        Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256
         if ($PriorPresentation.status -cne 'passed' -or
             $PriorPresentationBaseline.priorVersion -cne $Baseline.prior.version -or
             $PriorPresentationBaseline.originalSha256 -cne $PreferenceSha256 -or
@@ -724,6 +734,7 @@ try {
             ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $UpdateConfig -Encoding utf8
         $UpdateReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.json'
         $UpdateScreenshot = Join-Path (Split-Path -Parent $ReportPath) 'native-production-update.png'
+        Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256
         $UpdateJson = Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $UpdateReportPath, '--screenshot', $UpdateScreenshot, '--production-update', $UpdateConfig
@@ -732,10 +743,14 @@ try {
         if ($UpdateReport.status -cne 'passed' -or $UpdateReport.checks.priorCaseSelected -isnot [bool] -or
             -not $UpdateReport.checks.priorCaseSelected -or $UpdateReport.updateCycle.currentVersion -cne $Baseline.prior.version -or
             $UpdateReport.updateCycle.nextVersion -cne $CurrentVersion) { throw 'Published update journey did not pass.' }
-        # The old process exited zero and released its backend. The new app
-        # must not have opened yet when freezing the final checkpoint.
-        [void](Invoke-Compatibility 'freeze-prior' $UpgradeFixture)
-        if ((Get-Sha256 $PreferenceFile) -cne $PreferenceSha256) { throw 'Old update UI changed the preference baseline.' }
+        foreach ($Name in @('installedProductionUpdateConfirmedRestart','productionUpdateOldBackendReleased','productionUpdateNoPageExceptions')) {
+            if ($UpdateReport.checks.$Name -isnot [bool] -or -not $UpdateReport.checks.$Name) { throw 'Prior update exit proof missing.' }
+        }
+        # The new GUI can already be running. Neither its own data-v2 nor its
+        # legitimate case selection belongs to the old backend checkpoint.
+        Assert-PriorCheckpoint $UpdateReport.priorCheckpointSha256
+        [void](Invoke-Compatibility 'freeze-relaunch' $UpgradeFixture)
+        Assert-PriorCheckpoint $UpdateReport.priorCheckpointSha256
         $Stage = 'productionUpdateAutoRelaunch'
         $QueryPath = (Join-Path $InstallRoot 'FundsTrace.exe').Replace('\','\\').Replace("'","\'")
         $Relaunched = $null
@@ -746,7 +761,9 @@ try {
                 $Process = Get-Process -Id $Owned.ProcessId -ErrorAction SilentlyContinue
                 if ($null -ne $Process -and $Process.MainWindowHandle -ne [IntPtr]::Zero -and
                     $Process.MainWindowTitle -ceq '循迹 FundsTrace' -and
-                    [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $InstallRoot 'FundsTrace.exe')).ProductVersion -like "$CurrentVersion*") {
+                    $Process.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId -and
+                    $Process.Path -ieq (Join-Path $InstallRoot 'FundsTrace.exe') -and
+                    ([Diagnostics.FileVersionInfo]::GetVersionInfo($Process.Path).ProductVersion.Split('.')[0..2] -join '.') -ceq $CurrentVersion) {
                     Assert-Installed $CurrentVersion
                     $Relaunched = $Process; break
                 }
@@ -754,6 +771,9 @@ try {
             if ($null -eq $Relaunched) { Start-Sleep -Milliseconds 200 }
         } while ($null -eq $Relaunched -and [DateTime]::UtcNow -lt $Deadline)
         if ($null -eq $Relaunched) { throw 'Published update did not automatically reopen the new version.' }
+        . (Join-Path $ProjectRoot 'desktop/tests/installed-update-relaunch.ps1')
+        $ReadyWindow = $Relaunched.MainWindowHandle
+        $UpdatedBackend = Wait-UpdatedWorkspace $Relaunched $InstallRoot $UserRoot '1' '默认案件'
         $Report.checks.productionUpdateAutoRelaunch = 'passed'
         $Stage = 'productionUpdateRelaunchClose'
         Add-Type @'
@@ -814,6 +834,12 @@ public static class FundsTraceUpdateWindowState {
             windowVisible=[FundsTraceUpdateWindowState]::IsWindowVisible($Relaunched.MainWindowHandle)
             sameWindowsSession=$SameWindowsSession
             responding=$Relaunched.Responding; requestSent=$false; exited=$false }
+        if (-not ($Report.productionUpdateClose.windowPresent -and $Report.productionUpdateClose.workspaceTitle -and
+            $Report.productionUpdateClose.windowEnabled -and $Report.productionUpdateClose.windowVisible -and
+            $SameWindowsSession -and $Report.productionUpdateClose.responding) -or $UpdatedBackend.HasExited -or
+            $CloseWindow -ne $ReadyWindow) {
+            throw 'Updated workspace changed before close.'
+        }
         $Report.productionUpdateClose.requestSent = $Relaunched.CloseMainWindow()
         if (-not $Report.productionUpdateClose.requestSent) { throw 'Updated application did not accept a normal close request.' }
         $Report.productionUpdateClose.exited = $Relaunched.WaitForExit(30000)
@@ -879,9 +905,13 @@ public static class FundsTraceUpdateWindowState {
             }
             throw 'Updated application did not finish its normal close.'
         }
+        Assert-UpdatedExit $Relaunched $UpdatedBackend $InstallRoot
+        $Report.productionUpdateClose.processExitedZero = $true
+        $Report.productionUpdateClose.backendReleased = $true
         $Report.checks.productionUpdateRelaunchClose = 'passed'
     } else {
         [void](Invoke-Compatibility 'freeze-prior' $UpgradeFixture)
+        Assert-PriorCheckpoint $PriorPresentation.priorCheckpointSha256
         # Let NSIS find the existing custom directory from its registered identity.
         Invoke-Nsis 'upgrade' $InstallerPath '/S'
     }
@@ -927,10 +957,10 @@ public static class FundsTraceUpdateWindowState {
             $First = (Invoke-Native -FileName $NodeExe -Arguments @(
                 (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
                 '--report', (Join-Path $TemporaryRoot 'upgrade-startup.json'), '--upgrade-startup'
-            ) -TimeoutSeconds 180) | ConvertFrom-Json
+            ) -TimeoutSeconds 840) | ConvertFrom-Json
             if ($First.status -cne 'passed' -or $First.mode -cne 'upgrade-startup') { throw 'First upgraded GUI startup failed.' }
             foreach ($Name in @('onlyPriorLibraryPresent', 'installedExecutableStarted', 'authenticatedWorkspaceLoaded',
-                'defaultCaseEmpty', 'defaultCaseSelected', 'activationFree', 'noPageExceptions', 'normalClose',
+                'firstWorkspaceEntered', 'defaultCaseEmpty', 'defaultCaseSelected', 'activationFree', 'noPageExceptions', 'normalClose',
                 'backendReleasedAfterClose', 'clientCreatedDefaultData')) {
                 if ($First.checks.$Name -isnot [bool] -or -not $First.checks.$Name) { throw 'Upgraded startup check is missing.' }
             }
@@ -1180,11 +1210,13 @@ public static class FundsTraceUpdateWindowState {
     $AppScreenshotPath = Join-Path (Split-Path -Parent $ReportPath) 'native-installed-app.png'
     if ($NextInstaller) {
     if (-not $NextUnpacked -or -not $TrustedCertificateFixture) { throw 'Private update candidate or certificate fixture is missing.' }
+    $ExpectedCaseId = (Get-Content -Raw -LiteralPath (Join-Path $CurrentFixture 'snapshot.json') | ConvertFrom-Json).emptyCaseId
     $AppJson = Invoke-Native -FileName (Join-Path $PSHOME 'pwsh.exe') -Arguments @(
         '-NoLogo','-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'test-windows-updater.ps1'),
         '-InstallRoot',$InstallRoot,'-NextInstaller',$NextInstaller,'-NextUnpacked',$NextUnpacked,
-        '-ReportPath',$AppReportPath,'-ScreenshotPath',$AppScreenshotPath,'-TrustedCertificateFixture',$TrustedCertificateFixture
-    ) -TimeoutSeconds 600
+        '-ReportPath',$AppReportPath,'-ScreenshotPath',$AppScreenshotPath,'-TrustedCertificateFixture',$TrustedCertificateFixture,
+        '-ExpectedCaseId',$ExpectedCaseId
+    ) -TimeoutSeconds 1800
     } else {
     $AppJson = Invoke-Native -FileName $NodeExe -Arguments @(
         (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
@@ -1224,6 +1256,11 @@ public static class FundsTraceUpdateWindowState {
             'installedCorruptUpdateRejected','installedUpdateProgressAndReady','installedUpdateLaterRetainsApplication',
             'installedUpdateConfirmedRestart','installedUpdateAutoRelaunch','installedUpdateExactResources','installedUpdateRelaunchNormalClose')) {
             if ($AppHelper.checks.$Name -isnot [bool] -or -not $AppHelper.checks.$Name) { throw 'Installed update cycle did not satisfy its check.' }
+        }
+        foreach ($Name in @('requestSent','exited','processExitedZero','backendReleased')) {
+            if ($AppHelper.updateRelaunchClose.$Name -isnot [bool] -or -not $AppHelper.updateRelaunchClose.$Name) {
+                throw 'Updated client did not exit cleanly.'
+            }
         }
         [void](Invoke-Compatibility 'check-prior' $UpgradeFixture)
         $AfterUpdate = Invoke-Compatibility $VerifyMode $UpgradeFixture
@@ -1293,11 +1330,18 @@ def verify():
     connection = duckdb.connect(str(source / "fund.duckdb"), read_only=True)
     try:
         names = {row[0] for row in connection.execute("select name from cases").fetchall()}
+        restored = []
         if sys.argv[2] == "prior":
             check("prior-cases", names == {"默认案件", "SYN prior installer lifecycle case",
                   "SYN prior compatibility populated case", "SYN prior compatibility isolated case"})
         else:
-            check("cases", {"SYN prior installer lifecycle case", "SYN current installer lifecycle case"} <= names)
+            check("cases", "SYN prior installer lifecycle case" in names and
+                  (sys.argv[2] == "copy" or "SYN current installer lifecycle case" in names))
+            restored = json.loads(Path(sys.argv[1]).with_name("restored.json").read_text(encoding="utf-8"))
+            prefix = "SYN prior compatibility populated case(导入"
+            actual = connection.execute("select id,name from cases where starts_with(name,?) order by id", [prefix]).fetchall()
+            expected = [(int(item["caseId"]), f"{prefix}{i})") for i, item in enumerate(restored, 1)]
+            check("restored-cases", bool(restored) and actual == expected)
         fields = ("id", "case_id", "batch_id", "trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
                   "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary",
                   "channel", "self_account", "self_name")
@@ -1318,7 +1362,7 @@ def verify():
                     check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
                     data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
             return value
-        for previous in (fixture["original"], fixture["isolated"]):
+        for previous in (fixture["original"], fixture["isolated"], *restored):
             cid = int(previous["caseId"])
             rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
                 "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
@@ -1333,13 +1377,25 @@ def verify():
                 batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
             check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
                   and len({next(iter(found)) for found in batches.values()}) == len(batches))
+            if previous in restored:
+                linked = connection.execute("""
+                    select f.trade_no, s.sha256, x.source_row, x.disposition, s.origin, s.source_id
+                    from flows f join flow_sources x on x.case_id=f.case_id and x.flow_id=f.id
+                    join import_sources s on s.case_id=x.case_id and s.source_id=x.source_id
+                    join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id
+                      and o.batch_id=f.batch_id and o.active
+                    join batches b on b.case_id=f.case_id and b.id=f.batch_id
+                    where f.case_id=? order by f.trade_no""", [cid]).fetchall()
+                check("package-sources", len({row[-1] for row in linked}) == 1 and
+                      [row[:-1] for row in linked] == [(trade, fixture["sources"][0]["sha256"], i, "imported", "package")
+                                                       for i, trade in enumerate(sorted(before), 1)])
             new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
             trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
             trade_after = {row["id"]: row["trade_no"] for row in rows}
             tracked = lambda canvas: sorted(str(row[0]) for row in connection.execute(
                 "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
             check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
-            canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by name", [cid]).fetchall()
+            canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by cast(id as varchar)", [cid]).fetchall()
             check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
             for row, item in zip(canvases, previous["canvases"]):
                 check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
@@ -1366,6 +1422,8 @@ except Exception:
     [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $VerifyCode, (Join-Path $CurrentFixture 'snapshot.json'), 'current') -Environment $PythonEnvironment -TimeoutSeconds 60)
     if (-not $FreshInstallOnly) {
         [void](Invoke-Compatibility 'check-prior' $UpgradeFixture)
+        $PythonEnvironment.FUND_DATA_DIR = Join-Path $UpgradeFixture 'prior-copy'
+        [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $VerifyCode, (Join-Path $UpgradeFixture 'snapshot.json'), 'copy') -Environment $PythonEnvironment -TimeoutSeconds 60)
         $PythonEnvironment.FUND_DATA_DIR = $PriorDirectory
         [void](Invoke-Native -FileName $PythonExe -Arguments @('-c', $VerifyCode, (Join-Path $UpgradeFixture 'snapshot.json'), 'prior') -Environment $PythonEnvironment -TimeoutSeconds 60)
         $Report.checks.priorLibraryRetained = 'passed'

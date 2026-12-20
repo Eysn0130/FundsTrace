@@ -799,7 +799,7 @@ async function portClosed(port) {
 }
 // The workbench origin can be Main's gateway. Bind the directly spawned
 // backend independently, before the caption or updater can end this launch.
-async function observeInstalledBackend(installRoot, instance, origin) {
+async function observeInstalledBackend(installRoot, instance, origin, watchPrior = false) {
   const pid = instance.child.pid, port = Number(new URL(origin).port);
   assert.ok(!instance.done && Number.isSafeInteger(pid) && pid > 0);
   const executable = path.win32.join(installRoot, 'resources', 'backend', 'funds-trace-backend.exe')
@@ -815,15 +815,51 @@ async function observeInstalledBackend(installRoot, instance, origin) {
     return Number(stdout.trim());
   }
   assert.equal(await count(AbortSignal.timeout(15000)), 1);
+  const checkpoint = watchPrior && await observePriorCheckpoint(filter);
   assert.ok(!instance.done);
   return async () => {
     assert.ok(instance.done);
+    if (checkpoint) report.priorCheckpointSha256 = await checkpoint();
     const signal = AbortSignal.timeout(15000);
     return until(async () => {
       const [remaining, closed] = await Promise.all([count(signal), portClosed(port)]);
       signal.throwIfAborted();
       return remaining === 0 && closed;
     }, 15000);
+  };
+}
+// v0.1.17 waits for its data service, then launches the installer BEFORE
+// exiting Main. Bind a live direct child handle before any confirmation. A
+// write later than that child's exit cannot be its final DuckDB checkpoint.
+async function observePriorCheckpoint(filter) {
+  const observer = promisify(execFile)('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $owned = @(Get-CimInstance Win32_Process -Filter $env:FUNDS_TRACE_CI_BACKEND_FILTER -Property ProcessId)
+    if ($owned.Count -ne 1) { throw 'backend' }
+    $backend = [Diagnostics.Process]::GetProcessById($owned[0].ProcessId)
+    [void]$backend.Handle
+    if ($backend.HasExited) { throw 'early exit' }
+    [Console]::WriteLine('bound')
+    if (-not $backend.WaitForExit(720000) -or $backend.ExitCode -ne 0) { throw 'exit' }
+    $file = Join-Path $env:APPDATA 'FundsTrace/data/fund.duckdb'
+    $stream = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+    try {
+      if ([IO.File]::GetLastWriteTimeUtc($file) -gt $backend.ExitTime.ToUniversalTime() -or
+          [IO.File]::Exists($file + '.wal')) { throw 'late write' }
+      [Console]::WriteLine((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant())
+    } finally { $stream.Dispose() }
+  `], { env:{...process.env, FUNDS_TRACE_CI_BACKEND_FILTER:filter}, windowsHide:true, maxBuffer:4096, timeout:735000 });
+  const result = observer.then(({ stdout }) => stdout, () => '');
+  let output = '';
+  observer.child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+  await until(() => {
+    assert.equal(observer.child.exitCode, null, 'PRIOR_BACKEND_NOT_BOUND');
+    return /^bound\r?\n/.test(output);
+  }, 15000);
+  return async () => {
+    const lines = await bounded(result, 15000);
+    assert.match(lines, /^bound\r?\n[a-f0-9]{64}\r?\n$/);
+    return lines.trim().split('\n')[1];
   };
 }
 async function assertStartupData(userRoot, freshStartup, { presentationBaseline, productionUpdate, upgradeStartup } = {}) {
@@ -884,8 +920,14 @@ async function restorePresentationPreferences(snapshot) {
     assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));
     const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
     await assertStartupData(userRoot, value.freshStartup, value);
-    if (!value.freshStartup && !value.updateFixture && !value.productionUpdate && !value.presentationBaseline)
+    // Both journeys inspect the actual pre-launch geometry. Only the ordinary
+    // journey owns restoration, even if private fixture preparation later fails.
+    if (!value.freshStartup && !value.updateFixture && !value.productionUpdate && !value.presentationBaseline) {
       presentationPreferences = await readPresentationPreferences(userRoot);
+      presentationPreferences.restore = true;
+    } else if (value.updateFixture) {
+      presentationPreferences = await readPresentationPreferences(userRoot);
+    }
     // Synthetic test data: long current-client journeys never start a real model download.
     if (seedsModelPreference(value)) await disableModelDownload(userRoot);
     for (const output of [value.reportPath, value.screenshot].filter(Boolean)) {
@@ -896,6 +938,7 @@ async function restorePresentationPreferences(snapshot) {
   });
   reportPath = config.reportPath;
   productionUpdate = !!config.productionUpdate;
+  const priorPreferences = productionUpdate && await fs.readFile(path.join(process.env.APPDATA, 'FundsTrace', 'preferences.json'));
   const priorClientOnly = productionUpdate || !!config.presentationBaseline || config.freshStartup;
   if (config.freshStartup) {
     report.mode = config.upgradeStartup ? 'upgrade-startup' : 'fresh-startup';
@@ -1174,7 +1217,25 @@ async function restorePresentationPreferences(snapshot) {
       assert.equal(denied.status, 403); await denied.arrayBuffer();
     });
     report.checks.defaultCaseEmpty = true;
-    if (config.upgradeStartup) await check('defaultCaseSelected', async () => {
+    await check('firstWorkspaceEntered', async () => {
+      await until(async () => {
+        assert.ok(!primary.done && !instrumentationFailed);
+        const times = primary.startupEvents;
+        if (times.entered == null) return false;
+        // Main also enters after a failed Agent start. The fallback cannot pass.
+        assert.ok(times['workbench-ready'] <= times.entered && times['session-bound'] <= times['input-ready']
+          && times['input-ready'] <= times.entered, 'FIRST_STARTUP_INCOMPLETE');
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        assert.ok(targetInfos.some(target => target.targetId === page.targetId && businessOrigin(target.url) === page.origin));
+        return !targetInfos.some(target => target.type === 'page' && startupTarget(target.url));
+      }, 600000);
+      for (const tab of ['trace', 'common']) {
+        const control = `document.querySelector('#ribbonTab-${tab}')`;
+        await clickElement(control);
+        await until(() => evaluate(`${control}.getAttribute('aria-selected') === 'true'`), 5000);
+      }
+    });
+    await check('defaultCaseSelected', async () => {
       assert.equal(await evaluate(`String(state.caseId) === '1' && document.querySelector('#caseSelect').value === '1'
         && window.FundsDesktopPreferences.getItem('fund_case') === '1'`), true);
     });
@@ -1205,6 +1266,7 @@ async function restorePresentationPreferences(snapshot) {
   }
   if (config.presentationBaseline) {
     const baselineConfig = JSON.parse((await fs.readFile(config.presentationBaseline, 'utf8')).replace(/^\uFEFF/, ''));
+    const released = await observeInstalledBackend(config.installRoot, primary, page.origin, true);
     report.presentationBaseline = await runInstalledPresentationBaseline({ config:baselineConfig, primary, evaluate,
       ready:() => until(async () => {
         assert.ok(!primary.done && !instrumentationFailed);
@@ -1216,7 +1278,7 @@ async function restorePresentationPreferences(snapshot) {
       }, 15000),
       nativeWindow:options => nativeStartupWindow(config.installRoot, primary.child.pid, options),
       readPreferences:() => fs.readFile(path.join(process.env.APPDATA, 'FundsTrace', 'preferences.json')),
-      until, bounded, backendReleased:() => portClosed(Number(new URL(page.origin).port)), check });
+      until, bounded, backendReleased:released, check });
     await check('priorPresentationNoPageExceptions', async () => {
       assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
     });
@@ -1232,13 +1294,23 @@ async function restorePresentationPreferences(snapshot) {
   if (config.productionUpdate) {
     // The real prior release predates current graph/icon checks. Exercise only
     // its shipped updater here; the lifecycle verifies the new install below.
+    const released = await observeInstalledBackend(config.installRoot, primary, page.origin, true);
+    const updateCheck = (name, action) => check(name, async () => {
+      if (name === 'installedProductionUpdateConfirmedRestart') {
+        const userRoot = path.join(process.env.APPDATA, 'FundsTrace');
+        await assertStartupData(userRoot, false, config);
+        assert.deepEqual(await fs.readFile(path.join(userRoot, 'preferences.json')), priorPreferences,
+          'PRIOR_UPDATE_CHANGED_PREFERENCES');
+      }
+      return action();
+    });
     report.updateCycle = await runInstalledProductionUpdateJourney({ configFile: config.productionUpdate,
-      primary, evaluate, clickElement, cdp, page, check, screenshot: config.screenshot,
+      primary, evaluate, clickElement, cdp, page, check:updateCheck, screenshot: config.screenshot,
       observations: report.productionUpdateObservations = {} });
     await check('productionUpdateNoPageExceptions', async () => {
       assert.ok(!instrumentationFailed); assert.equal(errorCount, 0);
     });
-    await check('productionUpdateOldBackendReleased', () => until(() => portClosed(Number(new URL(page.origin).port)), 15000));
+    await check('productionUpdateOldBackendReleased', released);
     report.status = 'passed'; return;
   }
   report.workspaceWindowIcons = await check('installedWorkspaceWindowIcon', () => windowIcons(config.installRoot, primary.child.pid, 1,
@@ -1825,7 +1897,7 @@ async function restorePresentationPreferences(snapshot) {
       await bounded(instance.exited, 10000).catch(() => { report.status = 'failed'; report.failedCheck = 'ownedProcessCleanup'; process.exitCode = 1; });
     }
   }
-  if (presentationPreferences) {
+  if (presentationPreferences?.restore) {
     try {
       await restorePresentationPreferences(presentationPreferences);
       report.checks.isolatedPresentationPreferencesRestored = true;
