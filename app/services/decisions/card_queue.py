@@ -35,7 +35,11 @@ def _offer(text, options):
 def _investigate(provider, decision, text, question, options, tools, schemas, scope, active, inquiry=None):
     """Bind the host's matched transcript to cited reads made for this card, on this turn."""
     reads = []
-    counts = {"review_schema_reads": 0, "review_sql_queries": 0, "review_sql_refused": 0,
+    sql_counts = {case_database_review.QUERY_TOOL: "review_sql_queries",
+                  case_database_review.SUMMARY_TOOL: "review_sql_summaries",
+                  case_database_review.DRILL_TOOL: "review_sql_drills"}
+    counts = {**dict.fromkeys(sql_counts.values(), 0),
+              "review_schema_reads": 0, "review_sql_originals": 0, "review_sql_refused": 0,
               "review_sql_truncated": 0, "review_source_reads": 0}
     database = case_database_review.for_question(scope, active) if scope.get("analysis_revision") else {}
     tools = {**tools, **database}
@@ -46,11 +50,13 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
             finding = tool.run(binding, target)
             if name == case_database_review.SCHEMA_TOOL:
                 counts["review_schema_reads"] += 1
-            elif name == case_database_review.QUERY_TOOL:
+            elif name in sql_counts:
                 if finding.numbers.get("refused"):
                     counts["review_sql_refused"] += 1
                 else:
-                    counts["review_sql_queries"] += 1
+                    counts[sql_counts[name]] += 1
+                    if name == case_database_review.DRILL_TOOL:
+                        counts["review_sql_originals"] += finding.numbers.get("original_rows", 0)
                     counts["review_sql_truncated"] += int(finding.truncated)
             elif finding.cited:
                 counts["review_source_reads"] += 1

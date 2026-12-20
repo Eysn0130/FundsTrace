@@ -101,7 +101,9 @@ def test_only_an_original_read_can_authorize_a_supported_claim(client, make_case
             assert "首判候选" not in text and "case_db" not in text
             return {"choice": "C7"}
         replies = [calls("case_db_schema", {}, "list"),
-                   calls("case_db_query", {"sql": SQL}, "clue")]
+                   calls("case_db_query", {"sql": SQL}, "clue"),
+                   calls("case_db_summary", {"sql": "SELECT flow_no FROM ledger_rows",
+                                             "by": "currency,way,amount"}, "summary")]
         if original:
             replies.append(calls("window_outflows", {"window": "day"}, "original"))
         replies.append(gate.says({"answer": "C7", "confidence": .98}))
@@ -115,7 +117,9 @@ def test_only_an_original_read_can_authorize_a_supported_claim(client, make_case
     counts = json.loads(result["counts_json"])
     assert counts["review_sql_queries"] == counts["review_schema_reads"] == 1
     assert counts["review_source_reads"] == counts["review_cited"] == int(original)
-    assert counts["review_tools_forwarded"] == 2 + int(original)
+    assert counts["review_sql_summaries"] == 1
+    assert counts["review_sql_drills"] == counts["review_sql_originals"] == 0
+    assert counts["review_tools_forwarded"] == 3 + int(original)
     assert len(prompts) == 2 and "首判候选" in prompts[1]
     assert runtime.published == ([(cid, target, token, revision, "C7")] if original else [])
     assert SQL not in json.dumps(runtime.official_review_receipt)

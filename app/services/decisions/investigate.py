@@ -465,6 +465,9 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     if "case_db_schema" in tools and "case_db_query" in tools:
         prompt += ("\n可先用 case_db_schema 查看本案表结构，再用 case_db_query 查证支持和反驳两方。"
                    "查询只供定位，请用本题工具回查原行。已知同笔表没有待定记录，查不到或列表截断均不能排除竞争。")
+        if "case_db_summary" in tools and "case_db_drill" in tools:
+            prompt += ("\n有统计时可用 case_db_summary 保留筛选，再用 case_db_drill 按组查明细、"
+                       "补页与原格。观察数、支持数和折计笔数分别核对。另查组外同额、反向和未入账竞争。")
     if "original_role_cells" in tools:
         prompt += ("\n请用 original_role_cells 回查本行，用同额记录和其他账本核对竞争解释。"
                    "确认 YES 应以号码所在原格为依据。只有核对原格并排除同账别名后，"
