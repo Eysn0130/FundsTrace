@@ -31,8 +31,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-# v2 could pool cards and compare wall clocks across offsets. Reprove old choices.
-POLICY = "import-balance-proof-v3"
+# v3 could miss a scaled rival or compare the original movement with posting balances.
+POLICY = "import-balance-proof-v4"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 

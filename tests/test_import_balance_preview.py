@@ -66,7 +66,7 @@ def test_gap_belongs_to_the_next_posted_balance(client, make_case, reverse, erro
         [decision] = [item for item in decisions["decisions"] if item["status"] == "frozen"]
         proof = decision["proof"]
         assert (proof["version"], proof["order"], proof["rows"], proof["steps"]) == (
-            "import-balance-proof-v3", "reverse" if reverse else "forward", 22, 20)
+            "import-balance-proof-v4", "reverse" if reverse else "forward", 22, 20)
         read_back(client, case, view, moves, start=1000, blank=1)
 
 
@@ -174,7 +174,7 @@ def test_equal_flags_compete_even_if_they_differ_only_inside_a_gap(client, make_
     assert not frozen(view) and not evidence(view, "direction")
 
 
-@pytest.mark.parametrize("version", ["import-balance-proof-v1", "import-balance-proof-v2"])
+@pytest.mark.parametrize("version", ["import-balance-proof-v1", "import-balance-proof-v2", "import-balance-proof-v3"])
 def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, version):
     from app import db
     from app.services import imports
@@ -192,7 +192,7 @@ def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, v
     [item] = db.q_raw("select position, decision_json from import_column_decisions where import_id=?",
                       [view["import_id"]])
     decision = json.loads(item["decision_json"])
-    assert decision["proof"]["version"] == "import-balance-proof-v3"
+    assert decision["proof"]["version"] == "import-balance-proof-v4"
     decision["proof"]["version"] = version
     db.x("update import_column_decisions set decision_json=? where import_id=? and position=?",
          [json.dumps(decision), view["import_id"], item["position"]])
@@ -201,14 +201,15 @@ def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, v
     assert not frozen(view)
 
 
-def test_frozen_v2_needs_a_fresh_proof_before_commit(client, make_case, monkeypatch):
+@pytest.mark.parametrize("version", ["import-balance-proof-v2", "import-balance-proof-v3"])
+def test_frozen_rule_needs_a_fresh_proof_before_commit(client, make_case, monkeypatch, version):
     from app import import_balance_proof
     from test_rule_column_upgrade import _request, _stored
     from test_signed_amount_direction import _observations
 
     case = make_case()
     with monkeypatch.context() as previous:
-        previous.setattr(import_balance_proof, "POLICY", "import-balance-proof-v2")
+        previous.setattr(import_balance_proof, "POLICY", version)
         view = preview(client, case, ledger(OPEN_BALANCE))
     assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
     task = f"/api/v1/cases/{case}/imports/{view['import_id']}"
@@ -218,8 +219,8 @@ def test_frozen_v2_needs_a_fresh_proof_before_commit(client, make_case, monkeypa
     fresh = client.post(task + "/preview", json=_request(view)).raise_for_status().json()
     proof = _stored(fresh)["_column_decision_v1"]
     [old], [new] = proof["superseded"], proof["decisions"]
-    assert old["decision"]["proof"]["version"] == "import-balance-proof-v2"
-    assert new["decision"]["proof"]["version"] == "import-balance-proof-v3"
+    assert old["decision"]["proof"]["version"] == version
+    assert new["decision"]["proof"]["version"] == "import-balance-proof-v4"
     assert fresh["ready_evidence"]["revision"] != view["ready_evidence"]["revision"]
     assert complete(client, case, fresh, ready=True)["result"]["ok"] == 24
 

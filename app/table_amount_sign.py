@@ -37,6 +37,7 @@ own ledger and currency with the same issued number and absolute amount and
 opposite signs, pair as one reversal: both rows stay retrievable and neither
 counts. The registered archives' strict pairing keeps its own rule.
 """
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -71,7 +72,7 @@ STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
 
 def uses_posting_facts(reading):
     """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
-    return reading is True or reading == 6
+    return reading is True or reading in (6, 7)
 
 
 def session_read(request):
@@ -467,7 +468,80 @@ def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 
 
-def _chain_movements(facts, unlocated, breaks, ranks=None):
+def _unassigned_cards(keys):
+    """Keys that may belong to any card of the same account and currency."""
+    from . import counterparty, table_import
+
+    keys = {key for key in keys if key is not None}
+    card_scopes = {key[:2] for key in keys if key[2]}
+    return {key for key in keys if key[:2] in card_scopes
+            and (not key[2] or not table_import._literal_identity(key[2]) or counterparty.is_placeholder(key[2]))}
+
+
+def posting_streams(rows, *, fact_for=None):
+    """Physical streams for one region, keyed by (own, currency, card) or None.
+
+    An account without card evidence is still a ledger. An unassigned card
+    cuts each possible ledger in place and cannot form a ledger of its own.
+    """
+    from . import balance_chain
+
+    if not isinstance(rows, (list, tuple)):
+        rows = list(rows)
+    missing = _unassigned_cards(key for key, _, _ in rows)
+
+    def scoped():
+        gaps = Counter()
+        for key, item, entry in rows:
+            if key in missing:
+                gaps[key[:2]] += 1
+                continue
+            # Preserve a global break (unknown account or currency).
+            yield (*key, gaps[key[:2]]) if key else None, item, entry
+
+    streams = balance_chain.streams(scoped() if missing else rows)
+    if fact_for is not None:
+        for stream in streams.values():
+            _break_overlaps(stream, fact_for)
+    return streams
+
+
+def _break_overlaps(stream, fact_for):
+    """Cut ambiguous posting intervals without changing physical order.
+
+    D4 permits an exact, one-way physical closure at an identical native
+    ledger timestamp. That is not a clock witness for converted money or
+    a sub-cent repair, or for timestamps of different source precision.
+    """
+    from . import balance_chain
+
+    if len(stream) < 2:
+        return
+    times = []
+    for index, (item, _) in enumerate(stream):
+        fact = fact_for(item) if item is not None else None
+        if not fact or not fact.get("time"):
+            continue
+        start, end = _interval(fact, True)
+        strict = bool(fact.get("transaction_money") or fact.get("reason") == "amount_precision")
+        times.append((bool(fact.get("utc")), start, end, index, strict))
+    times.sort()
+    i = 0
+    while i < len(times):
+        utc, start, end, _, strict = times[i]
+        j = i + 1
+        while j < len(times) and times[j][0] == utc and times[j][1] <= end:
+            _, next_start, next_end, _, other_strict = times[j]
+            strict = strict or other_strict or start != next_start or end != next_end
+            end = max(end, next_end)
+            j += 1
+        if strict and j > i + 1:
+            for _, _, _, index, _ in times[i:j]:
+                stream[index] = (None, balance_chain.Entry(None))
+        i = j
+
+
+def _chain_movements(facts, unlocated, breaks, ranks=None, *, precise=False):
     """{(path, row): signed movement} the shared balance chain proves (F16).
 
     One stream per region, own account, card and currency, in physical row
@@ -491,7 +565,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
     for members in regions.values():
         rows = []
         for fact in sorted(members, key=lambda item: item["row"]):
-            key = (fact["currency"], fact["own"], fact["card"]) if fact["own"] and fact["currency"] else None
+            key = (fact["own"], fact["currency"], fact["card"]) if fact["own"] and fact["currency"] else None
             amount = Decimal(fact["amount"]) if fact.get("amount") is not None else None
             anchored = (fact["status"] == DECIDED and fact.get("direction") in {"in", "out"}
                         and not fact.get("reversal") and not fact.get("held"))
@@ -510,7 +584,8 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
                 entry = balance_chain.Entry(Decimal(fact["balance"]), options,
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
-        for number, stream in enumerate(balance_chain.streams(rows).values()):
+        streams = posting_streams(rows, fact_for=lambda fact: fact) if precise else balance_chain.streams(rows)
+        for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
                 if fact is not None and movement:
@@ -580,7 +655,39 @@ def chain_breaks(facts, paired=()):
     return breaks
 
 
-def flag_inverted_segments(members, breaks=()):
+def _interval(fact, precise):
+    """Inclusive range on the already normalized posting clock (same_ledger_repeat.latest)."""
+    stamp = _clock(fact)
+    if precise and fact.get("midnight"):
+        return stamp, stamp.replace(hour=23, minute=59, second=59, microsecond=999_999)
+    if fact.get("minute_only"):
+        return stamp, stamp.replace(second=59, microsecond=999_999)
+    if precise and not stamp.microsecond:
+        return stamp, stamp.replace(microsecond=999_999)
+    return stamp, stamp
+
+
+def _ordered_steps(facts, gaps, precise):
+    """Yield each row, whether it overlaps another row, and any intervening card gap."""
+    ordered = sorted(facts, key=_clock)
+    times = [_interval(fact, precise) for fact in ordered]
+    latest = None
+    for index, (fact, (start, end)) in enumerate(zip(ordered, times)):
+        tied = ((latest is not None and start <= latest)
+                or (index + 1 < len(times) and times[index + 1][0] <= end))
+        # A coarse clock can cover more than its immediate neighbour.
+        latest = end if latest is None else max(latest, end)
+        blocked = False
+        if index and gaps:
+            # A missing card may precede, lie between or overlap either
+            # endpoint. Count starts through the end, minus ends before the
+            # previous start, without copying every gap to every possible card.
+            starts, ends = gaps
+            blocked = bisect_right(starts, end) > bisect_left(ends, times[index - 1][0])
+        yield fact, tied, blocked
+
+
+def flag_inverted_segments(members, breaks=(), version=8):
     """Directions established against a flag-only column, by original row.
 
     Keep *every* row in time order within its own book. A held row, an
@@ -596,49 +703,60 @@ def flag_inverted_segments(members, breaks=()):
                 and fact.get("reason") in (None, "unknown_status")
                 and fact.get("chain_balance") and fact.get("amount") is not None)
 
+    def held(fact):
+        return (fact.get("held") or fact.get("reversal") or fact.get("status_unknown")
+                or (fact["path"], fact["row"]) in breaks)
+
+    def refutes(fact):
+        return fact.get("witness") == fact["flag"] or fact.get("balance_amount_conflict")
+
+    precise = version >= 8
     segments = defaultdict(list)
     for fact in members:
         if not fact.get("own") or not fact.get("currency") or not fact.get("time"):
             return {}  # Cannot place this row relative to the others.
-        segments[fact["own"], fact.get("card"), fact["currency"]].append(fact)
-    result = {}
-    for facts in segments.values():
-        if (len(facts) <= INVERTED_MIN_STEPS or any(fact.get("midnight") for fact in facts)
-                or len({bool(fact.get("utc")) for fact in facts}) != 1):
+        segments[fact["own"], fact["currency"], fact.get("card")].append(fact)
+
+    missing = defaultdict(list)
+    if precise:
+        for key in _unassigned_cards(segments):
+            missing[key[:2]].extend(segments.pop(key))
+    gaps, gap_clocks, vetoed = {}, {}, set()
+    for scope, rows in missing.items():
+        # An unassigned posting cannot vote for any card, but its independent
+        # before/after balances can still contradict the proposed inversion.
+        if any(row.get("midnight") or (flag_only(row) and not held(row) and refutes(row)) for row in rows):
+            vetoed.add(scope)
             continue
-        # With a minute-only source clock, every posting in that minute
-        # overlaps it. Otherwise distinct seconds retain their order.
-        minutes = {_clock(fact) for fact in facts if fact.get("minute_only")}
-
-        def instant(fact):
-            stamp = _clock(fact)
-            if minutes and (minute := stamp.replace(second=0, microsecond=0)) in minutes:
-                return minute
-            return stamp
-
-        ordered = sorted(facts, key=instant)
-        instants = Counter(map(instant, ordered))
+        gap_clocks[scope] = {bool(row.get("utc")) for row in rows}
+        times = [_interval(row, precise) for row in rows]
+        gaps[scope] = sorted(start for start, _ in times), sorted(end for _, end in times)
+    result = {}
+    for book, facts in segments.items():
+        scope = book[:2]
+        if (len(facts) <= INVERTED_MIN_STEPS or scope in vetoed or any(fact.get("midnight") for fact in facts)
+                or len({bool(fact.get("utc")) for fact in facts}.union(gap_clocks.get(scope, ()))) != 1):
+            continue
         targets = {}
         moved = {}
         previous = None
-        for fact in ordered:
+        for fact, tied, blocked in _ordered_steps(facts, gaps.get(scope), precise):
             if not flag_only(fact):
                 previous = None
                 continue
             key = fact["path"], fact["row"]
-            barrier = (fact.get("held") or fact.get("reversal") or fact.get("status_unknown") or key in breaks)
+            barrier = held(fact)
             # A same-entry check is independent of the preceding row. Even
             # the first row, a tie or a row following a gap can refute us.
             witness = fact.get("witness")
-            if not barrier and (witness == fact["flag"] or fact.get("balance_amount_conflict")):
+            if not barrier and refutes(fact):
                 break
             targets[key] = witness
-            if (fact.get("balance") is None or instants[instant(fact)] > 1
-                    or fact.get("balance_amount_conflict")):
+            if fact.get("balance") is None or tied or fact.get("balance_amount_conflict"):
                 previous = None
                 continue
             balance = Decimal(fact["balance"])
-            if previous is not None:
+            if previous is not None and not blocked:
                 change = balance - previous
                 amount = abs(Decimal(fact["amount"]))
                 if amount and abs(change) == amount:
@@ -985,6 +1103,7 @@ def decide(facts, unlocated, *, reading=True):
     pairing leaves unpaired.
     """
     final, status_final, fallback = {}, {}, {}
+    precise = reading is True
     majorities = _column_majorities(facts)
     # A registered strict-pairing format pairs the rows it reads (held or
     # coded rows) itself; D6 never pairs those again, so a pair it refuses is
@@ -1003,7 +1122,7 @@ def decide(facts, unlocated, *, reading=True):
         # The direction the chain proves for a reversal, before the balance
         # pairs it (high 4): read with the D6 pairs and reversal class broken.
         ranks = {}
-        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks)
+        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks, precise=precise)
         paired.update(_reversal_pairs(unwatched, majorities, paired, early, ranks))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
@@ -1012,7 +1131,7 @@ def decide(facts, unlocated, *, reading=True):
                   if watched(fact) and (fact["path"], fact["row"]) in candidates}
     # The shared balance chain (F16), broken at the reversal class (F69).
     breaks = chain_breaks(facts, paired)
-    proven = _chain_movements(facts, unlocated, breaks)
+    proven = _chain_movements(facts, unlocated, breaks, precise=precise)
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
@@ -1059,7 +1178,7 @@ def decide(facts, unlocated, *, reading=True):
             if fact["sign_read"] and direction and direction != fact["direction"]:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
-        if reading is True:
+        if precise:
             inverted = {} if region in unlocated else flag_inverted_segments(members, breaks)
         else:
             from . import amount_sign_history

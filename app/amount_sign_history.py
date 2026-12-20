@@ -3,7 +3,8 @@
 These readings are comparison inputs only. New uploads and P5 re-read the original
 with the active rules. In particular, v4 intentionally omitted blank balances and
 v4/v5 compared wall times and transaction currencies, even on a foreign posting.
-v6 used the current inversion test with the former, unscaled posting reader.
+v6 used the former, unscaled posting reader. Both v6 and v7 compared seconds
+as instants and grouped unassigned card rows separately.
 Correcting those here would invalidate a comparison against an old ready session.
 """
 from collections import Counter, defaultdict
@@ -11,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 
 
-REPLAYABLE = (3, 4, 5, 6)
+REPLAYABLE = (3, 4, 5, 6, 7)
 
 
 def saved(version, current):
@@ -44,9 +45,9 @@ def inverted(version, members, breaks, *, unlocated):
     """Return exactly the former flag overrides by (member, physical row)."""
     if type(version) is not int or version not in REPLAYABLE:
         raise ValueError("Expected a historical amount-sign version")
-    if version == 6:
+    if version in (6, 7):
         from .table_amount_sign import flag_inverted_segments
-        return {} if unlocated else flag_inverted_segments(members, breaks)
+        return {} if unlocated else flag_inverted_segments(members, breaks, version)
     if version == 3 or (version == 5 and unlocated):
         return {}
     books = defaultdict(list)

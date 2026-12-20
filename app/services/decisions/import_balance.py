@@ -20,7 +20,7 @@ _OTHER_BOOK = re.compile(
 
 def _post_book(heading, profile):
     """Only a stated own posting balance may win. An unnamed amount can still refute uniqueness."""
-    base, factor, _ = table_import._header_parts(heading, profile)
+    base, factor, _ = table_import._proof_money_parts(heading, profile)
     # eligible_heading alone strips arbitrary parenthesised text, even a party or credit qualifier.
     return factor is not None and base.isalpha() and (
         balance_chain.eligible_heading(base) or base in {"本笔交易余额", "账后结余", "交易后结余"}
@@ -50,7 +50,7 @@ def combinations(region, opened, profile):
             continue
         if all(_flag(text) for text in written):
             flags.append(column)
-        _, factor, _ = table_import._header_parts(heading, profile)
+        _, factor, _ = table_import._proof_money_parts(heading, profile)
         # A complete integer is not an identifier just because it has eight or more digits.
         if factor is not None and all(table_import._balance_money(text, {"factor": factor})[1] is None
                                       for text in written):
@@ -104,7 +104,7 @@ def _rows(region, reading, grid, opened, profile):
             continue
         heading = headers[column - 1]
         if not table_import._rule_money_binding(field, heading, profile):
-            _, factor, unit = table_import._header_parts(heading, profile)
+            _, factor, unit = table_import._proof_money_parts(heading, profile)
             scaled[field] = [{"index": column - 1, "factor": factor, "unit": unit, "source_name": heading,
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}]
     candidates, _, _, _, problem, _ = table_import._region(
@@ -126,6 +126,9 @@ def _rows(region, reading, grid, opened, profile):
            for field, column in columns.items()):
         return None
     columns.pop("direction", None)
+    posting = table_import._posting_columns(headers, candidates) if reading.amount else None
+    declared = table_import._declared_account_currency(grid[:first], strict=True) if posting else None
+    balance_currencies = table_import._balance_currency_columns(headers)
     rows = []
     has_card = {}
     for number in region.rows:
@@ -136,10 +139,16 @@ def _rows(region, reading, grid, opened, profile):
         current, issues = table_import._financial_candidates(cells, scoped)
         account, card = table_import._identity_pair(cells, current, "self_account", issues)
         currency = table_import._field(cells, current, "currency", issues, normalize=table_import._source_currency)
-        currency = table_import._source_currency(currency) if currency else "CNY"
+        original = currency = table_import._source_currency(currency) if currency else "CNY"
+        if posting:
+            amount, currency, problem = table_import._posting_money(cells, posting, declared, balances=current)
+            if problem:
+                return None
+        if table_import._balance_currency_conflict(cells, balance_currencies, current, currency):
+            return None
         times = table_import._financial_times(cells, current, issues)
         zoned, zone_error = table_import._zoned_fields(cells, current, True)
-        if (issues or zone_error or not times or not (account or card) or currency not in table_import._ISO_CURRENCIES
+        if (issues or zone_error or not times or not (account or card) or original not in table_import._ISO_CURRENCIES
                 or any(value and not table_import._literal_identity(value) for value in (account, card))):
             return None
         if account and has_card.setdefault((account, currency), bool(card)) != bool(card):
@@ -153,9 +162,13 @@ def _rows(region, reading, grid, opened, profile):
             text = cells[column - 1]
             read = table_import._balance_money if field == "balance" else table_import._money
             value, error = read(text, item)
-            unit_currency = item.get("unit_currency") or ("CNY" if table_import._written_cny(text) else "")
-            if error or (value is not None and unit_currency and unit_currency != currency):
+            expected = currency if field == "balance" else original
+            if error or (value is not None and not table_import._cell_currency_matches(text, item, expected)):
                 return None
+            if posting and field == "amount":
+                if not value:
+                    return None
+                value = amount.copy_sign(value)
             row[column] = value
         if reading.direction:
             flag = _flag(cells[reading.direction - 1])
@@ -169,8 +182,10 @@ def _rows(region, reading, grid, opened, profile):
         # or one following a gap. It never supplies a missing closing balance.
         for item in current.get("balance_before", ()):
             if item.get("same_entry_before") and row[reading.balance] is not None:
-                before, error = table_import._balance_money(table_import._value(cells, item), item)
-                if error or (before is not None and row[reading.balance] - before != movement):
+                text = table_import._value(cells, item)
+                before, error = table_import._balance_money(text, item)
+                if error or (before is not None and (not table_import._cell_currency_matches(text, item, currency)
+                                                     or row[reading.balance] - before != movement)):
                     return None
         rows.append(row)
     return rows
@@ -268,7 +283,7 @@ def prove(region, readings, opened, profile, *, session):
         return None
     found = None
     grid = _grid(region)
-    with table_structure_reading.reading(True), identity_complement.reading(True):
+    with table_structure_reading.reading(True), identity_complement.reading(True), table_import.posting_units():
         for reading in readings:
             try:
                 rows = _rows(region, reading, grid, opened, profile)
