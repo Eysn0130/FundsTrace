@@ -12,7 +12,7 @@ A case with no knowledge base yet has nothing to find (an empty list, None). A k
 but cannot be read (a damaged or unexpected database, a broken pointer) raises Unavailable, so a review
 records the lookup as not done rather than as finding nothing.
 """
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -107,6 +107,7 @@ class Binding:
     page_binding: str = field(repr=False)
     head: str | None
     sequence: int
+    publication_lock: AbstractContextManager = field(repr=False)
 
 
 def _current(root):
@@ -119,7 +120,8 @@ def _current(root):
         if not session or not page or owner.root != root or owner.active["scope"] != "case" or not owner.valid():
             raise Unavailable("Case binding changed")
         version = library.state(root)
-        return Binding(root, owner.active["case"]["created_at"], session, page, version["head"], version["sequence"])
+        return Binding(root, owner.active["case"]["created_at"], session, page,
+                       version["head"], version["sequence"], owner.lock)
 
 
 def bind(case):
@@ -156,7 +158,7 @@ def _published(case, binding):
         raise Unavailable("Knowledge binding changed during lookup")
 
 
-def search(case, query, limit=LIMIT, *, binding=None):
+def search(case, query, limit=LIMIT, *, binding=None, for_review=False):
     """Return one hit per chunk, with both original document and engine section (knowledge_id)."""
     if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Invalid search")
@@ -190,6 +192,19 @@ def search(case, query, limit=LIMIT, *, binding=None):
                     break
         finally:
             db.close()
+        if for_review:
+            # Do not deliver an orphaned index snippet. The carrier check
+            # establishes availability only, never proof of a financial claim.
+            from .materials import reread
+
+            checked = set()
+            for hit in found.values():
+                doc, _, part = chunks[hit["chunk"]]
+                if doc["id"] not in checked:
+                    reread(folder, doc)
+                    checked.add(doc["id"])
+                hit["pages"] = [p["title"] for p in view["pages"] if p["status"] == "published"
+                                and any(ref.partition("|")[0] == part for ref in p.get("source_refs") or [])][:4]
         return list(found.values())
 
 
