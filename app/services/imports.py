@@ -3830,6 +3830,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                         {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+                    # Commit the invalidation with the extra source, before
+                    # the separate trace pass can be interrupted.
+                    from . import tracing
+                    tracing.support_changed(session["case_id"], int(receipt["batch_id"]))
             from . import materials
             if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
@@ -4732,6 +4736,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
         from . import tracing
         changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        tracing.support_changed(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])

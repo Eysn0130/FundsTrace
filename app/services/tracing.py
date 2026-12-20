@@ -926,6 +926,29 @@ def changed_records(case_id, where, params):
     return changed
 
 
+def support_changed(case_id, batch_id):
+    """An additional print can prove or contradict the order of old postings.
+
+    A duplicate is owned by another batch. On withdrawal that is also true
+    for the first print once ownership has moved to a surviving source.
+    Read these links before they are removed, while both ends still exist.
+    """
+    if not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return
+    linked = db.q_raw("""select distinct s.flow_id from import_source_operations o
+        join flow_sources s using(case_id,source_id)
+        join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where o.case_id=? and o.batch_id=? and (f.batch_id is distinct from o.batch_id or s.disposition='duplicate')""",
+        [case_id, batch_id])
+    if not linked:
+        return
+    ids = _fold_mates(case_id, (row["flow_id"] for row in linked))
+    changed = changed_records(case_id, "id in (select unnest(?::bigint[]))", [sorted(ids)])
+    # The changed row can order other legs of the same book outside its
+    # own time window. Include the accounts a card or spelling can name.
+    _remember_changes(case_id, {account for item in changed for account in item["accounts"]})
+
+
 def mirrors_changed(case_id, flow_ids):
     """A third book can unpair two old rows without touching the traced account.
 
@@ -943,14 +966,27 @@ def mirrors_changed(case_id, flow_ids):
             where case_id=? and id in (select unnest(?::bigint[])))
         select distinct account from affected where account is not null and account<>''""",
         [case_id, sorted(_fold_mates(case_id, flow_ids))])
+    _remember_changes(case_id, {row["account"] for row in accounts})
+
+
+def _remember_changes(case_id, accounts):
     if not accounts:
         return
+    # One commit may change both mirror classes and the printed order of
+    # unrelated rows. Only combine hints created by this very transaction.
+    if db.q_raw("select 1 from duckdb_tables() where temporary and table_name='trace_mirror_changes'"):
+        if db.q_raw("""select 1 from trace_mirror_changes join trace_status using(case_id,updated_at)
+                where case_id=? and stale and updated_at=now() limit 1""", [case_id]):
+            db.x("""insert into trace_mirror_changes
+                select case_id,updated_at,was_current,unnest(?::varchar[]) from (
+                    select * from trace_mirror_changes where case_id=? limit 1)""", [sorted(accounts), case_id])
+            return
     # Never clear a pre-existing refresh request or a different policy.
     current = not _decided_by_another(case_id)
     mark_stale(case_id)
     db.x("""create or replace temp table trace_mirror_changes as
         select case_id,updated_at,? as was_current,unnest(?::varchar[]) as account
-        from trace_status where case_id=?""", [current, [row["account"] for row in accounts], case_id])
+        from trace_status where case_id=?""", [current, sorted(accounts), case_id])
 
 
 def take_mirror_changes(case_id):
