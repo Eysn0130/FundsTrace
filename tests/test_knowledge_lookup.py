@@ -32,7 +32,8 @@ def _edition(tmp_path, monkeypatch, extra_rows=()):
     root.mkdir(parents=True)
     # The actual service's live case and session checks are exercised in test_knowledge_service.
     owner = SimpleNamespace(root=root, lock=nullcontext(), valid=lambda: True,
-                            active={"scope": "case", "session": "test", "case": {"created_at": "synthetic"}})
+                            active={"scope": "case", "session": "test", "page_binding": "initial",
+                                    "case": {"created_at": "synthetic"}})
     monkeypatch.setattr(lookup, "owners", {paths.knowledge_root(): owner})
     head = "edition-0123456789ab"
     folder = root / head
@@ -143,7 +144,7 @@ def test_old_single_section_and_invalid_ownership(tmp_path, monkeypatch):
         lookup.search("7", "预付款")
 
 
-@pytest.mark.parametrize("change", ["head", "sequence", "session"])
+@pytest.mark.parametrize("change", ["head", "sequence", "session", "page_binding"])
 def test_search_rechecks_before_returning_a_hit(tmp_path, monkeypatch, change):
     folder = _edition(tmp_path, monkeypatch)
     binding = lookup.bind("7")
@@ -152,8 +153,8 @@ def test_search_rechecks_before_returning_a_hit(tmp_path, monkeypatch, change):
 
     def switch(root, head):
         view = snapshot(root, head)
-        if change == "session":
-            lookup.owners[paths.knowledge_root()].active["session"] = "next"
+        if change in ("session", "page_binding"):
+            lookup.owners[paths.knowledge_root()].active[change] = "next"
         else:
             current = library.state(root)
             if change == "head":
@@ -313,3 +314,34 @@ def test_the_query_is_ported_from_the_shipped_engine():
     # A new engine release can change the index or the query: port it again, then move PORTED_FROM.
     pinned = json.loads((app_paths.ROOT / "scripts/knowledge/upstream.json").read_text(encoding="utf-8"))["weknora"]
     assert (pinned["tag"], pinned["commit"]) == lookup.PORTED_FROM
+
+
+def test_background_links_use_only_unique_published_slug_aliases(tmp_path, monkeypatch):
+    folder = _edition(tmp_path, monkeypatch)
+    view = library.read(folder / "view.json")
+    source, target = view["pages"]
+    source.update(content="见 [[guidex|索引]]。", out_links=["guidex", "hidden", "gone"])
+    target.update(slug="GuideX", in_links=["hidden"])
+    hidden = {**target, "id": "hidden", "slug": "hidden", "status": "draft"}
+    variant = {**target, "id": "other", "slug": "GUIDEX", "status": "draft"}
+    view["pages"].extend([hidden, variant])
+    library.write(folder / "view.json", view)
+    binding = lookup.bind("7")
+    linked = lookup.wiki_page("7", "pre-payment", binding=binding)
+    assert linked["out_links"] == ["GuideX"]
+    assert linked["content"] == "见 [[GuideX|索引]]。"
+    for ref in ("GuideX", "[[guidex|索引]]", "gUiDeX"):
+        dest = lookup.wiki_page("7", ref, binding=binding)
+        assert dest["slug"] == "GuideX" and dest["in_links"] == ["pre-payment"]
+    assert lookup.wiki_page("7", "hidden", binding=binding) is None
+
+    variant["status"] = "published"
+    library.write(folder / "view.json", view)
+    assert lookup.wiki_page("7", "pre-payment")["out_links"] == []
+    assert lookup.wiki_page("7", "guidex") is None
+    assert lookup.wiki_page("7", "GuideX")["in_links"] == []
+    assert lookup.wiki_page("7", "GUIDEX")["slug"] == "GUIDEX"
+    target["status"] = variant["status"] = "draft"
+    library.write(folder / "view.json", view)
+    assert lookup.wiki_page("7", "pre-payment")["out_links"] == []
+    assert lookup.wiki_page("7", "guidex") is None
