@@ -875,10 +875,51 @@ NARROW = True
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
     from app import transaction_time
-    rows = db.q(f"""select payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "zoned": row["trade_time_utc"] is not None} for row in rows]
+             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
+
+
+def mirrors_changed(case_id, flow_ids):
+    """A third book can unpair two old rows without touching the traced account.
+
+    An import commits before tracing, whereas a withdrawal must first retire
+    its requests and judgments. Persist the need to refresh with the fold.
+    On the same writer, keep just the affected accounts for the normal pass.
+    A restart or failed pass leaves the durable full refresh in force.
+    """
+    if not db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
+        return
+    # Inspect both endpoints, including any same-side copies. The opposite
+    # posting may be days away from the window, so a clock cut is unsafe.
+    accounts = db.q_raw(f"""with affected as (
+            select unnest([payer_account, payee_account]) as account from {db.case_flows(case_id)}
+            where case_id=? and id in (select unnest(?::bigint[])))
+        select distinct account from affected where account is not null and account<>''""",
+        [case_id, sorted(_fold_mates(case_id, flow_ids))])
+    if not accounts:
+        return
+    # Never clear a pre-existing refresh request or a different policy.
+    current = not _decided_by_another(case_id)
+    mark_stale(case_id)
+    db.x("""create or replace temp table trace_mirror_changes as
+        select case_id,updated_at,? as was_current,unnest(?::varchar[]) as account
+        from trace_status where case_id=?""", [current, [row["account"] for row in accounts], case_id])
+
+
+def take_mirror_changes(case_id):
+    """Consume the writer's hint in the transaction that redecides the steps."""
+    if not db.q_raw("select 1 from duckdb_tables() where temporary and table_name='trace_mirror_changes'"):
+        return set()
+    changes = db.q_raw("""select account,was_current from trace_mirror_changes
+        join trace_status using(case_id,updated_at) where case_id=? and stale""", [case_id])
+    if not changes:
+        return set()
+    if changes[0]["was_current"]:
+        db.x("update trace_status set stale=false where case_id=? and policy=?", [case_id, TRACE_POLICY])
+    db.x("drop table trace_mirror_changes")
+    return {row["account"] for row in changes}
 
 
 def _reachable(case_id, requests, changed, gone):
@@ -912,8 +953,12 @@ def _reachable(case_id, requests, changed, gone):
         relevant = [item for item in changed if account in item["accounts"]]
         if not relevant:
             continue
-        at = transaction_time.clock(anchor)
-        if at is None or any(item["clock"] is None for item in relevant):
+        if any(item["clock"] is None for item in relevant):
+            found.append((request, anchor, account))
+            continue
+        posting = ledger_navigation.trace_anchor(case_id, account, anchor, request["direction"])
+        at = transaction_time.clock(posting)
+        if at is None:
             found.append((request, anchor, account))
             continue
         key = (account, anchor.get("currency") or "")
@@ -930,7 +975,7 @@ def _reachable(case_id, requests, changed, gone):
                 sides[kind] = (chosen, [clock for clock, _ in chosen])
             ledgers[key] = sides
         sides = ledgers[key]
-        anchor_dated = bool(ledger_navigation._dated(case_id, [anchor]))
+        anchor_dated = bool(ledger_navigation._dated(case_id, [posting]))
         outs, out_clocks = sides["out"]
         ins, in_clocks = sides["in"]
 
@@ -955,7 +1000,7 @@ def _reachable(case_id, requests, changed, gone):
                 first = bisect_right(out_clocks, at)
                 if bisect_right(out_clocks, high) - first == 0:
                     high = end(out_clocks[first]) if first < len(out_clocks) else None
-                if (anchor.get("balance") is not None and first < len(out_clocks)
+                if (posting.get("balance") is not None and first < len(out_clocks)
                         and out_clocks[first] > nxt):
                     # Retention also depends on the first posting past the debit.
                     cutoff = out_clocks[first]
@@ -977,7 +1022,20 @@ def _reachable(case_id, requests, changed, gone):
                 low = start(in_clocks[index]) if index >= 0 else None
         low = None if low is None else min(low, start(at))
         high = None if high is None else max(high, end(at))
-        if any((low is None or item["clock"] >= low) and (high is None or item["clock"] < high) for item in relevant):
+
+        # Include the adjacent day for another book or time basis. Even
+        # a date-only entry can overlap midnight with clock skew or a zone
+        # offset. The decision checks the exact span.
+        earlier = ledger_navigation._shift(low, -timedelta(days=1)) if low else None
+        later = ledger_navigation._shift(high, timedelta(days=1)) if high else None
+
+        def reaches(item):
+            shared = (item["own"] == account == posting.get("self_account")
+                      and item["zoned"] == (posting.get("trade_time_utc") is not None))
+            left, right = (low, high) if shared else (earlier, later)
+            return (left is None or item["clock"] >= left) and (right is None or item["clock"] < right)
+
+        if any(reaches(item) for item in relevant):
             found.append((request, anchor, account))
     return found
 
@@ -1129,7 +1187,7 @@ def after_import(case_id, batch_id):
 
     Returns how many automatically drawn steps it took off the canvas."""
     changed = changed_records(case_id, "batch_id=?", [batch_id])
-    if guard := _journal_changes(case_id, batch_id):
+    if guard := _journal_changes(case_id, batch_id) | take_mirror_changes(case_id):
         changed.append({"accounts": guard, "clock": None, "zoned": False})
     return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
@@ -1146,7 +1204,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     many automatically drawn steps it took off the canvas (Mid 1 of the review
     of 88545dc)."""
     gone = set(map(int, flow_ids))
-    guard = _journal_changes(case_id, batch_id)
+    guard = _journal_changes(case_id, batch_id) | take_mirror_changes(case_id)
     if not gone:
         return rederive(case_id, guard) if guard else 0
     if guard and changed is not None:

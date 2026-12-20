@@ -199,6 +199,26 @@ def own_anchor(case_id, account, anchor):
     return rows[0] if len(rows) == 1 else None
 
 
+def trace_anchor(case_id, account, anchor, direction):
+    """Place a folded transfer at its posting on the ledger being traced.
+
+    Use that whole observation, including its clock and source identity. The
+    selected original still owns the request and any judgment. A mirror is
+    not an event bridge for the principal calculation in own_anchor.
+    """
+    if not account or anchor.get("self_account") == account:
+        return anchor
+    side = "payer_account" if direction == "source" else "payee_account"
+    # A same-side copy reaches the mirror through its payment's representative.
+    rows = db.q(f"""select f.* from fact_fold_members a
+        join mirror_pairs m on m.case_id=a.case_id and m.kept_id=a.kept_id
+        join {db.case_flows(case_id)} f on f.case_id=m.case_id and f.id=m.flow_id
+        where a.case_id=? and a.flow_id=? and f.self_account=? and f.{side}=?
+          and f.payer_account is distinct from f.payee_account and f.currency=? and f.amount=?""",
+        [case_id, anchor["id"], account, account, anchor.get("currency"), anchor.get("amount")])
+    return rows[0] if len(rows) == 1 else anchor
+
+
 def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     """Return nearest proved earlier credits/later debits on the own ledger.
 
@@ -206,6 +226,8 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     may order presentation within a fully included tie, but never selects a
     subset of that tie or places it before/after the anchor.
     """
+    if own_entry is ...:
+        anchor = trace_anchor(case_id, account, anchor, direction)
     if _mixed_context(case_id, account, anchor, count) is not None:
         return {"rows": [], "status": "unknown", "reasons": ["mixed_time_basis"]}
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
@@ -334,6 +356,7 @@ def _proven(case_id, account, anchor, direction):
     def pending(rule, candidates=()):
         return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
+    anchor = trace_anchor(case_id, account, anchor, direction)
     currency = anchor.get("currency") or ""
     if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
         return pending("order_unknown")

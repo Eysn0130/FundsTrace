@@ -4316,6 +4316,9 @@ def rebuild(case_id):
              [case_id, *map(list, zip(*values))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
+    if before != after:
+        from .services import tracing
+        tracing.mirrors_changed(case_id, {flow for flow, _, _, _ in before ^ after})
     return before != after or changed_groups or aliased
 
 
@@ -4722,6 +4725,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
+        from .services import tracing
+        withdrawn = tracing.rederive(case_id, tracing.take_mirror_changes(case_id))
+    tracing._withdrew(case_id, withdrawn)
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
