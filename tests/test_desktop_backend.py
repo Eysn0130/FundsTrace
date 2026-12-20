@@ -283,16 +283,17 @@ def test_owned_process_reports_real_listener_and_exits_on_parent_eof(tmp_path, s
             return urllib.request.urlopen(urllib.request.Request(origin + path, headers=headers), timeout=10)
 
         assert json.load(get("/__desktop/health"))["ready"] is True
-        # The knowledge base is closed in this release (knowledge.ENTRY_OPEN): its routes are not mounted and the
-        # entry every page loads is the empty script.
+        # The knowledge base is open (knowledge.ENTRY_OPEN) but this run has no engine: its routes are mounted and
+        # refuse a bind no page was issued for, the entry every page loads stays the empty script, and no case
+        # library is created.
         bind = urllib.request.Request(origin + "/api/knowledge/bind", data=b"{}", method="POST",
                                       headers={**HEADER, "Content-Type": "application/json"})
         with pytest.raises(urllib.error.HTTPError) as unbound:
             urllib.request.urlopen(bind, timeout=10)
-        assert unbound.value.code == 404
+        assert unbound.value.code == 409
         entry = get("/api/knowledge/rail.js").read().decode()
         assert "FTKB" not in entry and "FundsKnowledge" not in entry
-        assert not (data / "knowledge").exists()
+        assert not (data / "knowledge" / "cases").exists()
         for path in ("/", "/analysis", "/api/cases", "/api/v1/cases"):
             assert get(path).status == 200
             for headers in ({}, {"X-FundsTrace-Desktop": "b" * 64}):
@@ -367,8 +368,10 @@ def test_a_slow_start_reports_progress_before_the_single_readiness_line(tmp_path
     assert lines.empty()
 
 
-def test_a_closed_knowledge_base_leaves_no_trace_at_start(tmp_path):
-    # Installed with its engine, but closed (knowledge.ENTRY_OPEN): nothing is mounted, hashed or created.
+@pytest.mark.parametrize("entry_open", [False, True])
+def test_the_knowledge_base_starts_only_when_its_entry_is_open(tmp_path, entry_open):
+    # Installed with its engine. Closed (knowledge.ENTRY_OPEN False): nothing is mounted, hashed or created.
+    # Open (this release): the backend attaches the knowledge base with the bootstrap's engine.
     root = Path(__file__).resolve().parents[1]
     engine = tmp_path / "engine"
     engine.mkdir()
@@ -380,7 +383,7 @@ def test_a_closed_knowledge_base_leaves_no_trace_at_start(tmp_path):
         import desktop_backend
         from app.services import knowledge
         from app.services.knowledge import desktop
-        assert knowledge.ENTRY_OPEN is False
+        knowledge.ENTRY_OPEN = sys.argv[3] == "open"
         def attach(*_args, **_kwargs):
             Path(sys.argv[2]).write_text("attached")
             raise SystemExit(3)
@@ -390,7 +393,8 @@ def test_a_closed_knowledge_base_leaves_no_trace_at_start(tmp_path):
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
     env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
-    child = subprocess.Popen([sys.executable, "-c", script, str(root), str(marker)], cwd=tmp_path, env=env,
+    child = subprocess.Popen([sys.executable, "-c", script, str(root), str(marker),
+                              "open" if entry_open else "closed"], cwd=tmp_path, env=env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              encoding="utf-8")
     lines = queue.Queue()
@@ -400,6 +404,9 @@ def test_a_closed_knowledge_base_leaves_no_trace_at_start(tmp_path):
         child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(data), "synthetic": False,
                                       "knowledgeEngine": {"path": str(engine), "sha256": "0" * 64}}) + "\n")
         child.stdin.flush()
+        if entry_open:
+            assert child.wait(timeout=40) == 3 and marker.read_text() == "attached"
+            return
         seen = []
         while not seen or "port" not in seen[-1]:
             seen.append(json.loads(lines.get(timeout=40)))

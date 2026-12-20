@@ -452,13 +452,13 @@ def test_a_closed_entry_serves_the_empty_script_with_everything_installed(kb, mo
     assert "FTKB" in kb.get(P + "/rail.js").text
 
 
-def test_the_entry_is_closed_in_this_release_on_both_sides():
+def test_the_entry_is_open_in_this_release_on_both_sides():
     import re
     from pathlib import Path
 
-    assert knowledge_package.ENTRY_OPEN is False
+    assert knowledge_package.ENTRY_OPEN is True
     policy = (Path(__file__).resolve().parents[1] / "desktop" / "host-policy.cjs").read_text("utf8")
-    assert re.findall(r"^const KNOWLEDGE_ENTRY = (true|false);$", policy, re.M) == ["false"]
+    assert re.findall(r"^const KNOWLEDGE_ENTRY = (true|false);$", policy, re.M) == ["true"]
 
 
 def test_no_knowledge_entry_without_the_engine_or_the_mounted_service(kb):
