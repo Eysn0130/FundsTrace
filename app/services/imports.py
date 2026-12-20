@@ -5107,6 +5107,92 @@ def list_records(case_id, source_id, page=1, page_size=100, disposition=None, me
                                        limit=page_size, offset=(page - 1) * page_size)}
 
 
+def _direction_workbook(source, member, receipt, request, items):
+    """Only replay the account format of a known, registered workbook reading."""
+    from .. import table_xls
+    kind = {"xlsx": "ooxml", "xls": "biff"}.get(member["encoding"])
+    if not kind or source["origin"] != "upload" or not any(
+            item["reason_code"] == table_amount_sign.FLAG_INVERTED for item in items):
+        return False
+    path = table_import.archive_workbook_path(member["member_path"])
+    reading = table_xls.READING_VERSIONS[kind]
+    if path:
+        if ((request.get(_MEMBER_READINGS) or {}).get(path) != reading
+                or (receipt.get("member_readings") or {}).get(path) != reading):
+            return False
+    elif request.get(_READING) != reading or receipt.get("reading") != reading:
+        return False
+    readings = json.loads(source.get("readings_json") or "{}")
+    summary = receipt.get("table_summary") or {}
+    return (importer.valid_readings(readings) and readings == receipt.get("readings")
+            and table_amount_sign.RECEIPT_KEY in readings
+            and summary.get("profile") == source["parser_version"]
+            and any(all(entry.get(k) == member[k] for k in ("member_path", "encoding", "sha256"))
+                    for entry in summary.get("members", ())))
+
+
+def _attach_direction_accounts(item, identities, formats, member, bindings):
+    """A format is evidence for its own physical account cell only, never an alias."""
+    from .. import source_ledger
+    details = item["details"]
+    if (item["disposition"] != "unresolved" or item["reason_code"] != table_amount_sign.FLAG_INVERTED
+            or item["flow_id"] is not None or identity_reading.CONFLICT_FIELD in details
+            or item["record_key"] != table_import.record_key(item["member_path"], member["sha256"], item["source_row"])):
+        return
+    try:
+        ledger = source_ledger.validate(details.get(source_ledger.FIELD))
+    except (ValueError, TypeError, ArithmeticError):
+        return
+    if (ledger["kind"] != "context" or ledger["issues"] != [table_amount_sign.FLAG_INVERTED]
+            or not table_amount_sign.valid_question(details.get(table_amount_sign.QUESTION))
+            or json.loads(details[table_amount_sign.QUESTION])["field"] != "direction"):
+        return
+    row = ledger["row"]
+    counter = row["payee_account" if ledger["direction"] == "out" else "payer_account"]
+    for side, endpoint in (("self", row["self_account"]), ("counter", counter)):
+        proof = identities.get((item["record_no"], side))
+        if not proof or not proof["account_column"] or not endpoint:
+            continue
+        field = side + "_account"
+        recorded = {proof["account_column"]: proof["account_value"]}
+        recorded.update((entry["column"], entry["value"]) for entry in json.loads(proof["others_json"] or "[]")
+                        if entry["kind"] == "account")
+        candidates = [cell for cell in item["original"] if field in cell["fields"] and cell["value"].strip()]
+        if {cell["column"] for cell in candidates} != {col for col, value in recorded.items() if value}:
+            continue
+        updates = []
+        for cell in candidates:
+            column, raw = cell["column"], cell["value"].strip()
+            if (cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [field]
+                    or not cell.get("present") or (field, str(cell["header_row"]), str(column), cell["header"]) not in bindings):
+                break
+            mask = formats.get((item["source_row"], column))
+            if not mask or cell["kind"] != "number":
+                if raw != endpoint or raw != recorded[column]:
+                    break
+                continue
+            # Match the exact XML integer, even when a float reader would
+            # have rounded a neighbouring decimal to that same integer.
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", raw):
+                break
+            number = Decimal(raw)
+            if not 0 < number < 10**15 or number != number.to_integral_value():
+                break
+            integer = int(number)
+            if recorded[column] != (str(integer) if raw.isdigit() else f"{integer}.0"):
+                break
+            issues = []
+            value = table_import._field([table_import._WorkbookValue(integer, mask)],
+                                        {field: [{"index": 0}]}, field, issues)
+            if issues or value != endpoint:
+                break
+            if len(mask) > len(str(integer)):
+                updates.append((cell, {"field": field, "number_format": mask, "value": value}))
+        else:
+            for cell, reading in updates:
+                cell["account_reading"] = reading
+
+
 def review_records(case_id, source_id, member_path, view='all', page=1, page_size=50, issue_index=None):
     """Page/filter frozen source rows; original bytes are a separate read-only view."""
     from .. import import_originals
@@ -5215,6 +5301,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             # The closed feedback schema reads this status independently of its
             # fixed financial MAPPING. This is display evidence, not a remap.
             evidence.append({'field': 'status', 'column': '交易是否成功'})
+        account_formats = ({} if session and len(documents) == 1 and
+                           _direction_workbook(source, members[0], receipt, request, items) else None)
         # Verify/snapshot inside the owning scope; decoding holds no DB lock.
         original_error, original = None, None
         try:
@@ -5237,7 +5325,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             with original:
                 cells = import_originals.read_cells(original, session['suffix'], members[0], document, evidence,
                                                     {item['source_row'] for item in items}, review_profile,
-                                                    for_layout=unclassified_trial_csv, physical_presence=True)
+                                                    for_layout=unclassified_trial_csv, physical_presence=True,
+                                                    account_formats=account_formats)
                 if active_book_batch is not None:
                     original.seek(0)
                     with import_originals.csv_original_records(original, members[0]["encoding"], document,
@@ -5332,6 +5421,19 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'
+        if not original_error and account_formats:
+            with db._lock:
+                active = _registered_original(cid, source_id)
+                if (active["source_state"] == "retained" and active["sha256"] == source["sha256"]
+                        and active["active_batch_id"] is not None and str(active["active_batch_id"]) == receipt["batch_id"]):
+                    identities = {(r["record_no"], r["side"]): r for r in db.q_raw("""
+                        select record_no,side,account_column,account_value,others_json from import_identity_cells
+                        where case_id=? and source_id=? and record_no in (select unnest(?::bigint[]))""",
+                        [cid, source_id, numbers])}
+                    bindings = {(e["field"], str(e.get("header_row")), str(e.get("column_index")), e.get("column"))
+                                for e in evidence if e.get("field") in ("self_account", "counter_account")}
+                    for item in items:
+                        _attach_direction_accounts(item, identities, account_formats, members[0], bindings)
         if not original_error and current_book_rows and len(current_book_rows) == document["source_rows"]:
             notes = retained_directions.review_book_rows(current_book_rows, book_column, items)
             if notes:

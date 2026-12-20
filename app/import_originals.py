@@ -250,7 +250,21 @@ def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
     return result
 
 
-def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES):
+def _account_masks(styles):
+    """Only explicit all-zero formats selected by the cell's own style index."""
+    formats = {}
+    for fmt in styles.findall('{*}numFmts/{*}numFmt'):
+        key = fmt.get('numFmtId')
+        if not key or key in formats:
+            return {}
+        formats[key] = fmt.get('formatCode', '')
+    return {i: mask for i, xf in enumerate(styles.findall('{*}cellXfs/{*}xf'))
+            if (mask := formats.get(xf.get('numFmtId'))) and len(mask) <= MAX_CELL_CHARS
+            and re.fullmatch('0{2,}', mask)}
+
+
+def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES,
+               account_formats=None):
     """Stream original XML scalars; never round-trip floats or execute formulas."""
     def metadata(archive, name):
         if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
@@ -275,6 +289,10 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         path = posixpath.normpath(target.lstrip('/') if target.startswith('/') else 'xl/' + target)
         if not path.startswith('xl/') or '\\' in path:
             raise ValueError('工作表来源位置无效')
+        masks = {}
+        if (account_formats is not None and archive.namelist().count('xl/styles.xml') == 1
+                and archive.getinfo('xl/styles.xml').file_size <= MAX_PAGE_BYTES):
+            masks = _account_masks(metadata(archive, 'xl/styles.xml'))
         result, strings, kinds, size = {}, set(), {}, 0
         last_requested = max(wanted)
         number, previous_row, previous_column, parent = None, 0, 0, None
@@ -286,6 +304,9 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
                         parent = node
                     elif tag == 'row':
                         number = int(node.attrib.get('r', previous_row + 1))
+                        if masks and number <= previous_row:
+                            masks.clear()
+                            account_formats.clear()
                         if source_columns is not None and number <= previous_row:
                             raise ValueError('工作表物理行序不唯一')
                         if source_columns is not None and number > last_requested:
@@ -315,9 +336,17 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
                             if number != 1 and column not in source_columns:
                                 node.clear()
                                 continue
-                        cells.extend([''] * (column - len(cells)))
                         formula, value = node.find('{*}f'), node.find('{*}v')
                         kind = node.attrib.get('t')
+                        if masks:
+                            if column <= len(cells) or ('r' in node.attrib and int(coordinate[2]) != number):
+                                masks.clear()
+                                account_formats.clear()
+                            elif formula is None and kind in (None, 'n') and value is not None:
+                                style = node.get('s', '0')
+                                if re.fullmatch('[0-9]{1,9}', style) and (mask := masks.get(int(style))):
+                                    account_formats[number, column] = mask
+                        cells.extend([''] * (column - len(cells)))
                         kinds[number, column] = 'formula' if formula is not None else {'s': 'text', 'str': 'text', 'inlineStr': 'text', 'd': 'date', 'b': 'boolean', 'e': 'error'}.get(kind, 'number')
                         if formula is not None:
                             if not formula.text:
@@ -369,7 +398,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
         return {number: [shared[value[1]] if isinstance(value, tuple) else value for value in result.get(number, [])] for number in wanted}, kinds
 
 
-def _xls_rows(source, sheet_index, sheet_name, wanted):
+def _xls_rows(source, sheet_index, sheet_name, wanted, *, account_formats=None):
     import olefile
     import xlrd
     from . import table_xls
@@ -413,6 +442,10 @@ def _xls_rows(source, sheet_index, sheet_name, wanted):
                 result[number] = [_scalar(table_import._raw(value)) for value in row]
                 for column, value in enumerate(row, 1):
                     raw = table_import._raw(value)
+                    if (account_formats is not None and isinstance(value, table_import._WorkbookValue)
+                            and type(raw) is int and not value.formula
+                            and not value.invalid_type and re.fullmatch('0{2,}', value.number_format)):
+                        account_formats[number, column] = value.number_format
                     kinds[number, column] = ('formula' if isinstance(value, table_import._WorkbookValue) and value.formula
                                              else 'boolean' if isinstance(raw, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
                                              else 'date' if isinstance(raw, (dt.date, dt.time)) else 'number' if isinstance(raw, (int, float)) else 'text')
@@ -434,7 +467,7 @@ def _scalar(value):
 
 
 def read_cells(source, suffix, member, document, evidence, positions, profile, *, for_layout=False,
-               physical_presence=False):
+               physical_presence=False, account_formats=None):
     if not positions:
         return {}
     # A frozen v185 table may carry a physical scope from the old reference
@@ -460,7 +493,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if match is None:
                 raise ValueError('工作表坐标未登记')
             reader = _xlsx_rows if member['encoding'] == 'xlsx' else _xls_rows
-            return reader(stream, int(match[1]), document.get('sheet', ''), wanted)
+            return reader(stream, int(match[1]), document.get('sheet', ''), wanted, account_formats=account_formats)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
     if suffix in {'.zip', '.rar', '.7z'}:

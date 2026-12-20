@@ -4357,6 +4357,16 @@
       "ImportOriginalCell": {
         "additionalProperties": false,
         "properties": {
+          "account_reading": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OriginalAccountReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "column": {
             "title": "Column",
             "type": "integer"
@@ -10108,6 +10118,37 @@
           "source_row"
         ],
         "title": "OpeningReplyAction",
+        "type": "object"
+      },
+      "OriginalAccountReading": {
+        "additionalProperties": false,
+        "description": "A numeric account cell's verified zero mask and the endpoint read with it.",
+        "properties": {
+          "field": {
+            "enum": [
+              "self_account",
+              "counter_account"
+            ],
+            "title": "Field",
+            "type": "string"
+          },
+          "number_format": {
+            "pattern": "^0{2,}$",
+            "title": "Number Format",
+            "type": "string"
+          },
+          "value": {
+            "pattern": "^[0-9]+$",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "number_format",
+          "value"
+        ],
+        "title": "OriginalAccountReading",
         "type": "object"
       },
       "PreviewFlow": {
