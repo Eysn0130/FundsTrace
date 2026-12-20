@@ -14,9 +14,11 @@ from test_official_review_tools import agent_review, calls, gate
 
 _HOLDER_ONLY = "收款人（单位或个人，不含产品）法定全称"
 _HOLDER_SPACED = _HOLDER_ONLY.replace("，", " ")
+_HOLDER_EXCLUSION = "收款人（单位或个人，不涉及产品）法定全称"
 _COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
                    pytest.param(_HOLDER_ONLY, id="holder-only"),
                    pytest.param(_HOLDER_SPACED, id="holder-spaced"),
+                   pytest.param(_HOLDER_EXCLUSION, id="holder-exclusion"),
                    pytest.param("Beneficiary Name", id="beneficiary"),
                    pytest.param("收款人（单位或个人）全称", id="joint-holder"),
                    pytest.param("Name of Beneficiary", id="reverse-holder"),
@@ -279,6 +281,7 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
                                      pytest.param("客户（个人产品）的名称", id="qualified-product"),
                                      pytest.param("客户（个人产品，不含渠道）的名称", id="product-only"),
                                      pytest.param("客户（不动产信托产品）的名称", id="trust-product"),
+                                     pytest.param("客户（个人 不动产信托产品）的名称", id="qualified-trust-product"),
                                      "Beneficiary (Payment Channel) Name", "Beneficiary (Individual) Channel Name"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
@@ -397,9 +400,10 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
                                    ("收款人（单位或个人）法定全称", "Beneficiary (Individual or Organization) Name"),
                                    ("收款人（单位或个人）的法定全称", "Beneficiary (Individual or Organization) Name"),
                                    (_HOLDER_ONLY, "Beneficiary (Individual or Organization) Name"),
-                                   (_HOLDER_SPACED, "Beneficiary (Individual or Organization) Name")],
+                                   (_HOLDER_SPACED, "Beneficiary (Individual or Organization) Name"),
+                                   (_HOLDER_EXCLUSION, "Beneficiary (Individual or Organization) Name")],
                          ids=["original", "joint-reverse", "legal-qualified", "possessive-holder", "holder-only",
-                              "holder-spaced"])
+                              "holder-spaced", "holder-exclusion"])
 def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime, cn, en):
     from test_official_review_transport import _model, _reply
 
@@ -424,8 +428,8 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
             assert all(word not in body for word in (cn, en, "SYN-CN-", "SYN-EN-"))
 
 
-@pytest.mark.parametrize("heading", ["收款人（单位或个人）的法定全称", _HOLDER_ONLY, _HOLDER_SPACED],
-                         ids=["possessive-holder", "holder-only", "holder-spaced"])
+@pytest.mark.parametrize("heading", ["收款人（单位或个人）的法定全称", _HOLDER_ONLY, _HOLDER_SPACED, _HOLDER_EXCLUSION],
+                         ids=["possessive-holder", "holder-only", "holder-spaced", "holder-exclusion"])
 def test_a_holders_name_is_never_a_direction_question_even_with_binary_values(client, make_case, models, heading):
     from test_decisions_import_queue import NO_DIRECTION
 
@@ -440,7 +444,8 @@ def test_a_holders_name_is_never_a_direction_question_even_with_binary_values(cl
     assert "direction" not in view["mapping"]
 
 
-@pytest.mark.parametrize("heading", [_HOLDER_ONLY, _HOLDER_SPACED], ids=["holder-only", "holder-spaced"])
+@pytest.mark.parametrize("heading", [_HOLDER_ONLY, _HOLDER_SPACED, _HOLDER_EXCLUSION],
+                         ids=["holder-only", "holder-spaced", "holder-exclusion"])
 def test_private_direction_memory_cannot_displace_an_open_column(client, make_case, models, heading):
     seen, rule = models
     rule["answer"] = lambda *_: ("direction", .97)

@@ -43,13 +43,15 @@ _BUSINESS_SUBJECTS = frozenset(
 
 
 def _name_scope(note):
-    # Read clause boundaries before folding whitespace. An exclusion such
-    # as 不含产品 qualifies the holder, whereas 不动产信托产品 names a subject.
-    affirmative = re.sub(r"(?:^|[,;\s])不\s*(?:含|包[含括])[^,;]*", "", note[0][1:-1])
-    subject = table_import._norm(affirmative)
-    if not subject or (_HOLDER.search(subject) and not any(label in subject for label in _BUSINESS_SUBJECTS)):
+    # Resolve the subject of each clause before folding the note. A negative
+    # qualification of an explicit holder cannot supply a competing subject.
+    # A noun phrase in its own right (不动产信托产品, 个人产品) can.
+    clauses = (table_import._norm(part) for part in re.split(r"[,;]|\s(?=不)", note[0][1:-1]))
+    affirmative = [part for part in clauses if part and not part.startswith(("不含", "不包含", "不包括", "不涉及"))]
+    if any(_HOLDER.search(part) for part in affirmative) and not any(
+            label in part for part in affirmative for label in _BUSINESS_SUBJECTS):
         return ""
-    return subject
+    return "".join(affirmative)
 
 
 # Match a name owned by the party. Possession can attach to the party,

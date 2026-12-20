@@ -263,14 +263,15 @@ def test_only_a_complete_independent_number_can_rule_out_a_shorter_alias(monkeyp
         assert numbers.excludes_own(longer, own)
         assert numbers.names_us(1, None, SimpleNamespace(counterpart=longer)) == "other"
         declared = "付款账号：" + longer
-        for suffix in ("，20.01元", "，金额：", "，元01分", "，摘要：20.01元"):
+        for suffix in ("，20.01元", "，金额：", "，元01分", "，摘要：20.01元", "，20元01分", "，金额=元分"):
             assert not numbers.excludes_own(declared + suffix, own)
             assert not numbers.numbers_in([(1, declared + suffix)], _all, own)
-        for suffix in ("，金额：20.01元", "；交易金额=20.01", " 金额：20.01元"):
-            value = declared + suffix
-            [found] = numbers.numbers_in([(1, value)], _all, own)
-            assert value[found.start:found.end] == longer and numbers.excludes_own(value, own)
-            assert not numbers.excludes_own("非" + value, own)
+        for label in ("付款账号：", "付款账号="):
+            for suffix in ("", "，金额：20.01元", "；交易金额=20.01", " 金额：20.01元", "，金额=20元01分"):
+                value = label + longer + suffix
+                [found] = numbers.numbers_in([(1, value)], _all, own)
+                assert value[found.start:found.end] == longer and numbers.excludes_own(value, own)
+                assert not numbers.excludes_own("非" + value, own)
         for value in (longer + "块零1分", longer + "块", "1.01 " + longer + "块", longer + "（元）01分"):
             assert not numbers.excludes_own(value, own)
             assert numbers.names_us(1, None, SimpleNamespace(counterpart=value)) == "blank"

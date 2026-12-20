@@ -49,12 +49,15 @@ def test_only_the_verified_share_can_ask_for_a_missing_role(client, make_case, l
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
-@pytest.mark.parametrize("tail", ["", "，金额：20.01元"], ids=["complete", "separate"])
-def test_explicit_long_payer_keeps_its_endpoint_and_the_original_role_question(client, make_case, local, tail):
+@pytest.mark.parametrize("label,tail", [
+    ("付款账号：", ""), ("付款账号：", "，金额：20.01元"),
+    ("付款账号：", "，金额=20.01元"), ("付款账号=", "，金额=20.01元"), ("付款账号：", "，金额：20元01分"),
+], ids=["complete", "separate", "label-colon", "label-equals", "split-units"])
+def test_explicit_long_payer_keeps_its_endpoint_and_the_original_role_question(client, make_case, local, label, tail):
     from test_trace_counterparty import E, _GROUPED_A
 
     cid, anchor, _ = _book(client, make_case)
-    written = "付款账号：" + _GROUPED_A + "20" + tail
+    written = label + _GROUPED_A + "20" + tail
     peer = statement(E, ("2026-04-30 13:00:00", written, "进", "20.01"))
     source = imported(client, cid, peer, "peer.csv")["result"]
     revision = analysis_snapshot.revision(cid)
