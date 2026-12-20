@@ -589,10 +589,16 @@ def trace_streams(case_id, ids, *, complete=False, declared=None):
                 numbered = []
                 for row, entry in stream:
                     note = row and declarations.get(str(row["flow_id"]))
-                    if note and note.get("posting_order") and not note.get("order_basis"):
+                    if not note or note.get("order_basis"):
+                        continue
+                    if note.get("posting_order"):
                         row["declared_order"] = (int(note["posting_order"]), set(note["order_scopes"]))
-                        if entry.clock:
-                            numbered.append((row, entry.clock))
+                    elif note.get("conflicting_orders"):
+                        row["conflicting_orders"] = note["conflicting_orders"]
+                    else:
+                        continue
+                    if entry.clock:
+                        numbered.append((row, entry.clock))
                 minutes = time_precision.whole_minutes(case_id, {r["flow_id"]: c[1] for r, c in numbered})
                 for row, (basis, stamp, day) in numbered:
                     row["order_span"] = (basis, *ledger_navigation._written_span(stamp, day, row["flow_id"] in minutes))
@@ -862,6 +868,7 @@ def _numbers_fit_clocks(postings):
 def printed_sequence(stream, sequence, *, posted_only=False):
     """Keep a closing alternative unless a consistent independent sequence excludes it."""
     postings = defaultdict(list)
+    previous = {}
     inverted = False
     last = None
     for i in sequence:
@@ -873,19 +880,61 @@ def printed_sequence(stream, sequence, *, posted_only=False):
         if last is not None and not _balance_link(last, entry):
             return False
         last = entry
-        if row and (order := row.get("declared_order")):
+        if not row:
+            continue
+        if order := row.get("declared_order"):
             number, scopes = order
             for scope in scopes:
-                group = postings[scope]
-                if group and number < group[-1][0]:
+                if scope in previous and number < previous[scope]:
                     inverted = True
-                group.append((number, row.get("order_span")))
+                previous[scope] = number
+                postings[scope].append((number, row.get("order_span")))
+        # Only undisputed numbers above can exclude an alternative.
+        # Check the original clocks of disputed witnesses in their own
+        # scopes too, even if a second registration left the number blank.
+        for scope, number in row.get("conflicting_orders", ()):
+            postings[scope].append((number, row.get("order_span")))
     # A partial copy can repeat a valid comparison while omitting a
     # contradiction in the full statement. Check every scope separately.
     return not inverted or any(not _numbers_fit_clocks(group) for group in postings.values() if len(group) > 1)
 
 
-def competing_order(stream, ordered):
+def competing_span(stream, span, *, posted_only=False, checked=None):
+    """Test a contiguous alternative and the whole posted run that contains it.
+
+    A short reading without an inversion survives even if extending it
+    introduces one. Conversely, an inversion in the short reading persists
+    in every extension, but a clock contradiction anywhere in the run can
+    invalidate its witnesses. These two extremes therefore suffice.
+    """
+    if printed_sequence(stream, span, posted_only=posted_only):
+        return True
+    step = span.step
+    first, last = span[0], span[-1]
+    if checked is not None and (step, first) in checked:
+        return False
+
+    def posted(i):
+        row, entry = stream[i]
+        return row is not None and len(entry.movements) == 1
+
+    def linked(i, j):
+        return _balance_link(stream[i][1], stream[j][1])
+
+    # A break inside the proposed span cannot be repaired by extending it.
+    if not all(posted(i) and (i == first or linked(i - step, i)) for i in span):
+        return False
+    while 0 <= first - step < len(stream) and posted(first - step) and linked(first - step, first):
+        first -= step
+    while 0 <= last + step < len(stream) and posted(last + step) and linked(last, last + step):
+        last += step
+    whole = range(first, last + step, step)
+    if checked is not None:
+        checked.update((step, i) for i in whole)
+    return whole != span and printed_sequence(stream, whole, posted_only=True)
+
+
+def competing_order(stream, ordered, *, checked=None):
     """Do the selected rows, or their entire printed span, close in another order?"""
     # A statement may be printed newest first. Try both directions, with
     # and without the interleaved period. Only a *different* closing order
@@ -896,7 +945,10 @@ def competing_order(stream, ordered):
         for alternative in (sequence, sequence[::-1]):
             if len(alternative) == len(ordered) and all(a == b for a, b in zip(alternative, ordered)):
                 continue
-            if printed_sequence(stream, alternative):
+            if isinstance(alternative, range):
+                if competing_span(stream, alternative, checked=checked):
+                    return True
+            elif printed_sequence(stream, alternative):
                 return True
     return False
 

@@ -2823,14 +2823,14 @@ def _check_playback_stats(selection, view):
         if any(value != current[key] for key, value in facts.items()):
             raise HTTPException(409, "时间回放统计已变化，请刷新画布后再导出")
 
-    # collectGraphSnapshot keeps the original canvas denominators and tracked
-    # count. Its time-window funds, however, precede the visible subgraph filter.
-    full = _graph(selection.case_id, selection.canvas_id)
-    funds = playback["funds"] if view.source_funds_scope == "time_window_selection" else full["funds"]
+
+def _check_snapshot_stats(view, full, frame):
+    """The original canvas supplies denominators even when a filter hides a member."""
+    funds = frame["funds"] if view.source_funds_scope == "time_window_selection" else full["funds"]
     if ((view.scope == "visible" and (view.total_nodes, view.total_edges) != (len(full["nodes"]), len(full["edges"])))
             or (view.transaction_count is not None and view.transaction_count != full["transaction_count"])
             or (view.source_funds is not None and view.source_funds.model_dump() != funds)):
-        raise HTTPException(409, "时间回放的画布范围或资金统计已变化，请刷新画布后再导出")
+        raise HTTPException(409, "画布范围或资金统计已变化，请刷新画布后再导出")
 
 
 def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges):
@@ -2842,6 +2842,9 @@ def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges):
     if window:
         _check_playback_stats(view, export_view)
     frame = _graph(case_id, canvas_id, view if window else None)
+    if export_view:
+        full = _graph(case_id, canvas_id) if window else frame
+        _check_snapshot_stats(export_view, full, frame)
     accounts = {row["account"] for row in frame["nodes"]}
     pairs = {(row["source"], row["target"]) for row in frame["edges"]}
     shown = [n.get("id") for n in nodes if isinstance(n, dict)]
@@ -2984,7 +2987,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids if edges is None else None)
-        if edges is not None and (edges or nodes or (view and view.time_window)):
+        if edges is not None and (edges or nodes or view):
             projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges)
             _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)

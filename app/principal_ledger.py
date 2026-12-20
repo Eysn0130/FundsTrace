@@ -139,7 +139,7 @@ def _currency_rows(case_id, account, ids, start, end, amount, *, other_than=None
     return result
 
 
-def _opposite_book_order(stream, positions):
+def _opposite_book_order(stream, positions, checked):
     """Does a continuous printed run put these observations in a different order?
 
     Positions are in the proposed time order. The witness for another
@@ -150,27 +150,26 @@ def _opposite_book_order(stream, positions):
     from . import balance_chain
     rank = {pos: n for n, pos in enumerate(positions)}
     # Every inversion contains an inverted pair of successive selected
-    # positions in print order. Test its smallest possible closing span:
-    # for neighbours either third row suffices. An incompatible declaration
-    # farther away must not mask a shorter, still viable counterexample.
+    # positions in print order. For neighbours either third row suffices.
+    # Keep both minimal spans and check their full extensions once per run.
     for left, right in pairwise(sorted(positions)):
         spans = ((left - 1, right), (left, right + 1)) if right == left + 1 else ((left, right),)
         for start, end in spans:
             if start < 0 or end >= len(stream):
                 continue
             sequence = range(start, end + 1) if rank[left] > rank[right] else range(end, start - 1, -1)
-            if balance_chain.printed_sequence(stream, sequence, posted_only=True):
+            if balance_chain.competing_span(stream, sequence, posted_only=True, checked=checked):
                 return True
     return False
 
 
-def _competing_postings(stream, positions):
+def _competing_postings(stream, positions, checked):
     """Check the full run and the windows actually used by forward and reverse tracing."""
     from . import balance_chain
 
     if len(positions) < 3:
         return False
-    if balance_chain.competing_order(stream, positions):
+    if balance_chain.competing_order(stream, positions, checked=checked):
         return True
     # A later posting can join the time chain without joining a competing
     # printed block. Keep each earlier credit/debit window as a veto. The
@@ -182,13 +181,13 @@ def _competing_postings(stream, positions):
         last = credit + 1
         while last + 1 < len(positions) and not incoming[last + 1]:
             last += 1
-        if balance_chain.competing_order(stream, positions[credit - 1:last + 1]):
+        if balance_chain.competing_order(stream, positions[credit - 1:last + 1], checked=checked):
             return True
         first = credit
         while first > 1 and incoming[first - 1]:
             first -= 1
         if (first != credit or last != credit + 1) and balance_chain.competing_order(
-                stream, positions[first - 1:credit + 2]):
+                stream, positions[first - 1:credit + 2], checked=checked):
             return True
     return False
 
@@ -235,7 +234,8 @@ def _competing_reading(case_id, rows, declared):
         return False
     for _, stream, positions in balance_chain.trace_streams(case_id, ids, declared=declared):
         ordered = [positions[key] for key in ids if key in positions]
-        if _opposite_book_order(stream, ordered):
+        checked = set()
+        if _opposite_book_order(stream, ordered, checked):
             return True
         entries = [stream[i][1] for i in ordered]
         # A principal request can start at the credit itself. A preceding
@@ -259,7 +259,7 @@ def _competing_reading(case_id, rows, declared):
                 if (a.clock[0] == b.clock[0] and balance_chain.printed_link(stream, i, j)
                         and (a.clock[1] < b.clock[1] or balance_chain.declared_before(stream[i][0], stream[j][0]))):
                     continue
-            if _competing_postings(stream, ordered[start:end]):
+            if _competing_postings(stream, ordered[start:end], checked):
                 return True
             start = end
     return False
