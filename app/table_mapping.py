@@ -6,6 +6,7 @@ can add a candidate; arbitrary prefixes, suffixes and annotations do not match.
 """
 
 import re
+import unicodedata
 
 # Ordinary own-ledger statements only. Full labels nominate a role, never a
 # substring, a mixed account/card, a query condition or a numbered alternative.
@@ -115,6 +116,28 @@ def _bank_attribute(attribute, qualified=False):
     return None
 
 
+_DECLARATION_BRACKETS = re.compile(r"\[([^\[\]()]+)\]|【([^【】()]+)】|〔([^〔〕()]+)〕")
+
+
+def declaration_text(text):
+    """Only paired brackets can delimit a subject. Keep qualifiers and scale options."""
+    text = unicodedata.normalize("NFKC", text)
+    return _DECLARATION_BRACKETS.sub(lambda m: "(" + next(x for x in m.groups() if x) + ")", text)
+
+
+CURRENCY_TERM = (r"(?:币种|币别|货币(?:种类|种|别|/币别)?|币|currency|ccy)"
+                  r"(?:代码|代号|码|名称|简称|符号?|类型|种类|单位|code|name|symbol)?"
+                  r"(?:\((?:currency|ccy|币别|币种|代码)\))?")
+
+# Only a complete attribute can exempt an instrument-like heading from
+# competition. A second account number remains an independent witness.
+_INSTRUMENT_ATTRIBUTE = re.compile(
+    r"(?:银行)?(?:账户|[账帐]号|卡号)(?:交易|入账|记账)?(?:前|后)?(?:当前)?"
+    rf"(?:(?:(?:可用|账面|冻结)?(?:余额|结余))?(?:{CURRENCY_TERM})"
+    r"|(?:可用|账面|冻结)?(?:余额|结余)(?:\([^()]+\)|[:/](?:[a-z]{3}|人民币元?|[十百千万亿]?元|角|分)|计量单位|单位)?"
+    r"|状态(?:代码|名称|码)?|开户(?:行|银行|机构|网点)名称)")
+
+
 def counter_instrument_role(header, *, variants=False, physical=False):
     """Classify a physical label. Discovery by itself conveys no posting authority."""
     if variants:
@@ -128,11 +151,7 @@ def counter_instrument_role(header, *, variants=False, physical=False):
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
-        if physical >= 7 and re.fullmatch(
-                r"(?:银行)?(?:账户|[账帐]号|卡号)(?:交易|入账|记账)?(?:前|后|当前)?"
-                r"(?:(?:可用|账面|冻结)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位)?"
-                r"|(?:余额|结余)?(?:币种|币别|货币|币|currency|ccy)(?:代码|代号|码|名称|符号|类型|code|name|\(代码\))?"
-                r"|开户(?:行|银行|机构|网点)名称)", attribute):
+        if physical >= 7 and _INSTRUMENT_ATTRIBUTE.fullmatch(declaration_text(attribute)):
             return "attribute"
         if physical >= 6 and re.fullmatch(
                 r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"

@@ -31,8 +31,9 @@ from .importer import (FIELD_SYNONYMS, OWN_IDENTITY_SYNONYMS, READING_SYNONYMS, 
                        SPLIT_SUFFIX_STEMS, SPLIT_SUFFIXES, _row_key)
 from . import import_progress, money
 from .table_mapping import (
-    ACCOUNT_CARD_FIELDS, ORDINARY_ROLES, OWN_HOLDER_NAMES, QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS,
-    counter_instrument_role, document_number_header, identity_field,
+    ACCOUNT_CARD_FIELDS, CURRENCY_TERM as _CURRENCY_TERM, ORDINARY_ROLES, OWN_HOLDER_NAMES,
+    QUERY_ACCOUNT_NAMES, QUERY_NAME_HEADERS, counter_instrument_role, declaration_text as _declaration_text,
+    document_number_header, identity_field,
     opening_institution_field, payer_bank_identifier, reported_counter_bank_name_header, reported_instrument_field,
 )
 from . import balance_chain, table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
@@ -935,18 +936,18 @@ def _preamble_foreign_currency(rows, *, original=False):
     labels = _simplified_labels(texts)
     blank_row = None
     for number, row in enumerate(texts, 1):
-        for column, text in enumerate(row):
+        for column, text in (_caption_fields(row) if original else enumerate(row)):
             if not text:
                 continue
             if (original and (book := _book_currency_label(_money_label(text)))
-                    and (_POSTED_ROLE.match(book[1]) or _ACCOUNT_ROLE.match(book[1]))
+                    and (_POSTING_UNITS.get() >= 12 or _POSTED_ROLE.match(book[1]) or _ACCOUNT_ROLE.match(book[1]))
                     and _label_value(book) == book[2].strip()):
                 # A separate, explicitly scoped posting label is already
                 # checked against the posting. Other notes still apply.
                 continue
-            if _preamble_amount_currency().search(text) or _account_kind_statement().search(labels[number - 1][column]):
+            if _preamble_amount_currency().search(text) or _account_kind_statement().search(_simplified(text)):
                 level = "foreign"
-            elif ((label := _PREAMBLE_CURRENCY_LABEL.search(labels[number - 1][column]))
+            elif ((label := _PREAMBLE_CURRENCY_LABEL.search(_simplified(text)))
                   and not _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2))):
                 level = _stated_currency_level(_label_reading(label, labels, number, column))
             else:
@@ -2342,7 +2343,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None, physical
                 if _TRANSACTION_UNIT.fullmatch(name):
                     fields, basis = ["amount_unit"], "explicit_financial_header"
                 elif _ORIGINAL_CURRENCY.fullmatch(name) and any(
-                        _money_base(_money_label(_norm(_text(h)))) in _OWN_POSTED_AMOUNTS for h in headers):
+                        _money_base(_posting_title(_money_label(_norm(_text(h))))) in _OWN_POSTED_AMOUNTS for h in headers):
                     # Only a separate posting makes these the original movement's
                     # currency. Preserve ordinary single-amount unbound readings.
                     fields, basis = ["currency"], "explicit_financial_header"
@@ -7540,9 +7541,6 @@ _OWN_SIDE = rf"(?:{'|'.join(_OWN_SIDES)})?"
 _OWN_POSTED_AMOUNTS = tuple(side + name for side in ("", *_OWN_SIDES) for name in BOOKED_AMOUNT_HEADINGS)
 _POSTED_SUBJECT = rf"{_OWN_SIDE}(?:入账|记账)(?:金额|账户)?"
 _BOOK_SUBJECT = rf"{_OWN_SIDE}账户"
-_CURRENCY_TERM = (r"(?:币种|币别|货币(?:种类|种|别|/币别)?|币|currency|ccy)"
-                  r"(?:代码|代号|码|名称|简称|符号?|类型|种类|单位|code|name|symbol)?"
-                  r"(?:\((?:currency|ccy|币别|币种|代码)\))?")
 _MEASURE_TERM = r"(?:计量)?单位(?:\([元角分](?:[/、,或][元角分])*\))?"
 _MONEY_DECLARATION = re.compile(rf"(.+?)(?:({_CURRENCY_TERM})|({_MEASURE_TERM}))")
 _SUBJECT_LAST = re.compile(rf"({_CURRENCY_TERM}|{_MEASURE_TERM})\(([^()]+)\)", re.I)
@@ -7562,13 +7560,20 @@ _BOOK_CURRENCY_LABEL = re.compile(
     rf"((?:{_POSTED_SUBJECT}|{_BOOK_SUBJECT})?{_CURRENCY_TERM})\s*(?:[:：=]|为|是|$)\s*(.*)$", re.I)
 
 
-_DECLARATION_BRACKETS = re.compile(r"\[([^\[\]()]+)\]|【([^【】()]+)】|〔([^〔〕()]+)〕")
+_ACTUAL_POSTING = re.compile(rf"(^|[(:])({_OWN_SIDE})实际(?={_POSTED_SUBJECT})")
 
 
-def _declaration_text(text):
-    """Only paired brackets can delimit a subject. Keep qualifiers and scale options."""
-    text = unicodedata.normalize("NFKC", text)
-    return _DECLARATION_BRACKETS.sub(lambda m: "(" + next(x for x in m.groups() if x) + ")", text)
+def _posting_title(name):
+    """实际 qualifies the posted measure, never the transaction or the other party."""
+    if _POSTING_UNITS.get() < 12:
+        return name
+    return _ACTUAL_POSTING.sub(r"\1\2", _declaration_text(name))
+
+
+def _money_title(text):
+    """Normalize delimiters around a scale, without changing its literal token."""
+    text = _posting_title(text)
+    return re.sub(r"(金额|余额|结余|发生额|balance)\s*:\s*([^:()]+)$", r"\1(\2)", text)
 
 
 def _subject_first(match):
@@ -7583,7 +7588,7 @@ def _subject_first(match):
 def _declaration_name(name):
     """Read 单位(入账金额) like 入账金额单位, without moving the physical column."""
     if _POSTING_UNITS.get() >= 12:
-        name = _declaration_text(name)
+        name = _posting_title(name)
         # Preserve bilingual captions and unit choices before moving a
         # subject. A qualifier can follow either order of a declaration.
         if (label := _BOOK_CURRENCY_LABEL.fullmatch(name)) and not label[2]:
@@ -7614,13 +7619,31 @@ def _unclear_posting(name):
     return _QUALIFIED_POSTING.match(name) or _UNCLEAR_SUBJECT_LAST.match(_declaration_text(name))
 
 
+_COMPACT_BOOK_CURRENCY = re.compile(
+    rf"((?:{_POSTED_SUBJECT}|{_BOOK_SUBJECT})?(?:币种|币别|货币|currency|ccy))"
+    r"\s*(?:\(([^()]+)\)|([^():=\s]+))", re.I)
+
+
 def _book_currency_label(text):
     if _POSTING_UNITS.get() >= 12:
-        text = _declaration_text(text)
+        text = _posting_title(text)
         if label := _BOOK_CURRENCY_LABEL.fullmatch(text):
             return label
+        # A statement's denomination is an account default. Never search
+        # inside a transaction, balance, other party or narrative label.
+        text = re.sub(r"^(?:本?(?:对账单|账单|对账表)|本表|(?:本|交易)账户|(?:本|本方)账号)\s*(?=币种|币别|货币)",
+                      "账户", text)
         heading, value = _caption_parts(text)
-        text = heading + ":" + value
+        if label := _BOOK_CURRENCY_LABEL.fullmatch(heading + ":" + value):
+            return label
+        # Check the complete role first (币种(入账), 币种(Currency)).
+        # A compact or parenthesized value must itself be one currency.
+        if compact := _COMPACT_BOOK_CURRENCY.fullmatch(text):
+            raw = compact[2] or compact[3]
+            if _source_currency(raw) in _ISO_CURRENCIES or _stated_currency_level(raw):
+                # Preserve a list or unsupported foreign code as a veto.
+                return _BOOK_CURRENCY_LABEL.fullmatch(compact[1] + ":" + raw)
+        return None
     elif _POSTING_UNITS.get() >= 11:
         text = unicodedata.normalize("NFKC", text)
         if match := _SUBJECT_LAST.match(text):
@@ -7647,6 +7670,24 @@ def _posting_unit_caption(text):
     return None
 
 
+def _caption_fields(row):
+    """Keep every declaration in a shared cell at its original coordinate."""
+    for column, text in enumerate(row):
+        if _POSTING_UNITS.get() < 12:
+            yield column, text
+            continue
+        # Spaces can also be inside one title (入账金额 单位：分).
+        # Split only after a declaration with a value, not after its subject.
+        start = 0
+        for sep in re.finditer(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+(?:[:：=]|为|是))", text):
+            prefix = text[start:sep.start()]
+            if re.search(r"[:：=为是]\s*\S", prefix) or (
+                    (label := _book_currency_label(prefix)) and _label_value(label)):
+                yield column, prefix
+                start = sep.end()
+        yield column, text[start:]
+
+
 def _declared_account_currency(preamble, *, strict=False, evidence=None):
     """Read separate pre-table posting/account declarations, or the single legacy L9 default."""
     if _POSTING_UNITS.get() >= 9:
@@ -7656,7 +7697,7 @@ def _declared_account_currency(preamble, *, strict=False, evidence=None):
         stated = {"currency": set(), "account_currency": set()}
         label = _book_currency_label if _POSTING_UNITS.get() >= 10 else _DECLARED_BOOK_CURRENCY.fullmatch
         for number, row in enumerate(texts, 1):
-            for column, text in enumerate(row):
+            for column, text in _caption_fields(row):
                 if match := label(text):
                     scope = "currency" if _POSTED_ROLE.match(match[1]) else "account_currency"
                     raw, source_row, source_column = _label_cell(match, texts, number, column)
@@ -7759,6 +7800,8 @@ def _posting_columns(headers, candidates=None):
 
     if _POSTING_UNITS.get() >= 9:
         headers = [_money_label(_text(value)) for value in headers]
+        if _POSTING_UNITS.get() >= 12:
+            headers = [_money_title(value) for value in headers]
     names = [_norm(_text(value)) for value in headers]
     if candidates is None and any(name in BOOKED_PAIRED_HEADINGS for name in names):
         return None
@@ -7851,7 +7894,9 @@ def _balance_role(name, *, version=None):
         # The physical side and phase can be stated before or after 账户.
         name = re.sub(r"(?<=[前后])的", "", name)
         name = re.sub(r"(?:本行账户|账号)(?=(?:当前|账面)?(?:余额|结余)$)", "账户", name)
-        name = re.sub(rf"^({_OWN_SIDE}(?:本?账户)?)当前(?=(?:账面)?(?:余额|结余)$)", r"\1", name)
+        # 当前 describes the balance even after an explicit posting phase.
+        # Preserve 前/后 and all other qualifiers for the full role check.
+        name = re.sub(rf"当前(?={_OWN_SIDE}(?:本?账户)?(?:账面)?(?:余额|结余)$)", "", name)
     if version >= 11:
         pattern = _OWN_BALANCE_ROLE
     if match := pattern.fullmatch(name):
@@ -7873,7 +7918,8 @@ def _balance_declarations(headers, *, units):
     roles = {}
     for index, name in enumerate(names):
         if "余额" in name or "结余" in name or "balance" in name:
-            roles.setdefault(_money_base(name), set()).add(index)
+            title = _money_title(name) if _POSTING_UNITS.get() >= 12 else name
+            roles.setdefault(_money_base(title), set()).add(index)
     for i, name in enumerate(names):
         name = _declaration_name(name)
         if _POSTING_UNITS.get() >= 10 and (declaration := _MONEY_DECLARATION.fullmatch(name)):
@@ -8642,10 +8688,12 @@ def bank_fields(heading):
 
 def _monetary_attribute(heading):
     """Unavailable, pre-entry and counterparty balances still cannot be identifiers."""
-    name = _money_label(_norm(heading))
     with posting_units():
+        name = _money_title(_money_label(_norm(heading)))
         declaration = _MONEY_DECLARATION.fullmatch(_declaration_name(name))
-        return (_money_base(name).endswith(("余额", "结余", "balance"))
+        return (_money_base(name).endswith(("余额", "结余", "balance", "金额", "发生额"))
+                or (counter_instrument_role(name, variants=True, physical=7) == "attribute"
+                    and "开户" not in name)
                 or _currency_heading(name) or _book_currency_label(name) is not None
                 or bool(declaration and (declaration[2] or declaration[1].endswith(("额", "入账", "记账", "结余")))))
 
@@ -9485,6 +9533,8 @@ def _proof_money_parts(heading, profile):
     if _POSTING_UNITS.get() != 8:
         text = _money_label(text)
         with posting_units(_POSTING_UNITS.get() or True):
+            if _POSTING_UNITS.get() >= 12:
+                text = _money_title(text)
             return _header_parts(text, profile, money_headers={_money_base(text)})
     # Frozen v8 only read bare 分 and 元 on unregistered balance headings.
     # A role need not be registered for a physical column to refute uniqueness.

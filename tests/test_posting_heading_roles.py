@@ -1,4 +1,5 @@
 """A declaration belongs to its own movement or physical balance, in each region."""
+import json
 from decimal import Decimal
 
 import pytest
@@ -40,9 +41,10 @@ def test_posted_declarations_survive_commit_and_reopen(client, make_case, databa
     assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.00", "CNY")
 
 
+@pytest.mark.parametrize("heading", ["交易后账户余额", "交易后账户当前余额"])
 @pytest.mark.parametrize("suffix", ["csv", "xlsx", "zip"])
-def test_opposite_closings_keep_all_flags_and_no_disputed_balance(client, make_case, database, suffix):
-    header, rows = _books("交易后账户余额")
+def test_opposite_closings_keep_all_flags_and_no_disputed_balance(client, make_case, database, suffix, heading):
+    header, rows = _books(heading)
     for previous, current in zip(rows, rows[1:]):
         change = Decimal(current[1]) * (1 if current[2] == "进" else -1)
         assert Decimal(current[3]) - Decimal(previous[3]) == -change
@@ -60,6 +62,7 @@ def test_opposite_closings_keep_all_flags_and_no_disputed_balance(client, make_c
 
 
 @pytest.mark.parametrize("heading", [
+    "交易后账户当前余额", "本次交易后当前账户余额", "本方交易后账户当前账面余额",
     "交易后本账户余额", "当前账户余额", "当前本账户余额", "账户当前余额", "本方账户当前余额",
     "本笔交易后的账户余额", "交易后账号余额", "本方账户余额", "交易后本端帐户余额", "入帐后帐户账面余额", "記賬後賬戶餘額", "账后余额",
 ])
@@ -71,6 +74,7 @@ def test_other_own_closings_can_refute_but_never_replace_the_selected_book(headi
 
 
 @pytest.mark.parametrize("heading", [
+    "交易前账户当前余额", "交易后对方账户当前余额", "交易后账户当前可用余额",
     "对方交易后账户余额", "交易后对手帐户余额", "授信账户余额", "交易后账户可用余额",
     "账户余额（交易前）", "账户发生额", "交易发生额余额", "交易前账户余额", "本方账户交易前余额",
 ])
@@ -101,6 +105,7 @@ def test_transaction_and_posting_each_use_their_own_currency_and_scale(original)
     ("原交易币代码", "EUR", "invalid_currency"), ("币种(入账/记账)", "USD", "invalid_currency"),
     ("单位（入账金额）", "元", "conflicting_unit"), ("币种（入账）", "EUR", "invalid_currency"),
     ("本币入账金额单位", "分", "unknown_unit"), ("入账户币种", "EUR", "invalid_currency"),
+    ("实际入账金额单位", "元", "conflicting_unit"), ("币种（实际入账）", "EUR", "invalid_currency"),
     ("单位【入账金额】", "元", "conflicting_unit"), ("币种【入账】", "EUR", "invalid_currency"),
 ])
 def test_unreadable_or_conflicting_declarations_never_use_a_default(label, value, expected):
@@ -362,7 +367,9 @@ def test_posted_amount_cell_has_its_own_display_format(client, make_case, databa
     _check(client, make_case(), data.getvalue(), [result], name="currency.xlsx", database=database)
 
 
-@pytest.mark.parametrize("label", ["单位（入账金额）：分", "入账金额单位：分", "单位【入账金额】=分", "入账单位为分"])
+@pytest.mark.parametrize("label", [
+    "入账金额 单位：分", "单位（入账金额）：分", "入账金额单位：分", "单位【入账金额】=分", "入账单位为分", "实际入账金额单位：分",
+])
 def test_pre_table_scale_agrees_with_every_posting_declaration(label):
     header, row = _posting()
     row[6] = "EUR"
@@ -421,3 +428,51 @@ def test_a_dangling_caption_cannot_be_erased_by_a_clearer_column(caption, reason
     header, row = _posting()
     plan = _parse([caption] + [""] * (len(header) - 1), [header, row])
     assert _directions(plan)[-1] == reason
+
+
+@pytest.mark.parametrize("label,unit", [
+    ("本对账单币种为美元", "实际入账金额单位"), ("币种美元", "单位（实际入账金额）"),
+    ("币种（美元）", "本方实际入账金额单位"),
+])
+def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_case, database, label, unit):
+    from app import import_preview_cache
+
+    case = make_case()
+    header, row = _posting(unit=unit)
+    row[6] = "EUR"
+    del header[8], row[8]
+    raw = _csv([label] + [""] * (len(header) - 1), [header, row])
+    view = preview(client, case, raw)
+    assert view["automatic"] and view["table_summary"]["currency_totals"] == {"USD": "1.00"}
+    import_preview_cache.discard(view["import_id"])
+    receipt = complete(client, case, view, ready=True)["result"]
+    cold_reopen(database)
+    [flow] = _observations(client, case)
+    assert (flow["amount"], flow["currency"]) == ("1.00", "USD")
+    source = _records(client, case, view)[3]["details"]
+    assert (source["source_transaction_amount"], source["source_transaction_currency"]) == ("7.00", "EUR")
+    evidence = receipt["table_summary"]["mapping_evidence"]
+    assert any(e["field"] == "posting_amount_unit" and e["column_index"] == "9" and e["column"] == unit
+               for e in evidence)
+    [posting] = [e for e in evidence if e["field"] == "posting_amount"]
+    assert posting["column_index"] == "8"
+    assert json.loads(posting["posting_declarations"]) == [[1, 1, "account_currency", 1, 1, "USD", False]]
+
+
+@pytest.mark.parametrize("captions", [
+    ["本对账单币种为美元", "账户币种:HKD"], ["本对账单币种为美元，账户币种:HKD"], ["币种（美元/港币）"],
+])
+def test_opposed_account_captions_cannot_become_a_currency_default(captions):
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    plan = _parse(captions + [""] * (len(header) - len(captions)), [header, row])
+    assert _directions(plan)[-1] == "invalid_currency"
+
+
+@pytest.mark.parametrize("heading", ["交易后账户当前余额：分", "本方交易后账户当前余额〔分〕"])
+def test_rival_balance_punctuation_keeps_its_own_scale(heading):
+    header, rows = _books(heading, scale=100)
+    assert _directions(_parse(header, rows)) == [_payment(row) for row in rows]
+    rows[10][-1] = str(Decimal(rows[10][-1]) + 1)
+    assert _directions(_parse(header, rows)) == [WAIT, *(_payment(row, inverse=True) for row in rows[1:])]

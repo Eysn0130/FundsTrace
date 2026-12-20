@@ -296,6 +296,8 @@ def test_repeated_near_end_account_still_vetoes_a_manual_override(client, databa
 @pytest.mark.parametrize("carrier,heading,value", [
     ("csv", "对方账户开户行", "合成行"), ("xlsx", "对方账户余额单位", "分"),
     ("zip_csv", "对方账户币种", "USD"), ("dir_csv", "对方账户余额（角）", "300"),
+    ("csv", "对方账户余额〔元〕", "300"), ("zip_csv", "对方账户余额：元", "300"),
+    ("csv", "对方账户状态", "正常"), ("zip_csv", "对方账户币种(Currency)", "USD"),
     ("csv", "对方账户币种代码", "USD"), ("zip_csv", "对方账户当前余额", "200.01"),
 ])
 def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_case, carrier, heading, value):
@@ -306,20 +308,23 @@ def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_
     _withdraw(client, cid, view, receipt)
 
 
-def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, make_case):
+@pytest.mark.parametrize("heading", ["交易后账户余额", "账户余额：元", "账户余额〔元〕"])
+def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, make_case, heading):
     cid = make_case()
-    head = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易后账户余额", "交易流水号", "凭证号"]
+    head = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", heading, "交易流水号", "凭证号"]
     rows = [["2026-07-01 10:00:00", "111111", "222222", "123.41", "付", "4444.25", "T1", "T1"],
             ["2026-07-01 10:01:00", "111111", "222222", "1.00", "付", "4443.25", "T2", "V2"]]
     view = preview(client, cid, _csv(head, rows))
     assert not view["automatic"]
     api = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
-    for field in ("counter_account", "self_card"):
+    for field in ("counter_account", "self_card", "counter_bank"):
         bad = _selection(view, **{field: head[5]})
         assert client.post(api + "/preview", json=bad).status_code == 422
         assert client.post(api + "/commit", json=bad).status_code == 409
     receipt, records = _post(client, database, cid, view, [("111111", "222222", "CNY", "123.41")])
     assert records[3]["flow_id"] is None
+    if heading != "交易后账户余额":
+        assert _observations(client, cid)[0]["balance"] is None
     _withdraw(client, cid, view, receipt)
 
 
