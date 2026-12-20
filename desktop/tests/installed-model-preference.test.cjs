@@ -24,14 +24,15 @@ async function argumentsFor(extra) {
 test('every current-client installed journey is seeded; fresh and prior-client journeys are not', async () => {
   const cases = [
     [[], true], [['--startup-close'], true], [['--update-fixture', path.resolve('update.json')], true],
-    [['--fresh-startup'], false], [['--production-update', path.resolve('production.json')], false],
+    [['--fresh-startup'], false], [['--upgrade-startup'], false], [['--production-update', path.resolve('production.json')], false],
     [['--presentation-baseline', path.resolve('baseline.json')], false],
   ];
   for (const [extra, seeded] of cases) assert.equal(seedsModelPreference(await argumentsFor(extra)), seeded, extra.join(' ') || 'normal');
   const source = (await fs.readFile(smoke, 'utf8')).replace(/\r\n/g, '\n');
   const seed = source.indexOf('if (seedsModelPreference(value)) await disableModelDownload(userRoot);');
   assert.ok(seed > 0 && seed < source.indexOf('const instance = boot(executable'), 'the preference is written before the installed client starts');
-  assert.ok(seed > source.indexOf('await assertStartupData(userRoot, value.freshStartup);'), 'only after the synthetic user is verified');
+  const preflight = source.indexOf('await assertStartupData(userRoot, value.freshStartup, value);');
+  assert.ok(preflight >= 0 && seed > preflight, 'only after the synthetic user is verified');
 });
 
 test('seeding keeps other preferences, is idempotent, and the real store and model service never download', async t => {
