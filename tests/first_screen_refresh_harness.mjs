@@ -1,0 +1,241 @@
+// Loaded after the shared workspace session fixture by test_first_screen_refresh.py.
+const { cid, cases, before, after, reverted, edited } = wire;
+function workbench(answer, projection = false) {
+  const h = harness({ accountOperations: true }), c = h.context, phases = [], reads = [], paints = [];
+  c.preferenceStorage.getItem = () => String(cid);
+  c.resetTrialLedgerLookup = () => {};
+  c.window.addEventListener('funds-trace:workbench', event => phases.push(event.detail));
+  const nav = h.installNavigation();
+  const renderRows = c.renderFlows;
+  c.renderFlows = rows => { if (rows.length) paints.push(rows.map(row => row.id)); renderRows(rows); };
+  const read = async (key, url) => {
+    reads.push({ key, url });
+    return plain(key === 'cases' ? cases : await answer(key, reads.filter(item => item.key === key).length));
+  };
+  c.api = path => read(path.split('?')[0].slice(5), new URL(path, 'http://synthetic.local'));
+  let displayed;
+  if (projection) {
+    c.AbortController = AbortController;
+    c.document.getElementById = () => null;
+    c.document.readyState = 'loading';
+    c.jsonOpts = body => ({ body: JSON.stringify(body) });
+    vm.runInContext(source('canvas-investigation'), c);
+    c.fetch = async path => {
+      // A late response can still arrive after cancellation.
+      const result = await read(path.split('/').at(-1));
+      return { ok: true, json: async () => result };
+    };
+    const render = c.renderGraph;
+    c.renderGraph = (...args) => {
+      render(...args);
+      const view = c.window.FundsInvestigation;
+      h.state.presentation.timeWindow = { end: '2026-03-01T15:00:00', includeUndated: true };
+      const full = view.displayGraph(h.state.lastGraph);
+      const subset = { nodes: full.nodes.filter(n => ['000101','000202'].includes(n.account)),
+        edges: full.edges.filter(e => e.source === '000202' && e.target === '000101') };
+      displayed = view.scopeGraph(subset.edges.length === full.edges.length ? full : subset, full);
+    };
+  }
+  vm.runInContext(section(app, 'async function loadCases()', 'async function applyPendingFocusEdge()'), c);
+  let start;
+  c.window.addEventListener = (type, fn) => { if (type === 'DOMContentLoaded') start = fn; };
+  Object.assign(c, { initWatermark(){}, bindUI(){}, bindTrialLedgerLookup(){}, installNeighborhood(){},
+    installNodeFinder(){}, initGraph(){}, installAnnotationDialog(){} });
+  vm.runInContext(section(app, "window.addEventListener('DOMContentLoaded', async () => {", 'async function refreshAll('), c);
+  return { ...h, nav, start, reads, phases, paints, visible: () => displayed };
+}
+
+function check(h, expected) {
+  assert.deepEqual(h.phases, ['ready']);
+  assert.equal(h.context.window.fundsWorkbenchReady, true);
+  const { analysis_revision: revision, tracked_ids: tracked } = expected.graph;
+  assert.equal(h.state.stats.analysis_revision, revision);
+  assert.equal(h.state.lastGraph.analysis_revision, revision);
+  assert.equal(h.state.lastGraph.funds.totals[0].upper, expected.graph.funds.totals[0].upper);
+  assert.deepEqual([...h.state.tracked].sort(), [...tracked].sort());
+  assert.deepEqual(h.rows().map(row => row.id), expected.flows.rows.map(row => row.id));
+  for (const row of h.rows()) {
+    const action = tracked.includes(row.id) ? '从当前画布移出' : '加入当前画布';
+    assert.equal(h.element('membership-' + row.id).getAttribute('aria-label'), action + '，流水 ' + row.id);
+  }
+  if (h.visible()) {
+    assert.equal(h.visible().analysis_revision, revision);
+    const projection = expected.time.edges.length === 1 ? expected.time : expected.view;
+    assert.deepEqual(plain(h.visible().edges), projection.edges);
+    assert.deepEqual(plain(h.visible().funds), projection.funds);
+  }
+}
+function rejected(h) {
+  assert.deepEqual(h.phases, ['failed']);
+  assert.equal(h.rows().length, 0);
+  assert.equal(h.state.tracked.size, 0);
+  assert.equal(h.state.lastGraph.edges.length, 0);
+  assert.ok(!h.context.window.fundsWorkbenchReady);
+}
+
+for (const [old, fresh] of [[before, after], [after, reverted]]) {
+  for (const cut of ['none', 'stats', 'graph', 'time', 'view']) {
+    let epoch = cut === 'none' ? fresh : old;
+    const h = workbench((key, count) => {
+      if (count > 1 && key === 'stats') epoch = fresh;
+      // Commit after stats/graph, or immediately before the projection
+      // response. Keep the other concurrent first reads frozen.
+      if (['time','view'].includes(cut)) return (key === cut ? fresh : epoch)[key];
+      const response = epoch[key];
+      if (key === cut) epoch = fresh;
+      return response;
+    }, ['time','view'].includes(cut));
+    await h.start();
+    check(h, fresh);
+    assert.equal(h.reads.filter(r => r.key === 'graph').length, cut === 'none' ? 1 : 2);
+    if (cut === 'stats' || cut === 'graph') assert.deepEqual(plain(h.paints), [fresh.flows.rows.map(row => row.id)]);
+  }
+}
+
+// The visible edge is unchanged. An off-screen membership removal still
+// invalidates the graph, and only that row should become available to add.
+for (const key of ['time', 'view']) {
+  let changed = false;
+  const h = workbench(name => {
+    if (name === key) changed = true;
+    return (changed ? edited : reverted)[name];
+  }, true);
+  await h.start();
+  check(h, edited);
+}
+
+// No read may invent a consistent result by combining permanent disagreement.
+{
+  const h = workbench(key => (key === 'flows' ? after : before)[key]);
+  await assert.rejects(h.start(), /持续变化/);
+  rejected(h);
+  assert.deepEqual(h.paints, []);
+  assert.equal(h.reads.filter(r => r.key === 'flows').length, 3);
+}
+
+// The default graph may already be drawn when a scoped reader is revoked.
+{
+  const h = workbench(key => {
+    if (key === 'canvases') throw new Error('synthetic scope revoked');
+    return after[key];
+  });
+  await assert.rejects(h.start(), /scope revoked/);
+  rejected(h);
+  assert.equal(h.reads.some(r => r.key === 'flows'), false);
+}
+
+// A real timeout revokes publication, including a late transport success.
+{
+  const gate = deferred();
+  const h = workbench(async key => {
+    if (key === 'flows') await gate.promise;
+    return after[key];
+  });
+  const opening = h.start();
+  await flush(); h.drainTimers();
+  await assert.rejects(opening, /超时/);
+  gate.resolve(); await flush();
+  rejected(h);
+}
+
+// The active query can change independently of the graph refresh. Neither a
+// late superseded read nor a later field edit owns its submitted conditions.
+{
+  const gate = deferred(), mismatch = deferred();
+  const h = workbench(async (key, n) => {
+    if (key === 'flows' && n === 1) await gate.promise;
+    if (key === 'flows' && n === 2) { await mismatch.promise; return before.flows; }
+    return after[key];
+  });
+  const opening = h.start();
+  await flush();
+  h.input('fName', 'submitted');
+  const replacement = h.context.doSearch(1);
+  h.input('fName', 'draft');
+  mismatch.resolve();
+  assert.equal(await replacement, false);
+  await opening;
+  gate.resolve(); await flush();
+  check(h, after);
+  assert.deepEqual(h.reads.filter(r => r.key === 'flows').map(r => r.url.searchParams.get('name')), [null,'submitted','submitted']);
+}
+
+for (const mode of ['late-old', 'early-old', 'failed', 'empty', 'cancel']) {
+  const old = deferred(), next = deferred();
+  let fresh = false;
+  const h = workbench(async (key, count) => {
+    if (key === 'flows') {
+      if (count === 1) { await old.promise; return before.flows; }
+      await next.promise;
+      if (mode === 'failed') throw new Error('synthetic read failure');
+      if (mode === 'empty') return { ...after.flows, total: 0, rows: [] };
+    }
+    return (fresh ? after : before)[key];
+  });
+  const opening = h.start();
+  await flush();
+  h.input('fKw', 'unsubmitted');
+  fresh = true;
+  const refreshing = h.nav.dataChanged();
+  await flush();
+  if (mode === 'early-old') { old.resolve(); await flush(); }
+  assert.deepEqual(h.phases, []);
+  if (mode === 'cancel') {
+    h.switchCanvas(7); h.switchCanvas(0);
+    await assert.rejects(opening);
+  }
+  next.resolve();
+  await refreshing;
+  if (mode === 'failed') await assert.rejects(opening);
+  else if (mode !== 'cancel') await opening;
+  old.resolve(); await flush();
+  if (['failed','cancel'].includes(mode)) rejected(h);
+  else check(h, mode === 'empty' ? { ...after, flows: { rows: [] } } : after);
+  const queries = h.reads.filter(r => r.key === 'flows').map(r => r.url.search);
+  assert.deepEqual(queries, [queries[0], queries[0]]);
+  assert.ok(!queries[1].includes('unsubmitted'));
+}
+
+// A second completion supersedes a statistics read. Its late reply must
+// neither update the header nor start another graph request after ready.
+{
+  const first = deferred(), second = deferred();
+  const h = workbench(async (key, count) => {
+    if (key === 'flows' && count === 1) { await first.promise; return before.flows; }
+    if (key === 'stats' && count === 2) { await second.promise; return before.stats; }
+    return (count === 1 ? before : after)[key];
+  });
+  const opening = h.start();
+  await flush();
+  const middle = h.nav.dataChanged();
+  await flush();
+  await h.nav.dataChanged();
+  await opening;
+  check(h, after);
+  second.resolve(); first.resolve(); await middle; await flush();
+  check(h, after);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, 2);
+}
+
+for (const mode of ['refresh', 'graph', 'failed']) {
+  const fail = mode === 'failed';
+  const old = deferred(), next = deferred();
+  const h = workbench(async (key, count) => {
+    if (key === 'view') {
+      await (count === 1 ? old : next).promise;
+      if (fail && count === 2) throw new Error('subset unavailable');
+    }
+    return after[key];
+  }, true);
+  const opening = h.start();
+  await flush();
+  if (mode === 'graph') await h.load();
+  else await h.nav.dataChanged();
+  await flush();
+  assert.deepEqual(h.phases, []);
+  next.resolve();
+  if (fail) { await assert.rejects(opening, /subset unavailable/); rejected(h); }
+  else { await opening; check(h, after); }
+  old.resolve(); await flush();
+  assert.deepEqual(h.phases, [fail ? 'failed' : 'ready']);
+}

@@ -86,9 +86,8 @@
     const scope = activeScopeKey;
     if (scope && inflight.has(scope)) await inflight.get(scope);
     if (!current() || scope !== activeScopeKey) throw new Error('启动期间画布已更新');
-    if (!projectionReady() || errors.has(scope)) {
-      throw new Error(errors.get(scope) || errors.get(key) || '画布显示范围尚未载入');
-    }
+    if (errors.has(scope)) throw errors.get(scope);
+    if (!projectionReady()) throw errors.get(key) || new Error('画布显示范围尚未载入');
   }
   // The drawn view is narrower than the frame (a neighborhood or filter): frame figures are the whole canvas's.
   const narrower = () => !!activeScopeKey;
@@ -151,6 +150,26 @@
       return await response.json();
     } finally { controllers.delete(controller); }
   }
+  function checkProjection(result, context, source, visible = false) {
+    // A window contains only selected observations. A graph/view receipt also
+    // carries the complete canvas membership, independent of visible edges.
+    const members = new Set(source.tracked_ids.map(String));
+    const included = value => members.has(String(value));
+    const tracked = result.tracked_ids;
+    const count = result.summary?.tracked_effective_count;
+    const missingMembership = visible && source.membership_digest && (!result.membership_digest || !tracked);
+    const changedMembers = tracked && (tracked.length !== members.size || !tracked.every(included)
+      || new Set(tracked.map(String)).size !== members.size);
+    if (result.case_id != null && String(result.case_id) !== String(context.caseId)
+        || result.canvas_id != null && String(result.canvas_id) !== String(context.canvasId || 0)
+        || source.analysis_revision != null && result.analysis_revision !== source.analysis_revision
+        || result.membership_digest != null && result.membership_digest !== source.membership_digest
+        || missingMembership || changedMembers
+        || count != null && source.funds?.observation_count != null && count !== source.funds.observation_count
+        || result.edges.some(edge => edge.ids?.some(value => !included(value)))) {
+      throw Object.assign(new Error('画布数据已变化，请重新读取'), { screenChanged: true });
+    }
+  }
   async function loadProjection(w) {
     ensureSource();
     const key = windowKey(w), source = state.lastGraph, context = caseContext();
@@ -158,18 +177,20 @@
     if (inflight.has(key)) return inflight.get(key);
     const promise = read('/api/canvas/investigation/time', requestBody(w)).then(result => {
       if (!live(context, source)) throw new Error('画布已更新，请重新打开研判');
+      checkProjection(result, context, source);
       const originals = new Map(source.nodes.map(node => [String(node.account), node]));
       result.nodes = result.nodes.map(node => ({ ...originals.get(String(node.account)), ...node }));
       cache.set(key, result); errors.delete(key);
       // Bounded projections; the full tracked graph remains the single fact source.
       while (cache.size > 12) cache.delete(cache.keys().next().value);
       return result;
-    }).catch(error => { if (live(context, source) && error.name !== 'AbortError') errors.set(key, error.message); throw error; })
+    }).catch(error => { if (live(context, source) && error.name !== 'AbortError') errors.set(key, error); throw error; })
       .finally(() => { if (live(context, source)) inflight.delete(key); });
     inflight.set(key, promise); return promise;
   }
   function displayGraph(full) {
     ensureSource();
+    if (state.graphLoading) return { ...full, nodes: [], edges: [], funds: null, ledger_summary: null };
     const savedKey = windowKey(state.presentation.timeWindow);
     if (lastWindow && savedKey !== lastWindow && preview) resetPreview();
     lastWindow = savedKey;
@@ -225,12 +246,15 @@
     if (!inflight.has(key) && !errors.has(key)) {
       const promise = read('/api/graph/view', body).then(result => {
         if (!live(context, source)) return;
+        checkProjection(result, context, source, true);
         cache.set(key, result); errors.delete(key);
         while (cache.size > 12) cache.delete(cache.keys().next().value);
         if (activeScopeKey === key) { state.forceFit = false; renderGraph(); }
       }).catch(error => {
         if (live(context, source) && error.name !== 'AbortError') {
-          errors.set(key, error.message); toast(error.message, 'err'); sync();
+          errors.set(key, error);
+          if (!error.screenChanged || !state.firstScreen) toast(error.message, 'err');
+          sync();
         }
       }).finally(() => { if (live(context, source)) inflight.delete(key); });
       inflight.set(key, promise);
@@ -552,7 +576,7 @@
     const scope = el('investigationScope'), key = errors.has(activeScopeKey) ? activeScopeKey : windowKey(effectiveWindow());
     if (scope) {
       scope.hidden = !active() && !errors.has(activeScopeKey);
-      const message = description() + (errors.has(key) ? ` · ${errors.get(key)}；点击重试` : inflight.has(key) ? ' · 正在读取…' : '');
+      const message = description() + (errors.has(key) ? ` · ${errors.get(key).message}；点击重试` : inflight.has(key) ? ' · 正在读取…' : '');
       if (lastScope !== message) { scope.textContent = message; lastScope = message; }
     }
     updateTransport();

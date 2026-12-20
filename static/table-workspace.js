@@ -634,6 +634,23 @@
     if (!value) return;
     status('');
   }
+  function openingMatches(result, filters) {
+    const graph = state.lastGraph, stats = state.stats;
+    const bound = value => (value?.case_id == null || id(value.case_id) === id(state.caseId))
+      && (value?.canvas_id == null || id(value.canvas_id) === id(state.canvasId || 0));
+    if (!bound(stats) || !bound(graph) || !bound(result)) return false;
+    // Legacy unversioned queries do not carry canvas membership. Current
+    // receipts must agree even for a successful, empty result.
+    const revision = result.analysis_revision;
+    if (graph?.membership_digest && !revision) return false;
+    if (stats?.analysis_revision !== revision || revision != null && graph?.analysis_revision !== revision) return false;
+    if (result.membership_digest != null && result.membership_digest !== graph?.membership_digest) return false;
+    if (!graph?.tracked_ids) return revision == null;
+    if (graph.tracked_ids.length !== state.tracked.size || !graph.tracked_ids.every(value => state.tracked.has(value))) return false;
+    if (!filters.tracked) return true;
+    const members = new Set(graph.tracked_ids.map(id));
+    return result.rows.every(row => flowObservationIds(row).every(value => members.has(id(value))));
+  }
   function checkedResult(result, wanted) {
     if (!result || !Array.isArray(result.rows) || !Number.isSafeInteger(result.page) || result.page < 1
       || !Number.isSafeInteger(result.size) || result.size < 1 || result.size > PAGE_SIZE
@@ -703,6 +720,12 @@
         result = checkedResult(await api('/api/flows?' + parameters), page);
         if (!live()) return false;
       }
+      const screen = state.firstScreen;
+      if (screen?.follow && isCurrentCase(screen.context)) {
+        if (!openingMatches(result, filters)) { screen.dirty = true; return false; }
+        screen.graph = state.lastGraph;
+        screen.stats = state.stats;
+      }
       rememberAnchors(); parameters.set('size', String(result.size));
       query = { context, binding: generation, sequence, parameters, filters, resolution: flight.resolution,
         size: result.size, total: result.total, pages: new Map([[result.page, result.rows]]), loading: null, failedPage: null,
@@ -726,11 +749,14 @@
     } finally {
       // After a failed first read there is no result window to retain the submitted
       // filters. Refresh and case capture must still use them, never the editable draft.
-      if (pendingQuery === flight && query && validResolution(flight)) pendingQuery = null;
+      if (pendingQuery === flight && query?.sequence === sequence && validResolution(flight)) pendingQuery = null;
       if (generation === binding && sequence === request && mounted) $('#flowTableScroll').setAttribute('aria-busy', 'false');
     }
   }
-  doSearch = search;
+  doSearch = function (...args) {
+    const task = search(...args), opening = state.firstScreen;
+    return opening?.follow && isCurrentCase(opening.context) && !state.graphLoading ? opening.follow(task) : task;
+  };
 
   async function loadNeighbor(direction, force = false) {
     const value = query;
@@ -878,6 +904,7 @@
     decorate(); syncFlowTableScroll();
   }
   function invalidate() {
+    state.firstScreen?.cancel?.();
     hideFlowValue(); activeRowId = null; resizingColumn = null;
     entityPickers.forEach(picker => picker.invalidate());
     for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);
@@ -908,6 +935,13 @@
   }
   const originalLoadGraph = loadGraph;
   loadGraph = async function (retry = true, context = caseContext(), { tableQuery = 'binding' } = {}) {
+    // A background graph-only update can also retire a pending projection.
+    // During startup let the opener own the replacement reads as a unit.
+    const opening = state.firstScreen;
+    if (tableQuery === 'binding' && opening?.refresh && isCurrentCase(opening.context) && isCurrentCase(context)) {
+      await opening.refresh(retry);
+      return;
+    }
     // Imports and identity edits also reload this graph without changing case.
     entityPickers.forEach(picker => picker.invalidate());
     const result = await originalLoadGraph.call(this, retry, context);
@@ -933,6 +967,18 @@
   };
 
   window.FundsTableDrafts = Object.freeze({
+    openingCurrent: () => currentQuery(query) && state.firstScreen?.graph === state.lastGraph && state.firstScreen?.stats === state.stats,
+    withdrawOpening() {
+      // Retire the window and its continuation without submitting the editable
+      // fields. The next refresh reuses even a still-pending first query.
+      const frozen = pendingQuery || (query && { context: query.context, binding, filters: query.filters, resolution: query.resolution,
+        parameters: query.parameters, page: state.search.page, position: capturePosition() });
+      request++;
+      pendingQuery = frozen && { ...frozen, sequence: request };
+      query = null; activeRowId = null; state.search.total = 0;
+      renderFlows([]); anchors.clear(); anchorStatus();
+      $('#flowTableScroll').setAttribute('aria-busy', 'false');
+    },
     captureQueryIntent() {
       const sequence = request, revision = inputRevision;
       return () => sequence === request && revision === inputRevision;

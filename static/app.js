@@ -252,6 +252,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (requireGraph && state.graphLoading) throw new Error('初始图谱尚未载入');
     }
     checkOpening();
+    // During canvas resolution the opening still owns the saved display and
+    // filters. Coalesce a data notification until that binding is known.
+    const opening = state.firstScreen = { context: startupContext, dirty: false };
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     checkOpening();
@@ -267,31 +270,115 @@ window.addEventListener('DOMContentLoaded', async () => {
     try {
       await applyPendingFocusEdge();
     } catch (error) {
-      try { if (isCurrentCase(startupContext) && !state.graphLoading) await doSearch(1, { refresh: true }); }
-      finally { throw error; }
+      // A failed camera restore may still leave a valid, readable first page.
+      try {
+        if (isCurrentCase(startupContext) && !state.graphLoading) {
+          opening.keepPage = await doSearch(1, { refresh: true });
+        }
+      } finally { throw error; }
     }
     checkOpening(true);
     if (!namedLink) {
       await refreshCanvasList(null);
       checkOpening(true);
     }
-    const loaded = await doSearch(namedLink && state.canvasId ? state.search.page || 1 : 1, { refresh: true });
+    opening.context = startupContext;
+    await settleFirstScreen(opening, namedLink && state.canvasId ? state.search.page || 1 : 1);
     checkOpening(true);
-    if (!loaded) throw new Error('首屏流水查询未完成');
-    if (window.FundsInvestigation) {
-      await window.FundsInvestigation.waitForOpeningProjection();
-      checkOpening(true);
-    }
+    delete state.firstScreen;
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
+    const opening = state.firstScreen;
+    delete state.firstScreen;
+    if (opening && !opening.keepPage && isCurrentCase(opening.context)) withdrawFirstScreen();
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'failed' }));
     throw error;
   }
 });
 
+function withdrawFirstScreen() {
+  window.FundsTableDrafts.withdrawOpening();
+  if (!state.lastGraph) return;
+  state.graphLoading = true;
+  revokeGraphReads();
+  cancelGraphLayout();
+  closeDrawer();
+  state.lastGraph = { nodes: [], edges: [], tracked_ids: [], resolution_revision: state.lastGraph.resolution_revision };
+  state.tracked = new Set(); state.mainAccounts = new Set(); state.focusNodes = new Map();
+  state.stats = {};
+  resetGraphView();
+  state.graph?.clear(); state.graphInited = false;
+  window.FundsInvestigation?.sync?.();
+  updateHeader();
+}
+
+// A completion notification can replace the first table read, or arrive while
+// its graph is waiting for a time window and the visible subset. Wake the
+// opener immediately, even if an obsolete transport never answers.
+async function settleFirstScreen(opening, page) {
+  const { context } = opening;
+  let current, retries = 0;
+  const stopped = Promise.withResolvers();
+  opening.cancel = stopped.resolve;
+  const timer = setTimeout(() => stopped.resolve({ error: new Error('首屏读取超时') }), 120000);
+  function follow(task) {
+    current?.replaced.resolve();
+    opening.dirty = false;
+    const read = current = { task, replaced: Promise.withResolvers() };
+    // Observe each rejection at registration, including a late failure from
+    // an obsolete refresh. Only the current read can decide the opening.
+    read.done = task.then(async loaded => {
+      if (read !== current || !isCurrentCase(context)) return;
+      if (!loaded) {
+        if (opening.dirty) return;
+        throw new Error('首屏流水查询未完成');
+      }
+      await window.FundsInvestigation?.waitForOpeningProjection();
+    }).catch(error => ({ error }));
+    return task;
+  }
+  opening.follow = follow;
+  opening.refresh = (retry = true) => {
+    withdrawFirstScreen();
+    const read = async () => {
+      await refreshStats();
+      if (!isCurrentCase(context) || current?.task !== task) return false;
+      await loadGraph(retry, context, { tableQuery: 'caller' });
+      if (!isCurrentCase(context) || current?.task !== task || state.graphLoading) return false;
+      return doSearch(page, { refresh: true });
+    };
+    const task = follow(read());
+    return task;
+  };
+  try {
+    if (opening.dirty) opening.refresh();
+    else doSearch(page, { refresh: true });
+    for (;;) {
+      const read = current;
+      const result = await Promise.race([read.done, read.replaced.promise, stopped.promise]);
+      if (!isCurrentCase(context)) throw new Error('启动期间案件或画布已切换');
+      if (read !== current) continue;
+      if (result?.error && !result.error.screenChanged) throw result.error;
+      if (!result && !opening.dirty && window.FundsTableDrafts.openingCurrent()) return;
+      if (++retries > 2) throw new Error('首屏数据持续变化，请重新打开');
+      opening.refresh();
+    }
+  } finally {
+    current = null;
+    clearTimeout(timer);
+  }
+}
+
 async function refreshAll({ tableQuery = 'refresh' } = {}) {
   const context = caseContext();
+  const opening = state.firstScreen;
+  if (tableQuery !== 'caller' && opening && isCurrentCase(opening.context)) {
+    if (!opening.refresh) { opening.dirty = true; return; }
+    await opening.refresh();
+    if (isCurrentCase(context) && !state.graphLoading) await loadBatches();
+    return;
+  }
   await refreshStats();
   if (!isCurrentCase(context)) return;
   await loadGraph(true, context, { tableQuery: 'caller' });
@@ -386,8 +473,11 @@ async function applyPendingFocusEdge() {
 
 async function refreshStats() {
   const context = caseContext();
+  const opening = state.firstScreen;
+  const request = opening && (opening.statsRequest = {});
   const stats = await api(`/api/stats?case_id=${context.caseId}`);
   if (!isCurrentCase(context, false)) return;
+  if (opening && (opening !== state.firstScreen || request !== opening.statsRequest || !isCurrentCase(context))) return;
   state.stats = stats;
   updateHeader();
 }
@@ -3443,6 +3533,7 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
   if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
   activateCanvas(r.id, { openingCase });
   const activated = caseContext();
+  if (openingCase && state.firstScreen && !state.firstScreen.refresh) state.firstScreen.context = activated;
   const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
   try {
     await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
