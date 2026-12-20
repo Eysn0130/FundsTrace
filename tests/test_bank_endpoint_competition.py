@@ -1,12 +1,10 @@
 """One physical ledger, including its contradicting cells, across import routes."""
-from functools import partial
 import io
 import json
 
 import pytest
 
-from app import import_preview_cache, importer, table_archive, table_import
-from app.services import imports
+from app import import_preview_cache, table_archive, table_import
 from test_automatic_table_import import preview
 from test_cross_source_support import cold_reopen
 from test_folder_evidence import archive, complete, preview as member_preview
@@ -17,17 +15,6 @@ from test_signed_amount_direction import _csv, _observations, _records, _xlsx
 HEAD = ["交易时间", "本方账号", "交易对方账号", "收付标志", "交易金额（分）", "币种", "自选附记", "对方开户行", "自选说明"]
 BAD = ["2026-07-01 13:51:00", "000101", "000201", "出", "102", "CNY", "弱甲", "开户甲", "甲", "000901"]
 GOOD = ["2026-07-01 13:53:01", "000101", "000202", "进", "201", "USD", "弱乙", "开户乙", "乙", "000202"]
-
-
-@pytest.fixture(autouse=True)
-def endpoint_reading(monkeypatch):
-    """Exercise the new table reading before the shared generation is registered."""
-    if table_import.BANK_ENDPOINT_VERSION == 2:
-        monkeypatch.setattr(table_import, "BANK_ENDPOINT_VERSION", 3)
-        monkeypatch.setitem(imports._READING_GATES, "bank_endpoints", (3, "bank_endpoints_repreview"))
-        monkeypatch.setitem(importer.SOURCE_READINGS, "bank_endpoints",
-                            importer.SOURCE_READINGS["bank_endpoints"] | {"bank-endpoints-v3"})
-        monkeypatch.setattr(imports, "_parse_read", partial(imports._parse_read, bank_endpoints=3))
 
 
 def _check_income(client, database, cid, view):

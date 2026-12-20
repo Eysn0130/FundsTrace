@@ -137,13 +137,15 @@ from .cases import ServiceError
 #      and unit, respecting card ambiguity and the precision of each timestamp.
 #  33  amount-sign-reading-v9: verify competing account spellings, posted scales,
 #      source currency and balance declarations before relying on a direction.
-REREAD_GENERATION = 33
+#  34  bank-endpoints-v3: check the physical roles on every sheet, including
+#      explicit overrides and endpoint CSVs with compact ledger timestamps.
+REREAD_GENERATION = 34
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {33: "ebc10d5821d39d1b671b69fc090888a5"}
+READINGS_PINNED = {34: "4910cf619ba555c28fa73e7d89d76b10"}
 
 
 def readings_digest():
