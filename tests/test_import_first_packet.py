@@ -15,7 +15,9 @@ from test_official_review_tools import agent_review, calls, gate
 _COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
                    pytest.param("Beneficiary Name", id="beneficiary"),
                    pytest.param("收款人（单位或个人）全称", id="joint-holder"),
-                   pytest.param("Name of Beneficiary", id="reverse-holder")]
+                   pytest.param("Name of Beneficiary", id="reverse-holder"),
+                   pytest.param("收款人（单位或个人）法定全称", id="legal-holder"),
+                   pytest.param("Beneficiary (Individual or Organization) Name", id="qualified-holder")]
 
 
 @pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人",
@@ -91,7 +93,10 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
               "付款人（个人）中文全名", "收款方（个人/单位）英文名称", "汇款人（单位）名称",
               "Beneficiary’s Full Name", "Beneficiary (Company) Name",
               "付款方（个人或机构）英文全名", "客户（单位及个人）名称", "对方单位或个人名称",
-              "Full Name of the Payer", "NAME_OF_ACCOUNT_HOLDER", "Recipient (Individual or Company) Name"]
+              "Full Name of the Payer", "NAME_OF_ACCOUNT_HOLDER", "Recipient (Individual or Company) Name",
+              "付款人【个人或企业】法定中文名称", "收款方（自然人或法人）登记全名",
+              "付款方（个人或单位）注册全称", "收款人（境内外主体）法定全称",
+              "Payer [Business or Individual] Legal Name", "Full Name of the Recipient (Person or Organisation)"]
     columns = [import_columns.Column(1, "标记", ("J",), None)]
     columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
     packet = import_queue._question(1, columns, ("direction",), 1, [2])
@@ -134,6 +139,8 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     for name in ("column_profile", "compare_columns", "direction_balance"):
         for rule in provider.tools[name].input_schema["properties"].values():
             assert rule["enum"] == provider.bound["columns"]
+    with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
+        provider.tools["column_profile"].run({"column": 43})
     sample = provider.tools["column_samples"]
     allowed = sample.input_schema["properties"]["column"]["enum"]
     assert 42 in allowed and set(allowed) <= set(range(7, 43))
@@ -259,7 +266,10 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
 
 
 @pytest.mark.parametrize("heading", ["渠道名称", "交易摘要", "机构备注", "账户余额", "交易金额(分)", "手续费",
-                                     "客户附言", "收款人渠道名称", "Name of Payment Channel", "Beneficiary Bank Fee"])
+                                     "客户附言", "收款人渠道名称", "Name of Payment Channel", "Beneficiary Bank Fee",
+                                     "收款人（单位或个人）付款渠道名称", "收款人（渠道）名称",
+                                     "客户（产品）名称", "Beneficiary (Product) Name",
+                                     "Beneficiary (Payment Channel) Name", "Beneficiary (Individual) Channel Name"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
 
@@ -373,8 +383,9 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
 
 
 @pytest.mark.parametrize("cn,en", [("收款人（单位）全称", "Beneficiary Name"),
-                                   ("收款人（单位或个人）全称", "Name of Beneficiary")],
-                         ids=["original", "joint-reverse"])
+                                   ("收款人（单位或个人）全称", "Name of Beneficiary"),
+                                   ("收款人（单位或个人）法定全称", "Beneficiary (Individual or Organization) Name")],
+                         ids=["original", "joint-reverse", "legal-qualified"])
 def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime, cn, en):
     from test_official_review_transport import _model, _reply
 

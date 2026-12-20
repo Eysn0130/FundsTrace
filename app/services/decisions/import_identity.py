@@ -29,15 +29,29 @@ _LABELS = frozenset(table_import._norm(label) for label in (
     *(name for field in ROLES for name in table_import._ALIASES.get(field, ())),
 ))
 
-# Retain the owner and the attribute on either side of qualifications.
-# Punctuation may separate alternatives just as a conjunction can. Only
-# holder/language qualifiers may intervene (a party's channel has its own name).
+# A note between the party and its name can describe who the holder is.
+# Keep a competing subject inside the note: the name of a channel, for
+# instance, is not the holder's name. Check the unabridged heading too.
+_ANNOTATION = re.compile(r"\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】")
+_CN_HOLDER = r"(?:个人|单位|机构|企业|公司|法人|自然人|主体)"
+_EN_HOLDER = r"(?:individual|company|corporate|organi[sz]ation|person|business)"
+_HOLDER = re.compile(rf"{_CN_HOLDER}|{_EN_HOLDER}")
+_BUSINESS_SUBJECTS = frozenset(
+    label for field in ("channel", "currency", "summary", "balance") for label in table_import._ALIASES[field])
+
+
+def _name_scope(note):
+    if _HOLDER.search(note[0]) and not any(label in note[0] for label in _BUSINESS_SUBJECTS):
+        return ""
+    return note[0]
+
+
 _EN_PARTY = r"(?:payer|payee|customer|counterparty|cpty|sender|recipient|beneficiary|(?:account|card)?holder)"
-_EN_QUALIFIERS = r"(?:(?:or|and)?(?:individual|company|corporate|legal|english|chinese|full))*"
+_EN_QUALIFIERS = rf"(?:(?:or|and)?(?:{_EN_HOLDER}|legal|registered|english|chinese|full))*"
 _PARTY_NAME = re.compile(
     r"(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
     r"|^单位|[收付]单位|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])"
-    r"(?:(?:或|及|和)?(?:个人|单位|机构|企业|公司|法人|自然人|中文|英文|中英文))*(?:名称|全称|全名|名字|名)"
+    rf"(?:(?:或|及|和)?(?:{_CN_HOLDER}|中文|英文|中英文|法定|登记|注册))*(?:名称|全称|全名|名字|名)"
     rf"|{_EN_PARTY}s?{_EN_QUALIFIERS}name"
     rf"|nameof(?:the)?{_EN_QUALIFIERS}{_EN_PARTY}")
 
@@ -63,7 +77,8 @@ def private(heading, roles=()):
     # A trailing qualification does not make a registered party name public.
     bare = re.sub(r"(?:\([^()]*\)|\[[^\[\]]*\])$", "", name)
     compact = re.sub(r"[\W_]+", "", name)
-    return bool(_PARTY_NAME.search(compact) or _ATTRIBUTE.search(compact) or any(
+    scope = re.sub(r"[\W_]+", "", _ANNOTATION.sub(_name_scope, name))
+    return bool(_PARTY_NAME.search(scope) or _PARTY_NAME.search(compact) or _ATTRIBUTE.search(compact) or any(
         label in _LABELS or table_mapping.identity_field(label) in ROLES
         or table_mapping.reported_instrument_field(label) or table_mapping.document_number_header(label)
         or table_mapping.counter_instrument_role(label) in {"query", "history"}

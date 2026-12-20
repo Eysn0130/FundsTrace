@@ -358,6 +358,9 @@ _GROUPED_A = " ".join(A[i:i+4] for i in range(0, len(A), 4))
     pytest.param("转账给 " + _GROUPED_A + " 12320.01元", None, id="own-prefix"),
     pytest.param(None, _GROUPED_A + "20.01元", id="grouped-ledger"),
     pytest.param(None, "0" + _GROUPED_A + "20.01元", id="padded-grouped-ledger"),
+    pytest.param("转账给 " + _GROUPED_A + "20元零1分", None, id="mixed-transfer"),
+    pytest.param(None, _GROUPED_A + "20元零1分", id="mixed-ledger"),
+    pytest.param(None, _GROUPED_A + " 20元零1分", id="mixed-separated"),
 ])
 def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, written):
     cid, anchor, _ = _book(client, make_case, remarks=memo)
@@ -383,7 +386,12 @@ def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, wr
     if not memo:
         if _GROUPED_A in written:
             prefix = "".join(written.split()[:-1])
-            assert not evidence_trace.number_places(cid, prefix).numbers["places"]
+            if prefix == A:
+                assert result["source_id"] in {p[0] for p, group in evidence_trace.number_occurrences(cid, A)
+                                               if group == "end"}
+            else:
+                assert not evidence_trace.number_places(cid, prefix).numbers["places"]
+            assert not evidence_trace.number_places(cid, A + "20").numbers["places"]
             gap = rows_by(client, cid)[A, "", "20.01"]
             [record] = evidence_pair.load(cid, [gap], neighbours=False).records
             assert evidence_trace.same_amount(cid, record, "本行", {}, "10days").numbers["other_ledgers"] == 1
