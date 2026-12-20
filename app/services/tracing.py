@@ -40,7 +40,8 @@ BATCH_STEP_LIMIT = 10
 # v20: compare full printed runs and refresh historical steps after late card evidence.
 # v21: shared order declarations, alternative physical numbers and missing currency at either end.
 # v22: include order witnesses and repeated source memberships in revalidation.
-TRACE_POLICY = "trace-window-v22"
+# v23: retain conflicting order witnesses and check extended closing runs.
+TRACE_POLICY = "trace-window-v23"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
