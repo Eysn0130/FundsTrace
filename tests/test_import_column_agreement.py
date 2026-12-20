@@ -106,15 +106,16 @@ def test_a_read_in_three_vote_receipt_can_be_withdrawn(client, make_case, models
     assert import_agreement.withdrawn(decision["header_sha256"], "direction", 3)
 
 
-def test_an_agreed_suggestion_can_be_withdrawn_before_it_is_read_in(client, make_case, models):
+def test_a_staged_historical_suggestion_has_no_withdrawal_authority(client, make_case, models):
     case = make_case()
     view, decision = agreed(client, case, models[1])
-    second = repreview(client, case, view, column_decisions=[
-        {"receipt_id": decision["position"], "rejected_by_user": True}]).raise_for_status().json()
-    assert direction_evidence(second) == []
-    [entry] = session_request(view)["_column_decision_v1"]["rejected"]
-    assert entry["receipt_id"] == decision["position"]
-    assert import_agreement.withdrawn(decision["header_sha256"], "direction", 3)
+    assert decision["status"] == "suggested"
+    refused = repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "rejected_by_user": True}])
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_invalid"
+    assert not session_request(view).get(import_column_decision.KEY, {}).get("rejected")
+    assert not import_agreement.withdrawn(decision["header_sha256"], "direction", 3)
+    assert staged(client, case, view).raise_for_status().json()["decisions"] == [decision]
 
 
 def test_only_an_agreed_column_can_be_withdrawn(client, make_case, models):

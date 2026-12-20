@@ -556,8 +556,8 @@ test('a reopened separate group still exposes pair corrections without suggestin
   assert.doesNotMatch(markupHtml([{ ...group, verdict: 'same' }]), /data-mirror-pair/);
 });
 
-for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]) {
-  test(`${side} A-B-A: a late ${succeeds ? 'success' : 'failure'} cannot settle the new judgment`, async () => {
+for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]) for (const rebound of [true, false]) {
+  test(`${side} ${rebound ? "A-B-A" : "new modal"}: a late ${succeeds ? 'success' : 'failure'} cannot settle the new judgment`, async () => {
     const calls = [], pending = [], refreshed = [];
     const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {} };
     const mirrorJudgment = { decided: new Set() };
@@ -580,9 +580,28 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
       : context.submitSameSideDecision(state.ctx, 'g1', 'same', ['10', '13']);
     open();
     const first = submit();
-    state.ctx = null; state.canvasId = 2; state.canvasGeneration++;
-    state.canvasId = 0; state.canvasGeneration++; mirrorJudgment.decided = new Set();
+    state.ctx = null;
+    if (rebound) {
+      state.canvasId = 2; state.canvasGeneration++;
+      state.canvasId = 0; state.canvasGeneration++;
+    }
+    mirrorJudgment.decided = new Set();
     open();
+    if (!rebound) {
+      const next = state.ctx;
+      next.flowId = '99';
+      next.keepPicks = ['99'];
+      if (succeeds) pending[0].resolve({ group_key: 'g1' });
+      else pending[0].reject(new Error('synthetic'));
+      await first;
+      assert.equal(calls.length, 1);
+      assert.deepEqual(refreshed, succeeds ? ['graph', 'rows'] : []);
+      assert.equal(state.ctx, next);
+      assert.deepEqual(next.keepPicks, ['99']);
+      assert.equal(next.mirrorSubmitting, undefined);
+      assert.equal(mirrorJudgment.decided.size, 0);
+      return;
+    }
     const second = submit();
     if (succeeds) pending[0].resolve({ group_key: 'g1' });
     else pending[0].reject(new Error('synthetic'));
