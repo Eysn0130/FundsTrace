@@ -874,14 +874,16 @@
   const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
     observeMembershipChange(digest) {
       const write = [...trackedWrites].find(record => record.current());
-      if (!write) return;
-      // A complete page digest already disqualifies the old outputs, even
-      // though only the command receipt can settle this write.
-      if (/^[0-9a-f]{64}$/.test(digest)) {
+      if (!/^[0-9a-f]{64}$/.test(digest)) return write?.promise;
+      // A page or card can observe a commit before the PUT receipt. Once
+      // the receipt arrives, its pending graph may itself be overtaken.
+      if (write) {
         supersededMembers.add(state.tracked);
         revokeCanvasOutputs();
+      } else if (supersededMembers.has(state.tracked) && latestGraphRead?.sequence > publishedGraphSequence) {
+        latestGraphRead.observedMembership = digest;
       }
-      return write.promise;
+      return write?.promise;
     },
     get awaitingGraph() { return supersededMembers.has(state.tracked); },
     withdraw() { invalidateMembership(); invalidateResolution(); },

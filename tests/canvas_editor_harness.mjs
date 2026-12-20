@@ -2038,26 +2038,12 @@ test('receipt contradiction: ' + rejection, async () => {
   assert.deepEqual([...state.tracked], ids); assert.deepEqual(rows(), ids);
 });
 
-for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committed', 'layout page']) test('sidebar search during membership readback: ' + timing, async () => {
-  const undo = timing.startsWith('undo'), early = timing === 'old page';
-  const committed = timing.endsWith('committed'), layout = timing === 'layout page';
-  const f = editor(), { h, env, state } = f, revision = 'a'.repeat(32);
-  const fileBody = deferred();
-  const sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
-  const painted = deferred(), render = env.renderGraph;
-  let hold = false, change, mount, scroll;
-  env.renderGraph = () => {
-    render();
-    if (layout && hold && state.tracked.size === 1) h.run("layoutJob = { phase:'computing' }");
-    if (state.tracked.size === (layout ? 1 : 2)) painted.resolve();
-  };
+function mountSidebar({ h, env, state }, revision) {
+  let change, mount, scroll, inspect;
   const viewport = h.element('#flowTableScroll');
   viewport.addEventListener = (type, fn) => { if (type === 'scroll') scroll = fn; };
-  const writes = [], searches = [];
-  const amounts = ['15.00', '10.00'];
-  if (layout) { amounts.push(...Array(49).fill('1.00')); f.tracked.set('1:0', []); }
   const table = h.element('#flowTbody');
-  table.addEventListener = (name, fn) => { if (name === 'change') change = fn; };
+  table.addEventListener = (name, fn) => { if (name === 'change') change = fn; if (name === 'dblclick') inspect = fn; };
   h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
   h.element('#btnFlowOverview').closest = () => null;
   h.element('#btnFlowDisplay').getAttribute = () => 'false';
@@ -2071,6 +2057,26 @@ for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committ
   h.run(source('table-workspace.js'));
   mount();
   state.stats = { analysis_revision: revision };
+  return { viewport, scroll, change, inspect };
+}
+
+for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committed', 'layout page']) test('sidebar search during membership readback: ' + timing, async () => {
+  const undo = timing.startsWith('undo'), early = timing === 'old page';
+  const committed = timing.endsWith('committed'), layout = timing === 'layout page';
+  const f = editor(), { h, env, state } = f, revision = 'a'.repeat(32);
+  const fileBody = deferred();
+  const sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const painted = deferred(), render = env.renderGraph;
+  let hold = false;
+  env.renderGraph = () => {
+    render();
+    if (layout && hold && state.tracked.size === 1) h.run("layoutJob = { phase:'computing' }");
+    if (state.tracked.size === (layout ? 1 : 2)) painted.resolve();
+  };
+  const writes = [], searches = [];
+  const amounts = ['15.00', '10.00'];
+  if (layout) { amounts.push(...Array(49).fill('1.00')); f.tracked.set('1:0', []); }
+  const { viewport, scroll, change } = mountSidebar(f, revision);
   f.intercept((path, options) => {
     if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob: () => fileBody.promise };
     const ids = f.tracked.get('1:0');
@@ -2169,4 +2175,135 @@ for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committ
   };
   if (undo) await travel('#btnRedo', [1,2]);
   else { await travel('#btnUndo', [1,2]); await travel('#btnRedo', [1]); }
+});
+
+for (const timing of ['Q1 first', 'Q2 first', 'older continuation', 'card before receipt', 'card during read',
+  'card after read', 'undo card during read', 'undo card concurrent'])
+test('membership command ownership: ' + timing, async () => {
+  const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
+  const { change, inspect, viewport, scroll } = mountSidebar(f, revision);
+  const undo = !timing.startsWith('card'), card = timing.includes('card'), continuation = timing === 'older continuation';
+  const body = deferred(), sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const first = deferred(), second = deferred(), searches = [], writes = [], painted = [];
+  const amounts = ['15.00', '10.00'];
+  if (continuation) amounts.push(...Array(49).fill('1.00'));
+  let holding = false, cards = 0;
+  f.intercept((path, options) => {
+    const ids = f.tracked.get('1:0');
+    const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: ids.join('').padStart(64, '0') };
+    if (path.startsWith('/api/export/tracked.xlsx')) {
+      const blob = new Blob([JSON.stringify(ids.map(id => amounts[id - 1]))]);
+      return { ...response({}), blob: () => body.promise.then(() => blob) };
+    }
+    if (path === '/api/track/state') {
+      const { expected_ids, desired_ids } = JSON.parse(options.body);
+      writes.push([expected_ids, desired_ids]);
+      assert.deepEqual(expected_ids, ids);
+      if (holding) {
+        f.tracked.set('1:0', desired_ids); sent.resolve();
+        return receipt.promise.then(() => response({ ok:true, tracked_ids:desired_ids }));
+      }
+    }
+    if (path.startsWith('/api/graph?')) {
+      const reply = response({ ...state.lastGraph, ...scope, tracked_ids: ids });
+      if (holding) { reading.resolve(); return graph.promise.then(() => reply); }
+      return reply;
+    }
+    if (path.startsWith('/api/flows?')) {
+      const params = new URL(path, 'http://synthetic.local').searchParams;
+      const page = Number(params.get('page')), key = params.get('kw');
+      const rows = amounts.map((amount, index) => ({ id:index + 1, amount }));
+      searches.push([key, page]);
+      const reply = response({ ...scope, rows:rows.slice((page - 1) * 50, page * 50), total:rows.length, size:50, page });
+      return holding ? (key === 'Q2' ? second : first).promise.then(() => reply) : reply;
+    }
+    if (path.startsWith('/api/context/1?')) {
+      cards++;
+      const anchor = { id:'1', amount:'15.00', currency:'CNY', context_relation:'anchor' };
+      const reply = response({ ...scope, anchor, rows:[anchor], review:{ token:'SYN-' + cards } });
+      return holding ? first.promise.then(() => reply) : reply;
+    }
+  });
+  await h.run('loadGraph(false)');
+  await h.element('#btnSearch').onclick();
+  if (undo) await h.run('trackFlows([2])');
+  const { file } = await hideExcel(f);
+  searches.length = 0;
+  holding = true;
+  let command;
+  if (undo) { command = h.element('#btnUndo').onclick(); await sent.promise; }
+  else {
+    h.element('#btnFlowOverview').onclick();
+    const toggle = checked => change({ target:{ dataset:{ id:'2' }, checked, matches:() => true }, stopImmediatePropagation() {} });
+    toggle(true); await sent.promise; toggle(false);
+    h.element('#btnCloseFlowOverview').onclick();
+  }
+  const openRow = () => inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
+    preventDefault() {}, stopImmediatePropagation() {} });
+  if (card) {
+    if (timing !== 'card before receipt') { receipt.resolve(); await reading.promise; }
+    // The pending graph read may already have captured our PUT when a
+    // different window changes the same canvas again.
+    if (timing === 'undo card concurrent') f.tracked.set('1:0', [2]);
+    openRow(); await flush();
+    assert.equal(cards, 1);
+    if (timing !== 'card after read') first.resolve();
+  } else {
+    const submit = key => { h.element('#fKw').value = key; return h.element('#btnSearch').onclick(); };
+    if (continuation) {
+      Object.assign(viewport, { clientHeight:200, scrollHeight:2000, scrollTop:1800 });
+      scroll(); await flush();
+    } else submit('Q1');
+    submit('Q2');
+    assert.deepEqual(searches, [continuation ? [null,2] : ['Q1',1], ['Q2',1]]);
+    (timing === 'Q2 first' ? second : first).resolve();
+  }
+  await flush();
+  body.resolve(); await file;
+  assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0,'']);
+  if (card && timing !== 'card after read') assert.equal(state.ctx.closed, true);
+  if (timing === 'Q1 first') { second.resolve(); await flush(); }
+  if (timing === 'undo card concurrent') {
+    const render = f.env.renderGraph;
+    f.env.renderGraph = () => { painted.push([...state.tracked]); render(); };
+  }
+  holding = false; receipt.resolve(); graph.resolve();
+  await command; await flush();
+  if (f.membership.snapshot().busy) {
+    const done = deferred();
+    const unsubscribe = f.membership.subscribe(status => { if (!status.busy) done.resolve(); });
+    await done.promise; unsubscribe();
+  }
+  first.resolve(); second.resolve(); await flush();
+  if (timing === 'undo card concurrent') {
+    assert.equal(writes.length, 2);
+    assert.deepEqual(f.tracked.get('1:0'), [2]);
+    assert.equal(f.history.status().count, 0);
+    assert.deepEqual([...state.tracked], [2]);
+    assert.deepEqual(painted, [[2]]);
+    return;
+  }
+  assert.deepEqual({ writes, stored:f.tracked.get('1:0'), shown:[...state.tracked], history:f.history.status().count },
+    { writes:[[[1],[1,2]],[[1,2],[1]]], stored:[1], shown:[1], history:undo ? 1 : 2 });
+  if (card) {
+    assert.equal(state.ctx.closed, true);
+    openRow(); await flush();
+    assert.equal(state.ctx.phase, 'ready');
+    assert.equal(state.ctx.data.review.token, 'SYN-2');
+    h.run('closeContext()');
+    assert.equal(writes.length, 2);
+  } else {
+    assert.deepEqual(searches.slice(2), [['Q2',1]]);
+    assert.equal(h.element('#fKw').value, 'Q2');
+    assert.equal(h.element('#queryState').textContent, '已应用');
+  }
+  await h.element('#btnExportXlsx').onclick();
+  assert.equal(h.downloads.length, 1);
+  assert.deepEqual(JSON.parse(await h.objectUrls.at(-1).blob.text()), ['15.00']);
+  const travel = undo ? ['Redo'] : ['Undo','Undo','Redo','Redo'];
+  for (const [index, button] of travel.entries()) {
+    assert.equal(await h.element('#btn' + button).onclick(), true);
+    assert.equal(writes.length, 3 + index);
+    assert.deepEqual([...state.tracked], index % 2 ? [1] : [1,2]);
+  }
 });

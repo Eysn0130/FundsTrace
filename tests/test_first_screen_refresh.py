@@ -150,6 +150,48 @@ def named_swap(client, make_case):
                 saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
 
 
+def field_review(client, make_case):
+    from test_direction_recheck import HEADER, row
+
+    cid = make_case("SYN field ticket")
+    canvas = create_canvas(client, cid, "SYN field")
+    binding = dict(case_id=cid, canvas_id=canvas)
+    imported(client, cid, HEADER, [row("X2", "405")])
+    anchor = client.get("/api/flows", params=binding).json()["rows"][0]["id"]
+
+    def read(expected, desired):
+        client.put("/api/track/state", json=dict(binding, expected_ids=expected, desired_ids=desired)).raise_for_status()
+        return {key: client.get("/api/" + key, params=binding).raise_for_status().json()
+                for key in ("graph", "flows")}
+
+    old = read([], [anchor])
+    assert [r["交易金额"] for r in records(workbook(client, cid, canvas)["追踪流水"])] == ["4.05"]
+    path = f"/api/context/{anchor}"
+    card = client.get(path, params=dict(binding, review=True, x=5)).raise_for_status().json()
+    headers = {"X-FundsTrace-Review": card["review"]["token"]}
+    path += f"/record/{anchor}"
+    record = client.get(path, params=binding, headers=headers).raise_for_status().json()
+    original = record["originals"][0]
+    assert original["citation_scope"] and not record.get("verification")
+    body = dict(binding, analysis_revision=card["analysis_revision"], candidate="account",
+                citation=dict(original["citation_scope"], column=3))
+    data = dict(cid=cid, canvas=canvas, old=old, card=card, record=record, body=body,
+                canvases=client.get("/api/canvases", params={"case_id": cid}).json(),
+                saved=client.get(f"/api/canvases/{canvas}", params={"case_id": cid}).json(),
+                stats=client.get("/api/stats", params={"case_id": cid}).json(),
+                cases=client.get("/api/cases").json())
+    data["fresh"] = read([anchor], [])
+    assert data["fresh"]["graph"]["tracked_ids"] == []
+    assert [r["amount"] for r in data["fresh"]["flows"]["rows"]] == ["4.05"]
+    for key, status, reason in [("members", 409, "图谱上的关系成员已更新，请重新打开核对"), ("deleted", 404, "案件不存在")]:
+        if key == "deleted":
+            client.delete(f"/api/cases/{cid}").raise_for_status()
+        refusal = client.post(path + "/verify", json=body, headers=headers)
+        assert (refusal.status_code, refusal.json()["detail"]) == (status, reason)
+        data[key] = [status, reason]
+    return data
+
+
 def path_addition(client, make_case):
     from test_core_trace_review_10 import seeded, track, export, exported_amounts
 
@@ -268,8 +310,9 @@ def test_opening_joins_current_graph_table_and_projections(
     swap = named_swap(client, make_case)
     batches = batch_screens(client, make_case, monkeypatch)
     added = path_addition(client, make_case)
-    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, added=added, before=before, after=after,
-                reverted=reverted, edited=edited)
+    field = field_review(client, make_case)
+    data = dict(cid=cid, field=field, cases=client.get("/api/cases").json(), swap=swap, batches=batches, added=added,
+                before=before, after=after, reverted=reverted, edited=edited)
     binding = dict(case_id=swap["cid"], canvas_id=swap["canvas"])
     headers = {"X-FundsTrace-Review": swap["opened"]["review"]["token"]}
     client.delete(f"/api/cases/{swap['cid']}").raise_for_status()

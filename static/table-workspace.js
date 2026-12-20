@@ -660,15 +660,18 @@
     if (screen && isCurrentCase(screen.context)) { screen.dirty = true; return false; }
     return refreshChangedScreen({ retry: true });
   }
-  // A page can observe our commit before the PUT receipt arrives. Let that
-  // command mark its old pages before comparing membership. A new analysis
-  // revision cannot be explained by the local membership write.
-  function pendingPageWrite(result) {
-    if (id(result.case_id) === id(state.caseId) && id(result.canvas_id) === id(state.canvasId || 0)
-        && result.analysis_revision === state.lastGraph?.analysis_revision
-        && result.membership_digest !== state.lastGraph?.membership_digest) {
-      return window.FundsCanvasEditor?.membership?.observeMembershipChange?.(result.membership_digest);
-    }
+  // A superseded page cannot supply rows, but its full canvas digest can
+  // still retire the graph against which it was requested. A local write
+  // keeps ownership of its receipt, graph readback and latest query refresh.
+  function observePage(result, owner, graph, live) {
+    if (owner.binding !== binding || !isCurrentCase(owner.context) || state.lastGraph !== graph
+        || id(result.case_id) !== id(owner.context.caseId) || id(result.canvas_id) !== id(owner.context.canvasId || 0)
+        || result.analysis_revision !== graph?.analysis_revision || result.membership_digest === graph?.membership_digest) return;
+    const editor = window.FundsCanvasEditor?.membership;
+    const write = editor?.observeMembershipChange?.(result.membership_digest);
+    if (live) return write;
+    if (!write && !editor?.awaitingGraph && graph?.analysis_revision && graph.membership_digest
+        && /^[0-9a-f]{64}$/.test(result.membership_digest)) return screenChanged();
   }
   function supersededPage(flight, result) {
     return flight.membershipChanged && result.analysis_revision === state.lastGraph.analysis_revision;
@@ -739,8 +742,9 @@
     try {
       let result, clampedReads = 0;
       for (;;) {
+        const graph = state.lastGraph;
         result = checkedResult(await api('/api/flows?' + parameters), page);
-        const write = live() && pendingPageWrite(result);
+        const write = observePage(result, flight, graph, live());
         if (write) await Promise.allSettled([write]);
         if (!live() || supersededPage(flight, result)) return false;
         if (!screenMatches(result, filters)) return screenChanged();
@@ -823,8 +827,9 @@
     $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('正在读取…');
     flight.promise = (async () => {
       try {
+        const graph = state.lastGraph;
         const result = checkedResult(await api('/api/flows?' + parameters), page);
-        const write = currentQuery(value) && pendingPageWrite(result);
+        const write = observePage(result, value, graph, currentQuery(value));
         if (write) await Promise.allSettled([write]);
         if (!currentQuery(value) || supersededPage(flight, result)) return false;
         if (!screenMatches(result, value.filters) || result.analysis_revision !== value.revision

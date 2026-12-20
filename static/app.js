@@ -4204,7 +4204,14 @@ async function readGraphData(retry = true, context = caseContext()) {
     latest = latestGraphRead;
     graph = await latest.promise;
   }
-  return isCurrentCase(context) && graph ? { graph, sequence: latest.sequence } : null;
+  if (!isCurrentCase(context) || !graph) return null;
+  // A conflicting read during membership settlement rules out publishing
+  // this snapshot, including through undo. Recheck without an inverse PUT.
+  if (latest.observedMembership && latest.observedMembership !== graph.membership_digest) {
+    await refreshChangedScreen({ retry: true });
+    return null;
+  }
+  return { graph, sequence: latest.sequence };
 }
 
 // Rebind display intent through the same tracked observations, never through
@@ -7543,6 +7550,12 @@ async function loadContext() {
     revokeContext(context, token);
     const refresh = ownsRead() && matchingRow && token && changed;
     closeContext();
+    // A single-row read can see this window's committed change before
+    // the receipt or its graph. Only that command can confirm the new set.
+    if (refresh && !request.edge && value.analysis_revision === revision) {
+      const editor = window.FundsCanvasEditor?.membership;
+      if (editor?.observeMembershipChange?.(value.membership_digest) || editor?.awaitingGraph) return;
+    }
     if (refresh) return refreshChangedScreen({ retry: true });
     toast('画布数据已变化，请重新查询后打开核对。', 'warn');
     return;
@@ -8889,7 +8902,7 @@ async function openContextRecord(id, button) {
       + (check ? '<p class="context-check" id="ctxRecordCheck" role="status"></p>' : '') + fieldReview + raw
       + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
     if (check) watchContextCheck(selection, check, detail);
-    if (fieldOriginal && !written) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
+    if (fieldOriginal && !written) bindContextFieldReview(selection, detail, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
     $$('#ctxDetailContent .ctx-peer-record').forEach(peer => {
       peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
@@ -8910,7 +8923,7 @@ function contextFieldReviewLabel(receipt) {
   return receipt.evidence_status === 'refuted' ? '核证时的修订拒绝所引原列。业务判断待核。' : '原列证据不足，业务判断待核。';
 }
 
-function bindContextFieldReview(selection, detail, token, current, scope) {
+function bindContextFieldReview(selection, detail, current, scope) {
   const candidateSelect = $('#ctxFieldCandidate'), columnSelect = $('#ctxFieldColumn');
   const button = $('#ctxVerifyField'), status = $('#ctxFieldStatus');
   const previous = selection.fieldReceipt;
@@ -8928,8 +8941,8 @@ function bindContextFieldReview(selection, detail, token, current, scope) {
     selection.fieldReceipt = null;
     status.textContent = '正在核证所引原列…';
     try {
-      const receipt = await api(path, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': token },
+      const receipt = await contextTicketRead(selection, path, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0, analysis_revision: revision, candidate, citation }),
       });
       if (!current() || !status.isConnected) return;

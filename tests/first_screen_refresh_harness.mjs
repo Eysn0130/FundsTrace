@@ -1,6 +1,6 @@
 // Loaded after the shared workspace session fixture by test_first_screen_refresh.py.
 const { cid, cases, before, after, reverted, edited } = wire;
-function workbench(answer, projection = false) {
+function workbench(answer, projection = false, availableCases = cases) {
   const h = harness({ accountOperations: true }), c = h.context, phases = [], reads = [], paints = [];
   c.preferenceStorage.getItem = () => String(cid);
   c.resetTrialLedgerLookup = () => {};
@@ -10,7 +10,7 @@ function workbench(answer, projection = false) {
   c.renderFlows = rows => { if (rows.length) paints.push(rows.map(row => row.id)); renderRows(rows); };
   const read = async (key, url) => {
     reads.push({ key, url });
-    return plain(key === 'cases' ? cases : await answer(key, reads.filter(item => item.key === key).length));
+    return plain(key === 'cases' ? availableCases : await answer(key, reads.filter(item => item.key === key).length));
   };
   c.caseRequest = c.api = path => read(path.split('?')[0].slice(5), new URL(path, 'http://synthetic.local'));
   let displayed;
@@ -1400,4 +1400,95 @@ test('hidden Excel before ' + action, async () => {
     assert.equal(files.length, 1);
     assert.ok(requests[1].includes('membership_digest=' + fresh.graph.membership_digest));
   }
+});
+
+for (const action of ['members', 'members back', 'deleted', 'deleted back', 'expired', 'offline', 'reopened'])
+test('hidden Excel during original column check: ' + action, async () => {
+  const data = wire.field, { cid, canvas, card, body, old, fresh } = data;
+  const reason = action.split(' ')[0], changed = ['members', 'deleted'].includes(reason);
+  const id = card.anchor.id, path = '/api/context/' + id;
+  const reply = deferred(), verify = deferred(), files = [], calls = [];
+  let epoch = old;
+  const h = workbench(key => key === 'canvases/' + canvas ? data.saved : epoch[key] ?? data[key], 'saved', data.cases);
+  const c = h.context;
+  c.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
+  await h.start();
+  c.document.getElementById = h.element;
+  vm.runInContext(source('canvas-workspace'), c);
+  h.installCanvases();
+  c.bindTableHorizontalScroll = () => ({ sync() {} });
+  vm.runInContext(section(app, 'const fmtMoney =', 'function toast(')
+    + section(app, 'let contextTableScroll = null;', 'async function loadBatches()') + '\nbindContextUI();', c);
+  const api = c.api, fetch = c.fetch;
+  c.fetch = (url, options) => url.startsWith('/api/context/review?') ? Promise.resolve({ok:true}) : fetch(url, options);
+  c.api = async (url, options) => {
+    if (url.startsWith(path + '?')) return plain(card);
+    if (url.startsWith(path + '/record/' + id + '?')) return plain(data.record);
+    if (!url.endsWith('/verify')) return api(url, options);
+    calls.push([url, options.method, options.headers['X-FundsTrace-Review'], JSON.parse(options.body)]);
+    await verify.promise;
+    const [status, message] = reason === 'offline' ? [503, 'offline'] : reason === 'expired'
+      ? [409, '核对窗口已失效，请重新打开核对'] : data[reason] || data.members;
+    throw Object.assign(new Error(message), { status });
+  };
+  const { writing } = await hiddenExport(h, 'xlsx', reply, files);
+  await c.openContext(id);
+  h.element('ctxTbody').dispatchEvent({ type:'click', target:{ closest:() => ({ dataset:{ id }, focus() {} }) } });
+  await flush();
+  assert.match(h.element('ctxDetailContent').innerHTML, /核证所引原列/);
+  h.element('ctxFieldCandidate').value = 'account';
+  h.element('ctxFieldColumn').value = '3';
+  h.element('ctxFieldColumn').onchange();
+  h.element('ctxVerifyField').isConnected = h.element('ctxFieldStatus').isConnected = true;
+  const pending = h.element('ctxVerifyField').onclick();
+  if (action.endsWith(' back')) h.element('ctxDetailBack').onclick();
+  if (reason === 'reopened') { c.closeContext(); await c.openContext(id); }
+  if (changed) epoch = fresh;
+  verify.resolve(); await pending;
+  reply.resolve('file'); await writing; await flush();
+  assert.deepEqual(calls, [[path + '/record/' + id + '/verify', 'POST', card.review.token, body]]);
+  assert.deepEqual([files.length, h.element('exportFeedback').textContent, h.state.ctx.closed],
+    changed ? [0, '', true] : [1, '已开始下载', false]);
+  assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
+  if (reason === 'deleted') {
+    assert.equal(h.state.screenFailed, true);
+    assert.equal(h.element('btnCanvasSave').disabled, true);
+    assert.deepEqual(h.rows(), []);
+  } else assert.deepEqual(h.rows().map(r => r.amount), ['4.05']);
+  if (changed || reason === 'reopened') assert.equal(h.element('ctxDetailContent').innerHTML, '');
+});
+
+for (const action of ['changed', 'unchanged', 'new graph', 'rebound'])
+test('superseded Q1 and held Excel: ' + action, async () => {
+  const { old, fresh, canvas } = wire.swap;
+  const q1 = deferred(), q2 = deferred(), reply = deferred(), files = [];
+  let epoch = old;
+  const h = savedWorkbench(async (key, n) => {
+    if (key !== 'flows' || n === 1) return epoch[key];
+    const kw = h.reads.at(-1).url.searchParams.get('kw');
+    const page = n === 2 && action !== 'unchanged' ? fresh.flows : epoch.flows;
+    if (n === 2) await q1.promise;
+    if (n === 3) await q2.promise;
+    const rows = page.rows.filter(row => row.trade_no === kw);
+    return { ...page, rows, total:rows.length };
+  });
+  await h.start();
+  h.installCanvases();
+  const submit = name => { h.input('fKw', name); return h.element('btnSearch').onclick(); };
+  const first = submit('SYN-C');
+  if (action === 'rebound') h.switchCanvas(canvas);
+  if (action === 'new graph' || action === 'rebound') await h.context.loadGraph(false, h.context.caseContext(), { tableQuery:'caller' });
+  const second = submit('SYN-B');
+  const { writing } = await hiddenExport(h, 'xlsx', reply, files);
+  if (action === 'changed') epoch = fresh;
+  q1.resolve(); await flush();
+  reply.resolve('held'); await writing;
+  assert.deepEqual([files.length, h.element('exportFeedback').textContent],
+    action === 'changed' ? [0, ''] : [1, '已开始下载']);
+  q2.resolve(); await Promise.all([first, second]); await flush();
+  assert.equal(h.element('fKw').value, 'SYN-B');
+  assert.equal(h.element('queryState').textContent, '已应用');
+  assert.equal(h.reads.filter(r => r.key === 'flows').at(-1).url.searchParams.get('kw'), 'SYN-B');
+  assert.deepEqual(h.rows().map(row => row.trade_no), ['SYN-B']);
+  assert.deepEqual([...h.state.tracked], epoch.graph.tracked_ids);
 });
