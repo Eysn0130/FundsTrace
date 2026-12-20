@@ -6747,7 +6747,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
      * or times may differ, so the group is not one of equal time and amount. */
     const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
     return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、${facts}的 ${
-      fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
+      fmtCount(group.member_ids.length)} 条记录${group.open ? '，未认定的记录暂分别计' : ''} · ${fmtCount(total)} 对${
       group.open ? '' : ' · 均已认定'}</p>
       ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}
       <ol class="sg-pair-list">${pairs}</ol>${pager}${dormant}</div>`;
@@ -6838,7 +6838,7 @@ function mirrorGroupMarkup(selection, visible) {
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && group.facts?.rule ? '规则已判同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (verdict === 'same' && group.verdict === 'same' && !multi && !group.facts?.dormant ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
@@ -8151,7 +8151,7 @@ function renderContextModelTrial(wrap, selection, detail) {
         timeExclusion ? '原表交易时钟显示，所选出账早于所选入账。若这一时钟反映资金可用顺序，可排除这组入账为这些出账提供资金。' :
         value.reason === 'ledger_evidence_missing' ? '本方账面余额依据不足，区间保留待核。' :
         value.reason === 'source_unavailable' ? '原件无法核证，保留待核。' :
-        value.state === 'rule' ? '规则已有依据。' :
+        value.state === 'rule' ? '已有核对依据。' :
         value.state === 'proposal' ? '已定位建议复查的原行。' : value.state === 'pending' ? '证据不足，保留待核。' :
           '本机模型暂不可用，可继续手动核对。';
       if (value.reason === 'source_unavailable') return;

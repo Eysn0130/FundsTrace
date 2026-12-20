@@ -9,8 +9,8 @@ the session only through a repreview of that same preview revision:
   `model_verified`;
 - a measured first-pair agreement on the entire summary column
   (`decisions/import_agreement.py`) enters without the user as `model_agreed`
-  ("智能映射"); so is a historical three-vote choice already read into the
-  session replayed, while a staged one is only a suggestion now; the user can
+  like a historical three-vote choice already read into the
+  session. A staged one is only a suggestion now. The user can
   withdraw either before the import
   (`rejected_by_user`), and the same column under the same heading row is
   then only suggested again;
@@ -124,7 +124,7 @@ def admit(case_id, import_id, session, request, choices, revision):
         if choice.rejected_by_user and choice.receipt_id in applied:
             # An agreed column already read into this session (the preview's revision has moved on since).
             if choice.confirmed_by_user or applied[choice.receipt_id]["basis"] != AGREED:
-                raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+                raise ServiceError(422, "column_decision_invalid", "只有自动采用的映射可以撤回")
             withdrawn.append((choice.receipt_id, applied[choice.receipt_id]["decision"]))
             continue
         staged = _staged(case_id, import_id, session, choice, revision)
@@ -210,13 +210,13 @@ def _staged(case_id, import_id, session, choice, revision):
                        where case_id=? and import_id=? and position=?""",
                     [int(case_id), import_id, choice.receipt_id])
     if not rows:
-        raise ServiceError(422, "column_decision_invalid", "没有这项模型映射建议，请重新预览")
+        raise ServiceError(422, "column_decision_invalid", "没有这项映射建议，请重新预览")
     staged = json.loads(rows[0]["decision_json"])
     scope = staged["scope"]
     if rows[0]["preview_revision"] != revision or scope["preview_revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import._MODEL_COVERS:
-        raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
+        raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
     proof = staged.get("proof") or {}
     if (proof.get("kind") == import_agreement.SUMMARY_KIND or proof.get("version") == import_agreement.SUMMARY_VERSION
             or staged.get("gate", {}).get("threshold_basis") == "summary_column_holdout"):
@@ -235,10 +235,10 @@ def _staged(case_id, import_id, session, choice, revision):
         if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
                 or staged["proof"]["kind"] != "none"
                 or staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION):
-            raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
+            raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
     if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] not in (
             import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND)):
-        raise ServiceError(422, "column_decision_invalid", "只有自动采用的智能映射可以撤回")
+        raise ServiceError(422, "column_decision_invalid", "只有自动采用的映射可以撤回")
     if staged["field"] == "direction" and not choice.rejected_by_user:
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
@@ -287,7 +287,7 @@ def _entry(choice, staged, rejected):
         if (now["admission"] != "auto" or choice.receipt_id in rejected
                 or kind not in (import_agreement.SUMMARY_KIND, RULE_PROOF, *import_proofs.WHOLE_COLUMN_KINDS)
                 or (kind == RULE_PROOF) != (staged["basis"] == RULED)):
-            raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
+            raise ServiceError(422, "column_decision_unproven", "这项映射尚未核证，请在映射格确认后使用")
         basis = AGREED if kind == import_agreement.SUMMARY_KIND else RULE if kind == RULE_PROOF else VERIFIED
     return {"member_path": scope["member_path"], "header_row": scope["header_row"],
             "field": staged["field"], "column": staged["column"], "heading_sha256": staged["heading_sha256"],
@@ -304,7 +304,7 @@ def check_applied(request, plan):
                 for item in (plan or {}).get("mapping_evidence", ())}
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
-            raise ServiceError(422, "column_decision_not_applied", "模型映射未能用于所指表区，请重新预览")
+            raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if entry["field"] == "summary" and entry["basis"] == AGREED:
             from .decisions import import_proofs
             staged = entry["decision"]

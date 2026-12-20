@@ -2800,7 +2800,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 or body.mapping != json.loads(session["mapping_json"] or "{}")):
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
-                raise ServiceError(422, "column_decision_invalid", "模型映射须按同一预览的映射确认")
+                raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
             import_column_decision.supersede(request)
         elif (surface == "v1" and column_choice is None and not financial_scope
               and "reference_policy" not in getattr(body, "model_fields_set", vars(body))):
@@ -2813,7 +2813,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             if surface != "v1" or profile not in table_import.SUPPORTED_PROFILES or any(
                     (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
                      financial_scope)):
-                raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用模型映射")
+                raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
             import_column_decision.admit(case_id, import_id, session, request, column_choice, revision)
         refresh_short_header = profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE
         if refresh_short_header:
@@ -4243,7 +4243,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
         if getattr(body, "column_edits", None) is not None:
             raise ServiceError(409, "preview_changed", "原列用途修改后请先重新预览")
         if getattr(body, "column_decisions", None) is not None:
-            raise ServiceError(422, "column_decision_invalid", "模型映射须在预览中确认")
+            raise ServiceError(422, "column_decision_invalid", "映射建议须在预览中确认")
         revision = getattr(body, "ready_revision", None)
         manifest = None
         if surface == "v1" and session["stage"] not in (*_active_stages, "done") and revision is not None:

@@ -158,6 +158,7 @@ test('a pair judged through other answers or a group answer offers no withdrawal
   assert.deepEqual(whole, ['open'], 'no open pair left: only the group answer can be withdrawn');
   assert.match(html, /整组认定（第 4 项，2026-12-03 10:00 UTC）/);
   assert.match(html, /均已认定/);
+  assert.doesNotMatch(html, /无法证明|暂.*分别计/);
 });
 
 test('a group of 28 pairs pages twenty at a time and offers every open pair one answer', () => {
@@ -187,6 +188,7 @@ test('a pair whose amounts differ says which amount counts once judged one payme
   const open = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: null, kept: 'right', amount_difference: '10.00' }]));
   assert.match(open, /两条金额不同，相差 CNY 10\.00；认定同一笔时计“二”的 CNY 90\.00（按原行稳定顺序保留），另一条不计/);
+  assert.match(open, /未认定的记录暂分别计/);
   assert.match(open, /同一账本、同对手的 2 条记录/, 'a related pair is not one of equal amounts');
   assert.doesNotMatch(open, /同时同额/);
   const third = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',

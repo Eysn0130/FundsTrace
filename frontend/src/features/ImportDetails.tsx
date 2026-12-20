@@ -89,6 +89,7 @@ export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
 const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表头别名识别并校验', manual_override: '手动指定（已重预览）', source_transaction_id: '使用来源交易流水号', independent_voucher_reference: '凭证号为独立引用，不与交易流水号判冲突', independent_voucher_type: '保留来源凭证种类', source_slip_reference: '独立保留来源传票号', source_log_reference: '独立保留来源日志号', summary: '保留来源摘要原文', remark: '独立保留来源备注原文', explicit_time_format: '明确的日期时间格式',
+  header_alias: '已识别', rule_verified: '已识别', model_verified: '已识别', model_agreed: '已识别',
   reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
   query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
   own_account_in_name: '本方账号取自文件名或工作表名' };

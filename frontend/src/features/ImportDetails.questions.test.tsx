@@ -39,3 +39,20 @@ it('gives no heading hint for a PDF that counted nothing', () => {
   render(<div className="funds-trace"><TableSummary summary={pdf} /></div>);
   expect(screen.queryByText(/未能识别表头行/)).toBeNull();
 });
+
+it('keeps the same original column and unit in the summary irrespective of the automatic decision source', () => {
+  const proof = { member_path: 'table.csv', header_row: '1', column_index: '3', column: '发生额', field: 'amount',
+    unit: '分', unit_factor: '0.01', candidate_count: '1' };
+  const view = (basis: string) => <TableSummary complete summary={{ ...base, mapping_evidence: [{ ...proof, basis }] }} />;
+  const { rerender } = render(view('rule_verified'));
+  const line = () => screen.getByText(/交易金额 ← 发生额/).textContent;
+  const rule = line();
+  expect(rule).toContain('table.csv');
+  expect(rule).toContain('来源单位：分 · 金额单位换算系数：0.01');
+  expect(rule).not.toMatch(/rule_verified|规则|模型/);
+  for (const basis of ['model_agreed', 'model_verified']) {
+    rerender(view(basis));
+    expect(line()).toBe(rule);
+    expect(document.body.textContent).not.toMatch(/model_|智能|模型|三票/);
+  }
+});

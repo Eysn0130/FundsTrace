@@ -225,7 +225,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   }, [inspectorCollapsed]);
   const preview = item?.preview, complete = item?.phase === 'done', result = item?.job?.result;
   const sourceReference = item?.referencePolicy && (preview?.reference_policy_basis === 'uniform35_source_header'
-    || preview?.reference_policy_basis === 'rule_verified_source_columns');
+    || preview?.reference_policy_basis === 'rule_verified_source_columns' || preview?.reference_policy_basis === 'model_verified_source_columns');
   const referenceMember = preview?.layout_review?.members.length === 1 ? preview.layout_review.members[0] : undefined;
   const verifiedReference = item?.referenceReview?.positions;
   const intakeSource = result?.source_id || preview?.import_id;
@@ -414,14 +414,13 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
           {!showResultDetails && intakeEnabled && intakeSource && client.importIntake
             && <ImportIntake key={`${client.binding.generation}:${intakeSource}:${item.phase}:${item.job?.withdrawn ?? false}`}
               client={client} scopeSignal={scopeSignal} sourceId={intakeSource} blocked={preview?.layout_model_trial_conflict} />}
-          {(currentIssue || preview?.layout_model_trial_conflict || preview?.layout_model_assisted && !verifiedReference) && <div role="status">{currentIssue ? <p>
+          {(currentIssue || preview?.layout_model_trial_conflict) && <div role="status">{currentIssue ? <p>
             {layoutReviewIssueMessage(currentIssue.reason, currentIssue.code)}
             {layoutMembers && <>（{layoutMembers.find(member => member.member_path === currentIssue.member_path)?.sheet || currentIssue.member_path}
               第 {currentIssue.header_row}–{currentIssue.last_row} 行
               {currentIssue.notes.length > 0 && <>，{layoutMembers.find(member => member.member_path === currentIssue.notes[0].member_path)?.sheet || '字段说明'}
                 第 {currentIssue.notes.map(note => note.source_row).join('、')} 行</>}）</>}
-          </p> : preview?.layout_model_trial_conflict ? <p>本方字段存在冲突。调整映射后重新预览。</p>
-            : <p>原列、说明原行和全表流水已核证。可开始导入。</p>}</div>}
+          </p> : <p>本方字段存在冲突。调整映射后重新预览。</p>}</div>}
           {attachment && <p role="note">{selected?.failure ? `未导入：${selected.failure}` : attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
 
           {complete && (item.job?.resumed_after_restart || item.resume?.resumed_after_restart) && <p className="source-note" role="status">{item.job?.resumed_notice ?? item.resume?.resumed_notice ?? RESUMED_LINE}。</p>}

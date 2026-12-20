@@ -121,6 +121,8 @@ def test_an_unconfirmed_or_unknown_suggestion_changes_nothing(client, make_case,
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
     stale = apply(client, case, view, {"receipt_id": "0" * 12 + ":0:1:direction", "confirmed_by_user": True})
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "column_apply_stale"
+    assert refused.json()["error"]["message"] == "这项映射尚未核证，请在映射格确认后使用"
+    assert stale.json()["error"]["message"] == "部分映射建议已失效，请刷新后再确认"
     # Nothing written, no session left behind.
     assert active_sources(case) == [view["import_id"]]
     assert db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"] == sessions

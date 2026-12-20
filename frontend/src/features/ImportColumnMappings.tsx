@@ -67,10 +67,11 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     const entries = [...new Map(evidence.map(row => [row.field, row])).values()];
     const decisions = (item.columnDecisions ?? []).filter(row => matches(row, document, index));
     const suggestions = entries.length ? [] : decisions.filter(row => row.status === 'suggested');
+    // Mapping evidence determines the displayed field. The matching receipt
+    // only enables actions such as withdrawal, never a second status.
     const agreed = entries.find(row => row.basis === 'model_agreed');
     const frozen = agreed && decisions.find(row => row.status === 'frozen' && row.field === agreed.field);
-    const smart = !!agreed || entries.some(row => row.basis === 'model_verified');
-    return { column, index, document, entries, suggestions, frozen, smart, agreed };
+    return { column, index, document, entries, suggestions, frozen, agreed };
   });
   // Legacy receipts have no trustworthy titles for later regions. Show
   // their physical positions without a checkbox or a borrowed column name.
@@ -135,7 +136,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       {item.dirty && <span>映射已修改</span>}
       {!!canReopen && <button type="button" className="ft-text-button" disabled={disabled || !!checked.length}
         onClick={() => void flow?.reviewMapping(item.id)}>重新核对字段</button>}
-      {!!item.columnsPending && <span className="ft-column-thinking" role="status"><i aria-hidden="true" />正在智能识别 {item.columnsPending} 个字段</span>}
+      {!!item.columnsPending && <span className="ft-column-thinking" role="status"><i aria-hidden="true" />正在识别 {item.columnsPending} 个字段</span>}
       {batch && (!complete || canApply) && <button type="button" className="ft-text-button"
         disabled={!allowConfirm} onClick={() => void flow?.confirmColumns(item.id, suggestions.map(row => row.position))}>
         全部确认并预览（{suggestions.length}）</button>}
@@ -150,8 +151,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       ? '可先预览替换结果，确认导入后才会替换原批次。' : '请在导入记录中核对原件。'}</p>}
     <ImportTable fillToSlot resizable={false} className="ft-mapping-scroll" label="字段映射，可上下左右滚动"
       headings={['原始表头','识别字段','状态']} widths={[234,234,228]}><tbody>
-      {fields.map(({ column, index, document, entries, suggestions, frozen, smart, agreed }, idx) => {
-        const cell = pending.find(q => q.column === index && inRegion(document, q));
+      {fields.map(({ column, index, document, entries, suggestions, frozen }, idx) => {
+        const cell = !entries.length ? pending.find(q => q.column === index && inRegion(document, q)) : undefined;
         const manual = entries.find(entry => entry.basis === 'manual_override' && item.mapping[entry.field] === column);
         const name = entries.map(row => fieldNames[row.field] || row.field).join('、');
         const location = `表头第 ${String(document.header_row)} 行第 ${index} 列`;
@@ -161,29 +162,31 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         const choose = query && query.manual && editable && !item.directory && !item.mapping.self_name
           && item.preview?.ready_evidence?.revision && item.preview.table_summary?.documents?.length === 1
           && item.preview.columns[index - 1] === column;
+        const deciding = cell?.state === 'deciding';
+        const needsReview = !deciding && (choose || cell?.state === 'undecided');
         return <tr key={idx}>
           <td><ImportCellValue>{column}</ImportCellValue>
             {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
             const id = prefix + row.position;
             return <div className="ft-column-choice" key={id}>
-              <input id={id} type="checkbox" checked={checked.includes(row.position)} disabled={!allowConfirm}
+              <input id={id} type="checkbox" aria-describedby={deciding ? undefined : id + '-status'}
+                checked={checked.includes(row.position)} disabled={!allowConfirm}
                 onChange={event => change(row, event.target.checked)} />
               <label htmlFor={id}>{fieldNames[row.field]}<span className="ft-sr-only">，{location}</span></label>
               {canEditFile && <button type="button" className="ft-text-button" aria-label={`改选${fieldNames[row.field]}`} onClick={() => onEdit(row.field)}>改选</button>}
             </div>;
           }) : <ImportCellValue>{name || '—'}</ImportCellValue>}</td>
           <td data-reason={cell?.reason ?? undefined}
-            data-tone={entries.length ? 'success' : choose || suggestions.length || cell?.state === 'undecided' ? 'warning' : 'muted'}>
-            {query ? <span className="ft-status-cell ft-column-choice">
+            data-tone={entries.length ? 'success' : needsReview ? 'warning' : 'muted'}>
+            {deciding ? questionStatus(cell) : query ? <span className="ft-status-cell ft-column-choice">
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
-            </span> : suggestions.length ? suggestions.map(row => <div key={row.position} className="ft-column-choice ft-column-pending">
-              {row.basis === 'remembered_confirmation' ? '上次确认' : '已判'} · 待确认
-            </div>) : cell && !entries.length ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
+            </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">
+              {row.basis === 'remembered_confirmation' ? '上次确认' : '建议'} · 待确认
+            </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
-              <span title={frozen?.proof.kind === 'three_vote_agreement' ? '三模型一致采用' : undefined}>{smart ? '智能映射'
-                : entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
+              <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {
                   const mapping = { ...item.mapping };
@@ -205,8 +208,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
         </tr>)}
       {unlabelled.map(({ position, scope, column, field }) => <tr key={position}>
         <td>表头第 {scope.header_row} 行第 {column} 列</td>
-        <td>{fieldNames[field]}</td>
-        <td data-tone="warning">列名待核，请按原件重新预览</td>
+        <td>—</td>
+        <td data-tone="muted">建议用途为{fieldNames[field]}，列名待核，请按原件重新预览</td>
       </tr>)}
       {pending.filter(cell => !cell.column || !rows.some(row =>
         cell.column === row.index && inRegion(row.document, cell))).map(question)}
