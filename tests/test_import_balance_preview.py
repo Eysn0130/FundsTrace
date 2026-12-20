@@ -368,6 +368,7 @@ def check_card_book(client, case, database, reverse, count, heading, scale=1, fl
     if flag == "标记":
         chosen.append(("direction", 3, "rule_verified", "rule"))
     assert frozen(view) == chosen
+    assert view["automatic"]
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == len(expected)
     cold_reopen(database)

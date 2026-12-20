@@ -23,7 +23,7 @@ def _post_book(heading, profile):
     base, factor, _ = table_import._header_parts(heading, profile)
     # eligible_heading alone strips arbitrary parenthesised text, even a party or credit qualifier.
     return factor is not None and base.isalpha() and (
-        balance_chain.eligible_heading(base) or base in {"本笔余额", "本笔交易余额", "账后结余", "交易后结余"}
+        balance_chain.eligible_heading(base) or base in {"本笔交易余额", "账后结余", "交易后结余"}
         or table_import._MODEL_CONFIRM_HEADINGS["balance"].fullmatch(base) is not None)
 
 
@@ -103,8 +103,8 @@ def _rows(region, reading, grid, opened, profile):
         if field == "direction":
             continue
         heading = headers[column - 1]
-        _, factor, unit = table_import._header_parts(heading, profile)
-        if unit != "元/默认基础单位":
+        if not table_import._rule_money_binding(field, heading, profile):
+            _, factor, unit = table_import._header_parts(heading, profile)
             scaled[field] = [{"index": column - 1, "factor": factor, "unit": unit, "source_name": heading,
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}]
     candidates, _, _, _, problem, _ = table_import._region(

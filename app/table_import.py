@@ -8378,7 +8378,7 @@ _MODEL_CONFIRM_HEADINGS = {
     "amount": re.compile(r"(?:本笔|本次|原币|实际|账面|记账|本方)?(?:交易)?(?:发生额|数额|金额)|(?:trade|transaction|txn)amt"),
     "income_amt": re.compile(r"(?:本笔|本次|交易|本方)?(?:存入|入账|贷方|收入|转入)(?:发生)?(?:金额|数额|额)|(?:inflow|credit)amt"),
     "expense_amt": re.compile(r"(?:本笔|本次|交易|本方)?(?:取出|出账|借方|支出|转出)(?:发生)?(?:金额|数额|额)|(?:outflow|debit)amt"),
-    "balance": re.compile(r"(?:账面|当前|本次|结存|本笔交易后|交易后)(?:账面)?余额|(?:ledger|book|current|account)balance"),
+    "balance": re.compile(r"本笔余额|(?:账面|当前|本次|结存|本笔交易后|交易后)(?:账面)?余额|(?:ledger|book|current|account)balance"),
     "currency": re.compile(r"(?:本笔|原币|交易|记账|资金|交易金额)?(?:币别|币种|货币)(?:名称|代码|代号|简称|码)?|(?:txn|trade|transaction)(?:currency|ccy)"),
     "trade_no": re.compile(r"(?:本笔|银行|系统|记账|账务|业务|交易)?流水(?:编号|序列号|序号|标识|号|代码)?|(?:txn|trade|transaction)(?:id|no|serial)"),
     "summary": re.compile(r".{0,16}(?:摘要|附言|附注|附记|用途|事由|备注|交易描述|交易内容|交易说明|memo|narrative|description)(?:信息|内容|说明|栏)?"),
@@ -8421,6 +8421,16 @@ def summary_heading(heading):
         _norm(heading)))
 
 
+def _rule_money_binding(field, heading, profile):
+    """A proved column carries its own scale. A balance cannot supply a movement unit."""
+    if field not in table_financial.MONEY_FIELDS:
+        return False
+    if _header_parts(heading, profile)[2] == "元/默认基础单位":
+        return True
+    # Require the complete role and exact unit spelling, including matching brackets.
+    return field == "balance" and field in _model_confirm_headings(_text(heading), profile)
+
+
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
     names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
@@ -8433,13 +8443,7 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
                 raise ModelColumnError("无法核证唯一的本笔交易摘要列")
             basis = "model_agreed"
         elif basis == RULE_COLUMN_BASIS:
-            # Proved by the balance chain over the whole region, by value, not by heading:
-            # an amount, an income or expense amount and a balance under a plain unit,
-            # and the direction column whose markers read them.
-            if field == "direction":
-                pass
-            elif (field not in ("amount", "income_amt", "expense_amt", "balance")
-                    or _header_parts(headers[index], profile)[2] != "元/默认基础单位"):
+            if field != "direction" and not _rule_money_binding(field, headers[index], profile):
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
