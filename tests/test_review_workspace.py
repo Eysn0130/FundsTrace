@@ -77,3 +77,68 @@ def test_ordinary_windows_account_can_label_the_workspace_and_its_files(tmp_path
     assert target.read_bytes() == b"SYN"
     with pytest.raises(FileExistsError):
         isolation.private_workspace(tmp_path)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_session_files_longer_than_windows_default_are_retired_on_every_exit(monkeypatch, tmp_path, cancel):
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", tmp_path)
+    driver._container = isolation.Container()
+    if sys.platform != "win32":
+        def private(parent):
+            directory = parent / "r"
+            directory.mkdir()
+            return directory
+        monkeypatch.setattr(isolation, "private_workspace", private)
+
+    created = []
+
+    def finish():
+        with driver._workspace() as workspace:
+            assert workspace.name == "r" and workspace.parent.parent == Path(host.gettempdir()).resolve()
+            assert workspace.as_uri().startswith("file:///")
+            created.append(workspace.parent)
+            # The first ordinary desktop reached a 285-character session
+            # file despite a short host directory. Exercise a deeper tree too.
+            for length in (285, 340):
+                directory = workspace
+                while len(str(directory)) + 40 < length:
+                    directory /= "subdirectory"
+                filename = directory / ("s" * max(1, length - len(str(directory)) - 1))
+                assert len(str(filename)) >= length
+                target = Path(host._long(filename))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"synthetic")
+            if cancel:
+                raise host.ReviewEnded("review_interrupted")
+            return 26
+
+    for _ in range(2):
+        if cancel:
+            with pytest.raises(host.ReviewEnded) as stopped:
+                finish()
+            assert stopped.value.stage == "review_interrupted"
+        else:
+            assert finish() == 26
+        assert not created[-1].exists()
+    assert len(set(created)) == 2
+
+
+def test_a_cleanup_failure_rejects_a_successful_response(monkeypatch, tmp_path):
+    driver = host.ReviewHost(tmp_path, tmp_path / "node", tmp_path)
+    driver._container = isolation.Container()
+    monkeypatch.setattr(driver, "_verified", lambda: tmp_path / "cli")
+    monkeypatch.setattr(host.runtime, "PROFILE_FILES", {})
+    monkeypatch.setattr(isolation, "private_workspace", lambda directory: directory)
+    monkeypatch.setattr(driver, "_contained", lambda *_: SimpleNamespace(returncode=0, stdout=b"{}"))
+    cleanup = host.TemporaryDirectory.cleanup
+
+    def failed_cleanup(self):
+        cleanup(self)
+        raise OSError("SYN-sensitive-filename")
+
+    monkeypatch.setattr(host.TemporaryDirectory, "cleanup", failed_cleanup)
+    with pytest.raises(host.ReviewEnded) as stopped:
+        driver.run("SYN", protocol=host.wire.CHAT, gate_port=12345, client_key="SYN", page_choices={},
+                   before_request=None)
+    assert stopped.value.stage == host.UNAVAILABLE and "SYN" not in str(stopped.value)
+    assert driver.facts == {"stopped": "workspace_cleanup"}
