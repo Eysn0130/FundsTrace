@@ -55,6 +55,7 @@ async function post(path,payload){
   let data
   try{data=await r.json()}catch{throw Error('本机服务返回不完整，请重新打开知识库检查版本。')}
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未完成，请检查上传内容。')
+  if(path==='draft'&&data?.saved!==true)throw Error('未能确认草稿已暂存，请重新打开知识库核对。')
   return data
 }
 
@@ -80,6 +81,42 @@ class Boundary extends React.Component {
   }
 }
 
+function DraftConflict({local,stored,choose}){
+  const [saving,setSaving]=useState(false),[error,setError]=useState('')
+  const samePage=!stored||(stored.id===local.id&&stored.version===local.version&&!!stored.wiki===!!local.wiki)
+  async function resolve(replace){
+    if(saving)return
+    setSaving(true)
+    try{await choose(replace)}
+    catch(e){setError(e.message)}
+    finally{setSaving(false)}
+  }
+  function preview(label,value){
+    return <section>
+      <h2>{label}</h2>
+      {value?<><strong>{value.title||'未命名笔记'}</strong>
+        {!!value.aliases?.length&&<p>别名　{value.aliases.join('、')}</p>}
+        <pre>{value.content}</pre></>:<p>草稿已被移除。</p>}
+    </section>
+  }
+  return <div className="workspace"><main className="draft-conflict scroll">
+    <h1>草稿已改变</h1>
+    <p>本窗的修改还没有保存。请先核对两份内容，选择后只保留一份。</p>
+    {!samePage&&<p>两份草稿属于不同页面，不能直接替换。请先复制需要保留的本窗内容。</p>}
+    <div className="draft-options">
+      {preview('已暂存',stored)}
+      {preview('本窗未保存',local)}
+    </div>
+    {error&&<p role="alert" className="error">{error}</p>}
+    <div className="draft-actions">
+      <button type="button" className="outline" disabled={saving} onClick={()=>resolve(false)}>
+        {stored?'保留已暂存的草稿':'放弃本窗修改'}</button>
+      {samePage&&<button type="button" className="primary" disabled={saving} onClick={()=>resolve(true)}>
+        {stored?'用本窗内容替换草稿':'暂存本窗内容'}</button>}
+    </div>
+  </main></div>
+}
+
 function Library({b,initial}){
   const [data,setData]=useState(initial),[task,setTask]=useState({})
   const [ready,setReady]=useState(false)
@@ -97,6 +134,7 @@ function Library({b,initial}){
     }else value={...value,...base}
     const result=await post(path,value)
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
+    if(path==='draft'&&value.stamp===b.stamp)b.draftRevision=result.draft_revision
     if(path==='status'){
       if(typeof result?.busy!=='boolean')throw Error('无法核对当前会话。')
       lastStatus.current=performance.now()
@@ -116,9 +154,11 @@ function Library({b,initial}){
   b.notice=say
   b.seq=data.seq
   b.draftContext=data.draft_context
-  b.saved=()=>{if(valid(b)&&waitingDraft(b))interrupted=null}
+  b.saved=()=>{if(valid(b)&&data.seq===seq.current)interrupted.delete(b.draftContext)}
   function publish(manifest,change){
     warnIfUnlogged(manifest)
+    b.draftRevision=manifest.draft_revision
+    b.conflict=false
     seq.current=manifest.seq
     setData({...manifest,source:change?.source,selected:change?.id})
   }
@@ -251,28 +291,51 @@ function Library({b,initial}){
     }catch(e){}
   }
   if(!ready)return null
+  const held=waitingDraft(b)
+  if(held&&b.conflict)return <DraftConflict local={held.draft} stored={data.draft} choose={async replace=>{
+    if(!await b.check?.()||!valid(b)||held!==waitingDraft(b))return
+    if(replace){
+      if(!data.draft_revision)throw Error('无法确认草稿版本，请重新打开知识库。')
+      await api('draft',{draft:held.draft,request:b.request,stamp:++b.stamp,draft_revision:data.draft_revision})
+    }
+    if(!valid(b)||held!==waitingDraft(b))return
+    b.saved()
+    b.conflict=false
+    setData({...data,draft:replace?held.draft:data.draft})
+  }}/>
   return <Workspace key={data.seq} data={data} api={api} b={b} run={run} task={task}
      name={initial.case_name} say={say} recheck={recheck}/>
 }
 
-// A switch hides the previous case immediately. Keep one failed save in
-// this window until a new, authorized binding to the exact case and revision.
-let settled=Promise.resolve(true), interrupted=null
+// Unwritten text stays in this window, isolated by case incarnation, scope and edition.
+// Only a fresh binding can compare it with the current draft.
+let settled=Promise.resolve(true)
+const interrupted=new Map()
 function waitingDraft(b){
-  return b?.draftContext && interrupted?.context===b.draftContext ? interrupted:null
+  return b?.draftContext&&interrupted.get(b.draftContext)
+}
+function remember(b,pending){
+  if(b.draftContext&&pending)interrupted.set(b.draftContext,{...pending,revision:b.draftRevision})
 }
 async function settle(b,detaching=false){
   const held=waitingDraft(b)
+  if(b?.conflict)return true // No automatic write, even on close or navigation.
   const pending=b?.capture?.()||held
   if(!pending)return true
+  if(!isCurrentCase(b.context,true)){
+    remember(b,pending)
+    return true
+  }
   const payload={case:String(b.context.caseId||''),draft:pending.draft,seq:pending.seq,session:b.session,request:b.request,
     scope:b.scope,page_binding:b.pageBinding,stamp:++b.stamp}
   try{
-    await post('draft',payload)
-    if(held&&held===interrupted)interrupted=null
+    if(held)Object.assign(payload,{draft_revision:held.revision})
+    const result=await post('draft',payload)
+    if(payload.stamp===b.stamp)b.draftRevision=result.draft_revision
+    if(held&&held===waitingDraft(b))interrupted.delete(b.draftContext)
     return true
   }catch{
-    if(detaching)interrupted={context:b.draftContext,seq:pending.seq,draft:pending.draft}
+    if(detaching)remember(b,pending)
     else if(b===binding){
       const reason='草稿还没有保存，请检查文字长度和磁盘空间。'
       if(b.onError)b.onError(reason)
@@ -285,14 +348,13 @@ handlers.saveDraft=async()=>{
   const current=binding
   await settled
   if(current!==binding||!await settle(current)||current!==binding)return false
-  return interrupted?'held':true
+  return interrupted.size?'held':true
 }
 function expire(b,title='当前案件或会话已经改变。'){
   if(binding!==b)return
   // A takeover in another window can revoke the desk without a local navigation event.
   // Keep unsaved text in memory only. A manual reopen must obtain a fresh binding.
-  const pending=binding.capture?.()
-  if(pending)interrupted={context:binding.draftContext,seq:pending.seq,draft:pending.draft}
+  remember(b,b.capture?.())
   binding=null
   pageBinding=null
   generation=null
@@ -312,7 +374,8 @@ function bind(){
   const context=caseContext()
   if(generation!==context.generation)selectedScope='case'
   const b=binding={context, request:++requestId,stamp:0,cite:citation,session:null,seq:null,
-    scope:citation?.scope||selectedScope,notice:null,pageBinding:null,draftContext:null,check:null,
+    scope:citation?.scope||selectedScope,notice:null,pageBinding:null,check:null,
+    draftContext:null,draftRevision:null,conflict:false,
     async switchLibrary(){
       if(!await b.check?.()||!valid(b))return
       if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')
@@ -340,8 +403,12 @@ function bind(){
       b.pageBinding=payload.page_binding
       b.draftContext=payload.draft_context
       b.seq=payload.seq
+      b.draftRevision=payload.draft_revision
       const held=waitingDraft(b)
-      if(held){payload.recovered=true;payload.draft=held.draft}
+      if(held){
+        b.conflict=!held.revision||held.revision!==b.draftRevision
+        if(!b.conflict){payload.recovered=true;payload.draft=held.draft}
+      }
       pageBinding=payload.page_binding
       root.render(<Boundary key={b.request}><Library b={b} initial={payload}/></Boundary>)
     }).catch(e=>{

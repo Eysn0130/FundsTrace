@@ -96,25 +96,35 @@ async function checkWikiInput(){
     build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
   const {window:win}=new JSDOM('<section></section>',{url:'http://127.0.0.1:34265',runScripts:'outside-only',pretendToBeVisual:true})
   const host=win.document.querySelector('section'),handlers={}
-  const pending=Promise.withResolvers(),drafts=[]
+  const pending=Promise.withResolvers(),drafts=[],replacements=[]
+  let status=()=>Response.json({busy:false})
+  const context={caseId:'7',generation:1}
   const page={page_type:'concept',version:1,editable:true}
-  const manifest={allowed:true,session:'s',page_binding:'p',scope:'case',seq:1,selected:'topic',embedding:true,
+  const manifest={allowed:true,draft_context:'ctx',draft_revision:'original',scope:'case',seq:1,selected:'topic',embedding:true,
     history:[],branches:[],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
     reading:{font:15,widths:{},model:'9b'},view:{documents:[],graph:{nodes:[],edges:[]},pages:[
       {...page,id:'topic',slug:'topic',title:'关联页',content:'整理说明['},
       {...page,id:'guide',slug:'guide',title:'合成指引',content:'示例'}
     ]}}
   Object.assign(win,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
-    caseContext:()=>({caseId:'7',generation:1}),isCurrentCase:()=>true,
+    caseContext:()=>({...context}),isCurrentCase:c=>c.caseId===context.caseId&&c.generation===context.generation,
     TextDecoder,TextEncoder,ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},
     matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}}),
     async fetch(path,init){
       const op=path.split('/').at(-1)
-      if(op==='bind')return Response.json(manifest)
-      if(op==='status')return Response.json({busy:false})
+      if(op==='bind'){
+        const {request,case:id}=JSON.parse(init.body)
+        return Response.json({...manifest,session:'s'+request,page_binding:'p'+request,
+          ...(id==='8'?{draft_context:'other',draft:null}:{})})
+      }
+      if(op==='status')return status()
       if(op==='organize')return Response.json(manifest.desk)
       if(op==='draft'){
-        const {draft}=JSON.parse(init.body)
+        const body=JSON.parse(init.body),{draft}=body
+        if(body.request!==1){
+          replacements.push(body)
+          return Response.json({saved:true,draft_revision:'chosen'})
+        }
         if(draft.content==='整理说明[[')return Response.json({saved:true})
         drafts.push(draft.content)
         return pending.promise
@@ -172,6 +182,55 @@ async function checkWikiInput(){
     assert.equal(dom.closest('[inert]'),null)
     assert.equal(dom.textContent,'整理说明合成指引')
     console.log('Wiki picker, immediate save lock and draft recovery passed')
+
+    // Another window saved to the same page at the same published edition.
+    manifest.draft={id:'topic',version:1,wiki:true,title:'关联页',content:'另窗暂存',aliases:[]}
+    manifest.draft_revision='peer'
+    status=()=>Response.json({detail:'失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+    win.dispatchEvent(new win.Event('focus'))
+    const button=label=>[...root.querySelectorAll('button')].find(b=>b.textContent===label)
+    const reopen=await until(()=>button('重新打开'))
+    assert.ok(!root.textContent.includes('整理说明'))
+    status=()=>Response.json({busy:false})
+    reopen.click()
+    const replace=()=>button('用本窗内容替换草稿')
+    await until(replace)
+    assert.ok(root.textContent.includes('另窗暂存')&&root.textContent.includes(drafts[0]))
+    assert.equal(await handlers.saveDraft(),'held')
+    handlers.shown(false)
+    assert.equal(await handlers.saveDraft(),'held')
+    handlers.shown(true)
+    await until(replace)
+    assert.deepEqual(replacements,[])
+
+    // The user clicked replace, but before the status check returned, the
+    // case changed and came back. The old click must not inherit the new grant.
+    const late=Promise.withResolvers()
+    status=()=>late.promise
+    replace().click()
+    status=()=>Response.json({busy:false})
+    function switchCase(caseId){
+      context.caseId=caseId
+      context.generation++
+      win.dispatchEvent(new win.Event('funds:feedback-binding'))
+      assert.equal(root.querySelector('.workspace'),null)
+    }
+    switchCase('8')
+    await until(()=>root.querySelector('.workspace'))
+    assert.ok(!root.textContent.includes('另窗暂存')&&!root.textContent.includes(drafts[0]))
+    switchCase('7')
+    await until(replace)
+    late.resolve(Response.json({busy:false}))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.deepEqual(replacements,[])
+    replace().click()
+    await until(()=>root.querySelector('.draft-entry'))
+    assert.equal(replacements.length,1)
+    assert.equal(replacements[0].draft.content,drafts[0])
+    assert.equal(replacements[0].draft_revision,'peer')
+    assert.equal(replacements[0].page_binding,'p5')
+    assert.equal(await handlers.saveDraft(),true)
+    console.log('Conflicting drafts survive close, navigation and delayed decisions across rebinds')
   }finally{handlers.shown(false);win.close()}
 }
 await checkWikiInput()

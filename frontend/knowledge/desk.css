@@ -94,6 +94,13 @@ button.danger:enabled:hover{background:#9e1923;color:white}
 .empty>b {font-size:17px}
 .empty>svg {color:var(--accent,Highlight)}
 .empty>button:not(.outline) {color:var(--link);padding:4px 9px}
+.draft-conflict {width:min(100%,920px);margin-inline:auto;padding:clamp(16px,4cqw,40px);overflow-wrap:anywhere}
+.draft-conflict h1 {font-size:20px;margin-bottom:8px}
+.draft-conflict h2 {font-size:15px;margin-bottom:12px;color:var(--sub)}
+.draft-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;margin:22px 0}
+.draft-options section {min-width:0;padding:16px;background:var(--soft);border:1px solid var(--border);border-radius:6px}
+.draft-options pre {margin-top:8px;max-height:48vh;overflow:auto}
+.draft-actions {display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end}
 .pane,.paper {min-height:0;min-width:0}
 .pane {position:relative;flex:none}
 .paper,.directory,.list-pane,.inspector {display:flex;flex-direction:column;height:100%;min-width:0}
