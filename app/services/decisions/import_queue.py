@@ -533,7 +533,9 @@ def _column_tool(target, allowed, active, sample_rows, *, omitted=False):
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
-        return evidence.Finding(text, {"sample_rows": len(rows)}, places, False)
+        kind = (evidence.OriginalCells if len(item.values) == len(rows)
+                and any(value is not None and str(value).strip() for value in item.values) else evidence.Finding)
+        return kind(text, {"sample_rows": len(rows)}, places, False)
 
     return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
 

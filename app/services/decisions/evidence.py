@@ -30,6 +30,16 @@ class Finding(NamedTuple):
     truncated: bool
 
 
+class OriginalCells(Finding):
+    """The granting reader rendered nonempty original values for this exact question.
+
+    A locator or a derived result may cite the same positions without
+    returning their contents. Only the reader of the retained cells can
+    distinguish that case, before the result is serialized.
+    """
+    __slots__ = ()
+
+
 class Tool(NamedTuple):
     # The most characters `text` may carry: 300 for profiles, comparisons and
     # declarations, 1500 for lists.

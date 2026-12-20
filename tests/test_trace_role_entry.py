@@ -202,3 +202,50 @@ def test_missing_role_procedure_retries_only_on_reopen_after_recovery(client, ma
     [step] = review(client, cid, anchor)["review"]["trace_steps"]
     assert queue.for_app(client.app).wait_idle(20) and prompts == [False, False, True]
     assert step["proof"]["lower"] == step["proof"]["upper"] == "50.03"
+
+
+@pytest.mark.parametrize("name", ["same_amount_rivals", "number_places", "original_role_cells"])
+def test_only_delivered_role_cells_allow_one_clean_hand_in(client, make_case, local, monkeypatch, name):
+    from contextlib import contextmanager
+
+    cid, anchor, _ = _book(client, make_case)
+    runtime = _reviewer(local)
+    investigation = []
+    model = gate._model
+
+    @contextmanager
+    def capture(replies, *args, **kw):
+        with model(replies, *args, **kw) as (port, calls_seen):
+            try:
+                yield port, calls_seen
+            finally:
+                investigation.extend(calls_seen)
+
+    monkeypatch.setattr(gate, "_model", capture)
+    proposal = {"answer": "YES", "basis": ["C10"], "confidence": .98,
+                "excluded": [{"rival": "own:self", "why": "account_differs", "refs": ["C2", "C10"]}]}
+
+    def review_step(prompt, *args, **kwargs):
+        if "tools" not in kwargs:
+            return {"choice": "DEFER"}
+        params = {"window": "10days"} if name == "same_amount_rivals" else {}
+        turn = {"index": 0, "id": "second", "type": "function",
+                "function": {"name": "mcp__fundstrace__submit_verdict", "arguments": json.dumps(proposal)}}
+        mixed = gate._stream(gate._chunk({"role": "assistant", "content": "SYN early text"}),
+                             gate._chunk({"tool_calls": [turn]}), gate._chunk({}, "tool_calls"), gate._USAGE, "[DONE]")
+        return agent_review(runtime, [calls(name, params, "first"), mixed, gate.says(proposal)], prompt, *args, **kwargs)
+
+    runtime.review_counterparty = review_step
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    record, counts = _attempt(client, cid, anchor)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    original = name == "original_role_cells"
+    assert len(investigation) == (3 if original else 2)
+    if original:
+        assert record["outcome"] == "undecided"
+        assert counts["review_terminal_matched"] == counts["review_cited"] == 1
+        assert investigation[1]["messages"] == investigation[2]["messages"]
+        assert "tools" not in investigation[2] and "json_schema" in investigation[2]
+    else:
+        assert (record["outcome"], record["reason"]) == ("failed", "investigation_unserved")
+        assert not counts.get("review_terminal_matched") and not counts.get("review_cited")

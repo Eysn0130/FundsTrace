@@ -42,7 +42,7 @@ from .evidence import Unavailable as EvidenceUnavailable
 # v5: discard mixed submissions after evidence and require a fresh constrained final answer.
 # v6: the investigator receives the original first packet and its explicit omissions.
 # v7: all forms of final hand-in share one correction.
-VERSION = "investigate-v8"
+VERSION = "investigate-v9"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",
@@ -332,7 +332,7 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
     model chooses a tool and its target, never the case or the original.
     The receipt of a call keeps what the product-run steps keep."""
     from .. import official_review_wire as wire
-    from .evidence import SEEN_FULL, Seen
+    from .evidence import OriginalCells, SEEN_FULL, Seen
 
     errors = _argument_errors() if errors is None else tuple(errors)
     # The records this review has seen: those its results cite. A handle may name only these.
@@ -366,6 +366,9 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
                        "finding_sha256": _digest(finding.text),
                        "numbers": _receipt_numbers(finding.numbers), "cited": places,
                        "truncated": finding.truncated}
+            if (isinstance(finding, OriginalCells) and places and not finding.truncated
+                    and not finding.numbers.get("refused") and finding.text.strip()):
+                summary["original_cells"] = len(places)
             # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
             while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
                 summary["cited"] = summary["cited"][:-1]

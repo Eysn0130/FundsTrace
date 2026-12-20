@@ -13,7 +13,7 @@ from .. import case_database_review, model_runtime, official_review_wire, trace_
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_pair, gates, investigate, procedures, queue, registry, review
-from .evidence import Unavailable
+from .evidence import OriginalCells, Unavailable
 
 # A routing threshold alone never grants permission to publish: only an entry of
 # `calibration.ENTRIES` for the checked unit does, after its held-out run.
@@ -58,7 +58,9 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                     if name == case_database_review.DRILL_TOOL:
                         counts["review_sql_originals"] += finding.numbers.get("original_rows", 0)
                     counts["review_sql_truncated"] += int(finding.truncated)
-            elif finding.cited:
+            # Ledger questions count delivered observation rows. A role
+            # inquiry must return the physical candidate and its own cell.
+            elif finding.cited and (inquiry is None or isinstance(finding, OriginalCells) and not finding.truncated):
                 counts["review_source_reads"] += 1
             reads.append((name, sha256(finding.text.encode()).hexdigest(), finding.cited))
             return finding

@@ -215,6 +215,8 @@ class _ReviewExchange:
                 from .decisions.investigate import ReviewTool
                 if (self.call is not None and isinstance(self.product.get(self.call.name), ReviewTool)
                         and summary.get("cited") and not summary.get("truncated")
+                        and type(summary.get("original_cells")) is int
+                        and summary["original_cells"] == len(summary["cited"]) and "cited_total" not in summary
                         and isinstance(summary.get("numbers"), dict) and not summary["numbers"].get("refused")
                         and summary.get("tool") == receipt.get("tool")
                         and summary.get("finding_sha256") == receipt.get("result_sha256")):

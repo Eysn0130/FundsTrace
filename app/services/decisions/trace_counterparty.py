@@ -315,7 +315,14 @@ def _role_cells(prepared, active):
         text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": cells})
         if len(text) > evidence_trace.LIST:
             raise evidence.Unavailable("input_over_budget")
-        return evidence.Finding(text, {"cells": len(cells)}, tuple((*row.place, c[0]) for c in cells), False)
+        places = tuple((*row.place, c[0]) for c in cells)
+        # The candidate and the independently bound own identifier must
+        # both be in the same actual delivery, not just read internally.
+        values = {f"C{column}" for column, _, value in cells if value is not None and str(value).strip()}
+        if (f"C{row.candidate}" not in values or not values.intersection(fresh.own_codes)
+                or len(cells) != len(granted) or {c[0] for c in cells} != granted):
+            raise evidence.Unavailable("binding_invalid")
+        return evidence.OriginalCells(text, {"cells": len(cells)}, places, False)
 
     return evidence.Tool(evidence_trace.LIST, read, "从同一份原件重读本行标出号码、本方账号或卡号和收付标志的原格。",
                          {"type": "object", "properties": {}, "required": [], "additionalProperties": False})

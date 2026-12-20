@@ -300,7 +300,7 @@ def _original():
 
     def read(_binding, args):
         ran.append(args["target"])
-        return evidence.Finding("合成原格", {}, (("table.csv", 2, 1),), False)
+        return evidence.OriginalCells("合成原格", {}, (("table.csv", 2, 1),), False)
 
     tool = evidence.Tool(300, read, "读本题原格", _schema())
     [lent] = investigate.as_review_tools({GROUP: tool}, {GROUP: tool.target_schema}, {})
