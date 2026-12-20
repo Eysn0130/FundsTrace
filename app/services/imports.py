@@ -4743,7 +4743,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not defer_projection:
         removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
         from . import tracing
-        changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+        changed = tracing.changed_records(case_id, batch_id)
         touched = {account for item in changed for account in item["accounts"]}
         db.x("delete from tracked_flows where case_id=? and flow_id in "
              "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])

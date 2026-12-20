@@ -78,6 +78,45 @@ def unsettled(case_id, point, source_sql, params, end=None):
 _SECONDS = re.compile(r"\d{1,2}[:：时]\d{1,2}[:：分]\d{1,2}")
 
 
+def _registered_seconds(locator, entries, stamp):
+    """Replay only the transaction cells retained for this physical row.
+    The registered parser must recognize the header and reproduce the
+    posting start before a numeric or dotted clock can narrow its minute.
+    """
+    from .services.import_row_clock import _clock_digits
+
+    profile = locator.get("profile")
+    if (profile not in table_import.TIME_ROLE_PROFILES or profile in table_import.CSV_REPORTED_HEADER_PROFILES
+            or not entries or stamp is None or stamp.tzinfo is not None or stamp.time() == time.min
+            or any(e["role"] != "transaction" or e["basis"] != "source_wall_clock" for e in entries)
+            or not table_time_formats.validate_source_time_evidence(locator["time_evidence"])):
+        return False
+    headings = [e["column"] for e in entries]
+    raw = [e["raw"] for e in entries]
+    candidates = table_import._candidates(headings, profile)
+    active = {field: [dict(item, source_name=headings[item["index"]]) for item in candidates.get(field, ())
+                      if item.get("time_role") == "transaction"] for field in ("trade_time", "time_part")}
+    parts, issues = {}, []
+    times = table_import._financial_times(
+        raw, active, issues, source_parts=parts,
+        compact_dated_clock=profile == table_import.COMPACT_DATED_CLOCK_PROFILE)
+    if issues or set(times) != {stamp} or len(parts) != len(entries):
+        return False
+    for items in active.values():
+        for item in items:
+            index = item["index"]
+            kind = parts[index][0]
+            if kind == "date":
+                continue
+            # Normalize dotted clocks and also retain a Chinese minute
+            # as a minute. Bare digits require a proved split clock;
+            # compact datetimes retain the single-cell guard below.
+            value = raw[index] if kind == "clock" else table_time_formats.plain_time(raw[index])
+            if value and _clock_digits(value, item) >= 0:
+                return True
+    return False
+
+
 def _conflict(supports):
     """Intersect comparable source intervals. A date or minute cannot erase disjoint seconds.
 
@@ -98,9 +137,11 @@ def _conflict(supports):
                 low = transaction_time.parsed(cell["utc"])
             elif cell["basis"] == "source_wall_clock":
                 low = table_import._time(cell["wall_clock"], compact_dated_clock=True)
-                if low is None and days and (clock := table_financial.clock(cell["wall_clock"])) is not None:
-                    low = days[0].replace(hour=clock.hour, minute=clock.minute, second=clock.second,
-                                          microsecond=clock.microsecond)
+                if low is None and days:
+                    clock = table_financial.clock(cell["wall_clock"]) or table_import._plain_clock(cell["wall_clock"])
+                    if clock is not None:
+                        low = days[0].replace(hour=clock.hour, minute=clock.minute, second=clock.second,
+                                              microsecond=clock.microsecond)
             else:
                 continue
             if low is None:
@@ -108,7 +149,7 @@ def _conflict(supports):
             if table_import._date_only(cell["raw"]) or low.tzinfo is None and low.time() == time.min:
                 high = low.replace(hour=23, minute=59, second=59, microsecond=999999)
             elif (not low.second and not low.microsecond and not _SECONDS.search(cell["wall_clock"])
-                  and not (len(cells) == 1 and writes_seconds(locator, stamp=low))):
+                  and not writes_seconds(locator, stamp=low)):
                 high = low.replace(second=59, microsecond=999999)
             else:
                 high = low if low.microsecond else low.replace(microsecond=999999)
@@ -126,7 +167,7 @@ def evidence(case_id, ids):
     ids = sorted(set(map(int, ids)))
     for offset in range(0, len(ids), CHUNK):
         links = db.q_raw("""
-            select fs.flow_id,fs.source_id,fs.source_row
+            select fs.flow_id,fs.source_id,fs.source_row,s.parser_version
             from flow_sources fs
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
@@ -137,8 +178,8 @@ def evidence(case_id, ids):
             [case_id, ids[offset:offset + CHUNK]])
         by_source = {}
         for link in links:
-            by_source.setdefault(link["source_id"], {})[link["source_row"]] = link["flow_id"]
-        for source, positions in by_source.items():
+            by_source.setdefault((link["source_id"], link["parser_version"]), {})[link["source_row"]] = link["flow_id"]
+        for (source, profile), positions in by_source.items():
             for row in db.q_raw("""
                     select record_no,
                         json_extract_string(details_json,'$.source_time_evidence') time_evidence,
@@ -148,7 +189,7 @@ def evidence(case_id, ids):
                       and record_no in (select unnest(?::bigint[]))""",
                     [case_id, source, min(positions), max(positions), list(positions)]):
                 key = positions[row.pop("record_no")]
-                found.setdefault(key, []).append({"flow_id": key, **row})
+                found.setdefault(key, []).append({"flow_id": key, "profile": profile, **row})
     return {key: items[0] if len(items) == 1 else {
         "flow_id": key, "clock_supports": items, "clock_conflict": _conflict(items)}
         for key, items in found.items()}
@@ -169,6 +210,10 @@ def writes_seconds(locator, *, stamp=None):
     evidence = json.loads(raw)
     entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
     if any(not isinstance(entry.get("raw"), str) or _SECONDS.search(entry["raw"]) for entry in entries):
+        return True
+    if (stamp is not None and evidence.get("ordinary_time_role") == "transaction"
+            and any(":" not in entry["raw"] and not table_import._date_only(entry["raw"]) for entry in entries)
+            and _registered_seconds(locator, entries, transaction_time.parsed(stamp))):
         return True
     if stamp is None or len(entries) != 1:
         return False

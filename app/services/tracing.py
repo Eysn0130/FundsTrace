@@ -875,11 +875,19 @@ def affirmed(case_id, canvas_id, flow_ids):
 NARROW = True
 
 
-def changed_records(case_id, where, params):
-    """The accounts and times of records an import added or a withdrawal is about to remove."""
+def changed_records(case_id, batch_id):
+    """The batch changes support even if no observation appears or disappears.
+
+    On withdrawal the storage owner may already have moved and the operation
+    is inactive, but its links are still present until the batch is removed.
+    Both directions and automatic requests use the same affected windows.
+    """
     from app import transaction_time
-    rows = db.q(f"""select payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
-        from effective_flows where case_id=? and {where}""", [case_id, *params])
+    rows = db.q("""select payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+        from effective_flows where case_id=? and (batch_id=? or id in (
+            select fs.flow_id from flow_sources fs
+            join import_source_operations op using(case_id,source_id)
+            where fs.case_id=? and op.batch_id=?))""", [case_id, batch_id, case_id, batch_id])
     return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
              "zoned": row["trade_time_utc"] is not None} for row in rows]
 
@@ -1112,7 +1120,7 @@ def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
 
     Returns how many automatically drawn steps it took off the canvas."""
-    changed = changed_records(case_id, "batch_id=?", [batch_id])
+    changed = changed_records(case_id, batch_id)
     if guard := _journal_changes(case_id, batch_id):
         changed.append({"accounts": guard, "clock": None, "zoned": False})
     return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
@@ -1131,10 +1139,10 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     of 88545dc)."""
     gone = set(map(int, flow_ids))
     guard = _journal_changes(case_id, batch_id)
-    if not gone:
-        return rederive(case_id, guard) if guard else 0
     if guard and changed is not None:
         changed = [*changed, {"accounts": guard, "clock": None, "zoned": False}]
+    if not gone:
+        return rederive(case_id, set(accounts) | guard, changed=changed)
     affected = []
     for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
         if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):

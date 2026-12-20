@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v6``).
+"""Which identifiers name one ledger (``ledger-identity-v7``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -45,7 +45,8 @@ from . import balance_chain, counterparty
 # v4: recheck previously stored v3 comparisons, including formerly folded legs.
 # v5: recheck bank ID conflicts and postings linked through partial exports.
 # v6: intersect all active clock supports and require proof throughout each currency book.
-POLICY = "ledger-identity-v6"
+# v7: replay source-clock precision, independent peer keys and retired trace requests.
+POLICY = "ledger-identity-v7"
 
 
 class Bar(NamedTuple):
@@ -602,11 +603,13 @@ _OWN = """select id,self_account k,raw_self_account raw_k,coalesce(trim(trade_no
         case when payee_account=self_account and payer_account<>self_account then 1
              when payer_account=self_account and payee_account<>self_account then -1 end dir,
         coalesce(case when payee_account=self_account then raw_payer_account else raw_payee_account end,'') counter,
+        coalesce(case when payee_account=self_account then payer_account else payee_account end,'') peer_key,
         case when payee_account=self_account then payer_name else payee_name end counter_name,
         trim(coalesce(self_name,'')) own_name
     from ledger_key_flows where case_id=? and coalesce(self_account,'')<>''"""
-# What makes two records one leg, and a compact key of it for the first pass over a case.
-_MOVEMENT = "trade_time,trade_time_utc,amount,currency,balance,dir,counter"
+# Compare only endpoints established before this reading (ledger_key_flows).
+# Keep the original counter spelling for detecting prints and choosing the displayed record.
+_MOVEMENT = "trade_time,trade_time_utc,amount,currency,balance,dir,peer_key"
 _LEG = "serial," + _MOVEMENT
 _COUNTED = "trade_time is not null and balance is not null and amount>0 and dir is not null"
 
@@ -716,7 +719,7 @@ def _leg(row, minutes):
     stamp = row["trade_time_utc"] or row["trade_time"]
     return Leg(row["serial"] or None, balance_chain.clock(stamp, row["trade_time_utc"] is not None),
                row["dir"], row["amount"], row["balance"], row["currency"],
-               row["counter"] if counterparty.given(row["counter"]) else "", row["id"] not in minutes)
+               row["peer_key"] if counterparty.given(row["peer_key"]) else "", row["id"] not in minutes)
 
 
 def _query(sql, params=None):
@@ -1785,12 +1788,14 @@ def retire_obsolete():
           and coalesce(s.policy,'')<>?""", [reading, reading + _RETIRING])
     if not rows:
         return
-    drawings = {r["case_id"] for r in db.q_raw("select distinct case_id from trace_requests where drawn_ids<>'[]'")}
+    # A former minute-only decision may now prove a destination. Include
+    # pending requests even when neither a drawing nor a ledger pair existed.
+    requests = {r["case_id"] for r in db.q_raw("select distinct case_id from trace_requests")}
     compared = {r["case_id"] for r in db.q_raw("""select case_id from ledger_identity_pairs
         union select case_id from ledger_identities union select case_id from ledger_leg_folds""")}
     for row in rows:
         case_id, previous = row["case_id"], row["policy"]
-        if case_id not in drawings and case_id not in compared:
+        if case_id not in requests and case_id not in compared:
             # A completed empty reading has nothing to retire. Preserve
             # unrelated revisions and failure/retry marks.
             if previous and previous.startswith("ledger-identity-") and row["print"] == "0:None" and not row["recheck"]:

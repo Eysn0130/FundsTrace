@@ -229,28 +229,33 @@ def test_manual_judgment_and_unrelated_case_survive_a_mode_change(client, databa
     assert _stats(client, other, 6, "427.00") == untouched
 
 
-@pytest.mark.parametrize("manual", [False, True])
-def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, database, make_case, monkeypatch, manual):
+@pytest.mark.parametrize("manual,sender,reported", [
+    (False, THIRD, ACCOUNT), (True, THIRD, ACCOUNT), (True, THIRD, THIRD), (True, ACCOUNT, ACCOUNT),
+])
+def test_only_the_mirror_depending_on_the_join_expires_before_refresh(
+        client, database, make_case, monkeypatch, manual, sender, reported):
     cid = make_case()
     for key in (ACCOUNT, THIRD):
         register(client, cid, _book(key + ".csv", "本方账号", key, _busy(6), holder="乙"))
-    # A later payment is in THIRD's ledger. C's receipt names ACCOUNT.
-    # They match only while the two numbers are proved one ledger.
+    # Only a mismatch between the two original payers needs the join.
+    sides = []
+    dependent = sender != reported
     for own in (B, C):
-        data = main_book(own, "2026-01-05").replace(B.encode(), (THIRD if own == B else ACCOUNT).encode())
+        data = main_book(own, "2026-01-05").replace(B.encode(), (sender if own == B else reported).encode())
         if own == B:
             head, *lines = data.decode().splitlines()
             balances = ["20071.00", "19971.00", "19972.00"]
             data = ("\n".join([head, *(line.rsplit(",", 1)[0] + "," + value
                                       for line, value in zip(lines, balances, strict=True))]) + "\n").encode()
-        register(client, cid, (own + ".csv", data))
+        source = register(client, cid, (own + ".csv", data))
+        sides.append(str(source["rows"][3]["flow_id"]))
     # A second payment has its own two-ledger proof and still counts once.
     register(client, cid, payer_ledger("2026-01-06 10:00:00", numbered=True))
     register(client, cid, payee_ledger("2026-01-06 10:00:03", numbered=True))
     assert account_identity.wait_idle(30)
     if manual:
-        ids = rows_by(client, cid)
-        p, q = ids[THIRD, C, "100.00"], ids[ACCOUNT, C, "100.00"]
+        p, q = sides
+        assert p != q
         view = track_all(client, cid)
         group = next(item for item in modal_groups(client, cid, p) if set(item["member_ids"]) == {p, q})
         name_pair(client, cid, group, p, q, "same", view["analysis_revision"]).raise_for_status()
@@ -259,6 +264,7 @@ def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, da
         assert len(decision) == 1 and decision[0]["verdict"] == "same"
         before = graph(client, cid)
     old = _stats(client, cid, 12, "760.00")
+    split = (19, "1287.00") if dependent else (18, "1187.00")
     _reopen(database, monkeypatch, "off")
     waiting, release = Event(), Event()
 
@@ -271,19 +277,20 @@ def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, da
         startup = pool.submit(account_identity.ensure_all)
         try:
             assert waiting.wait(10)
-            assert _stats(client, cid, 19, "1287.00") != old
+            assert _stats(client, cid, *split) != old
             if manual:
                 assert _export(client, cid, before).status_code == 409
-                _workbook(client, cid, graph(client, cid), 19, "1287.00", 20)
-                assert not db.q_raw("select 1 from mirror_group_members where case_id=? and flow_id in (?,?)",
-                                    [cid, p, q])
+                _workbook(client, cid, graph(client, cid), *split, 20)
+                members = db.q_raw("select flow_id from mirror_group_members where case_id=? and flow_id in (?,?)",
+                                   [cid, p, q])
+                assert len(members) == (0 if dependent else 2)
                 [answer] = modal_groups(client, cid, p)
-                assert answer["verdict"] == "same" and answer["facts"]["dormant"]
+                assert answer["verdict"] == "same" and bool(answer["facts"].get("dormant")) == dependent
         finally:
             release.set()
         startup.result(timeout=30)
     assert account_identity.wait_idle(30)
-    _stats(client, cid, 19, "1287.00")
+    _stats(client, cid, *split)
     if manual:
         _reopen(database, monkeypatch, "on")
         account_identity.ensure_all()
@@ -395,3 +402,53 @@ def test_an_automatic_step_is_reported_only_after_restored_books_settle(client, 
         else:
             assert step["withdrawn"] == step["basis"] == "no_record_after"
             _workbook(client, case, graph(client, case), 1, "42.00", 1)
+
+
+@pytest.mark.parametrize("direction", ["target", "source", "auto"])
+def test_traced_step_follows_clock_support_without_losing_a_flow(client, database, make_case, monkeypatch, direction):
+    from test_cross_source_support import supports
+    from test_proven_destinations import statement
+
+    cid = make_case()
+
+    def credit(name, stamp):
+        return register(client, cid, (name, statement(A, ("2026-03-02 " + stamp, B, "进", "100.00"))))
+
+    minute = credit("minute.csv", "10:00")
+    precise = credit("second.csv", "10:00:00")
+    debit = register(client, cid, ("out.csv", statement(A, ("2026-03-02 10:00:20", C, "出", "100.00"))))
+    incoming, outgoing = (str(source["rows"][2]["flow_id"]) for source in (minute, debit))
+    assert account_identity.wait_idle(30) and supports(client, cid, incoming) == 2
+    automatic = direction == "auto"
+    anchor = outgoing if direction == "source" else incoming
+    for key in ((A, C) if automatic else (A,)):
+        client.post("/api/main-accounts", json={"case_id": cid, "account": key}).raise_for_status()
+    if not automatic:
+        assert trace(client, cid, anchor, direction)["decision"]["status"] == "proven"
+    before = graph(client, cid)
+    both = {int(incoming), int(outgoing)}
+    assert set(before["tracked_ids"]) == both
+    response = client.delete(f"/api/batches/{precise['batch_id']}", params={"case_id": cid}).raise_for_status().json()
+    assert response.get("trace_withdrawn") == ({"steps": 1} if automatic else None)
+    assert account_identity.wait_idle(30) and supports(client, cid, incoming) == 1
+    assert _export(client, cid, before).status_code == 409
+    for cold in (False, True):
+        if cold:
+            _reopen(database, monkeypatch, "on")
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(30)
+        view = graph(client, cid)
+        assert set(view["tracked_ids"]) == (set() if automatic else {int(anchor)})
+        assert view["analysis_revision"] == _stats(client, cid, 2, "200.00")
+        [step] = review(client, cid, anchor)["review"]["trace_steps"]
+        assert step["rule"] == "order_unknown"
+        if automatic:
+            assert step["withdrawn"] == "order_unknown"
+        else:
+            _workbook(client, cid, view, 1, "100.00", 1)
+        assert "trace_withdrawn" not in client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status().json()
+    credit("again.csv", "10:00:00")
+    assert account_identity.wait_idle(30) and supports(client, cid, incoming) == 2
+    restored = graph(client, cid)
+    assert set(restored["tracked_ids"]) == both
+    _workbook(client, cid, restored, 2, "200.00", 2)

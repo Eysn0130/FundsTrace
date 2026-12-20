@@ -1,5 +1,5 @@
 """Synthetic statement copies through preview, commit and the ordinary case readers."""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -282,8 +282,8 @@ def test_a_stored_conflicting_spelling_is_retired_before_first_read(client, data
     assert graph(other)["analysis_revision"] == intact_revision
 
 
-@pytest.mark.parametrize("minute_first", [True, False])
-def test_source_precision_follows_all_remaining_supports(client, database, make_case, minute_first):
+@pytest.mark.parametrize("minute_first,style", [(True, "colon"), (False, "colon"), (True, "dotted"), (False, "split")])
+def test_source_precision_follows_all_remaining_supports(client, database, make_case, minute_first, style):
     from test_cross_source_support import supports
 
     cid = make_case()
@@ -293,6 +293,15 @@ def test_source_precision_follows_all_remaining_supports(client, database, make_
     full = _book("second.csv", "本方账号", ACCOUNT, rows[:60])
     prefix = str(stamp)[:-3].encode()
     minute = "minute.csv", full[1].replace(str(stamp).encode(), prefix)
+    if style == "dotted":
+        full = full[0], full[1].replace(str(stamp).encode(), stamp.strftime("%Y-%m-%d %H.%M.%S").encode())
+    elif style == "split":
+        head, *lines = full[1].decode().splitlines()
+        split = ["交易日期(YYYYMMDD),交易时分秒[HHMMSS]," + head.split(",", 1)[1]]
+        for line in lines:
+            clock, fields = line.split(",", 1)
+            split.append(datetime.fromisoformat(clock).strftime("%Y%m%d,%H%M%S,") + fields)
+        full = full[0], "\n".join([*split, ""]).encode()
     right = [(stamp + timedelta(seconds=1), peer, side, amount, balance, number), *rows[60:]]
     rows[59] = stamp, "", side, amount, balance, ""
     name, middle = _book("middle.csv", "本方账号", CARD, rows)
@@ -358,18 +367,23 @@ def test_currency_proof_cannot_cross_a_book_without_that_currency(client, databa
                 COUNTERS[3], COUNTERS[4 if usd == "different" else 3]]
 
 
-def test_same_currency_movement_without_a_direct_link_keeps_its_two_payees(client, make_case):
+@pytest.mark.parametrize("right,same", [(COUNTERS[4], False), (COUNTERS[3], True), ("6217-0000-0000-0033", True)])
+def test_indirect_movement_uses_only_independently_resolved_payees(client, make_case, right, same):
     cid = make_case()
     rows = _busy(120)
     stamp = rows[-1][0] + timedelta(days=1)
     # Each half independently meets the balance bar against the middle.
     # The last debit is outside its dates, and shares no full leg across
     # the two outer books. The serial and holder alone cannot name its payee.
-    for own, half, peer in ((ACCOUNT, rows[:60], COUNTERS[3]), (THIRD, rows[60:], COUNTERS[4])):
+    for own, half, peer in ((ACCOUNT, rows[:60], COUNTERS[3]), (THIRD, rows[60:], right)):
         debit = stamp, peer, "借", Decimal("100"), rows[-1][4] - 100, "SYN-SAME-999"
         register(client, cid, _book(own + ".csv", "本方账号", own, [*half, debit]))
     register(client, cid, _book("middle.csv", "本方账号", CARD, rows))
     total = sum(row[3] for row in rows) * 2 + 200
+    if same:
+        _check(client, cid, 121, 242, f"{total / 2:.2f}")
+        assert [row[3] for row in _exported(client, cid) if row[1] == "SYN-SAME-999"] == [COUNTERS[3]]
+        return
     _check(client, cid, 242, 242, f"{total:.2f}")
     assert {r["verdict"] for r in db.q_raw(
         "select verdict from standing_ledger_identity_pairs where case_id=?", [cid])} == {"class_counterparty_differs"}

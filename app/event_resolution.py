@@ -243,6 +243,48 @@ def declared_references(case_id, flow_ids):
     return found
 
 
+def _independent_mirrors(case_id, ids):
+    """Keep an existing user fold only if the same pair of representatives
+    still carries the answer on the split books. No rule search at startup."""
+    from . import mirror_pairs
+    candidates = {frozenset((row["flow_id"], row["peer_id"])) for row in db.q_raw("""
+        select flow_id,peer_id from mirror_pairs where case_id=? and rule='decided_same'
+        and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    if not candidates:
+        return set()
+    # A split changes neither source admission nor original amounts.
+    # Use the narrow keys of the previously active representatives and
+    # their remaining observations. _standing would scan every journal
+    # again through the complete effective-flow view at startup.
+    classes = mirror_pairs._Classes(case_id)
+    members = {member for pair in candidates for rep in pair for member in classes.of(rep)}
+    keys = {r["id"]: r for r in db.q_raw("""
+        select * from retiring_ledger_keys(?) where id in (select unnest(?::bigint[]))""",
+        [case_id, sorted(members)])}
+    rows = {}
+    for row in db.q_raw(f"""
+            select f.id,f.amount,f.currency,f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.payer_account raw_payer_account,f.payee_account raw_payee_account,
+                f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL} and f.trade_time is not null valid,
+                exists(select 1 from event_members e where e.case_id=f.case_id and e.flow_id=f.id
+                       and e.status='confirmed') confirmed
+            from flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
+            [case_id, sorted(keys)]):
+        row.update(keys[row["id"]])
+        payer, payee = row["payer_account"], row["payee_account"]
+        row["shaped"] = bool(row["valid"] and payer and payee and payer != payee
+                             and row["self_account"] in (payer, payee))
+        row["basis"] = "utc" if row["trade_time_utc"] is not None else "unqualified"
+        rows[row["id"]] = row
+    decisions = mirror_pairs._decisions(case_id)
+    facts = {pair: fact for pair, fact in mirror_pairs.pair_facts(case_id, decisions, rows).items()
+             if pair <= rows.keys() and all(set(classes.of(flow)) <= rows.keys() for flow in pair)}
+    facts, rows, decisions = mirror_pairs._onto_representatives(case_id, facts, rows, decisions, classes)
+    return {flow for pair in candidates if (fact := facts.get(pair)) and fact[0] == "same"
+            and decisions[fact[1]]["actor"] == "user"
+            and mirror_pairs._applies(pair, fact, rows, decisions, classes) for flow in pair}
+
+
 def retire_ledger_folds(case_id):
     """Detach dependent representatives without running the case-wide
     comparison on the startup connection. Keep the original judgments.
@@ -277,8 +319,11 @@ def retire_ledger_folds(case_id):
             and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, [r["flow_id"] for r in removed]]):
         from . import same_side_pairs
         same_side_pairs.rebuild(case_id)
-    # Drop whole pairs and their actionable groups, including decided_same.
-    # Independent payments on other books and the decisions themselves stay.
+    # Touching a displaced number does not necessarily depend on its alias.
+    # Recheck after the same-side split, before retiring the rest as whole pairs.
+    ids = sorted(affected - _independent_mirrors(case_id, ids))
+    if not ids:
+        return
     db.x("""delete from mirror_pairs where case_id=$cid and
           (flow_id in (select unnest($ids::bigint[])) or peer_id in (select unnest($ids::bigint[])))""",
          {"cid": case_id, "ids": ids})
