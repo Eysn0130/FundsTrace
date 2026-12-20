@@ -37,7 +37,7 @@ from app import identity_complement as identity_reading
 from app import same_ledger_repeat
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
-from . import import_column_decision, import_ready_evidence
+from . import import_bank_roles, import_column_decision, import_ready_evidence
 from .main_accounts import detect_without_own_column, mark_automatic
 
 
@@ -1921,14 +1921,18 @@ def _reject_nonposting_amount_mapping(columns, mapping, profile):
         raise ServiceError(422, "invalid_mapping", "折算或转入转出相关金额原列不能用作原报金额、余额或来源币种")
 
 
-def _table_mapping(mode, mapping, columns, *, profile, reject_nonposting_amounts=False):
+def _invalid_bank_mapping():
+    return ServiceError(422, "invalid_mapping", "银行名称、开户行和账号或卡号须按各自原列核对")
+
+
+def _table_mapping(mode, mapping, columns, *, profile, check_column_roles=False):
     fields = table_import.mapping_fields(profile)
     if (mode not in ("A", "B") or not isinstance(mapping, dict)
             or any(key not in fields or not isinstance(value, str)
                    or not value or value not in columns for key, value in mapping.items())):
         raise ServiceError(422, "invalid_mapping", "表格映射字段不存在或不明确，请重新预览")
     _reject_document_number_mapping(mapping)
-    if reject_nonposting_amounts:
+    if check_column_roles:
         _reject_nonposting_amount_mapping(columns, mapping, profile)
     return dict(mapping)
 
@@ -2930,16 +2934,14 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             directions, amounts = table_import.stored_direction_alternative_labels(columns, profile)
             chosen_mapping = {field: column for field, column in chosen_mapping.items()
                               if not (column in directions and field != "direction" or field == "direction" and column in amounts)}
-        if (chosen_mapping is not None and profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
-                and not _stored_bank_name_policy(request) and body.mapping == frozen_mapping
-                and chosen_mapping.get("counter_bank") in table_import.stored_counter_bank_name_columns(columns, profile)):
-            # Refresh a retained old selection on the same physical column.
-            # Only the proved bank name is kept; other manual choices survive.
-            chosen_mapping = {field: column for field, column in chosen_mapping.items() if field != "counter_bank"}
         refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
         if refresh_tab_bank_role:
             profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
         with _source(session, snapshot=True) as source:
+            if layout:
+                _check_layout_roles(session, source, request[import_ready_evidence._KEY], layout, profile,
+                                    applying=apply_physical_layout)
+                source.seek(0)
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
                     table_import.reported_endpoint_repreview_profile(source, session["suffix"], structure_reading=True))
@@ -2957,7 +2959,14 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
                                                      or body.mapping != frozen_mapping)
             if is_table and not layout:
-                _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                _table_mapping(body.mode, chosen_mapping, columns, profile=profile, check_column_roles=True)
+                conflicts = import_bank_roles.conflicts(chosen_mapping, columns, profile)
+                if conflicts:
+                    if body.mapping != frozen_mapping:
+                        raise _invalid_bank_mapping()
+                    # Only an unchanged old selection may be repaired. Let the
+                    # parser rebuild the conflicting fields from each region.
+                    chosen_mapping = {k: v for k, v in chosen_mapping.items() if k not in conflicts}
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY
@@ -3986,21 +3995,25 @@ def _run(import_id, prepared=None, *, defer_events=False):
             journal_records.close()
 
 
-def _check_saved_layout_amount_roles(session, manifest, layout, profile):
-    """A previously ready physical selection may predate the amount-role check."""
+def _check_layout_roles(session, snapshot, manifest, layout, profile, *, applying=False, commit=False):
+    """Check every physical selection before saving or reusing a confirmed layout."""
     members = {entry["scope"]["member_path"]: entry for entry in manifest.get("layout_members", ())}
-    with _source(session, snapshot=True) as snapshot:
-        for region in layout["regions"]:
-            entry = members.get(region["member_path"])
-            if entry is None:
-                raise ServiceError(409, "preview_changed", "已核证表区的物理范围已失效，请重新预览")
-            row = region["header_row"]
-            cells = import_ready_evidence._cells(snapshot, session, entry, {row}, profile, for_layout=True)[row]
+    for region in layout["regions"]:
+        entry = members.get(region["member_path"])
+        if entry is None:
+            raise ServiceError(409, "preview_changed", "已核证表区的物理范围已失效，请重新预览")
+        row = region["header_row"]
+        cells = import_ready_evidence._cells(snapshot, session, entry, {row}, profile, for_layout=True)[row]
+        if any(not 1 <= column <= len(cells) for column in region["mapping"].values()):
+            raise ServiceError(409, "preview_changed", "已核证表区的物理范围已失效，请重新预览")
+        if import_bank_roles.layout_conflicts(region["mapping"], cells, profile):
+            if applying:
+                raise _invalid_bank_mapping()
+            raise ServiceError(409, "preview_changed", "银行字段与原列职责冲突，请重新确认物理表区")
+        if commit:
             columns = table_import._columns([cell["value"] for cell in cells], profile)
-            if any(not 1 <= column <= len(columns) for column in region["mapping"].values()):
-                raise ServiceError(409, "preview_changed", "已核证表区的物理范围已失效，请重新预览")
             mapping = {field: columns[column - 1] for field, column in region["mapping"].items()}
-            _table_mapping(region["mode"], mapping, columns, profile=profile, reject_nonposting_amounts=True)
+            _table_mapping(region["mode"], mapping, columns, profile=profile, check_column_roles=True)
 
 
 def _previous_ordinary_money(session, stored, profile):
@@ -4079,18 +4092,16 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
-        request.pop(key)
+    request.pop(key, None)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
-    if _bank_name_mapping_present(plan):
-        request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif (key not in request and not plan["rows"]
-          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
-        # A current preview can check a bank-name heading without selecting
-        # a role for it. Replay that decision for a source-only receipt.
-        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+    if import_bank_roles.plan_conflicts(plan):
+        raise _invalid_bank_mapping()
+    if _bank_name_mapping_present(plan) or import_bank_roles.has_reported_name(plan["columns"], profile):
+        # An unselected name is still checked. A source-only preview must
+        # not acquire new postings at commit, even for a recognized name.
+        request[key] = table_import.COUNTER_BANK_NAME_POLICY if plan["rows"] else _BANK_NAME_SOURCE_ONLY_POLICY
 
 
 def _ordinary_direction_alternatives(session, request, profile):
@@ -4147,11 +4158,13 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
         _close_staging(parsed)
 
 
-def _old_bank_name_ready_changed(session, stored, profile, columns):
+def _old_bank_name_ready_changed(session, stored, profile, columns, mapping):
+    if import_bank_roles.conflicts(mapping, columns, profile):
+        return True
     if (_stored_bank_name_policy(stored) or profile == table_import.COUNTER_BANK_NAME_TAB_PROFILE
             or profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES):
         return False
-    if table_import.stored_counter_bank_name_columns(columns, profile):
+    if import_bank_roles.has_reported_name(columns, profile):
         return True
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
     if len(members) == 1 and len(members[0]["scope"]["header_rows"]) == 1:
@@ -4388,7 +4401,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if (_old_direction_alternatives_changed(session, stored, profile, columns)
                         or _stored_direction_alternatives(stored) and revision is None):
                     raise ServiceError(409, "preview_changed", "请按同一原件的当前预览核对收付标志和交易金额")
-                if _old_bank_name_ready_changed(session, stored, profile, columns):
+                if _old_bank_name_ready_changed(session, stored, profile, columns, mapping):
                     raise ServiceError(409, "preview_changed", "请用同一原件重新核对对方银行名称的用途")
                 if (surface == "v1" and _stored_bank_name_policy(stored) and stored.get(import_ready_evidence._KEY)
                         and revision is None):
@@ -4406,7 +4419,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if _needs_currency_repreview(session, stored, columns, profile, manifest):
                     raise ServiceError(409, "preview_changed", "旧准备须按同一原件重新核对币种与金额尺度")
                 if layout:
-                    _check_saved_layout_amount_roles(session, manifest, layout, profile)
+                    with _source(session, snapshot=True) as snapshot:
+                        _check_layout_roles(session, snapshot, manifest, layout, profile, commit=True)
             if session["suffix"] == ".zip" and not is_table and (body.mode != "B" or mapping != feedback_import.MAPPING):
                 raise ServiceError(422, "fixed_feedback_mapping", "资金反馈包的格式规则不可更改，请重新预览")
             request = _request(body, mapping)
