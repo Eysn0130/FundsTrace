@@ -104,6 +104,7 @@ class Binding:
     root: Path
     created_at: str
     session: str = field(repr=False)
+    page_binding: str = field(repr=False)
     head: str | None
     sequence: int
 
@@ -114,10 +115,11 @@ def _current(root):
         raise Unavailable("No active case library")
     with owner.lock:
         session = owner.active["session"]
-        if not session or owner.root != root or owner.active["scope"] != "case" or not owner.valid():
+        page = owner.active.get("page_binding")
+        if not session or not page or owner.root != root or owner.active["scope"] != "case" or not owner.valid():
             raise Unavailable("Case binding changed")
         version = library.state(root)
-        return Binding(root, owner.active["case"]["created_at"], session, version["head"], version["sequence"])
+        return Binding(root, owner.active["case"]["created_at"], session, page, version["head"], version["sequence"])
 
 
 def bind(case):
@@ -205,13 +207,22 @@ def wiki_page(case, ref, *, binding=None):
         visible = {p["slug"] for p in published}
         if len(visible) != len(published):
             raise ValueError("Ambiguous Wiki page")
-        # A navigation page must not enumerate unpublished pages. Only the requested
-        # body needs Markdown parsing; a code example elsewhere must not start Node.
-        pages = [{**p, "content": p["content"] if name in (p["slug"], p["title"]) else "",
-                  **{k: [s for s in p.get(k) or [] if s in visible] for k in ("in_links", "out_links")}}
+        # Resolve only a unique engine slug, never a case variant of a title.
+        if name not in visible and not any(p["title"] == name for p in published):
+            folded = review.folded_slug(name)
+            aliases = [slug for slug in visible if review.folded_slug(slug) == folded]
+            if len(aliases) == 1:
+                name = aliases[0]
+        # Let the reader repair unique outbound aliases and their backlinks
+        # before discarding dangling links. Never parse other bodies or drafts.
+        pages = [{**p, "content": p["content"] if name in (p["slug"], p["title"]) else ""}
                  for p in published]
         pages = review.project({**view, "pages": pages}, folder, allow_helper=False)["pages"]
         matches = [p for p in pages if p["slug"] == name] or [p for p in pages if p["title"] == name]
         if len(matches) != 1:
             return None
-        return {key: matches[0].get(key) for key in ("slug", "title", "content", "out_links", "in_links")}
+        page = matches[0]
+        visible = {p["slug"] for p in pages}
+        return {**{key: page[key] for key in ("slug", "title", "content")},
+                **{key: [slug for slug in page.get(key) or [] if slug in visible]
+                   for key in ("out_links", "in_links")}}

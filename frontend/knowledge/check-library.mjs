@@ -1,5 +1,8 @@
 // Uses the JSDOM locked by the frontend package. All examples are synthetic.
 import {createRequire} from 'node:module'
+import {readFileSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
+import {build} from 'vite'
 import assert from 'node:assert/strict'
 import {readingText,matchRanges,snippet,passageText} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
@@ -123,5 +126,90 @@ test('navigation_superseded_click',()=>assert.deepEqual(located,[]))
 window.FundsKnowledgeLocate('7',event)
 await Promise.resolve()
 test('fresh_click',()=>assert.deepEqual(located,[['7',{scope:'general',locator}]]))
+// Exercise the real desk bundle and history dialogs with a synthetic HTTP boundary.
+// Only layout, native popovers and modal presentation are stubbed in JSDOM.
+const {window:w}=new JSDOM('<section id="desk"></section>',{url:origin,runScripts:'outside-only',pretendToBeVisual:true})
+const host=w.document.querySelector('#desk'),handlers={},requests=[],notices=[]
+const manifest={allowed:true,scope:'case',seq:1,case_name:'合成资料',draft_context:'ctx',embedding:true,
+  history:[{names:['合成资料'],pages:0,edges:0}],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
+  reading:{font:15,widths:{},model:'9b'},view:{documents:[],pages:[],graph:{nodes:[],edges:[]}}}
+const reply=(data,status=200)=>Response.json(data,{status})
+const pending=Promise.withResolvers()
+let expired=false
+Object.assign(w,{FTKB:{host,handlers,window:'test'},FundsAppNavigation:{page:'knowledge'},
+  FundsFeedback:{notify:item=>notices.push(item)},caseContext:()=>({caseId:'7',generation:1}),isCurrentCase:()=>true,
+  TextDecoder,TextEncoder,ResizeObserver:class {observe(){} disconnect(){}},
+  async fetch(path,init){
+    const op=path.split('/').at(-1),body=JSON.parse(init.body)
+    requests.push({op,...body})
+    if(op==='bind')return reply({...manifest,session:'s'+body.request,page_binding:'p'+body.request})
+    if(op==='status')return reply({busy:false})
+    if(op==='usage')return reply({versions:1})
+    if(op==='reading')return reply(manifest.reading)
+    if(expired)return Response.json({detail:'会话已失效'},{status:409,headers:{'X-FTKB-Binding':'expired'}})
+    if(op==='rollback'&&body.session==='s1')return pending.promise
+    if(op==='rollback')return reply({...manifest,seq:2,history:[],redo:true,restorable:1})
+    if(op==='restore')return reply({...manifest,seq:3})
+    throw Error('Unexpected request '+op)
+  }})
+w.HTMLElement.prototype.hidePopover=()=>{}
+w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+w.HTMLDialogElement.prototype.close=function(){this.open=false}
+w.eval(readFileSync(new URL('../../static/knowledge/marked.umd.js',import.meta.url),'utf8'))
+const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
+  logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
+  build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
+w.eval(desk[0].output.find(x=>x.type==='chunk').code)
+const until=async (find)=>{
+  for(let i=0;i<200;i++){
+    const value=find()
+    if(value)return value
+    await new Promise(resolve=>setTimeout(resolve,10))
+  }
+  throw Error('Desk did not reach the expected state: '+host.shadowRoot.textContent.slice(0,190))
+}
+const press=async label=>(await until(()=>[...host.shadowRoot.querySelectorAll('button')].find(b=>
+  (b.getAttribute('aria-label')||b.textContent.trim())===label))).click()
+handlers.shown(true)
+await until(()=>requests.find(x=>x.op==='status'))
+await press('整库历史v1')
+await press('撤回最近一次')
+await press('确认撤回')
+const undo=await until(()=>requests.find(x=>x.op==='rollback'))
+assert.deepEqual(undo,{op:'rollback',steps:1,case:'7',session:'s1',seq:1,scope:'case',page_binding:'p1'})
+// Rebind while the first confirmation is still in flight.
+handlers.shown(true)
+await until(()=>requests.find(x=>x.op==='status'&&x.page_binding==='p2'))
+pending.resolve(reply({...manifest,seq:2}))
+await press('整库历史v1')
+await until(()=>requests.find(x=>x.op==='usage'&&x.page_binding==='p2'))
+assert.equal(requests.at(-1).seq,1)
+assert.equal(notices.length,0)
+checks.push('late_rollback_ignored_after_rebind')
+await press('撤回最近一次')
+await press('确认撤回')
+await press('整库历史v2')
+await press('恢复上次撤回 (1)')
+await press('确认恢复')
+const restore=await until(()=>requests.find(x=>x.op==='restore'))
+assert.equal(restore.page_binding,'p2')
+assert.equal(restore.seq,2)
+checks.push('fresh_history_actions')
+await press('整库历史v3')
+expired=true
+await press('撤回最近一次')
+await press('确认撤回')
+await until(()=>host.shadowRoot.textContent.includes('重新打开'))
+assert.equal(host.shadowRoot.querySelector('.workspace'),null)
+expired=false
+await press('重新打开')
+await until(()=>requests.find(x=>x.op==='status'&&x.page_binding==='p3'))
+const panel=w.document.createElement('div')
+const unmount=handlers.settings.mount(panel)
+await until(()=>requests.find(x=>x.op==='reading'&&x.page_binding==='p3'))
+unmount()
+handlers.shown(false)
+w.close()
+checks.push('revoked_desk_removed_and_reopened')
 console.log('Library interaction checks',checks.length,'passed')
 window.close()

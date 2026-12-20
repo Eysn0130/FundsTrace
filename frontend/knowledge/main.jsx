@@ -46,12 +46,25 @@ async function post(path,payload){
     throw Error('本机知识库服务未能完成请求，请稍后重新打开。')
   let data
   try{data=await r.json()}catch{throw Error('本机服务返回不完整，请重新打开知识库检查版本。')}
+  if(r.status===409&&r.headers.get('x-ftkb-binding')==='expired'&&binding&&valid(binding)){
+    const page=form?payload.get('page_binding'):payload.page_binding
+    if(page&&page===binding.pageBinding)expire()
+  }
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未完成，请检查上传内容。')
   return data
 }
 
-// Settings live outside a library binding; the server checks the case it last bound.
-handlers.settings=installSettings(patch=>post('reading',{case:String(caseContext().caseId||''),window:epoch,patch}))
+// The settings panel also runs on the home page, after the background bind.
+handlers.settings=installSettings(async patch=>{
+  const context=caseContext(),request=requestId
+  await settled
+  const page=pageBinding
+  const current=()=>page&&page===pageBinding&&request===requestId&&isCurrentCase(context,false)
+  if(!current()||(binding&&page!==binding.pageBinding))throw Error('当前案件或会话已经改变。')
+  const prefs=await post('reading',{case:String(context.caseId||''),window:epoch,page_binding:page,patch})
+  if(!current())throw Error('当前案件或会话已经改变。')
+  return prefs
+})
 
 /** @extends {React.Component<{children: React.ReactNode}>} */
 class Boundary extends React.Component {
@@ -69,11 +82,10 @@ function Library({b,initial}){
   const api=useCallback(async (path,value={})=>{
     const version=data.seq
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
-    const base={case:String(b.context.caseId||''),session:initial.session,seq:version}
-    if(['source','draft','note','versions'].includes(path)){
-      value={...value,scope:b.scope,page_binding:initial.page_binding}
-      if(path==='source'&&b.cite&&version===initial.seq&&value.id===initial.source)value.citation=b.cite.locator
-    }
+    const base={case:String(b.context.caseId||''),session:initial.session,seq:version,
+      scope:b.scope,page_binding:initial.page_binding}
+    if(path==='source'&&b.cite&&version===initial.seq&&value.id===initial.source)
+      value={...value,citation:b.cite.locator}
     if(value instanceof FormData){
       for(const [k,v] of Object.entries(base))value.set(k,String(v))
     }else value={...value,...base}
@@ -141,6 +153,7 @@ function Library({b,initial}){
     return ()=>{poll.current++;clearTimeout(clock.current)}
   },[])
   async function run(path,value={}){
+    if(!valid(b)||data.seq!==seq.current)throw Error('当前版本已失效。')
     if(pending.current && path!=='cancel')throw Error('当前任务尚未结束。')
     pending.current=true
     const op=++poll.current
@@ -203,9 +216,22 @@ async function settle(b,detaching=false){
   }
 }
 handlers.saveDraft=async()=>{
+  const current=binding
   await settled
-  if(!await settle(binding))return false
+  if(current!==binding||!await settle(current)||current!==binding)return false
   return interrupted?'held':true
+}
+function expire(){
+  // A takeover in another window can revoke the desk without a local navigation event.
+  // Keep unsaved text in memory only. A manual reopen must obtain a fresh binding.
+  const pending=binding.capture?.()
+  if(pending)interrupted={context:binding.draftContext,seq:pending.seq,draft:pending.draft}
+  binding=null
+  pageBinding=null
+  generation=null
+  flushSync(()=>root.render(<div className="fallback"><Empty icon={LockSimple} title="当前案件或会话已经改变。">
+    <button className="outline" type="button" onClick={bind}>重新打开</button>
+  </Empty></div>))
 }
 function unbind(){
   if(binding?.capture||waitingDraft(binding))settled=settle(binding,true)
@@ -277,6 +303,7 @@ function syncCase(){
   const context=caseContext()
   if(visible||context.generation===generation)return
   generation=context.generation
+  pageBinding=null
   selectedScope='case'
   const data={case:String(context.caseId||''),generation,request:++requestId,window:epoch,background:true}
   // A first click can load this module and require its background binding in the

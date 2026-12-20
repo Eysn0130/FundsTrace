@@ -352,13 +352,16 @@ def test_a_running_task_stays_with_its_page_and_passes_on_when_that_page_goes_qu
         refused = bind(kb, other, case, request=1, scope=scope)
         assert refused.status_code == 409 and refused.json()["detail"] == service_module.OTHER_WINDOW_BUSY
     assert proc.poll() is None and kb.service.task["run"] == run
-    # The first page closed or reloaded: once it is quiet, a page for the same library adopts the session and
-    # the task goes on; another case still waits for it.
+    # Once quiet, the original page loses access. The same library adopts the
+    # running task with a fresh session; another case still waits for it.
     monkeypatch.setattr(service_module, "PAGE_SILENT_SECONDS", 0)
     time.sleep(0.05)
     assert bind(kb, other, "8", request=2).status_code == 409
     adopted = bind(kb, other, request=3).json()
-    assert adopted["allowed"] is True and adopted["session"] == bound["session"]
+    assert adopted["allowed"] is True and adopted["session"] != bound["session"]
+    old = {"case": "7", "session": bound["session"], "seq": 0, "run": run}
+    assert kb.post(P + "/status", json=old).status_code == 409
+    assert kb.post(P + "/cancel", json=old).status_code == 409
     assert proc.poll() is None and kb.service.task["run"] == run
     assert kb.post(P + "/status", json={"case": "7", "session": adopted["session"], "seq": adopted["seq"]}
                    ).json()["busy"] is True
