@@ -103,7 +103,7 @@ def test_old_ready_compares_row_outcomes(client, make_case, monkeypatch, changed
         assert fresh["import_id"] == view["import_id"] and fresh["table_summary"]["accepted"] == 1
         assert client.post(api + "/commit", json=_selection(view)).status_code == 409
         job = complete(client, cid, fresh, ready=True)
-    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v3"
+    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v4"
     _assert_income(client, cid)
 
 

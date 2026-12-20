@@ -139,13 +139,15 @@ from .cases import ServiceError
 #      source currency and balance declarations before relying on a direction.
 #  34  bank-endpoints-v3: check the physical roles on every sheet, including
 #      explicit overrides and endpoint CSVs with compact ledger timestamps.
-REREAD_GENERATION = 34
+#  35  bank-endpoints-v4: distinguish a card in the joined own field from
+#      a competing account. Preserve both cells without inferring a binding.
+REREAD_GENERATION = 35
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {34: "4910cf619ba555c28fa73e7d89d76b10"}
+READINGS_PINNED = {35: "9d713ce56711f22117bf47a87e558300"}
 
 
 def readings_digest():

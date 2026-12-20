@@ -2673,7 +2673,7 @@ def _unit_version(request):
 
 def _bank_endpoints(request):
     saved = _session_reading(request, table_import.BANK_ENDPOINT_KEY)
-    return saved if type(saved) is int and saved in (1, 2, table_import.BANK_ENDPOINT_VERSION) else False
+    return saved if type(saved) is int and saved in (1, 2, *table_import.BANK_ENDPOINT_ROLES) else False
 
 
 def _reading_options(session, request):

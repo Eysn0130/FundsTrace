@@ -44,7 +44,7 @@ def test_archive_competing_accounts(client, database, make_case, monkeypatch, na
     assert view["automatic"] and view["table_summary"]["reason_counts"] == {
         "transaction_valid": 1, "conflicting_field": 1}
     assert job["stage"] == "done" and job["result"]["ok"] == 1
-    assert job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v3"
+    assert job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v4"
     records = _records(client, cid, view)
     assert (records[2]["disposition"], records[2]["reason_code"], records[2]["flow_id"]) == (
         "unresolved", "conflicting_field", None)
@@ -141,7 +141,7 @@ def test_old_ready_uses_the_original_archive_reading(client, database, make_case
         stale = {**body, "ready_revision": view["ready_evidence"]["revision"], "mark_accounts": []}
         assert client.post(api + "/commit", json=stale).status_code == 409
         job = complete(client, cid, refreshed, ready=True)
-    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v3"
+    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v4"
     cold_reopen(database)
     _income(client, cid)
 
@@ -249,7 +249,7 @@ def test_standalone_generation_30_keeps_its_row_check(client, make_case, monkeyp
     assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1, "conflicting_field": 1}
     import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view, ready=True)
-    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v3"
+    assert job["stage"] == "done" and job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v4"
     _income(client, cid)
 
 
