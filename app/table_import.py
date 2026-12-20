@@ -7574,8 +7574,8 @@ _BOOK_CURRENCY_LABEL = re.compile(
 
 
 _ACTUAL_POSTING = re.compile(rf"(^|[(:])({_OWN_SIDE})实际(?={_POSTED_SUBJECT})")
-_POSTING_MODIFIERS = re.compile(
-    rf"(^|[(:])\s*(?:(?:本笔|本次|实际|{'|'.join(_OWN_SIDES)})\s*)+(?=入账|记账)")
+_POSTING_QUALIFIERS = rf"(?:(?:本笔|本次|实际|{'|'.join(_OWN_SIDES)})\s*)+"
+_POSTING_MODIFIERS = re.compile(rf"(^|[(:])\s*{_POSTING_QUALIFIERS}(?=入账|记账)")
 
 
 def _posting_title(name):
@@ -7697,11 +7697,48 @@ def _posting_unit_caption(text):
 
 _CAPTION_CLAUSE = re.compile(r"[^;；,，、]+")
 _CAPTION_ITEM = re.compile(r"(?:\([^()]*\)|[^;,、])+")
+_SCOPED_CAPTION = re.compile(
+    rf"(?<![^\s;；,，、])((?:{_POSTING_QUALIFIERS})?{_POSTED_SUBJECT}|{_BOOK_SUBJECT})"
+    rf"\s*({_CURRENCY_TERM}|{_MEASURE_TERM})", re.I)
+
+
+def _scoped_captions():
+    """v15 split punctuation first and required a valued label before a space."""
+    return _POSTING_UNITS.get() == table_amount_sign.VERSION
+
+
+def _caption_subjects(row):
+    """A complete book label can follow a title without punctuation.
+
+    Keep spaces inside the role distinct from the space before it. A bare
+    币种 after 原交易 does not start a new account denomination.
+    """
+    from .services.decisions.import_balance import _OTHER_BOOK
+
+    for column, text in enumerate(row):
+        if not _scoped_captions() or not re.search(r"\s", text):
+            yield column, text
+            continue
+        start, heading = 0, ""
+        for match in _SCOPED_CAPTION.finditer(text):
+            prefix = (heading + text[start:match.start()]).rstrip()
+            if prefix:
+                # Only a qualifier attached to this subject can put it
+                # on another book. Earlier clauses keep their own scope.
+                qualifier = _norm(re.split(r"[\s;；,，、]+", prefix)[-1])
+                if (other := _OTHER_BOOK.search(qualifier)) and other.end() == len(qualifier):
+                    continue
+                yield column, prefix
+            start, heading = match.end(), match[1] + match[2]
+        yield column, heading + text[start:]
 
 
 def _caption_continuation(separator, value):
     # An enumeration can include an unread value. Only another label
     # starts a separate declaration after a list separator.
+    if _scoped_captions() and ";" not in separator:
+        return not (_book_currency_label(value) or _posting_unit_caption(value)
+                    or re.match(r"[^:=]+[:=]", value) or _ORIGINAL_CURRENCY.fullmatch(_caption_parts(value)[0]))
     if (re.search(r"[:=为是]", value) or _book_currency_label(value)
             or _PREAMBLE_CURRENCY_LABEL.search(value) or _posting_unit_caption(value)):
         return False
@@ -7729,7 +7766,7 @@ def _caption_clauses(text):
 
 def _caption_cells(row):
     """Historical readings feed whole cells to their original splitting rules."""
-    for column, text in enumerate(row):
+    for column, text in _caption_subjects(row):
         if _POSTING_UNITS.get() < 15 or not re.search(r"[;；,，、]", text):
             yield column, text
             continue
@@ -7763,6 +7800,10 @@ def _caption_fields(row):
         current = _statement_assignments()
         start = 0
         for sep in re.finditer(r"[\s;；,，、]+(?=([^\s;；,，、]*))", text):
+            # Punctuation retained by _caption_clauses belongs to the
+            # value. Only whitespace can still introduce another label.
+            if _scoped_captions() and not sep[0].isspace():
+                continue
             # The same separators delimit empty outer clauses. A clause
             # containing a label but no value still has to be checked.
             if not sep[1]:

@@ -495,18 +495,31 @@ def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     (["币种（美元）；币种（港币）；"], "account_currency", [(1, "USD"), (1, "HKD")]),
     (["币种（美元）；币种（港币）；交易明细；"], "account_currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细；入账币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
+    (["交易明细 入账币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
+    (["交易明细 入账 币种：港币 入账币种：美元"], "currency", [(1, "HKD"), (1, "USD")]),
+    (["交易明细 本次实际入账 币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
     (["交易明细；入账币种（港币）；入账币种（美元）；"], "currency", [(1, "HKD"), (1, "USD")]),
     (["交易明细", "入账币种（美元）；", "入账币种（港币）；"], "currency", [(2, "USD"), (3, "HKD")]),
     (["入账币种（美元），；交易明细；；入账币种（港币）"], "currency", [(1, "USD"), (1, "HKD")]),
 ])
 def test_final_separator_preserves_both_physical_currency_declarations(
         client, make_case, database, captions, scope, positions):
+    _check_currency_hold(client, make_case(), database, captions, scope, positions)
+
+
+@pytest.mark.parametrize("caption", [
+    "币种：美元、未知；", "币种：美元，未知；", "币种：美元，缅元；", "币种：美元，未知是否可用；",
+])
+def test_unread_currency_continuation_is_not_a_title(client, make_case, database, caption):
+    _check_currency_hold(client, make_case(), database, [caption], "account_currency", [(1, "?")])
+
+
+def _check_currency_hold(client, case, database, captions, scope, positions):
     from app import import_preview_cache
 
     header, row = _posting()
     row[6] = "EUR"
     del header[8], row[8]
-    case = make_case()
     raw = _csv(captions + [""] * (len(header) - len(captions)), [header, row])
     view = preview(client, case, raw)
     assert not view["automatic"] and view["table_summary"]["accepted"] == 0
@@ -519,6 +532,21 @@ def test_final_separator_preserves_both_physical_currency_declarations(
         [binding] = [e for e in summary["mapping_evidence"] if e["field"] == "posting_amount"]
         assert json.loads(binding["posting_declarations"]) == [
             [1, col, scope, 1, col, code, False] for col, code in positions]
+
+
+@pytest.mark.parametrize("caption", [
+    "交易明细 入账币种（美元）", "原交易 币种：EUR，入账 币种：美元", "对方 入账币种（港币）；入账币种（美元）",
+])
+def test_space_only_starts_an_independent_posting_role(caption):
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    plan = _parse([caption] + [""] * (len(header) - 1), [header, row])
+    assert _directions(plan)[-1] == ("SYN-P", "SYN-A", "1.00", "USD")
+    details = plan["records"][-1]["details"]
+    assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.00", "EUR")
+    [binding] = [e for e in plan["mapping_evidence"] if e["field"] == "posting_amount"]
+    assert json.loads(binding["posting_declarations"]) == [[1, 1, "currency", 1, 1, "USD", False]]
 
 
 @pytest.mark.parametrize("heading", [
