@@ -2429,7 +2429,7 @@ def export_graph_html(body: GraphHtmlIn):
                                  _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
                                  membership=body.membership_digest, edges=edges, nodes=nodes,
                                  edge_labels=body.display.edge_labels if body.display else None,
-                                 window=body.view.time_window if body.view else None)
+                                 view=body.view)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -2557,6 +2557,11 @@ class GraphPdfIn(BaseModel):
 
     def described(self):
         """The description with the undecided same-pair basis of this scope."""
+        # canvas-investigation.js sends the playback caption as text, without
+        # the frame's structured facts. Visible IDs cannot vouch for undrawn rows.
+        if self.membership_digest is None and any(marker in (self.description or "") for marker in
+                                                  ("时间播放预览", "时间回放", "累计至", "全画布本帧", "时刻未知")):
+            raise HTTPException(409, "时间回放图片缺少画布成员摘要，请刷新画布后再导出")
         note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
                              note=self.canvas_id is not None and self.flow_ids is not None,
                              membership=self.membership_digest)
@@ -2797,11 +2802,45 @@ def _snapshot_flow_ids(edges):
     return sorted(found)
 
 
-def _snapshot_projection(case_id, canvas_id, window, nodes, edges):
+def _check_playback_stats(selection, view):
+    """Check the whole frame before a neighborhood or amount filter hides any of it."""
+    window = view.time_window
+    if selection.until is None:
+        if window.settled_transactions is not None or window.time_of_day_unknown is not None:
+            raise HTTPException(409, "缺少回放时刻，无法核实帧内统计，请刷新画布后再导出")
+        return
+    playback = canvas_investigation.time_projection(selection)
+    summary = playback["summary"]
+    for supplied, current in ((window.settled_transactions, summary["transactions"]),
+                              (window.time_of_day_unknown, summary["time_of_day_unknown"])):
+        if supplied is None:
+            continue
+        # Older captions omit the list of days. Compare all the posted
+        # currencies, counts and bounds, without ever adding unlike currencies.
+        facts = supplied.model_dump()
+        if facts.get("dates") is None:
+            facts.pop("dates", None)
+        if any(value != current[key] for key, value in facts.items()):
+            raise HTTPException(409, "时间回放统计已变化，请刷新画布后再导出")
+
+    # collectGraphSnapshot keeps the original canvas denominators and tracked
+    # count. Its time-window funds, however, precede the visible subgraph filter.
+    full = _graph(selection.case_id, selection.canvas_id)
+    funds = playback["funds"] if view.source_funds_scope == "time_window_selection" else full["funds"]
+    if ((view.scope == "visible" and (view.total_nodes, view.total_edges) != (len(full["nodes"]), len(full["edges"])))
+            or (view.transaction_count is not None and view.transaction_count != full["transaction_count"])
+            or (view.source_funds is not None and view.source_funds.model_dump() != funds)):
+        raise HTTPException(409, "时间回放的画布范围或资金统计已变化，请刷新画布后再导出")
+
+
+def _snapshot_projection(case_id, canvas_id, export_view, nodes, edges):
     """Match the workbench's time projection, then its visible business scope."""
+    window = export_view.time_window if export_view else None
     bounds = (dict(start=window.start, end=window.end, until=window.until,
                    include_undated=window.include_undated) if window else {})
     view = canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id, **bounds)
+    if window:
+        _check_playback_stats(view, export_view)
     frame = _graph(case_id, canvas_id, view if window else None)
     accounts = {row["account"] for row in frame["nodes"]}
     pairs = {(row["source"], row["target"]) for row in frame["edges"]}
@@ -2930,7 +2969,7 @@ def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  edges=None, nodes=(), window=None, edge_labels=None):
+                  edges=None, nodes=(), view=None, edge_labels=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2945,8 +2984,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids if edges is None else None)
-        if edges is not None and (edges or nodes):
-            projection = _snapshot_projection(case_id, canvas_id or 0, window, nodes, edges)
+        if edges is not None and (edges or nodes or (view and view.time_window)):
+            projection = _snapshot_projection(case_id, canvas_id or 0, view, nodes, edges)
             _check_snapshot_edges(projection, edges, edge_labels)
             _check_snapshot_nodes(projection, nodes)
         if edges is None and (expected is None or (membership is None and not flow_ids)):
