@@ -169,7 +169,9 @@ def _named_statements(text, pattern):
 
 _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
 _RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
+_RESERVED_QUOTE = re.compile(rf'(?:“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*")\s*[，,]?\s*{_RESERVATION}')
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
+_SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")
 _CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
 _NATURE = rf"(?:的?性质\s*(?:[:：]\s*{_CLASSIFY}?|{_CLASSIFY}))"
 _CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_NATURE}|{_CLASSIFY})(?:一笔)?"
@@ -194,6 +196,10 @@ def _predicates(row, action):
                 continue
             if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
                 clause = action.verb + clause[continuation.start("predicate"):]
+            elif action and (ref := _SAME_ACTION.match(clause)) and ref[1] == action.verb and not subjects(clause):
+                # An explicit reference repeats the verb, not necessarily
+                # the date and parties identifying that very occurrence.
+                clause = clause[ref.start(1):]
             else:
                 verbs = list(_ACTION.finditer(clause))
                 action = None
@@ -205,12 +211,15 @@ def _predicates(row, action):
 
 def _scoped_statements(text):
     """A continuation can refer only to the immediately preceding record in the same block."""
-    for line in visible_text(FILE.sub(" ", text)).splitlines():
+    # A reservation on a whole quote covers the predicates and any nested
+    # signature. It also ends the scope for subsequent references.
+    lines = visible_text(FILE.sub(" ", text)).splitlines()
+    for line in (part for row in lines for part in _RESERVED_QUOTE.split(row)):
         previous = frozenset()
         action = None
         for row, term in amount_binding.sentences(line):
             owners = previous if _CONTINUATION.match(row) else frozenset()
-            if len(owners) != 1 or not re.match(rf"\s*其{_NATURE}", row):
+            if len(owners) != 1 or not (re.match(rf"\s*其{_NATURE}", row) or _SAME_ACTION.match(row)):
                 action = None
             previous = term.owners if term and not term.uncertain else frozenset()
             if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
@@ -439,6 +448,13 @@ def _classification_support(place, target, found, question):
 
 def unsupported_result(text, found, question=""):
     asked = subjects(question)
+    # A standalone label asserts no transaction. In a direct question
+    # about one action's nature, the answer supplies its classification.
+    if "性质" in question:
+        verbs = _ACTION.findall(question)
+        answer = text.strip(" \n。*")
+        if len(verbs) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2,24}", answer) and not _ACTION.search(answer):
+            text = verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
     classification = ""
     for (kind, positive, codes, place), phrase in results(text):
         target = codes or asked

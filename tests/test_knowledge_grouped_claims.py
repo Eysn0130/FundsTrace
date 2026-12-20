@@ -259,6 +259,8 @@ _COMBINED = [
 
 _GROUP_NOTE = "合同 A、B（两份合计金额900元）。"
 _EACH_NOTE = "合同 A、B（每份金额900元）。合同 A 金额100元。"
+_GROUP_ORIGINAL = _GROUP_NOTE + "\n" + "合成占位。\n" * 800 + _EACH_NOTE.replace("100元", "900元")
+_GROUP_DIGEST = "26f252fb3d712bac4ac3cf8d34ecbcf84c51c789adc1f99d380cfe6f51131323"
 _REFER_PAYMENT = "合同 A 已支付100元，收款人：李四，该笔支付尚未确认。"
 _UNSIGNED = "合同 A 未签署。合同 A 支付未能成功。"
 _SIGNED_FAILURE = "合同 A（已签署）支付未能成功。"
@@ -268,6 +270,19 @@ _ANNOTATED_ROLE = "合同 A：王五是付款人（已支付100元），李四�
 _DAYS = "合同 A 昨日退款已完成。合同 A 今日退款已完成。其性质为投资收益。"
 _YESTERDAY = "合同 A 昨日退款属于投资收益。"
 _DENY_KIND = "合同 A 退款已完成，其性质并非投资收益。"
+_SUBTOTAL = _ADVANCE.replace("预付款", "预付款合计")
+_RESERVED = "“合同 A（已签署）支付未能成功”的说法尚未确认。"
+_DISPUTED = "合同 A 今日退款属于投资收益。该笔退款不属于投资收益。"
+_ADVANCE_PAID = _REFER_PAYMENT.replace("支付100", "支付预付款100")
+_TWO_SIDES = "合同 A：李四是收款人、王五是付款人（已支付100元）"
+
+_QUALIFIED = [
+    pytest.param(_SUBTOTAL, "合同 B 金额900元。", False, id="V2-subtotal"),
+    pytest.param(_RESERVED, "合同 A 已签署。", False, id="V3-signature"),
+    pytest.param(_DISPUTED, "合同 A 今日退款是投资收益。", False, id="V4-occurrence"),
+    pytest.param(_ADVANCE_PAID, "合同 A 支付成功。", False, id="V5-payment"),
+    pytest.param(_TRANSFER, _TWO_SIDES, False, id="V6-payer"),
+]
 
 _LINKED = [
     pytest.param(_GROUP_NOTE, "合同 B 金额900元。", False, id="U1-total"),
@@ -284,7 +299,7 @@ _LINKED = [
 ]
 
 
-@pytest.mark.parametrize("original,text,allowed", _COMBINED + _LINKED)
+@pytest.mark.parametrize("original,text,allowed", _COMBINED + _LINKED + _QUALIFIED)
 def test_combined_claims(tmp_path, original, text, allowed):
     doc = document(tmp_path, 1, "记录.md", original.encode())
     verify(tmp_path, [doc], [(doc, doc["chunks"][0])], _question(original, text), text,
@@ -292,8 +307,10 @@ def test_combined_claims(tmp_path, original, text, allowed):
 
 
 def _question(original, text):
-    if original in (_ADVANCE, _SIGNED, _GROUP_NOTE):
+    if original in (_ADVANCE, _SIGNED, _GROUP_NOTE, _SUBTOTAL):
         return "合同 B 的金额？"
+    if original == _DISPUTED:
+        return "合同 A 今日退款的性质？"
     if original == _EACH_NOTE:
         return "合同 A 的金额？"
     return "合同 A、B 的金额？" if "每份" in text else "合同 A 的情况？"
@@ -326,7 +343,9 @@ _DELIVERY = _UPGRADES + [
 ]
 
 
-@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE + _COMBINED + _LINKED)
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE + _COMBINED + _LINKED + _QUALIFIED + [
+    pytest.param(_GROUP_ORIGINAL, "合同 A、B 合计金额900元。", False, id="V1-total"),
+])
 def test_reopen_and_restore_each_assertion(desk, request, original, text, allowed):
     from test_knowledge_history_preview import reopen
 
@@ -349,7 +368,9 @@ def test_reopen_and_restore_each_assertion(desk, request, original, text, allowe
 
     def check(book, version):
         current = row(book, "other")
-        assert current["version"] == version and current["editable"] and current["anchors"] == {doc["id"]: [0]}
+        assert current["version"] == version and current["editable"]
+        expected = doc["parts"][0]["positions"] if original == _GROUP_ORIGINAL else [0]
+        assert current["anchors"] == {doc["id"]: expected}
         assert bool(current.get("revision_held")) == (not allowed)
         assert current["content"] == (text if allowed else native["content"])
         assert lookup.wiki_page("7", "Topic")["content"] == native["content"]
@@ -471,7 +492,7 @@ def test_scope_and_qualifications(tmp_path, source, text, ok):
     verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "", text, answer_ok=ok, page_ok=ok)
 
 
-@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE + _COMBINED + _LINKED)
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE + _COMBINED + _LINKED + _QUALIFIED)
 def test_home_and_generated_page_delivery(desk, monkeypatch, original, text, allowed):
     from test_knowledge_service import P, home_ticket, panel_worker, wait
     from test_knowledge_wiki_publication import rebind
@@ -607,6 +628,9 @@ def test_qualified_assertions(tmp_path, original, text, allowed):
     (_TRANSFER, _WRONG_PAYER), (_REFUND, _WRONG_KIND), (_UNCONFIRMED, "合同 A 已签署"),
     (_TRANSFER, _ANNOTATED_ROLE), (_DAYS, _YESTERDAY), (_UNSIGNED, _SIGNED_FAILURE),
     (_REFUND.replace("不属于", "属于"), _DENY_KIND),
+    (_SUBTOTAL, "合同 B 金额900元"), (_RESERVED, "合同 A 已签署"),
+    (_DISPUTED, "合同 A 今日退款是投资收益"), (_ADVANCE_PAID, "合同 A 支付成功"),
+    (_TRANSFER, _TWO_SIDES),
 ])
 def test_qualified_title(tmp_path, original, unsafe):
     doc = document(tmp_path, 1, "记录.txt", original.encode())
@@ -647,11 +671,12 @@ def test_qualified_revision_round_trip(desk, request, original, text):
     assert lookup.wiki_page("7", "guide")["content"] == original
 
 
+@pytest.mark.parametrize("subtotal", ["", "合计"])
 @pytest.mark.parametrize("repeat", ["", "合同 "])
 @pytest.mark.parametrize("reverse", [True, False])
-def test_nested_advance(tmp_path, repeat, reverse):
+def test_nested_advance(tmp_path, repeat, reverse, subtotal):
     a, b = ("B", "A") if reverse else ("A", "B")
-    original = f"合同 {a}（预付款100元）和 {repeat}{b} 合计金额900元。"
+    original = f"合同 {a}（预付款{subtotal}100元）和 {repeat}{b} 合计金额900元。"
     doc = document(tmp_path, 1, "合同.txt", original.encode())
     for record, text, ok in [
         (a, f"合同 {a} 预付款100元。", True), (b, f"合同 {b} 预付款100元。", False),
@@ -883,3 +908,132 @@ def test_question_cannot_change_the_classified_refund(tmp_path, day, ok):
     doc = document(tmp_path, 1, "记录.txt", original.encode())
     verify(tmp_path, [doc], [(doc, doc["chunks"][0])], f"合同 A {day}退款的性质？",
            "合同 A 退款属于投资收益。", answer_ok=ok, page_ok=True)
+
+
+@pytest.mark.parametrize("total,ok", [(900, False), (1800, True)])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("index", [0, 1], ids=["total", "each"])
+def test_same_group_across_parts(tmp_path, total, ok, reverse, index):
+    lines = [f"合同 A、B（两份合计金额{total}元）。", "合同 A、B（每份金额900元）。合同 A 金额900元。"]
+    doc = split_doc(tmp_path, *(lines[::-1] if reverse else lines))
+    if not reverse and total == 900:
+        assert doc["sha256"] == _GROUP_DIGEST
+    claim = [f"合同 A、B 合计金额{total}元。", "合同 A、B 每份金额900元。"][index]
+    chunk = doc["chunks"][1 - index if reverse else index]
+    result = verify(tmp_path, [doc], [(doc, chunk)], "合同 A、B 的金额？", claim, answer_ok=ok, page_ok=ok)
+    if not ok:
+        assert result["ids"] == [doc["id"]] and "金额" in result["text"]
+        verify(tmp_path, [doc], [(doc, c) for c in doc["chunks"]], "合同 A、B 的金额？", claim,
+               answer_ok=False, page_ok=False)
+
+
+@pytest.mark.parametrize("index,claim", [(0, "合同 A、B 合计金额900元。"), (1, "合同 A、B 每份金额900元。")])
+def test_disputed_group_publication(desk, index, claim):
+    from test_knowledge_wiki_publication import rebind
+
+    client, _, _, view = desk
+    doc = document(paths.case_root("7") / HEAD, 1, "合同.txt", _GROUP_ORIGINAL.encode())
+    assert doc["sha256"] == _GROUP_DIGEST and len(doc["parts"]) == 2
+    part = doc["parts"][index]
+    view["documents"][0] = doc
+    view["pages"][0].update(title=claim, aliases=[claim], content=claim, summary=claim,
+                            source_refs=[part["id"]], chunk_refs=[doc["chunks"][index]["id"]])
+    current = rebind(desk)
+    page = row(current)
+    assert page["masked"] and page["pending"] and page["risk"] and page["excerpt"]
+    assert page["anchors"] == {doc["id"]: part["positions"]}
+    assert page["draft"] == claim and not page["aliases"] and not page["summary"]
+    original = _GROUP_ORIGINAL.splitlines()[0 if index == 0 else -1]
+    assert original in page["content"] and page["title"].startswith("待核条目")
+    files, offline = exports(client, current)
+    assert row(offline)["content"] == page["content"] and row(offline)["pending"]
+    assert claim not in str(offline) and claim not in "\n".join(files.values())
+    assert any("status: source-excerpt" in body and original in body for body in files.values())
+
+
+@pytest.mark.parametrize("original,text,ok", [
+    (_RESERVED.replace("未能", "没有"), "合同 A 已签署。", False),
+    (_RESERVED, "合同 A 支付没有成功。", False),
+    ("“合同 A（已签署）已支付100元”的说法尚未确认。", "合同 A 已支付100元。", False),
+    ("“合同 A（已签署）已支付100元”的说法尚未确认。", "合同 A 支付成功。", False),
+    ("“合同 A（已签署）支付没有成功”的说法尚未确认。", "合同 A 支付未能成功。", False),
+    (_RESERVED + "合同 B（已签署）支付失败。", "合同 B 已签署。", True),
+    ("合同 A 今日退款已完成。“合同 B 已退款”的说法尚未确认。该笔退款属于投资收益。",
+     "合同 A 今日退款属于投资收益。", False),
+    (_DISPUTED, "合同 A 今日退款属于投资收益。", False),
+    (_DISPUTED, "合同 A 今日退款不属于投资收益。", False),
+    ("合同 A 今日退款已完成。该笔退款属于投资收益。", "合同 A 今日退款属于投资收益。", True),
+    ("合同 A 向李四退款已完成。该笔退款属于投资收益。", "合同 A 向李四退款属于投资收益。", True),
+    (_ADVANCE_PAID, "合同 A 已支付预付款100元。", False),
+    (_ADVANCE_PAID.replace("，该笔", "。该笔"), "合同 A 支付成功。", False),
+    (_ADVANCE_PAID.replace("，该笔支付尚未确认", ""), "合同 A 已支付预付款100元。", True),
+    (_ADVANCE_PAID.replace("该笔支付", "该笔退款"), "合同 A 已支付预付款100元。", True),
+    (_ADVANCE_PAID.replace("该笔支付", "合同 B 支付"), "合同 A 已支付预付款100元。", True),
+    ("合同 A 张三已支付预付款100元，李四已支付预付款200元，该笔支付尚未确认。", "合同 A 张三已支付预付款100元。", True),
+    ("合同 A 张三已支付预付款100元，李四已支付预付款200元，该笔支付尚未确认。", "合同 A 李四已支付预付款200元。", False),
+    (_TRANSFER, _TWO_SIDES.replace("王五", "张三"), True),
+    (_TRANSFER, _TWO_SIDES.replace("王五", "张三").replace("李四", "王五"), False),
+    (_TRANSFER, _TWO_SIDES.replace("王五", "X"), False),
+    (_TRANSFER, "合同 A：收款人李四、付款人X（已支付100元）", False),
+    (_TRANSFER, "合同 A：收款人李四、付款人张三（已支付100元）", True),
+    (_TRANSFER, "合同 A：付款人张三、王五（已支付100元）", False),
+    (_TRANSFER, "合同 A：李四是收款人、张三是付款人（已支付200元）", False),
+])
+def test_scoped_qualifiers(tmp_path, original, text, ok):
+    doc = document(tmp_path, 1, "明细.txt", original.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "", text, answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("day,answer,ok,page_ok", [
+    ("昨日", "投资收益", False, True), ("今日", "投资收益", True, True), ("今日", "保证金", False, True),
+    ("昨日", "合同 A 退款属于投资收益。", False, False), ("今日", "合同 A 退款属于投资收益。", True, False),
+])
+def test_refund_nature_answer(tmp_path, day, answer, ok, page_ok):
+    doc = document(tmp_path, 1, "明细.txt", _DAYS.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], f"合同 A {day}退款的性质？", answer,
+           answer_ok=ok, page_ok=page_ok)
+
+
+@pytest.mark.parametrize("other,claim,ok", [
+    ("合同 B 和合同 A 每份金额900元。", "合同 A、B 合计金额900元。", False),
+    ("合同 B 和合同 A 每份金额900元。", "合同 B 金额900元。", False),
+    ("合同 A、B 今日每份金额900元。", "合同 A、B 合计金额900元。", False),
+    ("合同 A、B 每份金额450美元。", "合同 A、B 合计金额900元。", False),
+    ("合同 A、B 每份金额900元，已更正为450元。", "合同 A、B 每份金额900元。", False),
+    ("合同 B 和合同 A 每份金额900元。合同 A 违约金200元。", "合同 A 违约金200元。", True),
+    ("合同 A、C 每份金额900元。", "合同 A、B 合计金额900元。", True),
+    ("合同 A、B 每份预付款900元。", "合同 A、B 合计金额900元。", True),
+    ("合同 A、B 每份金额450元。", "合同 A、B 合计金额900元。", True),
+    ("合同 A、B 每份金额450元。", "合同 B 金额450元。", True),
+    ("合同 A、B 每份金额450.01元。", "合同 A、B 合计金额900元。", False),
+    ("合同 A、B 每份金额900元，已更正为450元。", "合同 A、B 合计金额900元。", True),
+    ("合同 A、B 每份金额900元，已更正为450元。", "合同 A、B 每份金额450元。", True),
+])
+def test_group_counterevidence(tmp_path, other, claim, ok):
+    doc = document(tmp_path, 1, "分组.txt", (_GROUP_NOTE + other).encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "", claim, answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("total,each", [
+    ("昨日合计金额900元", "今日每份金额900元"),
+    ("合计金额0.06元", "每份金额0.03元"),
+])
+def test_compatible_scoped_groups(tmp_path, total, each):
+    first, last = [f"合同 A、B {value}。" for value in (total, each)]
+    doc = split_doc(tmp_path, first, last)
+    for index, text in enumerate((first, last)):
+        for cited in (0, 1):
+            verify(tmp_path, [doc], [(doc, doc["chunks"][cited])], "", text,
+                   answer_ok=index == cited, page_ok=index == cited)
+
+
+@pytest.mark.parametrize("original,answer,ok", [
+    (_DISPUTED, "投资收益", False),
+    ("合同 A 今日退款不属于投资收益。", "不属于投资收益", True),
+    ("合同 A 今日退款不属于投资收益。", "投资收益", False),
+    ("合同 A 今日退款已完成。合同 A 昨日退款属于投资收益。", "投资收益", False),
+])
+def test_refund_polarity_in_short_answer(tmp_path, original, answer, ok):
+    doc = document(tmp_path, 1, "明细.txt", original.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 A 今日退款的性质？", answer,
+           answer_ok=ok, page_ok=True)

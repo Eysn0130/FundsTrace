@@ -1,5 +1,5 @@
 """Bind a monetary assertion to a record before comparing any values."""
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from html import unescape
 import re
 from typing import NamedTuple
@@ -262,6 +262,10 @@ def _role(text):
     return roles[-1] if roles else ""
 
 
+def _covers_role(observed, requested):
+    return observed == requested or (observed == "支付预付款" and requested == "支付")
+
+
 FAILURE = r"(?:失败|(?:未能?|没有|不)(?:成功|完成)|未遂)"
 _DOUBT = re.compile(r"未|不能|是否|无法|并非|不是|不为|不属|没有|否认|无证据|待核|待确认|不确定|不代表|拟|计划|(?<![签履违合])约(?!定金额)|存疑"
                     r"|可能|如果|若|假如"
@@ -439,6 +443,25 @@ def action_facts(clause):
     return tuple(_clause_facts(clause, frozenset(), False, action=True))
 
 
+def _named_sides(segment):
+    """Resolve the labels before parsing a parenthesized action or amount."""
+    if not re.search(_PARTY_LABEL, segment):
+        return segment, False
+    segment = re.sub(rf"(?:^|(?<=[，、]))\s*{_NAMED_ROLE}(?=\s*(?:[（(，、]|$))",
+                     lambda m: _party_field(m[0]) or m[0], segment)
+    # An enumeration separates labelled fields only when the next field
+    # has its own role. Never certify a list of names by its first member.
+    segment = re.sub(rf"、(?=\s*(?:实际)?{_PARTY_LABEL})", "，", segment)
+    for part in segment.split("，"):
+        label = re.split("[（(]", part, maxsplit=1)[0].strip()
+        if re.search(rf"(?:是|为|系)\s*(?:实际)?{_PARTY_LABEL}\s*$", label):
+            return segment, True
+        if re.match(rf"(?:实际)?{_PARTY_LABEL}", label) and (
+                "、" in label or not _parties(_party_field(label) or label)):
+            return segment, True
+    return segment, False
+
+
 def action_scope(prefix):
     """Identify the actor and time of a predicate without its record label."""
     segment = list(_segments(prefix))[-1][1]
@@ -455,7 +478,7 @@ def payment_clauses(row):
         if clauses and (ref := _ACTION_REFERENCE.fullmatch(tail)):
             # The reference qualifies this action, not the last attached
             # name or an unrelated predicate on the same record.
-            if _role(clauses[-1].partition("，")[0]) == _role(ref[1]):
+            if _covers_role(_role(clauses[-1].partition("，")[0]), _role(ref[1])):
                 part = tail = ref[2]
         if clauses and (_OUTCOME_TAIL.fullmatch(tail.lstrip("(")) or _bound_clause(tail)):
             # Put the qualifier on the predicate, before any attached roles.
@@ -735,6 +758,7 @@ _COMPLETED = re.compile(rf"(?:已经?|实际){PAYMENT_MODIFIER}{{0,3}}(?:向{_NA
 
 def _clause_facts(row, owners, carrier, *, action=False):
     role = last_role = ""
+    last_allocation = ""
     parties = frozenset()
     completed = False
     pending = set()
@@ -760,6 +784,7 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 listed.add(owner)
                 described = False
                 role = last_role = ""
+                last_allocation = ""
                 parties = frozenset()
                 completed = False
             if pending and not _listing_gap(segment):
@@ -767,20 +792,20 @@ def _clause_facts(row, owners, carrier, *, action=False):
             if owner and (note := _RECORD_STATUS.match(segment)):
                 segment = segment[note.end():]
             # A member's parenthetical amount does not finish the outer
-            # enumeration. Consume it locally before attributing the sum.
+            # enumeration. A subtotal inside the first member's note
+            # cannot include the later members of the list.
             if (owner and (len(pending) > 1 or not described)
                     and (note := _NOTE.match(segment.lstrip())) and not subjects(note[1])
-                    and not (_GROUP_AMOUNT.search(note[1]) or _EACH.search(note[1]))):
+                    and not _EACH.search(note[1]) and (len(pending) == 1 or not _GROUP_AMOUNT.search(note[1]))):
                 inner = list(_amounts(note[1], False))
                 if inner:
                     for fact in inner:
                         yield fact._replace(owners=frozenset({owner}), uncertain=qualified or fact.uncertain)
                     segment = segment.lstrip()[note.end():]
-            # Normalize the subject before parsing a parenthesized action.
-            # Otherwise the amount branch can consume the verb but lose
-            # the name that precedes its role label.
-            segment = re.sub(rf"^\s*{_NAMED_ROLE}(?=\s*[（(])",
-                             lambda m: _party_field(m[0]) or m[0], segment)
+            segment, unresolved = _named_sides(segment)
+            if unresolved:
+                yield Fact(frozenset(pending) or owners, "", None, None, True)
+                qualified = True
             amounts = list(_amounts(segment, bool(owner)))
             if not amounts:
                 qualified = qualified or bool(_DOUBT.search(segment))
@@ -797,8 +822,6 @@ def _clause_facts(row, owners, carrier, *, action=False):
                             yield _party_fact(frozenset(pending) or owners, "", named,
                                               qualified or not named, completed=True)
                             field = field.removeprefix("实际")
-                    elif re.search(rf"(?:是|为|系)\s*(?:实际)?{_PARTY_LABEL}\s*$", part):
-                        yield Fact(frozenset(pending) or owners, "", None, None, True)
                     fields.append(field or part)
                 segment = "，".join(fields)
                 role = _role(segment) or role
@@ -831,6 +854,10 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 detached = total and not owner and len(owners) == 1 and len(listed) > 1
                 scope = frozenset(listed) if detached else owners
                 allocation = _allocation(scope, segment)
+                if (amount.revision == "更正后" and not owner and allocation == "unknown"
+                        and not total and not _EACH.search(segment)):
+                    allocation = last_allocation or allocation
+                last_allocation = allocation
                 # A predicate carried past a comma is consumed by the next
                 # amount. It cannot turn another nominal value into a payment.
                 inherited = last_role if amount.revision and not _NOMINAL.search(segment) else ""
@@ -1061,12 +1088,12 @@ def _corrected(items):
     """A correction changes time, not payment type. Preserve the displaced observation."""
     previous = {}
     for i, item in enumerate(items):
-        key = item.owners, item.role
+        key = item.owners, item.role, item.allocation
         if item.revision == "更正后":
             prior = previous.get(key, [])
-            if len(prior) == 1 and len(item.owners) == 1:
+            if len(prior) == 1 and (len(item.owners) == 1 or item.allocation in ("each", "total")):
                 old = items[prior[0]]
-                if not item.parties or item.parties == old.parties:
+                if (not item.parties or item.parties == old.parties) and (not item.when or item.when == old.when):
                     items[prior[0]] = old._replace(revision="更正前")
                     items[i] = item._replace(parties=old.parties, completed=item.completed or old.completed,
                                              when=item.when or old.when)
@@ -1097,9 +1124,34 @@ def claims(text, question):
     return assertions(text, question)[1]
 
 
-def _with_members(facts):
+def _incompatible_groups(facts):
+    """Compare explicit allocations only to veto contradictions, never as proof of a new amount."""
+    groups = {}
+    for fact in facts:
+        if (fact.allocation not in ("each", "total") or fact.uncertain or fact.value is None
+                or not fact.currency or fact.comparison or fact.revision == "更正前"):
+            continue
+        key = fact.owners, fact.role, fact.parties
+        groups.setdefault(key, {}).setdefault(fact.allocation, []).append(fact)
+    for group in groups.values():
+        for each in group.get("each", ()):
+            count = len(each.owners)
+            with localcontext(prec=len(each.value.as_tuple().digits) + len(str(count))):
+                combined = each.value * count
+            for total in group.get("total", ()):
+                if total.when and each.when and total.when != each.when:
+                    continue
+                if each.currency != total.currency or combined != total.value:
+                    yield each
+                    yield total
+
+
+def _with_members(facts, conflicts=()):
     """'Each' asserts the group and a value for every member. A total never does."""
     for fact in facts:
+        if fact in conflicts:
+            yield fact._replace(uncertain=True)
+            continue
         yield fact
         if fact.allocation == "each":
             for owner in fact.owners:
@@ -1113,7 +1165,7 @@ def supported(claims, evidence, question):
     requested = frozenset(name for _, segment in _segments(question)
                           for name in _parties(re.sub(_CONDITION + _OBLIGATION, "", segment)))
     asked_revision = _revision(question)
-    evidence = set(_with_members(evidence))
+    evidence = set(_with_members(evidence, set(_incompatible_groups(evidence))))
     for claim in _with_members(claims):
         owners, role, currency, value, uncertain, parties, revision, comparison, completed, when, allocation = claim
         party_only = value is None and bool(parties)
@@ -1170,7 +1222,7 @@ def supported(claims, evidence, question):
             # Explicitly different actors distinguish independent actions,
             # even if the other action's performance is unconfirmed. Never
             # use this to choose a name for a bare role question.
-            if role in ("支付", "退款") and fact.role == role and direction and fact.parties and any(
+            if role in ("支付", "支付预付款", "退款") and _covers_role(fact.role, role) and fact.parties and any(
                     (side, name) not in fact.parties and sum(s == side for s, _ in fact.parties) == 1
                     for side, name in direction):
                 continue
@@ -1187,8 +1239,7 @@ def supported(claims, evidence, question):
                 continue
             if fact.value is None and fact.parties and not fact.uncertain:
                 continue
-            paid_advance = fact.role == "支付预付款" and relation == "支付"
-            if fact.role != relation and not paid_advance and not (currency_only and not relation):
+            if not _covers_role(fact.role, relation) and not (currency_only and not relation):
                 continue
             # An independent currency field can contradict an amount but
             # cannot prove a number. A currency question requires no number.

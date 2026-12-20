@@ -46,8 +46,10 @@ class FrozenEngine:
         if path == "/knowledge-bases/syn":
             return {"id": "syn"}
         for doc in self.view["documents"]:
-            if path.startswith("/chunks/" + doc["id"] + "?"):
-                return [dict(chunk, knowledge_base_id="syn") for chunk in doc["chunks"]]
+            for part in doc.get("parts") or [doc]:
+                if path.startswith("/chunks/" + part["id"] + "?"):
+                    return [dict(chunk, knowledge_base_id="syn") for chunk in doc["chunks"]
+                            if chunk.get("knowledge_id", doc["id"]) == part["id"]]
         raise AssertionError(path)
 
 

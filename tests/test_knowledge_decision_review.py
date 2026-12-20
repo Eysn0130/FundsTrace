@@ -113,6 +113,8 @@ TITLES = {
     "annotated-ok": (TRANSFER, "合同 A：张三是付款人（已支付100元），李四是收款人", True),
     "dated": (DAYS, "合同 A 昨日退款属于投资收益。", False),
     "dated-ok": (DAYS, "合同 A 今日退款属于投资收益。", True),
+    "paired": (TRANSFER, "合同 A：李四是收款人、王五是付款人（已支付100元）", False),
+    "paired-ok": (TRANSFER, "合同 A：李四是收款人、张三是付款人（已支付100元）", True),
 }
 VARIANTS = ["normal", *TITLES]
 title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
