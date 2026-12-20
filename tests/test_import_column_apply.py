@@ -471,7 +471,8 @@ def test_prior_identity_suggestion_cannot_be_confirmed_or_replace_a_source(
 
 
 @pytest.mark.parametrize("heading", ["汇款人全称", "收款人（单位）全称", "Beneficiary Name",
-                                     "收款人（单位或个人）全称", "Name of Beneficiary"])
+                                     "收款人（单位或个人）全称", "Name of Beneficiary",
+                                     pytest.param("收款人（单位或个人 不含产品）法定全称", id="holder-spaced")])
 def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make_case, models, monkeypatch, heading):
     from test_decisions_import_queue import NO_DIRECTION
 
@@ -489,6 +490,7 @@ def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make
     [old] = staged(client, case, view).raise_for_status().json()["decisions"]
     refused = repreview(client, case, view, column_decisions=[choice])
     assert (old["status"], refused.status_code) == ("superseded", 422)
+    assert not db.q_raw("select 1 from import_column_memory")
 
 
 def test_committed_unresolved_cells_survive_another_plan_without_reopening_the_queue(

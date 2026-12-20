@@ -1,5 +1,6 @@
 """Identity columns stay with the reader, including ambiguous and unassigned ones."""
 import re
+import unicodedata
 
 from ... import reported_account_material, table_counterparty, table_import, table_mapping, table_tiered_headers
 
@@ -42,9 +43,10 @@ _BUSINESS_SUBJECTS = frozenset(
 
 
 def _name_scope(note):
-    # An exclusion qualifies the preceding subject. Only the affirmative
-    # part can introduce a different owner of the name.
-    subject = re.sub(r"(?:^|[,;])不[^,;]*", "", note[0][1:-1])
+    # Read clause boundaries before folding whitespace. An exclusion such
+    # as 不含产品 qualifies the holder, whereas 不动产信托产品 names a subject.
+    affirmative = re.sub(r"(?:^|[,;\s])不\s*(?:含|包[含括])[^,;]*", "", note[0][1:-1])
+    subject = table_import._norm(affirmative)
     if not subject or (_HOLDER.search(subject) and not any(label in subject for label in _BUSINESS_SUBJECTS)):
         return ""
     return subject
@@ -81,12 +83,13 @@ _ATTRIBUTE = re.compile(
 def private(heading, roles=()):
     if ROLES.intersection(roles):
         return True
-    name = table_import._norm(heading or "")
+    original = unicodedata.normalize("NFKC", str(heading or ""))
+    name = table_import._norm(original)
     name = re.sub(r"(?:\[列[1-9]\d*\]|\.[1-9]\d*)$", "", name)
     # A trailing qualification does not make a registered party name public.
     bare = re.sub(r"(?:\([^()]*\)|\[[^\[\]]*\])$", "", name)
     compact = re.sub(r"[\W_]+", "", name)
-    scope = re.sub(r"[\W_]+", "", _ANNOTATION.sub(_name_scope, name))
+    scope = re.sub(r"[\W_]+", "", _ANNOTATION.sub(_name_scope, original).lower())
     return bool(_PARTY_NAME.search(scope) or _PARTY_NAME.search(compact) or _ATTRIBUTE.search(compact) or any(
         label in _LABELS or table_mapping.identity_field(label) in ROLES
         or table_mapping.reported_instrument_field(label) or table_mapping.document_number_header(label)
