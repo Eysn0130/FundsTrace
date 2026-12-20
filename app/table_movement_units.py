@@ -70,6 +70,8 @@ def _statement(text):
     if not isinstance(text, str) or len(text) < 3:
         return None
     value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    if source._posting_unit_caption(value):
+        return "", "", ""
     if _BASE_UNIT_CAPTION.fullmatch(value):
         return None
     if value in MINOR_UNITS or value in {"cents", "cent"}:
@@ -318,7 +320,8 @@ def _business_note(value, *, reference_slot=False):
     return bool(re.fullmatch(r"[a-zA-Z0-9_-]+|[a-zA-Z0-9]+,[a-zA-Z0-9/ ]+|。", tail))
 
 
-def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None):
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes, tiers=None,
+            posting=None):
     if first is None:
         return {}
     # A verified merged heading such as 收支发生额(分) already binds
@@ -327,6 +330,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     bound = {(proof["parent_row"], column) for proof in (tiers or {}).values()
              if proof["version"] == 2 and proof["status"] == "verified"
              for column, _, _, role, unit in proof["columns"] if role in _MONEY and unit}
+    # A caption read by _posting_money describes the separate posting, never
+    # the transaction. Do not exempt it if this region lacks that posting.
+    if (isinstance(posting, dict) and posting.get("amount_unit") and initial.get("amount")
+            and source._posting_columns(rows[first], initial)):
+        bound.update(unit["position"] for unit in posting["amount_unit"])
     claims = []
     separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
     if separate_effects:

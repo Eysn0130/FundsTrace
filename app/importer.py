@@ -835,6 +835,9 @@ SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1"}),
                                             "table-structure-reading-v3", "table-structure-reading-v4",
                                             "table-structure-reading-v5", "table-structure-reading-v6",
                                             "table-structure-reading-v7", "table-structure-reading-v8"}),
+                   "bank_endpoints": frozenset({"bank-endpoints-v1", "bank-endpoints-v2", "bank-endpoints-v3",
+                                                "bank-endpoints-v4", "bank-endpoints-v5", "bank-endpoints-v6",
+                                                "bank-endpoints-v7"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
                    # v7 (F77): a placeholder transaction number states no number.
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
@@ -845,7 +848,11 @@ SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",
-                                             "amount-sign-reading-v3"}),
+                                             "amount-sign-reading-v3", "amount-sign-reading-v4",
+                                             "amount-sign-reading-v5", "amount-sign-reading-v6",
+                                             "amount-sign-reading-v7", "amount-sign-reading-v8",
+                                             "amount-sign-reading-v9", "amount-sign-reading-v10",
+                                             "amount-sign-reading-v11", "amount-sign-reading-v12"}),
                    # table_import.BALANCE_READING (F11, F13, D4 step 3).
                    "balance_reading": frozenset({"balance-reading-v1"}),
                    # How a registered description's “余额” sentence was read

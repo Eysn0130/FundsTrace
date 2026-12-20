@@ -1891,16 +1891,63 @@ def _records(database, cid):
         [cid])]
 
 
+def _confirm_added_own_column(client, database, cid, text, original_total):
+    """P5 must show the second physical account column before replacing the old batch."""
+    from test_cross_source_support import cold_reopen
+    from test_folder_evidence import complete
+
+    def columns(summary):
+        return {int(cell["column_index"]) for cell in summary["mapping_evidence"]
+                if cell["field"] == "self_account"}
+
+    before = facts(database, cid)
+    [source] = before["sources"]
+    source_id = source["source_id"]
+    base = f"/api/v1/cases/{cid}"
+    receipt = base + f"/imports/{source_id}"
+    original = client.get(receipt).raise_for_status().json()["result"]
+    assert columns(original["table_summary"]) == {2}
+    assert counted(client, cid) == original_total
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    cold_reopen(database)
+    current = status(client, cid)
+    [held] = current["needs_review"]
+    assert (held["source_id"], held["reason"]) == (source_id, "reread_needs_review")
+    assert not current["revert_available"] and client.post(base + "/reread/revert").status_code == 409
+    assert facts(database, cid) == before and counted(client, cid) == original_total
+    preview = client.post(base + f"/reread/sources/{source_id}/preview").raise_for_status().json()
+    assert preview["automatic"] is False and columns(preview["table_summary"]) == {2, 3}
+    assert facts(database, cid) == before
+    job = complete(client, cid, preview, ready=True)
+    assert job["stage"] == "done"
+    cold_reopen(database)
+    assert not status(client, cid)["needs_review"]
+    assert client.get(receipt).raise_for_status().json()["result"] == original
+    for sid in (source_id, preview["import_id"]):
+        assert client.get(base + f"/sources/{sid}/file").raise_for_status().content == text.encode()
+    return preview["import_id"], job["result"]["batch_id"]
+
+
+def _withdraw_replacement(client, database, cid, replacement):
+    from test_cross_source_support import cold_reopen
+
+    sid, batch = replacement
+    client.delete(f"/api/v1/cases/{cid}/sources/{sid}/operation",
+                  params={"expected_batch_id": batch}).raise_for_status()
+    cold_reopen(database)
+    assert not facts(database, cid)["flows"] and not _records(database, cid)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
 def test_generation_6_turns_two_differing_first_tier_accounts_pending(client, database, make_case, monkeypatch):
     text = ("交易时间,交易账号,本端账号,对方账号,交易金额,收付标志,币种\n"
             "2026-03-01 10:00:00,000101,000909,000202,100.00,收,CNY\n"
             "2026-03-01 11:00:00,000101,000101,000303,30.00,支,CNY\n")
     cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic two own accounts", text)
-    assert counted(client, cid) == (2, "130.00")
-    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    replacement = _confirm_added_own_column(client, database, cid, text, (2, "130.00"))
     assert counted(client, cid) == (1, "30.00")
     assert [reason for _no, _disposition, reason in _records(database, cid)] == ["conflicting_field", "transaction_valid"]
-    assert status(client, cid)["revert_available"] is True
+    _withdraw_replacement(client, database, cid, replacement)
 
 
 def test_generation_6_books_a_row_its_query_account_identifies(client, database, make_case, monkeypatch):
@@ -1908,10 +1955,10 @@ def test_generation_6_books_a_row_its_query_account_identifies(client, database,
             "2026-03-01 10:00:00,000101,000101,000202,100.00,收,CNY\n"
             "2026-03-01 11:00:00,,000101,000303,30.00,支,CNY\n")
     cid = _imported_before_identity_reading(client, database, make_case, monkeypatch, "Synthetic query account", text)
-    assert counted(client, cid) == (1, "100.00")
-    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    replacement = _confirm_added_own_column(client, database, cid, text, (1, "100.00"))
     assert counted(client, cid) == (2, "130.00")
-    assert status(client, cid)["revert_available"] is True
+    assert [reason for _no, _disposition, reason in _records(database, cid)] == ["transaction_valid"] * 2
+    _withdraw_replacement(client, database, cid, replacement)
 
 
 def test_generation_6_leaves_an_original_mapped_otherwise_for_review(client, database, make_case, monkeypatch):

@@ -1939,6 +1939,17 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .edge-parties b { color: var(--text-primary); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .edge-parties .mono, .edge-parties .edge-party-names { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .edge-parties > img { width: 24px; height: 24px; }
+.edge-direction { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; }
+.edge-direction h3 { font-size: 16px; font-weight: 600; }
+.edge-direction label { display: flex; flex: 1 1 235px; gap: 8px; align-items: center; min-width: 0; color: var(--muted); }
+.edge-direction select { flex: 1; min-width: 0; min-height: 30px; }
+.edge-direction p { width: 100%; overflow-wrap: anywhere; }
+.edge-direction :is(p, .edge-original):empty { display: none; }
+.edge-original { width: 100%; }
+.edge-original dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.edge-original :is(dt, dd) { padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+.edge-original dt, .edge-original dd span { color: var(--muted); }
+.edge-original dd { font-variant-numeric: tabular-nums; }
 .edge-facts { display: grid; grid-template-columns: 1fr 2fr; flex: none; border-top: 1px solid var(--border); margin-bottom: 24px; font-size: 14px; }
 .edge-facts > div { display: flex; align-items: baseline; gap: 8px; padding: 12px 10px; min-width: 0; border-bottom: 1px solid var(--border); }
 .edge-facts dt { color: var(--muted); flex: none; }

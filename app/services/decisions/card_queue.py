@@ -52,12 +52,13 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         domain, version, model = unit
         return calibration.checked_unit(domain, check, version, model)
 
-    def receipt(decision):
+    def receipt(decision, grant=None):
         # Only a check that names its claim type has competition to count.
         result = last.get("check")
         if result is None or result.claim is None:
             return decision
-        return replace(decision, counts={**decision.counts, **claims.counts(result)})
+        # Keep the exact entry that passed this option's threshold until the final transaction.
+        return replace(decision, payload=grant, counts={**decision.counts, **claims.counts(result)})
 
     first = first_answers(provider, text, question, options, active)
     if first is None:
@@ -77,7 +78,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
         calibrated = gates.first_agreement(first, threshold=max(_THRESHOLD, found.first_threshold),
                                            abstain=(_ABSTAIN,))
         if calibrated.passed:
-            return receipt(decision)
+            return receipt(decision, found)
         # Below this unit's threshold the agreement is weak: it is reviewed like any other.
         decision = replace(decision, gate=calibrated)
     # Votes are counted here, once the check names the unit; the review itself never adopts.
@@ -95,7 +96,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
             return receipt(replace(decision, review_gate=gates.Gate(False, None, "review_vote_unmeasured")))
         if gates.review_vote(first, vote.choice, threshold=max(_THRESHOLD, found.review_threshold),
                              abstain=(_ABSTAIN,)).passed:
-            return receipt(decision)
+            return receipt(decision, found)
     result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active,
                                require_confidence=True)
     if not active():
@@ -115,7 +116,7 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
     else:
         checked = gates.Gate(True, result.answer, None)
     return receipt(replace(decision, review=result.answer, review_gate=checked,
-                           counts={**decision.counts, **result.counts}))
+                           counts={**decision.counts, **result.counts}), found if checked.passed else None)
 
 
 # A question whose domain check accepts nothing the rule could not prove itself: a model's answer could
@@ -167,16 +168,21 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
                "review": review.binding(runtime, measured=calibration.reviews_measured(*unit))}
     summary = {"domain": domain, "position": position}
 
-    def evidence():
+    def current():
         if validate is not None:
-            return queue.Evidence(binding, digest) if validate() else "stale"
+            return validate()
         with db._lock:
             try:
                 card = trace_review._require(body.review_token, case_id, body.canvas_id, anchor_id=body.anchor_id)
             except HTTPException:
-                return "stale"
-            if card.revision != revision:
-                return "stale"
+                return False
+            return card.revision == revision
+
+    def evidence():
+        # Recheck after waiting for the card or case lock, including in the final transaction.
+        if (not current() or calibration.model_revision(model_runtime.current(app), review.REVIEW_VERSION) != unit[2]
+                or calibration.binding(*unit) != binding["threshold"]):
+            return "stale"
         return queue.Evidence(binding, digest)
 
     def answer(provider, snapshot):
@@ -197,10 +203,18 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
                 return "stale"
             raise
 
-    def adopt(decision, _snapshot):
+    def authorize(decision):
         choice = (decision.review_gate or decision.gate).choice
         if choice not in options or choice == _ABSTAIN:
             return "proof_failed"
+        grant = decision.payload
+        if (not isinstance(grant, calibration.Entry)
+                or calibration.lookup(domain, grant.claim, grant.path, version, unit[2]) != grant):
+            return "evidence_changed"
+        return None if grant.action == "write" else queue.SUGGESTION_ONLY
+
+    def adopt(decision, _snapshot):
+        choice = (decision.review_gate or decision.gate).choice
         try:
             return None if publish(choice) else "proof_failed"
         except (HTTPException, ServiceError) as exc:
@@ -208,7 +222,8 @@ def _schedule(app, domain, position, body, revision, source, policy, material, q
                 return "stale"
             raise
 
-    item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner)
+    item = queue.Pending(case_id, domain, position, evidence, answer, adopt, review_owner=review_owner,
+                         authorize=authorize)
     service = queue.for_app(app)
     # A readback never schedules work, even after a failed or expired attempt.
     if (not check_only and service.submit(item, front=True)) or summary in service.state(case_id)["pending"]:

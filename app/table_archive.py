@@ -2318,7 +2318,7 @@ def _note_rows(payload, suffix):
 
 
 def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, unit_statement=None,
-          **options):
+          bank_endpoints=False, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2338,9 +2338,11 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
                and not options.get("_trial_members") and structure_reading)
     with (table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers),
           table_import.unit_statement_reading.reading(unit_statement)):
-        plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
+        plan = _parse_with_notes(source, profile, upload_notes=upload_notes, bank_endpoints=bank_endpoints, **options)
         unit_read = table_import.unit_statement_reading.version()
     if isinstance(plan, dict):
+        if reading := table_import.bank_endpoint_reading(plan["profile"], bank_endpoints):
+            plan[table_import.BANK_ENDPOINT_KEY] = reading
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
         table_import.note_posting_order(plan)
         plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
@@ -2372,7 +2374,7 @@ def _parse_with_notes(source, profile, upload_notes=None, **options):
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
            pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
            transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None,
-           member_isolation=None, defer_unreadable=False, amount_sign=False):
+           member_isolation=None, defer_unreadable=False, amount_sign=False, bank_endpoints=False):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
     if member_isolation not in (None, MEMBER_ISOLATION_POLICY):
@@ -2649,7 +2651,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             def member_parse(**extra):
                                 return table_import.parse(
                                             io.BytesIO(payload), suffix=suffix,
-                                            profile=member_profile,
+                                            profile=member_profile, _bank_endpoints=bank_endpoints,
                                             _ordinary_source_posting=ordinary_source_posting,
                                             reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
                                                               if profile in REFERENCE_PROFILES else None),
@@ -2670,25 +2672,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 working_pool()
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
-                                        else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
-                                            profile=member_profile,
-                                            _ordinary_source_posting=ordinary_source_posting,
-                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
-                                                              if profile in REFERENCE_PROFILES else None),
-                                            _details_pool=details_pool,
-                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
-                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
-                                            _decoded_csv=decoded_csv,
-                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
-                                            transaction_status_policy=transaction_status_policy,
-                                            _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None,
-                                            _amount_sign=amount_sign, _strict_pairing=strict_pairing,
-                                            # Read like the same table alone (F25 reads the member's name).
-                                            _structure_reading=table_import.table_structure_reading.active(),
-                                            _long_numbers=table_import.long_number_reading.active(),
-                                            _source_name=path.rsplit("/", 1)[-1]))
+                                        else member_parse(_long_numbers=table_import.long_number_reading.active()))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True

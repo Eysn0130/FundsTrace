@@ -65,6 +65,19 @@ def reported_counter_bank_name_header(header):
     return header in _REPORTED_COUNTER_BANK_NAMES
 
 
+# A qualified opening institution has the same owner as its account.
+# Including it here does not nominate the column for automatic mapping.
+_OPENING_INSTITUTIONS = {
+    prefix + "开户机构" + suffix: side + "_bank"
+    for side in ("payer", "payee", "counter") for prefix in _ROLES[side]
+    for suffix in ("", "名", "名称")
+}
+
+
+def opening_institution_field(header):
+    return _OPENING_INSTITUTIONS.get(header)
+
+
 def payer_bank_identifier(header, *, qualified=False):
     """Identify a payer account/card attribute. Qualified fragments nominate a column for review only."""
     for role in _ROLES["payer"]:
@@ -102,12 +115,31 @@ def _bank_attribute(attribute, qualified=False):
     return None
 
 
-def counter_instrument_role(header):
+def counter_instrument_role(header, *, variants=False, physical=False):
     """Classify a physical label. Discovery by itself conveys no posting authority."""
-    for side in _ROLES["counter"]:
+    if variants:
+        # Apply the spelling to the entire attribute, including qualified
+        # query/history forms. Earlier endpoint readings keep their grammar.
+        header = header.replace("帐户", "账户")
+    # v5 must try the complete role before the shorter 交易对手 can
+    # classify the remaining 方账号 as a merely possible account.
+    prefixes = ("交易对手方", *_ROLES["counter"]) if physical else _ROLES["counter"]
+    for side in prefixes:
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
+        if physical >= 7 and re.fullmatch(
+                r"(?:银行)?(?:账户|[账帐]号|卡号)(?:交易|入账|记账)?(?:前|后|当前)?"
+                r"(?:(?:可用|账面|冻结)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位)?"
+                r"|(?:余额|结余)?(?:币种|币别|货币|币|currency|ccy)(?:代码|代号|码|名称|符号|类型|code|name|\(代码\))?"
+                r"|开户(?:行|银行|机构|网点)名称)", attribute):
+            return "attribute"
+        if physical >= 6 and re.fullmatch(
+                r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"
+                r"|币种|币别|货币|计量单位|单位|开户行|开户银行|开户机构|开户网点|类型)", attribute):
+            return "attribute"
+        if physical and re.fullmatch(r"(?:银行)?(?:账户|[账帐]号|卡号)(?:可用)?余额(?:\((?:元|分|万元)\))?", attribute):
+            return "balance"
         if kind := _bank_attribute(attribute):
             return kind
         if attribute in _MIXED_FORMS:

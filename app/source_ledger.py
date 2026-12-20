@@ -4,9 +4,11 @@ from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal, localcontext
 import hashlib
+from itertools import chain
 import json
 import os
 import tempfile
+from urllib.parse import urlencode
 
 from . import db, table_direction_recheck
 from .money import money_decimal
@@ -977,16 +979,73 @@ def direction_questions(case_id, flow_ids):
           and {active_support_sql('p')}""", [case_id, ids])}
 
 
-def direction_question_count(case_id, canvas_id=None, flow_ids=None):
-    """Rows with an undecided direction an export shows: among its records, on its canvas, or case-wide."""
-    if flow_ids is not None:
-        ids = flow_ids
-    elif canvas_id is not None:
-        ids = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
-    else:
-        ids = [row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=?", [case_id])]
-    return len(direction_questions(case_id, ids))
+class StaleOriginal(ValueError):
+    """A drawn source observation or original no longer has the cited support."""
+
+
+def export_observations(case_id, canvas_id, ids, view):
+    """Resolve displayed source IDs before narrowing to the canvas and time frame.
+
+    Looking only among tracked rows would silently discard a removed posting.
+    Like information(), exclude rows that currently represent financial flows.
+    """
+    if not ids:
+        return {}
+    requested = {r["flow_id"] for r in db.q_raw("""
+        select l.flow_id from source_ledger_index l
+        where l.case_id=? and l.flow_id in (select unnest(?::bigint[]))
+          and not exists(select 1 from source_effective_flows f
+                         where f.case_id=l.case_id and f.id=l.flow_id)""", [case_id, sorted(ids)])}
+    if not requested:
+        return {}
+    rows, _ = frame_rows(case_id, canvas_id, view)
+    current = {row["id"]: row for row in rows if row["id"] in requested}
+    if current.keys() != requested:
+        raise StaleOriginal()
+    return current
+
+
+def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None, observations=None):
+    """Count the displayed questions, never a client-supplied count. A
+    legacy image names only flow IDs: only the complete canvas identifies
+    its unposted rows without an explicit selection of original records.
+    """
+    if canvas_id is None:
+        if flow_ids is None:
+            return question_counts(case_id)["direction"]
+        return len(direction_questions(case_id, flow_ids))
+    selected = set(map(int, flow_ids or ()))
+    whole = False
+    if edges is None:
+        tracked = {r["flow_id"] for r in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        if flow_ids is None:
+            selected = tracked
+        whole = bool(tracked) and selected == tracked
+    if observations is None:
+        selected.update(i for edge in edges or () for i in edge.ids)
+        observations = export_observations(case_id, canvas_id, selected, view)
+    linked = direction_questions(case_id, observations)
+    for edge in edges or ():
+        for i in edge.ids:
+            row = observations.get(i)
+            if str(i) not in linked or not row or (row["payer_account"], row["payee_account"]) != (edge.source, edge.target):
+                raise StaleOriginal()
+    originals = {(edge.source, edge.target, r.source_id, r.record_no, r.record_key)
+                 for edge in edges or () for r in edge.records}
+    count = len(linked)
+    if whole or originals:
+        for row in _inverted_relations(case_id, canvas_id, view, verify_member=True):
+            r = row["question_record"]
+            key = (row["payer_account"], row["payee_account"], r["source_id"], r["record_no"], r["record_key"])
+            if whole or key in originals:
+                originals.discard(key)
+                count += 1
+    # Every locator supplied with a drawing must match, including on a
+    # mixed money edge. Dropping just the note leaves a stale drawing.
+    if originals:
+        raise StaleOriginal()
+    return count
 
 
 def reversal_suspects(case_id, flow_ids):
@@ -1102,10 +1161,94 @@ def reversal_suspect_note(case_id, flow_id):
     return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
 
 
-def attach_graph(case_id, canvas_id, result, view=None):
+def has_inverted_questions(case_id):
+    """A membership edit can add or remove a relation outside the edited endpoints."""
+    from .table_amount_sign import FLAG_INVERTED
+    return bool(db.q_raw("""select 1 from import_records where case_id=?
+        and disposition='unresolved' and reason_code=? limit 1""", [case_id, FLAG_INVERTED]))
+
+
+def has_zoned_question(case_id, canvas_id, view):
+    """Compare clock domains before applying the requested time bounds."""
+    return any(row["trade_time_utc"] is not None for row in _inverted_relations(
+        case_id, canvas_id, view.model_copy(update={"start": None, "end": None, "until": None})))
+
+
+def _inverted_relations(case_id, canvas_id, view, *, verify_member=False):
+    """An unposted row has no selectable ID. Only a fully tracked nonempty
+    source member can bring its questions onto a canvas. Narrow that set by
+    the question's own time and directed pair, never by a neighbouring flow.
+    """
+    from . import account_keys, counterparty, table_amount_sign, table_import, transaction_time
+    from .services import book_scope
+    if book_scope.active is not None or not has_inverted_questions(case_id):
+        return
+    # Rank *all* review rows of the member as the original-cell reader does.
+    # A record number is neither a physical line nor a member-local index.
+    records = db.q_raw(f"""
+        with complete as (
+            select r.source_id,r.member_path
+            from import_records r join flow_sources fs
+              on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+            join source_visible_flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+            left join tracked_flows t on t.case_id=fs.case_id and t.canvas_id=? and t.flow_id=fs.flow_id
+            where r.case_id=? group by r.source_id,r.member_path having count(t.flow_id)=count(*)
+        ), issues as (
+            select r.source_id,r.record_no,row_number() over (
+                partition by r.source_id,r.member_path order by r.record_no) issue_index
+            from import_records r join complete using(source_id,member_path)
+            where r.case_id=? and r.disposition in ('review','unresolved')
+        )
+        select r.source_id,r.member_path,r.member_sha256,r.source_row,r.record_no,r.record_key,i.issue_index,
+               r.ledger_evidence,json_extract_string(r.details_json,'$.{table_amount_sign.QUESTION}') question
+        from source_ledger_records r join issues i using(source_id,record_no)
+        where r.case_id=? and r.disposition='unresolved' and r.reason_code=?
+          and not exists (select 1 from flow_sources fs where fs.case_id=r.case_id
+                          and fs.source_id=r.source_id and fs.source_row=r.record_no)
+        order by r.source_id,r.record_no""",
+        [canvas_id, case_id, case_id, case_id, table_amount_sign.FLAG_INVERTED])
+    shown = _shown(view) if view else None
+    for record in records:
+        digest = record.pop("member_sha256")
+        if verify_member and table_import.record_key(record["member_path"], digest, record["source_row"]) != record["record_key"]:
+            continue
+        evidence = validate(record.pop("ledger_evidence"))
+        encoded = record.pop("question")
+        if (evidence["kind"] != "context" or table_amount_sign.FLAG_INVERTED not in evidence["issues"]
+                or not table_amount_sign.valid_question(encoded) or json.loads(encoded)["field"] != "direction"):
+            continue
+        row = evidence["row"]
+        payer, payee = row["payer_account"], row["payee_account"]
+        if payer == payee or any(not counterparty.given(a) or account_keys.unusable_identifier(a)
+                                 for a in (payer, payee)):
+            continue
+        row["source_ledger"] = {"direction": evidence["direction"]}
+        if view and (not shown(row) or not transaction_time.matches(row, view.start, view.end)):
+            continue
+        if view and view.until and (not transaction_time.not_after(row, view.until)
+                                    or transaction_time.clock(row) in transaction_time.open_days(view.end, view.until)):
+            continue
+        record["header_row"] = evidence["header_scope"]
+        query = urlencode({"member_path": record["member_path"], "view": "review",
+                           "issue_index": record["issue_index"], "page_size": 1})
+        record["review_url"] = f"/api/v1/cases/{case_id}/imports/{record['source_id']}/review?{query}"
+        row["question_record"] = record
+        yield row
+
+
+def attach_graph(case_id, canvas_id, result, view=None, *, questions_only=False):
     """Attach source relationships without modifying existing money edges."""
-    rows = selected_rows(case_id, canvas_id=canvas_id)
-    if not rows:
+    if questions_only:
+        ids = [row["flow_id"] for row in db.q_raw("""select t.flow_id from tracked_flows t
+            join source_ledger_index l using(case_id,flow_id) where t.case_id=? and t.canvas_id=?""",
+            [case_id, canvas_id])]
+        questions = direction_questions(case_id, ids)
+        rows = ([row for row in selected_rows(case_id, canvas_id=canvas_id) if str(row["id"]) in questions]
+                if questions else [])
+    else:
+        rows = selected_rows(case_id, canvas_id=canvas_id)
+    held = list(_inverted_relations(case_id, canvas_id, view)) if result.get("tracked_ids", True) else []
+    if not rows and not held:
         return result
     rows, _ = frame_rows(case_id, canvas_id, view, rows)
     by_node = {node["account"]: node for node in result["nodes"]}
@@ -1117,7 +1260,7 @@ def attach_graph(case_id, canvas_id, result, view=None):
         if item["name"]:
             main_names[item["name"]].add(item["account"])
     added_nodes = set()
-    for row in rows:
+    for row in chain(rows, held):
         present_accounts = set()
         sides = ("self", "source_counter") if row["source_ledger"]["direction"] == "unknown" else ("payer", "payee")
         for side in sides:
@@ -1133,6 +1276,8 @@ def attach_graph(case_id, canvas_id, result, view=None):
                 added_nodes.add(account)
             if account in added_nodes and any(other != account for other in main_names.get(row[side + "_name"], ())):
                 by_node[account]["is_same_name"] = 1
+            if "question_record" in row:
+                continue
             by_node[account].setdefault("source_ledger", {"count": 0, "unknown_effect_count": 0})
             by_node[account]["source_ledger"]["count"] += 1
             by_node[account]["source_ledger"]["unknown_effect_count"] += row["source_ledger"]["economic_effect"] == "unknown"
@@ -1146,23 +1291,33 @@ def attach_graph(case_id, canvas_id, result, view=None):
             result["edges"].append(edge)
             by_edge[key] = edge
         edge = by_edge[key]
+        if "question_record" in row:
+            # One edge per directed pair. A real transfer on that pair keeps
+            # its own IDs, amount, count and kind; this is only a locator.
+            dot = edge.setdefault("direction_question", {"count": 0, "ids": []})
+            dot.setdefault("records", []).append(row["question_record"])
+            dot["count"] += 1
+            continue
         edge.setdefault("source_ledger", {"count": 0, "records": []})
         edge["source_ledger"]["count"] += 1
         edge["source_ledger"]["records"].append({"id": str(row["id"]), "amount": format(money_decimal(row["amount"]), ".2f"),
             "currency": row["currency"] or "", "summary": row["summary"] or "", **row["source_ledger"]})
-        edge["ids"] = list(dict.fromkeys([*edge["ids"], int(row["id"])]))
-    questions = direction_questions(case_id, [row["id"] for row in rows])
+        edge["ids"] = list(dict.fromkeys([*edge["ids"], str(row["id"]) if questions_only else int(row["id"])]))
+    if not questions_only:
+        questions = direction_questions(case_id, [row["id"] for row in rows])
     for edge in result["edges"]:
         if "source_ledger" in edge:
             records = edge["source_ledger"]["records"]
             pending = [item["id"] for item in records if item["id"] in questions]
-            if pending and edge.get("kind") == "source_ledger":
+            if pending:
                 # The yellow dot of a row the rules and 2+1 left undecided.
-                edge["direction_question"] = {"count": len(pending), "ids": pending}
+                dot = edge.setdefault("direction_question", {"count": 0})
+                dot["ids"] = pending
+                dot["count"] += len(pending)
             edge["source_ledger_label"] = "来源记账 " + "；".join(label(item) for item in records[:3])
             if len(records) > 3:
                 edge["source_ledger_label"] += f" 等{len(records)}条"
-    if added_nodes:
+    if added_nodes and rows:
         from . import evidence_resolution
         evidence_resolution.decorate_accounts(case_id, [by_node[key] for key in added_nodes],
             source_sql="select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))",

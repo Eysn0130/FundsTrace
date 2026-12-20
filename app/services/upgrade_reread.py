@@ -120,13 +120,41 @@ from .cases import ServiceError
 #      with a suffix of its own side (借方发生额_取, 贷方发生额_存) is that column.
 #  25  table-structure-reading-v8 (F80): a counterparty account written as the
 #      row's own account names no counterparty; the row is no longer its own payer and payee.
-REREAD_GENERATION = 25
+#  26  amount-sign-reading-v4: a flag column the balance chain contradicts at
+#      every closing step of one own account and currency reads by the chain;
+#      an unclosed row there waits (flag_contrary_to_balance_chain).
+#  27  amount-sign-reading-v5: an inverted flag cannot borrow a balance
+#      across a gap, a held row, an ambiguous instant or another book.
+#  28  amount-sign-reading-v6: read the amount, currency and instrument actually
+#      posted; preserve signed headers, independent witnesses and uncertain times.
+#  29  amount-sign-reading-v7: honor the posting's own scale and currency.
+#      An unreadable posting cannot be replaced by the transaction amount.
+#  30  bank-endpoints-v1: check competing counterparty account and card
+#      columns against each physical row, including ordinary workbooks.
+#  31  bank-endpoints-v2: check each ordinary region in current archive
+#      members and mixed layouts. Ordinary standalone tables keep v1.
+#  32  amount-sign-reading-v8: compare posting and balance in the same currency
+#      and unit, respecting card ambiguity and the precision of each timestamp.
+#  33  amount-sign-reading-v9: verify competing account spellings, posted scales,
+#      source currency and balance declarations before relying on a direction.
+#  34  bank-endpoints-v3: check the physical roles on every sheet, including
+#      explicit overrides and endpoint CSVs with compact ledger timestamps.
+#  35  bank-endpoints-v4: distinguish a card in the joined own field from
+#      a competing account. Preserve both cells without inferring a binding.
+#  36  amount-sign-reading-v10 and bank-endpoints-v5: verify each region's
+#      physical posting and balance units, endpoint roles and conflicting cells.
+#  37  amount-sign-reading-v11 and bank-endpoints-v6: check posting formats,
+#      both orders of declarations, rival balances, holders and all same-role columns.
+#  38  amount-sign-reading-v12, bank-endpoints-v7, import-balance-proof-v8
+#      and posting-order-v1: physical role conflicts, posting units, original
+#      currency and scoped order declarations across table and archive input.
+REREAD_GENERATION = 38
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {25: "6dccb133bdc391263af47c34a54f1d4e"}
+READINGS_PINNED = {38: "eeeed51fd4f9c1672a9ebf10a002e514"}
 
 
 def readings_digest():
@@ -170,6 +198,8 @@ def current_readings(parser_version, *, amount_sign=None):
     readings = {}
     if parser_version in table_import.POSTING_ORDER_PROFILES:
         readings[table_import.ORDER_KEY] = table_import.ORDER_READING
+    if endpoints := table_import.bank_endpoint_reading(parser_version):
+        readings[table_import.BANK_ENDPOINT_KEY] = endpoints
     if parser_version in table_import.READING_PROFILES:
         readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
     if parser_version in importer.reading_profiles("posting_identity"):
@@ -1076,28 +1106,13 @@ def follow_replacement(case_id):
     _drop_temp()
 
 
-def _new_mapped_column(preview, old):
-    # The public mapping represents only the first region. A name or summary
-    # in a later region, or a new column joining a summary, can change facts.
-    from app import table_structure_reading
-
-    def positions(summary):
-        return {(row["member_path"], row["header_row"], row["column_index"], row["column"])
-                for row in (summary or {}).get("mapping_evidence", ())
-                if row.get("basis") in {"reported_holder_name", "matched_query_account_name"}
-                or table_structure_reading.description_column(row)}
-
-    current = positions(preview.get("table_summary"))
-    return bool(current and current - positions(json.loads(old["result_json"] or "{}").get("table_summary")))
-
-
 def _prepare(case_id, old, replacing, budget):
     """A new session reading this original as a new upload would, committed but not yet written.
 
     Returns its id, its parsed plan (or None: parsed at the write, see
     ``_PARSED_RECORDS``) and the original rows its preview left for review.
     """
-    from . import imports
+    from . import import_mapping_check, imports
     from .. import source_column_use
     from ..api.models import CommitRequest
     # As for an import redone after an update (F45): the original is previewed as
@@ -1109,21 +1124,20 @@ def _prepare(case_id, old, replacing, budget):
     if frozen.get(source_column_use.CHOICES) or not imports._fresh_upload_reproduces(old, frozen):
         raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
     surface = old["surface"]
-    # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
-    with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY):
-        # Read as a fresh upload into the case without the registration it replaces (from
-        # the re-read's own list, never a scan); overlap with every other source counts.
-        # Another source re-read in the same pass is met as registered now; the
-        # write binds each new reading again after all earlier ones are withdrawn.
-        held = set()
-        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
-                                       redo_probe_of=old["import_id"], replacing=replacing, held_out=held)
-    new_id = preview["import_id"]
+    new_id = None
     try:
-        imports.share_original(old, new_id)
-        if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
-                or preview.get("mapping") != frozen.get("mapping") or _new_mapped_column(preview, old)):
+        # A rule repreview must exclude the same registration as the initial
+        # parse. Keep the probe hidden throughout, even if a rule is refused.
+        held = set()
+        with imports._source(old, snapshot=True) as stream, imports._redo_preview(REREAD_BUSY):
+            preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
+                                           redo_probe_of=old["import_id"], replacing=replacing, held_out=held,
+                                           review_of=old["import_id"])
+            new_id = preview["import_id"]
+            preview = import_mapping_check.finish_probe(old, preview)
+        if not import_mapping_check.matches(old, preview):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
+        imports.share_original(old, new_id)
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
         revision = evidence.get("revision") if surface == "v1" else None
         # The user's own-account choice is read again; main marks are kept as they are.
@@ -1135,7 +1149,11 @@ def _prepare(case_id, old, replacing, budget):
             # No longer a probe once committed as the re-read's own session, in one step.
             stored = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                          [new_id])[0]["request_json"] or "{}")
-            stored.pop(imports._REDO_PROBE_OF, None)
+            # The automatic re-read withdraws the old sources together. Do
+            # not carry the user's single-source replacement into its write.
+            if (stored.pop(imports._REDO_PROBE_OF, None) != old["import_id"]
+                    or stored.pop(imports.REREAD_REPLACES_KEY, None) != old["import_id"]):
+                raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
             db.x("update import_sessions set request_json=? where import_id=?",
                  [imports._json(stored) if stored else None, new_id])
             imports._commit(case_id, new_id, body, surface, start=False,
@@ -1149,9 +1167,10 @@ def _prepare(case_id, old, replacing, budget):
         # Parsed here, outside the write lock; the plan is held until the write.
         return new_id, imports._parse_committed(session, json.loads(session["request_json"])), held
     except BaseException:
-        with db.transaction():
-            _retire(new_id)
-        imports.purge_deleted_case_uploads()
+        if new_id is not None:
+            with db.transaction():
+                _retire(new_id)
+            imports.purge_deleted_case_uploads()
         raise
 
 
@@ -1209,6 +1228,7 @@ def _retire(import_id):
     if rows:
         db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
              [import_id, rows[0]["suffix"], rows[0]["sha256"], _now()])
+        db.x("delete from import_column_decisions where import_id=?", [import_id])
         db.x("delete from import_sessions where import_id=?", [import_id])
 
 
@@ -1796,8 +1816,16 @@ def review_preview_sync(cancelled, case_id, source_id):
         raise ServiceError(404, "reread_review_not_found", "这份原件不在需要核对的列表中")
     old = rows[0]
     with imports._source(old, snapshot=True) as stream:
-        return imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
-                                    replacing=frozenset({source_id}), review_of=source_id)
+        preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], "v1",
+                                       replacing=frozenset({source_id}), review_of=source_id)
+    try:
+        preview = imports.apply_preview_rules(preview)
+    except BaseException:
+        imports._discard_ready([preview["import_id"]])
+        raise
+    # Only explicit confirmation of this new preview may replace the original.
+    preview["automatic"] = False
+    return preview
 
 
 DEFERRED = "案件较大，待案件包分片功能上线后再重读"

@@ -1372,6 +1372,13 @@ class ImportRecordPage(ContractModel):
                                      description="Session-level readings this source was read by, name to version.")
 
 
+class OriginalAccountReading(ContractModel):
+    """A numeric account cell's verified zero mask and the endpoint read with it."""
+    field: Literal['self_account', 'counter_account']
+    number_format: str = Field(pattern=r"^0{2,}$")
+    value: str = Field(pattern=r"^[0-9]+$")
+
+
 class ImportOriginalCell(ContractModel):
     column: int
     header: str
@@ -1380,6 +1387,7 @@ class ImportOriginalCell(ContractModel):
     kind: Literal['text', 'number', 'date', 'boolean', 'error', 'formula'] = 'text'
     present: bool | None = Field(default=None, exclude_if=lambda present: present is None)
     header_row: int | None = Field(default=None, exclude_if=lambda row: row is None)
+    account_reading: OriginalAccountReading | None = Field(default=None, exclude_if=lambda reading: reading is None)
 
 
 class ImportReadyBinding(ContractModel):

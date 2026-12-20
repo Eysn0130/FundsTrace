@@ -29,14 +29,15 @@ Direction order (D4) for one own-ledger row (mode B):
    cells and candidate directions (``QUESTION``).
 5. Unadmitted: a no-money source observation; with a flag and both ends,
    its source relation carries the yellow dot.
-6. A written, mutually consistent direction is never overturned by the
-   balance chain: a contradiction only records a breakpoint.
+6. A contradiction records a breakpoint. Only an independently established
+   inverted flag segment can replace the direction of a flag-only row.
 
 Pairs (D6): a reversal-worded or ``是否冲正`` marked row, or two rows of one
 own ledger and currency with the same issued number and absolute amount and
 opposite signs, pair as one reversal: both rows stay retrievable and neither
 counts. The registered archives' strict pairing keeps its own rule.
 """
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -50,24 +51,48 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 2 (F69): one reversal recognition and pairing for every module, with the
 # reversal marks written on the records. 3 (T3, F16): the balance chain step
 # reads the shared balance chain (balance_chain.analyse) in place of the
-# unique-preceding-record difference, broken at the reversal class.
-VERSION = 3
+# unique-preceding-record difference, broken at the reversal class. 4 (advisor
+# ruling 2026-12-17, case 19): a flag column whose every closing balance-chain
+# step in one own account and currency runs against it states the other side
+# there. 5: keep barriers in their stream and never read across a gap.
+# 6: use posted money and comparable clocks.
+# 7: validate posting units and currency before inferring any directions.
+# 8: separate book and transaction units and respect uncertain card and clock order.
+# 9: check competing spellings, unplaced postings and competing closing balances.
+# 10: resolve original, posted and closing amounts and their denominations by physical column.
+# 11: check all holder declarations, closing balances and posted denominations.
+# 12: keep raw holder vetoes independent of selection and bind all posting declarations.
+VERSION = 12
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v3"
+READING = "amount-sign-reading-v12"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
-STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3"))
+STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
+                             "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
+                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
+                             "amount-sign-reading-v10", "amount-sign-reading-v11", READING))
+
+
+def uses_posting_facts(reading):
+    """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
+    return reading is True or reading in (6, 7, 8, 9, 10, 11)
 
 
 def session_read(request):
-    """Whether a prepared session was read by the current amount-sign reading
-    (its readings dictionary, or the key sessions carried before it); a
-    re-read of the session uses that reading, never a reader's default (L8)."""
+    """Select the actual session reading. Only new uploads use today's rules by default."""
+    from . import amount_sign_history
+    from .services.cases import ServiceError
     from .services.imports import _session_reading
-    return isinstance(request, dict) and _session_reading(request, RECEIPT_KEY) == VERSION
+
+    try:
+        return amount_sign_history.saved(_session_reading(request or {}, RECEIPT_KEY), VERSION)
+    except ValueError:
+        raise ServiceError(409, REPREVIEW, "旧版收付读法无法复现，请重新预览原件") from None
+
+
 SIGN_BASIS = "source_amount_sign"
 RUNNING_BASIS = "source_running_balance"
 WITNESS_BASIS = "same_entry_book_balances"
@@ -78,6 +103,17 @@ QUESTION = "amount_sign_question"
 QUESTION_POLICY = "amount-sign-question-v1"
 BREAKPOINT = "balance_chain_breakpoint"
 CONFLICT_REASON = "金额符号与收付标志矛盾"
+# v4: a segment whose flags the balance chain contradicts at every closing step.
+FLAG_INVERTED = "flag_contrary_to_balance_chain"
+FLAG_INVERTED_REASON = "标志与余额链整段相反"
+# Transient fact from the table reader after checking all applicable own
+# closing balances in posting units. "conflict" or "ambiguous" vetoes the
+# book even if this row lost its selected balance. Omit for a unique value,
+# equivalent duplicates or unrelated (e.g. counterparty/available) balances.
+FLAG_BALANCE_VETO = "flag_balance_veto"
+# The least evidence for reading a segment's flags the other way round.
+INVERTED_MIN_STEPS = 20
+INVERTED_MIN_AMOUNTS = 5
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
@@ -117,7 +153,8 @@ UNMATCHED_NOTE = "冲正行，原交易未定"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
-COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD,
+                              "source_transaction_amount", "source_transaction_currency"))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -404,6 +441,10 @@ def overridden(sign, override):
                 "candidates": {override[1]}, "forced": True, "breakpoint": len(override) > 3 and override[3]}
     if override[0] == "pair":
         return {**sign, "status": PAIRED, "pair": override[1], "forced": True}
+    if override[1] == FLAG_INVERTED:
+        # Either side may be right: the user decides it at the row (the decision channel).
+        return {**sign, "status": CONFLICT_STATUS, "direction": None, "candidates": {"in", "out"},
+                "forced": override[1]}
     status = CONFLICT_STATUS if override[1] in {CONFLICT, "conflicting_direction"} else UNDECIDED
     return {**sign, "status": status, "direction": None, "forced": override[1]}
 
@@ -439,7 +480,197 @@ def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 
 
-def _chain_movements(facts, unlocated, breaks, ranks=None):
+def _unassigned_cards(keys):
+    """Keys that may belong to any card of the same account and currency."""
+    from . import counterparty, table_import
+
+    keys = {key for key in keys if key is not None}
+    card_scopes = {key[:2] for key in keys if key[2]}
+    return {key for key in keys if key[:2] in card_scopes
+            and (not key[2] or not table_import._literal_identity(key[2]) or counterparty.is_placeholder(key[2]))}
+
+
+def _book_keys(key_names, *, reading=True):
+    """Locate postings in one region. F15's letter/digit key finds possible
+    competitors, but only compatible spellings can prove a common balance.
+
+    The reader falls back to the card as 'own' when the account is blank.
+    Where that card also occurs with an account, such a row is a gap on
+    every possible account, never a new independent book or a binding.
+    """
+    from . import account_keys, counterparty, table_import
+
+    def number(value):
+        if not value or not table_import._literal_identity(value) or counterparty.is_placeholder(value):
+            return ""
+        return account_keys.spelling_key(value) or value
+
+    books, gaps = {}, {}
+    with_cards, with_accounts = set(), set()
+    for key in key_names:
+        own, currency, card = key
+        account, token = number(own), number(card)
+        book = account, currency, token
+        books[key] = book
+        if account and card:
+            with_cards.add(book[:2])
+        if token and account and account != token:
+            with_accounts.add(book[1:])
+
+    spellings = defaultdict(list)
+    for key, book in books.items():
+        account, currency, card = book
+        if not account and not card:
+            gaps[key] = None
+        elif not card and book[:2] in with_cards:
+            gaps[key] = book[:2]
+        elif not account or (account == card and book[1:] in with_accounts):
+            gaps[key] = (None, currency, card)
+        else:
+            spellings[book].append(key)
+
+    # Different splits or incompatible names are only possible matches.
+    # An omitted own_name means the reader did not supply that check.
+    # An explicit "" means the original states no name, as in F15.
+    uncertain = set()
+    for book, variants in spellings.items():
+        # A shared name cannot override another declaration, even when the
+        # number has only one spelling. Do not change case-wide identity.
+        if (reading is True or reading >= 11) and len({
+                name for key in variants for name in key_names[key] if name}) > 1:
+            uncertain.add(book)
+            continue
+        if len(variants) == 1:
+            continue
+        if any(None in key_names[key] for key in variants):
+            uncertain.add(book)
+            continue
+        for index in (0, 2):
+            if not book[index]:
+                continue
+            names = defaultdict(set)
+            for key in variants:
+                names[key[index]].update(key_names[key] - {""})
+            if len(names) > 1 and len(account_keys._clusters(names)) > 1:
+                uncertain.add(book)
+                break
+    return books, gaps, uncertain
+
+
+def _gap_scopes(book):
+    """A missing card on this account, or a missing account on this card."""
+    return (book[:2], (None, *book[1:])) if book[2] else (book[:2],)
+
+
+def _physical_books(rows, fact_for, reading):
+    from . import balance_chain
+
+    # The precision pass supplies a digest of the written account. Resolve
+    # that digest only from a matching transient fact in this same region.
+    names = defaultdict(set)
+    originals = {}
+    for key, item, _ in rows:
+        if key is None:
+            continue
+        fact = fact_for(item) if fact_for else None
+        if fact and key[0] not in originals and (own := fact.get("own")):
+            if own == key[0] or balance_chain.account_key(own) == key[0]:
+                originals[key[0]] = own
+        names[key].update(fact.get("holder_names", (fact.get("own_name"),)) if fact else (None,))
+    # No transient fact (e.g. a paired reversal) and no matching account
+    # elsewhere: the digest cannot disprove another spelling of the account.
+    raw = {key: (originals.get(key[0], "") if fact_for else key[0], key[1], key[2] or "") for key in names}
+    books, missing, uncertain = _book_keys({raw[key]: values for key, values in names.items()}, reading=reading)
+    gaps, last = Counter(), {}
+    for key, item, entry in rows:
+        if key is None:
+            yield None, item, entry
+            continue
+        literal = raw[key]
+        if literal in missing:
+            scope = missing[literal]
+            if scope is None:
+                yield None, item, entry
+            else:
+                gaps[scope] += 1
+            continue
+        book = books[literal]
+        if book in uncertain and (reading is True or reading >= 11 or last.get(book) != literal):
+            gaps[book] += 1
+            last[book] = literal
+        if missing or uncertain:
+            book = (*book, gaps[book], *(gaps[scope] for scope in _gap_scopes(book)))
+        yield book, item, entry
+
+
+def posting_streams(rows, *, fact_for=None, reading=True):
+    """Physical streams for one region, keyed by (own, currency, card) or None.
+
+    An account without card evidence is still a ledger. An unassigned card
+    cuts each possible ledger in place and cannot form a ledger of its own.
+    """
+    from . import balance_chain
+
+    if not isinstance(rows, (list, tuple)):
+        rows = list(rows)
+
+    def historical():
+        missing = _unassigned_cards(key for key, _, _ in rows)
+        if not missing:
+            yield from rows
+            return
+        gaps = Counter()
+        for key, item, entry in rows:
+            if key in missing:
+                gaps[key[:2]] += 1
+                continue
+            # Preserve a global break (unknown account or currency).
+            yield (*key, gaps[key[:2]]) if key else None, item, entry
+
+    physical = reading is True or reading in (9, 10, 11)
+    streams = balance_chain.streams(_physical_books(rows, fact_for, reading) if physical else historical())
+    if fact_for is not None:
+        for stream in streams.values():
+            _break_overlaps(stream, fact_for)
+    return streams
+
+
+def _break_overlaps(stream, fact_for):
+    """Cut ambiguous posting intervals without changing physical order.
+
+    D4 permits an exact, one-way physical closure at an identical native
+    ledger timestamp. That is not a clock witness for converted money or
+    a sub-cent repair, or for timestamps of different source precision.
+    """
+    from . import balance_chain
+
+    if len(stream) < 2:
+        return
+    times = []
+    for index, (item, _) in enumerate(stream):
+        fact = fact_for(item) if item is not None else None
+        if not fact or not fact.get("time"):
+            continue
+        start, end = _interval(fact, True)
+        strict = bool(fact.get("transaction_money") or fact.get("reason") == "amount_precision")
+        times.append((bool(fact.get("utc")), start, end, index, strict))
+    times.sort()
+    i = 0
+    while i < len(times):
+        utc, start, end, _, strict = times[i]
+        j = i + 1
+        while j < len(times) and times[j][0] == utc and times[j][1] <= end:
+            _, next_start, next_end, _, other_strict = times[j]
+            strict = strict or other_strict or start != next_start or end != next_end
+            end = max(end, next_end)
+            j += 1
+        if strict and j > i + 1:
+            for _, _, _, index, _ in times[i:j]:
+                stream[index] = (None, balance_chain.Entry(None))
+        i = j
+
+
+def _chain_movements(facts, unlocated, breaks, ranks=None, *, reading):
     """{(path, row): signed movement} the shared balance chain proves (F16).
 
     One stream per region, own account, card and currency, in physical row
@@ -463,7 +694,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
     for members in regions.values():
         rows = []
         for fact in sorted(members, key=lambda item: item["row"]):
-            key = (fact["currency"], fact["own"], fact["card"]) if fact["own"] and fact["currency"] else None
+            key = (fact["own"], fact["currency"], fact["card"]) if fact["own"] and fact["currency"] else None
             amount = Decimal(fact["amount"]) if fact.get("amount") is not None else None
             anchored = (fact["status"] == DECIDED and fact.get("direction") in {"in", "out"}
                         and not fact.get("reversal") and not fact.get("held"))
@@ -482,7 +713,9 @@ def _chain_movements(facts, unlocated, breaks, ranks=None):
                 entry = balance_chain.Entry(Decimal(fact["balance"]), options,
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
-        for number, stream in enumerate(balance_chain.streams(rows).values()):
+        streams = (posting_streams(rows, fact_for=lambda fact: fact, reading=reading)
+                   if reading is True or reading in (8, 9, 10, 11) else balance_chain.streams(rows))
+        for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
                 if fact is not None and movement:
@@ -552,6 +785,270 @@ def chain_breaks(facts, paired=()):
     return breaks
 
 
+def _interval(fact, precise):
+    """Inclusive range on the already normalized posting clock (same_ledger_repeat.latest)."""
+    stamp = _clock(fact)
+    if precise and fact.get("midnight"):
+        return stamp, stamp.replace(hour=23, minute=59, second=59, microsecond=999_999)
+    if fact.get("minute_only"):
+        return stamp, stamp.replace(second=59, microsecond=999_999)
+    if precise and not stamp.microsecond:
+        return stamp, stamp.replace(microsecond=999_999)
+    return stamp, stamp
+
+
+def _flag_opening(fact):
+    """Opening balance that would make this flag true, for refutation only."""
+    amount = abs(Decimal(fact["amount"]))
+    return Decimal(fact["balance"]) + (amount if fact["flag"] == "out" else -amount)
+
+
+def _ordered_steps(facts, gaps, precise, rivals):
+    """Yield each row, whether it overlaps another row, and any intervening card gap."""
+    ordered = sorted(facts, key=_clock)
+    times = [_interval(fact, precise) for fact in ordered]
+    latest = None
+    for index, (fact, (start, end)) in enumerate(zip(ordered, times)):
+        tied = ((latest is not None and start <= latest)
+                or (index + 1 < len(times) and times[index + 1][0] <= end))
+        # A coarse clock can cover more than its immediate neighbour.
+        latest = end if latest is None else max(latest, end)
+        blocked = False
+        if index and gaps:
+            # A missing card may precede, lie between or overlap either
+            # endpoint. Count starts through the end, minus ends before the
+            # previous start, without copying every gap to every possible card.
+            blocked = any(bisect_right(starts, end) > bisect_left(ends, times[index - 1][0])
+                          for starts, ends in gaps)
+        # A possible posting may agree with a flag on either side of a
+        # gap. Test only its immediate neighbourhood; never count the link.
+        agrees = False
+        if rivals and not tied and fact.get("balance") is not None and fact.get("amount") and fact.get("flag"):
+            for openings, closings in rivals:
+                before = closings.get(_flag_opening(fact), ())
+                after = openings.get(Decimal(fact["balance"]), ())
+                left, right = bisect_left(before, start), bisect_right(after, end)
+                if ((left and (not index or before[left - 1] > times[index - 1][1]))
+                        or (right < len(after) and (index + 1 == len(times) or after[right] < times[index + 1][0]))):
+                    agrees = True
+                    break
+        yield fact, tied, blocked, agrees
+
+
+def _posting_books(members, reading):
+    """Group one physical region by the same F15 identities for both checks."""
+    names = defaultdict(set)
+    for fact in members:
+        names[fact["own"], fact["currency"], fact.get("card") or ""].update(
+            fact.get("holder_names", (fact.get("own_name"),)))
+    books, unassigned, uncertain = _book_keys(names, reading=reading)
+    located, missing = defaultdict(list), defaultdict(list)
+    for fact in members:
+        key = fact["own"], fact["currency"], fact.get("card") or ""
+        if key in unassigned:
+            missing[unassigned[key]].append(fact)
+        else:
+            located[books[key]].append(fact)
+    return located, missing, uncertain
+
+
+def _gap_times(times):
+    return sorted(start for start, _ in times), sorted(end for _, end in times)
+
+
+def _flag_only(fact):
+    return (fact["status"] == DECIDED and fact["flag"] and fact["direction"] == fact["flag"]
+            and not fact["column"] and fact.get("code") is None and not fact.get("coded")
+            and not fact.get("sign_read") and not fact.get("declared") and not fact.get("signed_heading")
+            and fact.get("reason") in (None, "unknown_status")
+            and fact.get("chain_balance") and fact.get("amount") is not None)
+
+
+def balance_disputes(facts, unlocated, precision_candidates, *, reading=True):
+    """Veto only disagreeing cells of a still possible closing balance.
+
+    A different opening level is a competing reading even if all subsequent
+    differences agree. Eliminate a physical column only on an impossible
+    step of this very book. Missing cells, a tied clock or a possible card
+    posting cannot prove a contradiction. No rival supplies a movement.
+    """
+    regions = defaultdict(list)
+    for fact in facts:
+        if "balance_rivals" in fact:
+            regions[fact["path"], fact["header"]].append(fact)
+    disputed = {}
+
+    def compare(rows, excluded):
+        for row in rows:
+            # A conflict between two mapped aliases may already have
+            # cleared the chosen value. It can still veto the whole book.
+            values = {value for column, value in row["balance_rivals"].items() if column not in excluded}
+            if row.get("balance") is not None:
+                values.add(Decimal(row["balance"]))
+            if len(values) > 1:
+                disputed[row["path"], row["row"]] = "ambiguous" if None in values else "conflict"
+
+    for region, members in regions.items():
+        if region in unlocated or any(not row.get("time") for row in members):
+            compare(members, ())
+            continue
+        books, missing, uncertain = _posting_books(members, reading)
+        gaps = {}
+        for scope, rows in missing.items():
+            compare(rows, ())
+            gaps[scope] = _gap_times([_interval(row, True) for row in rows])
+        for book, rows in books.items():
+            scopes = _gap_scopes(book)
+            clocks = {bool(row.get("utc")) for row in rows}
+            if (book in uncertain or None in missing or len(clocks) > 1
+                    or any(bool(row.get("utc")) not in clocks for scope in scopes for row in missing.get(scope, ()))):
+                compare(rows, ())
+                continue
+            obstacles = [gaps[scope] for scope in scopes if scope in gaps]
+            excluded, agrees, previous = set(), {}, None
+            for row, tied, blocked, _ in _ordered_steps(rows, obstacles, True, ()):
+                if tied or row.get("held") or row.get("reversal") or row.get("status_unknown"):
+                    previous = None
+                    continue
+                if blocked:
+                    previous = None
+                values = row["balance_rivals"]
+                candidate = precision_candidates.get((row["path"], row["row"]))
+                amounts = ({abs(m) for m in candidate["movements"]} if candidate else
+                           {abs(Decimal(row["amount"]))} if row.get("amount") is not None else set())
+                if not amounts:
+                    previous = None
+                    continue
+                opening = (Decimal(row["before_balance"]) if row.get("witness")
+                           and row.get("before_balance") is not None else None)
+                for column, value in values.items():
+                    prior = opening
+                    if prior is None and previous is not None:
+                        prior = previous["balance_rivals"].get(column)
+                    if prior is None or value is None:
+                        continue
+                    delta = value - prior
+                    if abs(delta) not in amounts:
+                        excluded.add(column)
+                    elif (delta and previous is not None and _flag_only(row) and _flag_only(previous)
+                          and (delta > 0) == (row["flag"] == "in")):
+                        # Equal wherever both are written is insufficient:
+                        # the rival can refute the flag inversion at a blank
+                        # endpoint, but cannot fill that endpoint itself.
+                        gap = row if row.get("balance") is None else previous
+                        if gap.get("balance") is None:
+                            agrees[column] = gap["path"], gap["row"]
+                previous = row
+            compare(rows, excluded)
+            for column, key in agrees.items():
+                if column not in excluded:
+                    disputed[key] = "conflict"
+    return disputed
+
+
+def flag_inverted_segments(members, breaks=(), version=VERSION):
+    """Directions established against a flag-only column, by original row.
+
+    Keep *every* row in time order within its own book. A held row, an
+    unreadable balance or a tie cannot be an endpoint of a closing step.
+    Dropping it first could fabricate either an agreeing or an opposing
+    step. A pending status or reversal never votes, but it too may need
+    its own independently proven direction once the flags are disproved.
+    """
+    def held(fact):
+        return (fact.get("held") or fact.get("reversal") or fact.get("status_unknown")
+                or (fact["path"], fact["row"]) in breaks)
+
+    def refutes(fact):
+        return fact.get("witness") == fact["flag"] or fact.get("balance_amount_conflict")
+
+    current = version is True or version >= 9
+    precise = current or version == 8
+    if any(not fact.get("own") or not fact.get("currency") or not fact.get("time") for fact in members):
+        return {}  # Cannot place this row relative to the others.
+    if current:
+        segments, missing, uncertain = _posting_books(members, version)
+        if None in missing:
+            return {}
+    else:
+        segments, missing, uncertain = defaultdict(list), defaultdict(list), set()
+        for fact in members:
+            segments[fact["own"], fact["currency"], fact.get("card")].append(fact)
+        if precise:
+            for key in _unassigned_cards(segments):
+                missing[key[:2]].extend(segments.pop(key))
+    gaps, gap_clocks, vetoed, rivals = {}, {}, set(), {}
+    for scope, rows in missing.items():
+        # An unassigned posting cannot vote for any card, but its independent
+        # before/after balances can still contradict the proposed inversion.
+        if any(row.get("midnight") or (current and row.get(FLAG_BALANCE_VETO))
+               or (_flag_only(row) and not held(row) and refutes(row)) for row in rows):
+            vetoed.add(scope)
+            continue
+        gap_clocks[scope] = {bool(row.get("utc")) for row in rows}
+        times = [_interval(row, precise) for row in rows]
+        gaps[scope] = _gap_times(times)
+        if current:
+            openings, closings = defaultdict(list), defaultdict(list)
+            for row, (start, end) in zip(rows, times):
+                if _flag_only(row) and not held(row) and row.get("balance") is not None:
+                    openings[_flag_opening(row)].append(start)
+                    closings[Decimal(row["balance"])].append(end)
+            for stamps in (*openings.values(), *closings.values()):
+                stamps.sort()
+            rivals[scope] = openings, closings
+    result = {}
+    for book, facts in segments.items():
+        scopes = _gap_scopes(book) if current else (book[:2],)
+        if (len(facts) <= INVERTED_MIN_STEPS or book in uncertain or any(scope in vetoed for scope in scopes)
+                or any(fact.get("midnight") or (current and fact.get(FLAG_BALANCE_VETO)) for fact in facts)
+                or len({bool(fact.get("utc")) for fact in facts}.union(
+                    *(gap_clocks.get(scope, ()) for scope in scopes))) != 1):
+            continue
+        obstacles = [gaps[scope] for scope in scopes if scope in gaps]
+        possible = [rivals[scope] for scope in scopes if scope in rivals]
+        targets = {}
+        moved = {}
+        previous = None
+        for fact, tied, blocked, agrees in _ordered_steps(facts, obstacles, precise, possible):
+            if not _flag_only(fact):
+                previous = None
+                continue
+            key = fact["path"], fact["row"]
+            barrier = held(fact)
+            # A same-entry check is independent of the preceding row. Even
+            # the first row, a tie or a row following a gap can refute us.
+            witness = fact.get("witness")
+            if not barrier and (refutes(fact) or agrees):
+                break
+            targets[key] = witness
+            if fact.get("balance") is None or tied or fact.get("balance_amount_conflict"):
+                previous = None
+                continue
+            balance = Decimal(fact["balance"])
+            if previous is not None and not blocked:
+                change = balance - previous
+                amount = abs(Decimal(fact["amount"]))
+                if amount and abs(change) == amount:
+                    direction = "in" if change > 0 else "out"
+                    if barrier:
+                        # Only a candidate for this row, subject to its own
+                        # status and reversal checks in decide().
+                        targets[key] = witness or direction
+                    elif direction == fact["flag"] or (witness and witness != direction):
+                        break  # A single contrary witness defeats the whole inference.
+                    else:
+                        moved[key] = (direction, amount)
+            previous = None if barrier else balance
+        else:
+            if (len(moved) >= INVERTED_MIN_STEPS
+                    and {side for side, _ in moved.values()} == {"in", "out"}
+                    and len({amount for _, amount in moved.values()}) >= INVERTED_MIN_AMOUNTS):
+                result.update(targets)
+                result.update((key, side) for key, (side, _) in moved.items())
+    return result
+
+
 def chain_direction(fact, proven, *, liability=False):
     """The balance chain's direction for one row, with its basis, or (None, None).
 
@@ -598,6 +1095,12 @@ def placeholder_number(number):
             or len(set(text)) == 1 and not text[0].isalnum())
 
 
+def _reversal_scope(fact):
+    # Earlier readings paired by account alone. The posting identity can
+    # also distinguish two cards of the same account.
+    return fact["path"], fact["header"], fact.get("posting_account", fact["own"]), fact["currency"]
+
+
 def _pairs(facts, majorities):
     """D6: rows of one own ledger, counterparty and currency, one issued number
     (never a placeholder such as 0000) and absolute amount, read in opposite directions (M5: by the directions read, so a
@@ -605,7 +1108,7 @@ def _pairs(facts, majorities):
     groups = defaultdict(list)
     for fact in facts:
         if not placeholder_number(fact["number"]) and _pairable(fact):
-            groups[fact["path"], fact["header"], fact["own"], fact["currency"], fact["number"], fact["amount"]].append(fact)
+            groups[_reversal_scope(fact), fact["number"], fact["amount"]].append(fact)
     paired = {}
     for members in groups.values():
         # Opposite readings; one counterparty as the strict pairing reads it
@@ -636,7 +1139,7 @@ def _scopes(facts):
     scopes = defaultdict(list)
     for fact in facts:
         if fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}:
-            scopes[fact["path"], fact["header"], fact["own"], fact["currency"]].append(fact)
+            scopes[_reversal_scope(fact)].append(fact)
     return [sorted(members, key=_order) for members in scopes.values()]
 
 
@@ -699,6 +1202,7 @@ def _partners(first, second, majorities, read=None):
     one counterparty as the strict pairing reads it, and no refund."""
     read = read or (lambda fact: _read(fact, majorities))
     return (read(first) != read(second)
+            and first.get("transaction_money") == second.get("transaction_money")
             and not (first.get("counter") and second.get("counter") and first["counter"] != second["counter"])
             and not first["refund"] and not second["refund"])
 
@@ -856,11 +1360,12 @@ def _card_outcome(fact, chain):
     return ("question", reason)
 
 
-def decide(facts, unlocated):
+def decide(facts, unlocated, *, reading=True):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
-    held, sign, amount, own, card, currency, number, time, utc, midnight,
+    held, sign, amount, own, own_name ("" for no stated name), card,
+    currency, number, time, utc, midnight, flag_balance_veto (optional),
     balance, before, witness, sign_read, positive_candidate, contradiction,
     refund, column, reason, coded, strict, declared. unlocated: (path,
     header) regions holding a data row pass one could not place by own
@@ -888,7 +1393,7 @@ def decide(facts, unlocated):
         # The direction the chain proves for a reversal, before the balance
         # pairs it (high 4): read with the D6 pairs and reversal class broken.
         ranks = {}
-        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks)
+        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks, reading=reading)
         paired.update(_reversal_pairs(unwatched, majorities, paired, early, ranks))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
@@ -896,7 +1401,8 @@ def decide(facts, unlocated):
     candidates = {(fact["path"], fact["row"]): candidates[fact["path"], fact["row"]] for fact in facts
                   if watched(fact) and (fact["path"], fact["row"]) in candidates}
     # The shared balance chain (F16), broken at the reversal class (F69).
-    proven = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
+    breaks = chain_breaks(facts, paired)
+    proven = _chain_movements(facts, unlocated, breaks, reading=reading)
     codes = _code_meanings(facts, unlocated, proven)
     regions = defaultdict(list)
     for fact in facts:
@@ -943,6 +1449,11 @@ def decide(facts, unlocated):
             if fact["sign_read"] and direction and direction != fact["direction"]:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
+        if reading is True:
+            inverted = {} if region in unlocated else flag_inverted_segments(members, breaks)
+        else:
+            from . import amount_sign_history
+            inverted = amount_sign_history.inverted(reading, members, breaks, unlocated=region in unlocated)
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             for fact in members):
             positive = False
@@ -970,21 +1481,21 @@ def decide(facts, unlocated):
                     continue
             if fact["column"]:
                 majority = majorities.get((fact["path"], fact["header"], fact["column"]))
-                reading = None if majority is None else _read(fact, majorities)
+                column_direction = None if majority is None else _read(fact, majorities)
                 # L1 (narrowed): only a row whose column and an agreeing flag
                 # are both written stands against its balances (D4 item 6, a
                 # breakpoint). A row with only its column follows step 1: the
                 # balance chain's direction comes first, then the column.
-                conflict = bool(fact["flag"] and reading and fact["flag"] != reading)
+                conflict = bool(fact["flag"] and column_direction and fact["flag"] != column_direction)
                 ambiguous = (majority is None or fact["sign"] != majority or fact["held"] or conflict
                              or not fact["flag"])
                 if not ambiguous:
-                    outcomes[key] = ("direction", reading, "explicit_direction" if fact["flag"] else "split_amount",
-                                     bool(direction and direction != reading))
+                    outcomes[key] = ("direction", column_direction, "explicit_direction" if fact["flag"] else "split_amount",
+                                     bool(direction and direction != column_direction))
                 elif direction:
                     outcomes[key] = ("direction", direction, basis)
-                elif reading and not conflict and not fact["held"]:
-                    outcomes[key] = ("direction", reading, "explicit_direction" if fact["flag"] else "split_amount")
+                elif column_direction and not conflict and not fact["held"]:
+                    outcomes[key] = ("direction", column_direction, "explicit_direction" if fact["flag"] else "split_amount")
                 else:
                     outcomes[key] = ("question", "conflicting_direction" if conflict
                                      else "negative_amount" if fact["sign"] == "-" else "missing_direction")
@@ -994,7 +1505,17 @@ def decide(facts, unlocated):
                 status, written, written_basis = DECIDED, "in", SIGN_BASIS
             else:
                 written_basis = fact["basis"]
-            if status == DECIDED:
+            if key in inverted:
+                resolved = inverted[key]
+                if uses_posting_facts(reading):
+                    if fact.get("status_unknown") and status_final.get(key) != "counted":
+                        continue  # The status question (or limit change) stands.
+                    if (fact.get("reversal") or fact.get("status_unknown") or key in breaks) and direction != resolved:
+                        resolved = None  # The shared chain did not prove this movement.
+                proof = WITNESS_BASIS if uses_posting_facts(reading) and fact.get("witness") else RUNNING_BASIS
+                outcomes[key] = (("direction", resolved, proof) if resolved
+                                 else ("question", FLAG_INVERTED))
+            elif status == DECIDED:
                 # D4 item 6: a written, consistent direction is never overturned.
                 outcomes[key] = ("direction", written, written_basis, bool(direction and direction != written))
             elif direction and direction in fact["candidates"]:
