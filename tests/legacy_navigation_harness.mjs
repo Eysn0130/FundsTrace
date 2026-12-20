@@ -1406,7 +1406,11 @@ test('canvas A-B-A activation revokes neighborhood, crop and stale label work ev
 function installCanvasControls(h, size = 1000) {
   h.run('globalThis.realCanvasBinder=bindCanvases;globalThis.realCanvasLoader=loadGraph');
   installSyntheticHub(h, size);
-  h.run('loadGraph=realCanvasLoader;realCanvasBinder();state.canvasId=10;state.canvasName="Canvas A"');
+  h.run(`
+    loadGraph=realCanvasLoader;realCanvasBinder();state.canvasId=10;state.canvasName="Canvas A";
+    window.FundsTableDrafts = { openingCurrent: () => isCurrentCase(state.firstScreen.context) };
+    doSearch = () => state.firstScreen.follow(Promise.resolve(true));
+  `);
 }
 
 test('cloning a formatted selected edge loads the named canvas after G6 retires its old label geometry', async () => {

@@ -159,6 +159,23 @@ test('case and canvas A-B-A changes revoke work at every awaited preflight bound
   }
 });
 
+test('saving rechecks availability after collection on the same binding', async () => {
+  for (const action of ['save', 'clone']) {
+    const h = harness(), snapshot = deferred();
+    h.onCollect(() => snapshot.promise);
+    const command = h.workspace.run(action); await flush();
+    assert.equal(h.collections.length, 1);
+    h.setReady(false);
+    snapshot.resolve(fullSnapshot());
+    assert.equal(await command, false);
+    assert.equal(h.writes().length, 0);
+    assert.equal(h.workspace.blocked(), false);
+    h.setReady(true);
+    assert.equal(await h.workspace.run(action), true);
+    assert.equal(h.writes().length, 1);
+  }
+});
+
 test('a delayed mutation uses its captured payload and cannot publish into a newer A-B-A binding', async () => {
   for (const kind of ['case', 'canvas']) {
     const h = harness(), pending = deferred(); h.onRequest(() => pending.promise);

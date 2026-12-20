@@ -476,9 +476,14 @@ function lifecycleHarness({ canvas = 0 } = {}) {
   Object.assign(f.context, {
     initWatermark() {}, bindUI() {}, installNeighborhood() {}, installNodeFinder() {}, initGraph() {}, installAnnotationDialog() {},
     async loadCases() { f.context.selectCase(1); return f.context.caseContext(); }, async refreshStats() {}, async applyPendingFocusEdge() {},
-    async refreshCanvasList() { if (canvas && f.state.canvasId !== canvas) f.context.activateCanvas(canvas); },
+    async refreshCanvasList() {
+      if (canvas && f.state.canvasId !== canvas) {
+        f.context.activateCanvas(canvas, { openingCase: true });
+        f.state.firstScreen.context = f.context.caseContext();
+      }
+    },
     pendingCanvasId: 0,
-    async caseRequest() { return { snapshot: { nodes: [], edges: [] } }; },
+    async caseRequest() { return { id: f.state.canvasId, snapshot: { nodes: [], edges: [] } }; },
     applyCanvasSnapshot() { calls.push('snapshot'); }, async loadBatches() {},
     accountDataWrites: new Set(), nodeWrites: new Map(), pcState: { binding: null }, hasNodeDrafts: () => false,
     toast: (...args) => calls.push(args), CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
@@ -492,6 +497,7 @@ function lifecycleHarness({ canvas = 0 } = {}) {
     },
   };
   vm.runInContext(section('async function loadOpeningGraph(', 'async function loadCanvas('), f.context);
+  vm.runInContext(section('function withdrawFirstScreen(', 'async function refreshAll('), f.context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), f.context);
   vm.runInContext(section('let modelTrialCapability;', 'function renderContextModelTrial('), f.context);
   return { ...f, lifecycleCalls: calls, async start() {
@@ -513,7 +519,7 @@ function canvasLifecycleHarness() {
   const select = f.doc.querySelector('#canvasSel');
   let callbacks;
   const actions = { status: () => ({ pending: false }), blocked: () => false,
-    sync: () => callbacks.onState({ pending: false }) };
+    sync: () => callbacks.onState({ pending: false, unknown: false }) };
   Object.assign(f.context, { layoutJob: null, cancelAnnotationDrag: null, operationFeedbackChanged() {},
     async refreshCanvasList() {} });
   f.doc.addEventListener = () => {};
@@ -543,6 +549,32 @@ for (const canvas of [0, 7]) test(`canvas selection ${canvas} owns one query aft
   assert.deepEqual(f.rows().map(row => row.dataset.id), ['301']);
 });
 
+test('a completion before the saved snapshot cannot open saving until the restored query and projection settle', async () => {
+  const f = canvasLifecycleHarness(), saved = deferred(), projection = deferred();
+  const save = f.doc.querySelector('#btnCanvasSave'), end = '2026-03-01T10:30:00';
+  let applied;
+  f.context.caseRequest = () => saved.promise;
+  f.context.applyCanvasSnapshot = snapshot => { applied = snapshot.presentation.timeWindow.end; };
+  f.context.window.FundsInvestigation = { waitForOpeningProjection: () => projection.promise };
+  f.network(async params => ({ page: Number(params.get('page')), size: 50, total: 150, rows: [flow(301)] }));
+  const switching = f.changeCanvas(7);
+  await f.context.refreshChangedScreen();
+  f.context.window.FundsCanvasActions.sync();
+  assert.equal(save.disabled, true);
+  assert.equal(f.graphCalls.length, 0);
+  assert.equal(f.requests.length, 0);
+  saved.resolve({ id: 7, snapshot: { nodes: [], edges: [], presentation: { timeWindow: { end } } } });
+  await flush(); f.context.window.FundsCanvasActions.sync();
+  assert.equal(applied, end);
+  assert.equal(save.disabled, true);
+  assert.equal(f.requests.length, 1);
+  assert.equal(new URL(f.requests[0], 'http://synthetic.local').searchParams.get('page'), '3');
+  projection.resolve(); await switching;
+  assert.equal(save.disabled, false);
+  assert.deepEqual(f.rows().map(row => row.dataset.id), ['301']);
+  assert.equal(f.lifecycleCalls.includes('ready'), false);
+});
+
 for (const phase of ['snapshot', 'session']) test(`canvas restore ${phase} failure keeps current raw rows visible`, async () => {
   const f = canvasLifecycleHarness();
   if (phase === 'snapshot') f.context.applyCanvasSnapshot = () => { throw new Error('Synthetic invalid snapshot'); };
@@ -552,6 +584,7 @@ for (const phase of ['snapshot', 'session']) test(`canvas restore ${phase} failu
   assert.equal(f.requests.length, 1);
   assert.deepEqual(f.rows().map(row => row.dataset.id), ['201']);
   assert.match(f.lifecycleCalls.at(-1)[0], /画布未能载入/);
+  assert.equal(f.doc.querySelector('#btnCanvasSave').disabled, true);
 });
 
 for (const phase of ['metadata', 'graph']) test(`stale canvas ${phase} read cannot query an A-B-A binding`, async () => {
@@ -705,7 +738,7 @@ test('a real malformed saved snapshot still leaves current-case rows visible and
   f.context.newGraphPresentation = () => ({});
   vm.runInContext(section('function applyCanvasSnapshot(', 'function scheduleCanvasOpeningFit('), f.context);
   assert.throws(() => f.context.applyCanvasSnapshot(snapshot), /not iterable/);
-  f.context.caseRequest = async () => ({ snapshot });
+  f.context.caseRequest = async () => ({ id: 7, snapshot });
   f.network(async params => {
     assert.equal(params.get('case_id'), '2');
     return { page: 1, size: 50, total: 1, rows: [flow(201)] };

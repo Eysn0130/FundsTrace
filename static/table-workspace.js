@@ -714,7 +714,7 @@
     try { if (options?.locate === true && Object.values(preview).some(Boolean)) previewBinding = locator?.capture?.(); } catch (_) { /* Preview availability cannot reject a transaction query. */ }
     if (!context.caseId) return false;
     const flight = { context, binding: generation, sequence, page, parameters: new URLSearchParams(parameters),
-      filters, resolution: state.lastGraph?.resolution_revision ?? null, position };
+      filters, resolution: state.lastGraph?.resolution_revision ?? null, membership: state.lastGraph?.membership_digest, position };
     const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
     pendingQuery = flight;
     if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
@@ -985,27 +985,38 @@
       // judgments already own their statistics and table refresh.
       if (selected && revision && revision !== state.lastGraph.analysis_revision && !state.ctx?.mirrorSubmitting) {
         await refreshChangedScreen();
-      } else if (selected && !validResolution(selected)) await search(state.search.page || 1, {refresh:true});
+      } else if (selected && (selected.membershipChanged || !validResolution(selected))) {
+        await search(state.search.page || 1, { refresh: true });
+      }
     }
     return result;
   };
 
   window.FundsTableDrafts = Object.freeze({
     openingCurrent: () => currentQuery(query) && state.firstScreen?.graph === state.lastGraph && state.firstScreen?.stats === state.stats,
-    withdrawOpening(error) {
+    withdrawMembership(digest) {
+      // A visible subset, amount or row count cannot identify the full
+      // membership. Retire a tracked result before new row actions publish.
+      const stale = value => value?.filters.tracked && value.membership !== digest;
+      if (!stale(query) && !stale(pendingQuery)) return;
+      this.withdrawOpening(null, { membershipChanged: true });
+    },
+    withdrawOpening(error, { membershipChanged = false } = {}) {
       // Retire the window and its continuation without submitting the editable
       // fields. The next refresh reuses even a still-pending first query.
       const frozen = pendingQuery || (query && { context: query.context, binding, filters: query.filters, resolution: query.resolution,
         parameters: query.parameters, page: state.search.page, position: capturePosition() });
       request++;
-      pendingQuery = frozen && { ...frozen, sequence: request };
+      pendingQuery = frozen && { ...frozen, sequence: request, membershipChanged };
       hideFlowValue();
       query = null; activeRowId = null; state.search.total = 0;
-      renderFlows([]); anchors.clear(); anchorStatus();
+      renderFlows([]);
+      if (!membershipChanged) anchors.clear();
+      anchorStatus();
       $('#flowTableScroll').setAttribute('aria-busy', 'false');
       if (error) {
         const detail = retry ? $('#resultInfo').title : error.message;
-        status(state.screenFailed ? '启动失败 · 只读重试，编辑请重新打开' : '刷新失败 · 请重试',
+        status(state.screenFailed ? '查询失败 · 只读重试，编辑请重新打开' : '刷新失败 · 请重试',
           () => refreshChangedScreen({ retry: true }));
         $('#resultInfo').title += '：' + detail;
       } else status('正在刷新画布…');

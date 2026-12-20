@@ -231,7 +231,7 @@ function harness() {
     refreshStats: async () => {}, refreshCanvasList: async () => {}, loadBatches() {},
     promptText: async title => { prompts.push(title); return prompt(title); }, applyCanvasSnapshot: value => canvasSnapshots.push(value),
     bindTableHorizontalScroll(parts) { for (const node of Object.values(parts)) assert.ok(node); return { sync() {}, destroy() { scrollDisposals += 1; } }; },
-    setTimeout: callback => { callback(); return 0; }, clearTimeout() {}, requestAnimationFrame: callback => { callback(); return 0; },
+    setTimeout: setImmediate, clearTimeout: clearImmediate, requestAnimationFrame: callback => { callback(); return 0; },
   });
   vm.runInContext(money, context);
   vm.runInContext(readFileSync(new URL('../static/principal-analysis.js', import.meta.url), 'utf8'), context);
@@ -249,6 +249,14 @@ function harness() {
   vm.runInContext(section('function applyGraphEdgeDetail(', 'let graphLabelMeasure = null;'), context);
   vm.runInContext(section('let _selItem = null;', '/* ---------------- 交易上下文'), context);
   vm.runInContext(section('async function loadOpeningGraph(', 'let graphRequestSequence = 0;'), context);
+  vm.runInContext(section('async function settleFirstScreen(', 'async function refreshAll('), context);
+  const query = context.doSearch;
+  context.doSearch = (...args) => {
+    query(...args);
+    const result = Promise.resolve(true);
+    return state.firstScreen?.follow ? state.firstScreen.follow(result) : result;
+  };
+  window.FundsTableDrafts = { openingCurrent: () => context.isCurrentCase(state.firstScreen.context) };
   vm.runInContext(section("  $('#btnCloseDrawer').onclick = () => {", '  // 上下文弹窗'), context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), context);
   vm.runInContext(section('async function caseRequest(', 'let managedCaseListRequest = 0;'), context);
@@ -642,6 +650,44 @@ test('an account main-role button opens the shared manager at the exact-account 
   assert.equal(actions.cancelConfirm(), true); assert.equal(actions.status().screen, 'list');
   assert.equal(JSON.stringify(h.state.lastGraph), graphBefore);
   assert.equal(h.element('ndStatus').textContent, '', 'opening the manager cannot claim a saved account setting');
+});
+
+for (const change of ['failure', 'revision', 'case round trip']) test(
+  'an unsent focus change checks the binding after preflight: ' + change, async () => {
+    const h = harness(), gate = deferred(); await ready(h);
+    h.state.lastGraph.analysis_revision = 'a'.repeat(32);
+    h.run('window').FundsImportWorkflow = { canWrite: () => gate.promise };
+    await h.edit('ndFocusScale', '2');
+    const saving = h.element('ndFocusApply').onclick();
+    assert.equal(h.element('ndFocusScale').disabled, true);
+    if (change === 'failure') h.state.screenFailed = true;
+    if (change === 'revision') h.state.lastGraph.analysis_revision = 'b'.repeat(32);
+    if (change === 'case round trip') { h.selectCase(2); h.selectCase(1); }
+    gate.resolve(true); await saving;
+    assert.deepEqual(writes(h), []);
+  });
+
+test('a failed opening keeps detail writes and a pending main-account confirmation read-only', async () => {
+  const h = harness(); await ready(h);
+  const manager = h.run('window.FundsMainAccountsActions = installMainAccounts()');
+  await h.element('ndToggleMain').click(); await flush();
+  assert.equal(manager.status().confirmation.action, 'remove');
+  const check = deferred();
+  h.run('window').FundsImportWorkflow = { canWrite: () => check.promise };
+  const confirming = manager.submit();
+  assert.equal(manager.status().phase, 'preflight');
+  h.state.screenFailed = true;
+  check.resolve(true);
+  assert.equal(await confirming, false);
+  manager.close(); await h.open();
+  for (const id of ['ndToggleMain', 'ndIdInput', 'ndPhotoUp', 'ndFocusScale', 'ndFocusApply', 'ndRemove']) {
+    assert.equal(h.element(id).disabled, true, id);
+  }
+  assert.equal(h.element('ndBrowse').disabled, false);
+  assert.equal(manager.open(h.element('btnMainActions')), false);
+  await h.edit('ndFocusScale', '2');
+  await h.element('ndFocusApply').onclick();
+  assert.deepEqual(writes(h), []);
 });
 
 test('main-account preflight preserves an unsaved account draft and refuses the business write', async () => {

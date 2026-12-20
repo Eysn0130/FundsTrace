@@ -25,7 +25,10 @@
       if (token !== intent || !current(context) || controller.signal.aborted) return;
       const name = state.cases.find(item => String(item.id) === String(context.caseId))?.name || '当前案件';
       owner.mount = module.mountImport(element, { caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
-        acquire: (id, surface) => window.FundsImportWorkflow.acquireExternal(context, id, surface),
+        acquire: async (id, surface) => {
+          if (!current(context) || state.screenFailed) throw new Error('当前案件不可编辑，请重新打开');
+          return window.FundsImportWorkflow.acquireExternal(context, id, surface);
+        },
         release: (id, jobId, rejected) => window.FundsImportWorkflow.releaseExternal(context, id, jobId, rejected),
         changed: async () => { if (current(context)) await window.FundsAppNavigation.dataChanged(); },
         feedback: event => feedback(context, event), close: () => { if (view === owner) { if (last && ['success', 'error'].includes(last.status)) last = null; revoke(); } },
@@ -45,6 +48,7 @@
       window.history.replaceState(null, '', location);
       if (navigation.get('case_id') !== String(context.caseId)) { toast('导入链接与当前案件不一致，请从本案导入记录中打开。', 'err'); return; }
     }
+    if (!requestedId) void noticeReread(context);
     if (importId && !/^[a-f0-9]{12,32}$/.test(importId)) return;
     try {
       const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports' + (importId ? '?import_id=' + encodeURIComponent(importId) : ''));
@@ -56,7 +60,6 @@
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
       // An import the last stop interrupted is redone once at start. Its line follows its own
       // completion, whatever the dialog does meanwhile; only a case change ends the wait.
-      if (!importId) void noticeReread(context);
       if (!importId) for (const row of value.items) {
         if (row.case_id === String(context.caseId) && row.resumed_after_restart
           && ['parsing', 'importing', 'done'].includes(row.stage) && !resumeNoticed(context, row.import_id)) void noticeResumed(context, row);
@@ -71,13 +74,12 @@
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary
   // is said once per revision; details and the revert are in the case's import records.
   const rereadKey = context => 'fundsTrace.rereadNotices.' + String(context.caseId);
-  const rereadWatched = new Set();
+  let watchedCase;
   async function noticeReread(context) {
     const path = '/api/v1/cases/' + encodeURIComponent(context.caseId) + '/reread';
-    // One watcher per case binding: the records are read again on every dialog.
-    const watch = String(context.caseId) + ':' + String(context.generation);
-    if (rereadWatched.has(watch)) return;
-    rereadWatched.add(watch);
+    // The case binding owns the poll, independently of the import dialog.
+    if (!current(context) || (watchedCase && current(watchedCase))) return;
+    watchedCase = context;
     let status, pending = false;
     try {
       // Marked pending before the first screen, then running: followed until it ends, however
@@ -92,16 +94,16 @@
         await new Promise(resolve => setTimeout(resolve, delay));
         if (!current(context)) return;
       }
-    } finally { rereadWatched.delete(watch); }
-    if (!status || status.case_id !== String(context.caseId) || !status.summary) return;
-    if (status.state === 'reverted' && pending) { void refreshChangedScreen(); return; }
-    if (status.state !== 'current') return;
+    } catch { return; }
+    if (status?.case_id !== String(context.caseId) || !['current', 'reverted'].includes(status.state)) return;
+    // The completion time is a notice key, not an analysis revision. A
+    // first answer can already be terminal while this window has old rows.
+    if (pending) void refreshChangedScreen();
+    else if (state.lastGraph) void reconcileReread(context);
+    if (status.state !== 'current' || !status.summary) return;
     const mark = String(status.generation) + ':' + String(status.summary.completed_at_utc);
     let announced = false;
     try { announced = localStorage.getItem(rereadKey(context)) === mark; } catch { /* storage unavailable */ }
-    // Another window may have announced this commit while we were reading
-    // the old revision. Toast suppression must not suppress invalidation.
-    if (pending || !announced) void refreshChangedScreen();
     if (announced || !status.message) return;
     toast(String(status.message).slice(0, 200) + ' 可在“案件与导入 → 导入记录”中查看明细或退回。');
     try { localStorage.setItem(rereadKey(context), mark); } catch { /* said again when storage is unavailable */ }
@@ -133,13 +135,14 @@
     } catch { /* the line may repeat when storage is unavailable */ }
   }
   function open() {
+    if (state.screenFailed) { toast('当前只读，编辑请重新打开', 'warn'); return; }
     if (view && current(view.context)) return;
     if (last && current(last.context) && !['success', 'error'].includes(last.status)) return restore(last.importId);
     const context = caseContext();
     if (context.caseId == null) { toast('请先选择案件，再导入流水。', 'err'); return; }
     return display(context);
   }
-  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke });
+  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread });
   window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);

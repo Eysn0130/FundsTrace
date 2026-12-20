@@ -99,6 +99,67 @@ for (const early of [true, false]) {
   assert.equal(h.reads.filter(r => r.key === 'graph').length, 2);
 }
 
+// Two pages share the announcement, not their first committed snapshot.
+// Neither page ever sees a pending status. An up-to-date page needs no
+// second graph or table read, even if it is the one showing the notice.
+for (const [terminal, old, fresh] of [['current', before, after], ['reverted', after, reverted]]) {
+  const store = new Map(), first = deferred();
+  let epoch = old;
+  function page(status) {
+    const h = workbench(key => epoch[key]);
+    h.context.localStorage = { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value) };
+    h.context.fetch = async path => {
+      assert.equal(path, '/api/v1/cases/' + cid + '/reread');
+      await status;
+      return { ok: true, json: async () => ({ case_id: String(cid), state: terminal, generation: 26,
+        message: 'Synthetic reread', summary: { completed_at_utc: '2026-01-01T00:00:00Z' } }) };
+    };
+    vm.runInContext(source('unified-import'), h.context);
+    return h;
+  }
+  const a = page(first.promise);
+  await a.start(); check(a, old);
+  a.input('fKw', 'unsubmitted');
+  epoch = fresh;
+  const b = page();
+  await b.start(); await flush(); check(b, fresh);
+  first.resolve(); await flush();
+  check(a, fresh); check(b, fresh);
+  assert.equal(a.notices.length, 0);
+  assert.equal(b.notices.length, terminal === 'current' ? 1 : 0);
+  assert.equal(a.reads.filter(r => r.key === 'flows').length, 2);
+  assert.equal(b.reads.filter(r => r.key === 'flows').length, 1);
+  assert.equal(b.reads.filter(r => r.key === 'graph').length, 1);
+  assert.equal(a.element('fKw').value, 'unsubmitted');
+  assert.ok(a.reads.filter(r => r.key === 'flows').every(r => !r.url.searchParams.has('kw')));
+}
+
+// A retired poll from the same numeric case must not announce or invalidate
+// the replacement binding. The second opening owns a fresh check.
+{
+  const late = deferred(), current = deferred();
+  const h = workbench(key => after[key]);
+  let polls = 0;
+  h.context.fetch = async path => {
+    if (path !== '/api/v1/cases/' + cid + '/reread') return { ok: false };
+    const reply = ++polls === 1 ? late : current;
+    return { ok: true, json: () => reply.promise };
+  };
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start();
+  h.context.selectCase(1);
+  await h.openCase(cid);
+  assert.equal(polls, 2);
+  const terminal = { case_id: String(cid), state: 'current', generation: 26, message: 'Synthetic reread',
+    summary: { completed_at_utc: '2026-01-01T00:00:00Z' } };
+  late.resolve(terminal); await flush();
+  assert.equal(h.notices.length, 0);
+  current.resolve(terminal); await flush();
+  assert.equal(h.notices.length, 1);
+  check(h, after);
+  assert.equal(h.reads.filter(r => r.key === 'flows').length, 2);
+}
+
 // Explicit queries, including a revert, keep the submitted parameters even
 // when the draft changes before the mismatching response arrives.
 for (const [old, fresh] of [[before, after], [after, reverted]]) {
@@ -130,6 +191,43 @@ function savedWorkbench(answer) {
   }, 'saved');
   h.context.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
   return h;
+}
+
+// A background graph read sees a same-size replacement outside the visible
+// time window. Retire the stale tracked subset while its replacement waits.
+{
+  const { old, fresh } = wire.swap;
+  const held = deferred();
+  let epoch = old;
+  const h = savedWorkbench(async (key, count) => {
+    const value = epoch[key];
+    if (key !== 'flows' || count === 1) return value;
+    if (count === 3) await held.promise;
+    const rows = value.rows.filter(row => epoch.graph.tracked_ids.includes(row.id));
+    return { ...value, rows, total: rows.length };
+  });
+  await h.start();
+  h.element('fTracked').checked = true;
+  await h.context.doSearch(1);
+  const shared = old.graph.tracked_ids.find(id => fresh.graph.tracked_ids.includes(id));
+  h.box(shared).checked = true;
+  h.input('fKw', 'draft');
+  epoch = fresh;
+  const loading = h.load();
+  await flush();
+  assert.deepEqual(h.rows(), []);
+  held.resolve(); await loading;
+  const rows = fresh.flows.rows.filter(row => fresh.graph.tracked_ids.includes(row.id));
+  check(h, { ...fresh, flows: { rows } });
+  assert.ok(h.box(shared).checked);
+  assert.equal(h.element('fKw').value, 'draft');
+  assert.equal(h.element('queryState').textContent, '待查询');
+  const queries = h.reads.filter(r => r.key === 'flows');
+  assert.equal(queries.length, 3);
+  assert.equal(queries[1].url.searchParams.get('tracked'), '1');
+  assert.equal(queries[1].url.search, queries[2].url.search);
+  await h.load();
+  assert.equal(h.reads.filter(r => r.key === 'flows').length, 3);
 }
 
 for (const action of ['query', 'scroll', 'stable']) {

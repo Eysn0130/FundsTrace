@@ -190,6 +190,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
   sandbox.doSearch = async () => {};
   vm.runInContext(section(app, 'async function refreshCanvasList(', 'function externalImportPending('), context);
   vm.runInContext(section(app, 'async function openManagedCase(', 'function installCaseWorkspace('), context);
+  vm.runInContext(section(app, 'function withdrawFirstScreen(', 'async function refreshAll('), context);
   vm.runInContext(section(app, 'async function refreshAll(', '/* ---------------- 线标注'), context);
   vm.runInContext(section(editor, '  function copyPositions(', '  function syncControls()'), context);
   vm.runInContext(section(editor, '  function traceAnchors(', '  window.FundsCanvasEditor ='), context);

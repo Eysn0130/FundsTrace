@@ -186,6 +186,7 @@ function selectCase(caseId) {
   window.history.replaceState(null, '', url);
   $('#analysisLink').href = `/analysis?case_id=${encodeURIComponent(state.caseId)}`;
   updateHeader();
+  void window.FundsUnifiedImport?.noticeReread?.(caseContext());
 }
 
 /* ---------------- 初始化 ---------------- */
@@ -322,9 +323,22 @@ function withdrawFirstScreen(error) {
   updateHeader();
 }
 
+async function reconcileReread(context) {
+  // Only first-seen terminal states need a fresh revision. Never publish
+  // the probe as a header independently of the graph, table and projections.
+  let stats;
+  try { stats = await api(`/api/stats?case_id=${context.caseId}`); }
+  catch { /* Without proof the workbench must take a complete new read. */ }
+  if (!isCurrentCase(context, false) || state.screenFailed) return;
+  const revision = stats?.analysis_revision;
+  if (revision && revision === state.stats?.analysis_revision
+      && (state.graphLoading || revision === state.lastGraph.analysis_revision)) return;
+  await refreshChangedScreen({ verifiedStats: revision ? stats : null });
+}
+
 // P5 completion, or a page from a different snapshot. Use the same bounded
 // graph/table/projection read after ready, without a second desktop signal.
-async function refreshChangedScreen({ retry = false } = {}) {
+async function refreshChangedScreen({ retry = false, verifiedStats = null } = {}) {
   if (state.screenFailed && !retry) return false;
   const active = state.firstScreen;
   if (active && isCurrentCase(active.context)) {
@@ -334,7 +348,7 @@ async function refreshChangedScreen({ retry = false } = {}) {
     return false;
   }
   const context = caseContext();
-  const screen = state.firstScreen = { context, dirty: true };
+  const screen = state.firstScreen = { context, dirty: true, verifiedStats };
   try {
     await settleFirstScreen(screen, state.search.page || 1);
     return isCurrentCase(context);
@@ -368,6 +382,7 @@ async function settleFirstScreen(opening, page) {
       if (read !== current || !isCurrentCase(context)) return;
       if (!loaded) {
         if (opening.dirty) return;
+        opening.queryFailed = true;
         throw new Error('首屏流水查询未完成');
       }
       await window.FundsInvestigation?.waitForOpeningProjection();
@@ -407,7 +422,10 @@ async function settleFirstScreen(opening, page) {
 }
 
 async function refreshAll({ tableQuery = 'refresh' } = {}) {
-  if (state.screenFailed) return;
+  if (state.screenFailed) {
+    if (!state.graphLoading && !state.firstScreen && tableQuery !== 'caller') await refreshChangedScreen({ retry: true });
+    return;
+  }
   const context = caseContext();
   const opening = state.firstScreen;
   if (tableQuery !== 'caller' && opening && isCurrentCase(opening.context)) {
@@ -512,7 +530,11 @@ async function refreshStats() {
   const context = caseContext();
   const opening = state.firstScreen;
   const request = state.statsRequest = {};
-  const stats = await api(`/api/stats?case_id=${context.caseId}`);
+  // Consume a terminal-state check only once, after withdrawal. Any retry
+  // must read statistics again along with its own graph and table.
+  const verified = opening?.verifiedStats;
+  if (verified) delete opening.verifiedStats;
+  const stats = verified || await api(`/api/stats?case_id=${context.caseId}`);
   if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)) return;
   state.stats = stats;
   updateHeader();
@@ -875,8 +897,7 @@ function updateGraphViewStatus() {
     if ($('#btnNeighborhood')) $('#btnNeighborhood').disabled = !full.nodes.length;
   }
   if ($('#btnGraphOverview')) $('#btnGraphOverview').disabled = !view.visibleIds && !graphViewIsFiltered();
-  if ($('#btnCanvasSave')) $('#btnCanvasSave').disabled = state.graphLoading;
-  if ($('#btnCanvasClone')) $('#btnCanvasClone').disabled = state.graphLoading;
+  window.FundsCanvasActions?.sync();
   if ($('#graphLabelMode')) $('#graphLabelMode').value = view.labelMode === 'all' ? 'all' : 'auto';
   window.FundsRibbonCommands?.sync();
   exportWorkspace?.refresh();
@@ -3429,7 +3450,10 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
     return;
   }
   if (wanted && resolvedId !== wanted) revokePendingGraphTarget();
-  if (resolvedId !== state.canvasId) activateCanvas(resolvedId, { openingCase });
+  if (resolvedId !== state.canvasId) {
+    activateCanvas(resolvedId, { openingCase });
+    if (openingCase && state.firstScreen) state.firstScreen.context = caseContext();
+  }
   state.canvasName = state.canvasId
     ? (lst.find(c => c.id === state.canvasId) || {}).name || '' : '';
   return context;
@@ -3561,6 +3585,58 @@ async function loadOpeningGraph(context, snapshot, options) {
   }
 }
 
+// Claim the new binding before the first asynchronous read. An upgrade or
+// import can invalidate its facts, but must never replace its saved view.
+async function openBoundCanvas(context, prepare, restore = true) {
+  const opening = state.firstScreen = { context, dirty: false };
+  try {
+    const snapshot = await prepare(opening);
+    const target = opening.context;
+    if (!isCurrentCase(target)) return;
+    if (opening.dirty) {
+      opening.dirty = false;
+      await refreshStats();
+      if (!isCurrentCase(target)) return;
+    }
+    try {
+      await loadOpeningGraph(target, snapshot, { tableQuery: 'caller' });
+      if (!isCurrentCase(target)) return;
+      if (state.graphLoading) throw new Error('画布尚未载入');
+      if (restore) window.FundsWorkspaceSession?.restore();
+    } catch (error) {
+      // A damaged display must not hide a successfully loaded ledger or
+      // let a later save overwrite the stored presentation with defaults.
+      if (!isCurrentCase(target) || state.graphLoading) throw error;
+      opening.displayError = error;
+    }
+    await settleFirstScreen(opening, state.search.page || 1);
+    if (opening.displayError) throw opening.displayError;
+    if (isCurrentCase(target)) return target;
+  } catch (error) {
+    if (!isCurrentCase(opening.context)) return;
+    state.screenFailed = true;
+    // A failed query after switching retains the restored display and
+    // submitted filters for a read-only retry or another case round trip.
+    if (opening.displayError === error) throw error;
+    if (opening.queryFailed && !state.graphLoading) window.FundsTableDrafts.withdrawOpening(error);
+    else withdrawFirstScreen(error);
+    throw error;
+  } finally {
+    if (state.firstScreen === opening) {
+      delete state.firstScreen;
+      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+    }
+  }
+}
+
+async function readCanvasSnapshot(context) {
+  if (!context.canvasId) return null;
+  const saved = await caseRequest(`/api/canvases/${context.canvasId}?case_id=${context.caseId}`);
+  if (!isCurrentCase(context)) return null;
+  if (String(saved.id) !== String(context.canvasId)) throw new Error('返回的画布与请求不一致');
+  return saved.snapshot;
+}
+
 async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = {}) {
   const context = caseContext();
   if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
@@ -3572,13 +3648,26 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
   const activated = caseContext();
   if (openingCase && state.firstScreen && !state.firstScreen.refresh) state.firstScreen.context = activated;
   const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
+  // An embedded-page jump already has the snapshot. Keep its query owned
+  // through restoration without delaying the caller for a camera fit.
+  const opening = tableQuery === 'caller' ? null : (state.firstScreen = { context: activated, dirty: false });
   try {
     await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
     if (!isCurrentCase(activated)) return;
     window.FundsWorkspaceSession?.restore();
   } finally {
-    if (tableQuery !== 'caller' && isCurrentCase(activated) && !state.graphLoading) {
-      await doSearch(state.search.page || 1, { refresh: true });
+    if (opening && state.firstScreen === opening) {
+      try {
+        if (isCurrentCase(activated) && !state.graphLoading && !opening.dirty) {
+          await doSearch(state.search.page || 1, { refresh: true });
+        }
+      } finally {
+        if (state.firstScreen === opening) delete state.firstScreen;
+        if (isCurrentCase(activated)) {
+          if (opening.dirty) await refreshChangedScreen();
+          window.FundsCanvasEditor?.membership?.syncAvailability?.();
+        }
+      }
     }
   }
   if (!isCurrentCase(activated)) return;
@@ -3592,6 +3681,7 @@ function bindCanvases() {
   let missingCanvasId = null;
   const named = () => !!state.canvasId;
   const ready = () => !state.screenFailed && !state.firstScreen && !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && state.canvasId !== missingCanvasId && !layoutJob && !state.graphLoading
+    && window.FundsInvestigation?.projectionReady?.() !== false
     && !window.FundsMainAccountsActions?.blocked(caseContext())
     && !window.FundsCanvasEditor?.history?.status?.().busy && !cancelAnnotationDrag
     && !state.graphSelection?.status?.().dragging;
@@ -3656,19 +3746,11 @@ function bindCanvases() {
       const activated = caseContext();
       state.canvasName = action === 'delete' ? '' : result.name;
       try {
-        await refreshCanvasList(id);
+        await openBoundCanvas(activated, async () => {
+          await refreshCanvasList(id);
+          return action === 'clone' ? snapshot : null;
+        }, action === 'delete');
         if (!isCurrentCase(activated)) return;
-        await loadOpeningGraph(activated, action === 'clone' ? snapshot : null, action === 'delete' ? { tableQuery: 'caller' } : {});
-        if (!isCurrentCase(activated)) return;
-        if (action === 'delete') {
-          try { window.FundsWorkspaceSession?.restore(); }
-          catch (error) {
-            try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1, { refresh: true }); }
-            finally { throw error; }
-          }
-          await doSearch(state.search.page || 1, { refresh: true });
-          if (!isCurrentCase(activated)) return;
-        }
         toast(action === 'delete' ? '画布已删除，原始流水已保留' : action === 'new' ? '空白画布已创建' : '已另存为新画布，源画布已保留');
       } catch (_) {
         if (isCurrentCase(activated)) toast('画布操作已完成，部分数据未刷新，请重新调阅画布', 'warn', activated);
@@ -3696,23 +3778,8 @@ function bindCanvases() {
     activateCanvas(v);
     state.canvasName = v ? (event.target.selectedOptions[0] || {}).textContent || '' : '';
     const activated = caseContext();
-    let snapshot = null;
     try {
-      if (v) {
-        const result = await caseRequest(`/api/canvases/${v}?case_id=${activated.caseId}`);
-        if (!isCurrentCase(activated)) return;
-        if (Array.isArray(result.snapshot?.nodes) && Array.isArray(result.snapshot?.edges)) snapshot = result.snapshot;
-      }
-      if (!isCurrentCase(activated)) return;
-      try {
-        await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
-        if (!isCurrentCase(activated)) return;
-        window.FundsWorkspaceSession?.restore();
-      } catch (error) {
-        try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1, { refresh: true }); }
-        finally { throw error; }
-      }
-      await doSearch(state.search.page || 1, { refresh: true });
+      await openBoundCanvas(activated, () => readCanvasSnapshot(activated));
       if (!isCurrentCase(activated)) return;
       await applyPendingFocusEdge();
     } catch (_) { if (isCurrentCase(activated)) toast('画布未能载入，请重新调阅', 'err'); }
@@ -4058,6 +4125,8 @@ async function loadGraph(retry = true, context = caseContext()) {
   }
   if (previous.analysis_revision && previous.analysis_revision !== g.analysis_revision) {
     window.FundsTableDrafts?.withdrawOpening?.();
+  } else if (previous.membership_digest && previous.membership_digest !== g.membership_digest) {
+    window.FundsTableDrafts?.withdrawMembership?.(g.membership_digest);
   }
   const sameSize = !rebinding && !view.visibleIds && !state.justAdded?.size
     && view.nodeItems?.size >= 8000 && view.index === view.fullIndex
@@ -5713,9 +5782,14 @@ async function nodeWorkspaceRequest(path, options = {}) {
   const writing = options.method && options.method.toUpperCase() !== 'GET';
   let lease = null;
   if (writing) {
+    // Closing the drawer does not cancel a submitted edit. A new binding
+    // or a different analysis revision does revoke its unsent request.
+    const context = caseContext(), revision = state.lastGraph?.analysis_revision;
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
     const caseId = body?.case_id ?? body?.get?.('case_id') ?? state.caseId;
     if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite({caseId})) throw new Error('流水导入尚未结束，请先核对');
+    if (!isCurrentCase(context) || String(caseId) !== String(context.caseId) || accountReadOnly()
+        || revision !== state.lastGraph?.analysis_revision) throw new Error('当前画布不可编辑，请重新打开');
     if (window.FundsAccountActions?.blocked({ caseId })) throw new Error('账户操作尚未确认，请先在账户与身份页面核对');
     if (window.FundsDataToolsActions?.blocked({ caseId })) throw new Error('本案件资料正在批量更新，请稍后保存');
     if (window.FundsMainAccountsActions?.blocked({ caseId })) throw new Error('主账号标记正在更新，请稍后保存');
@@ -5730,6 +5804,10 @@ async function nodeWorkspaceRequest(path, options = {}) {
     }
     return await response.json();
   } finally { if (lease) accountDataWrites.delete(lease); }
+}
+
+function accountReadOnly() {
+  return !!state.screenFailed || !!state.firstScreen;
 }
 
 function confirmNodeAction({ title, message, accept = '确定', cancel = '取消', danger = false, workspace = null }) {
@@ -5766,8 +5844,11 @@ function syncNodeWorkspaceControls(workspace = nodeWorkspace) {
   if (!nodeWorkspaceIsCurrent(workspace) || !workspace.draft) return;
   const pending = (nodeWrites.size > 0), crop = pcState.binding && isCurrentCase(pcState.binding.context);
   const bulk = !!window.FundsAccountActions?.blocked(workspace.context) || !!window.FundsDataToolsActions?.blocked(workspace.context) || !!window.FundsMainAccountsActions?.blocked(workspace.context);
-  const busy = workspace.phase !== 'ready' || pending || !!crop || workspace.confirming || bulk;
-  for (const button of $('#drawerBody').querySelectorAll('[data-node-action]')) button.disabled = !!busy;
+  const unavailable = workspace.phase !== 'ready' || pending || !!crop || workspace.confirming || bulk;
+  const busy = unavailable || accountReadOnly();
+  for (const button of $('#drawerBody').querySelectorAll('[data-node-action]')) {
+    button.disabled = button.id === 'ndBrowse' || button.dataset.nodeCounter != null ? !!unavailable : !!busy;
+  }
   for (const id of ['#ndIdInput', '#ndFocusScale', '#ndPhotoFile']) if ($(id)) $(id).disabled = !!busy;
   $('#ndIdSave').disabled = !!busy || workspace.draft.idValue.trim() === workspace.draft.idBase;
   $('#ndFocusApply').disabled = !!busy || workspace.draft.focusValue === workspace.draft.focusBase;
@@ -5873,6 +5954,7 @@ async function showNodeDrawer(account, item) {
   await loadNodeWorkspace(workspace);
 }
 async function writeNodeWorkspace(workspace, kind) {
+  if (accountReadOnly()) return;
   if (window.FundsAccountActions?.blocked(workspace?.context)) return;
   if (window.FundsDataToolsActions?.blocked(workspace?.context)) return;
   if (window.FundsMainAccountsActions?.blocked(workspace?.context)) return;
@@ -5945,14 +6027,14 @@ function openNodeMenu(workspace, element, trigger) {
   element.querySelector('button:not(:disabled)')?.focus();
 }
 async function removeNodeFromGraph(workspace = nodeWorkspace) {
-  if (!nodeWorkspaceIsCurrent(workspace) || (nodeWrites.size > 0)) return;
+  if (accountReadOnly() || !nodeWorkspaceIsCurrent(workspace) || (nodeWrites.size > 0)) return;
   const ids = nodeRelatedIds(workspace.account); if (!ids.length) return;
   closeNodeMenu(); workspace.confirming = true; syncNodeWorkspaceControls(workspace);
   const confirmed = await confirmNodeAction({ title: '从图谱移出账户？', message: `将移出「${workspace.profile.name || workspace.account}」关联的 ${ids.length} 条已追踪记录。原始流水保留，可通过撤销恢复。`, accept: '移出图谱', danger: true, workspace });
   workspace.confirming = false;
   if (!nodeWorkspaceIsCurrent(workspace)) return;
   syncNodeWorkspaceControls(workspace);
-  if (!confirmed) return;
+  if (!confirmed || accountReadOnly()) return;
   const fingerprint = values => values.map(value => `${typeof value}:${value}`).sort().join('|');
   if (fingerprint(ids) !== fingerprint(nodeRelatedIds(workspace.account))) { $('#ndStatus').textContent = '图谱已变化，请重新确认移出范围。'; return; }
   workspace.phase = 'removing'; syncNodeWorkspaceControls(workspace); $('#ndStatus').textContent = '正在移出图谱…';
@@ -6003,6 +6085,7 @@ function revokePhotoCrop(force = false) {
   syncNodeWorkspaceControls();
 }
 function openPhotoCrop(file, account, item) {
+  if (accountReadOnly()) return;
   if (window.FundsDataToolsActions?.blocked(caseContext())) return;
   if (window.FundsMainAccountsActions?.blocked(caseContext())) return;
   const context = caseContext(), key = nodeDraftKey(context, account);
@@ -6028,7 +6111,7 @@ function bindPhotoCrop() {
   $('#pcClose').onclick = () => revokePhotoCrop();
   $('#pcConfirm').onclick = async () => {
     const binding = pcState.binding, account = pcState.account, crop = { cx: pcState.cx, cy: pcState.cy, r: pcState.r };
-    const current = () => binding && pcState.binding === binding && isCurrentCase(binding.context) && binding.view === state.graphView && binding.revision === state.graphView.revision;
+    const current = () => binding && !accountReadOnly() && pcState.binding === binding && isCurrentCase(binding.context) && binding.view === state.graphView && binding.revision === state.graphView.revision;
     if (!current()) {
       if (binding && pcState.binding === binding) { $('#pcStatus').textContent = '图谱已更新，请重新打开照片裁剪。'; $('#pcConfirm').disabled = true; }
       return;
@@ -8860,6 +8943,7 @@ const batchCurrent = context => context && isCurrentCase(context, false)
   && batchView.context?.caseId === context.caseId && batchView.context?.generation === context.generation;
 
 async function batchRequest(path, options) {
+  if (state.screenFailed && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
   const response = await fetch(path, options);
   if (!response.ok) {
     let message = await response.text();
@@ -8881,7 +8965,7 @@ function setBatchBusy() {
   const busy = batchView.phase === 'loading' || !!batchView.deleting;
   $('#tab-batches').setAttribute('aria-busy', String(busy));
   $('#batchRetry').disabled = busy; $('#btnBatchImport').disabled = !!batchView.deleting;
-  $('#batchList').querySelectorAll('.batch-more').forEach(button => { button.disabled = busy || batchView.phase !== 'ready'; });
+  $('#batchList').querySelectorAll('.batch-more').forEach(button => { button.disabled = !!state.screenFailed || busy || batchView.phase !== 'ready'; });
   batchView.scroll?.sync();
 }
 
@@ -9148,6 +9232,7 @@ function downloadBlob(blob, name) {
 }
 
 async function caseRequest(path, options = {}, binary = false) {
+  if (state.screenFailed && options.method && options.method !== 'GET') throw new Error('当前只读，编辑请重新打开');
   const response = await fetch(path, options);
   if (!response.ok) {
     let detail = '';
@@ -9191,29 +9276,16 @@ async function openManagedCase(id, context, options = {}) {
   const opened = caseContext();
   let restoreContext = opened;
   try {
-    await refreshStats();
-    if (!isCurrentCase(opened)) return true;
-    const retainedCanvas = window.FundsWorkspaceSession?.lastCanvas(id);
-    await refreshCanvasList(retainedCanvas, { openingCase: true });
-    const canvasBinding = caseContext();
-    restoreContext = canvasBinding;
-    if (!isCurrentCase(opened, false)) return true;
-    let snapshot = null;
-    if (state.canvasId) {
-      const saved = await caseRequest(`/api/canvases/${state.canvasId}?case_id=${state.caseId}`);
-      if (!isCurrentCase(canvasBinding)) return true;
-      snapshot = saved.snapshot;
-    }
-    try {
-      await loadOpeningGraph(canvasBinding, snapshot, { tableQuery: 'caller' });
-      if (!isCurrentCase(canvasBinding)) return true;
-      window.FundsWorkspaceSession?.restore();
-    } catch (error) {
-      try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1, { refresh: true }); }
-      finally { throw error; }
-    }
-    await doSearch(state.search.page || 1, { refresh: true });
-    if (isCurrentCase(opened) && $('#tab-batches').style.display === 'flex') await loadBatches();
+    const target = await openBoundCanvas(opened, async owner => {
+      await refreshStats();
+      if (!isCurrentCase(opened)) return;
+      const retainedCanvas = window.FundsWorkspaceSession?.lastCanvas(id);
+      await refreshCanvasList(retainedCanvas, { openingCase: true });
+      if (owner !== state.firstScreen || !isCurrentCase(owner.context)) return;
+      restoreContext = owner.context;
+      return readCanvasSnapshot(restoreContext);
+    });
+    if (target && isCurrentCase(target) && $('#tab-batches').style.display === 'flex') await loadBatches();
   } catch (_) { if (isCurrentCase(restoreContext)) toast('案件已打开，部分数据加载失败，请刷新后重试', 'warn', restoreContext); }
   return true;
 }
@@ -9246,7 +9318,8 @@ function installCaseWorkspace() {
       if (!isCurrentCase(context)) throw new Error('案件或画布已变化，请重新保存');
       if (layoutJob || state.graphLoading || cancelAnnotationDrag || window.FundsCanvasEditor?.history?.status?.().busy) throw new Error('画布正在处理，请稍后保存');
       const snapshot = await window.__collectSnapshot({ scope: 'all', embedPhotos: false });
-      if (!isCurrentCase(context) || !snapshot) throw new Error('图谱已变化，请重新保存');
+      if (!isCurrentCase(context) || !snapshot || state.screenFailed || state.firstScreen || state.graphLoading
+          || window.FundsInvestigation?.projectionReady?.() === false) throw new Error('图谱已变化，请重新保存');
       let result;
       try {
         result = await caseRequest(context.canvasId ? '/api/canvases/save' : '/api/canvases/clone', {
@@ -9383,6 +9456,7 @@ async function refreshMainAccountRoles(context, rows) {
 function installMainAccounts() {
   function blocker(context) {
     if (!context.caseId || !isCurrentCase(context, false)) return '请先选择案件';
+    if (accountReadOnly()) return '当前画布不可编辑，请重新打开';
     if (window.FundsDataToolsActions?.blocked(context)) return '数据工具操作尚未结束，请先完成或核对';
     const cases = caseWorkspace?.status(), canvas = window.FundsCanvasActions?.status(), exported = exportWorkspace?.status();
     if (externalImportPending(context)) return '流水导入尚未结束，请先核对';
@@ -9421,7 +9495,7 @@ function installMainAccounts() {
 
 async function manageNodeMainAccount(workspace) {
   const actions = window.FundsMainAccountsActions;
-  if (!actions || !nodeWorkspaceIsCurrent(workspace)) return;
+  if (accountReadOnly() || !actions || !nodeWorkspaceIsCurrent(workspace)) return;
   if (!actions.open($('#btnMainActions'))) { toast('案件或账户资料正在处理，请稍后操作', 'err'); return; }
   if (actions.status().pending || actions.status().unknown || !await actions.refresh() || !nodeWorkspaceIsCurrent(workspace)) return;
   const row = actions.status().rows.find(item => item.account === workspace.account);
@@ -9439,7 +9513,7 @@ function installDataTools() {
     const value = caseWorkspace?.status();
     return String(value?.context?.caseId) === String(context.caseId) && (value.pending || value.phase === 'unknown');
   };
-  const ready = (_action, context) => isCurrentCase(context, false) && !caseBusy(context)
+  const ready = (_action, context) => isCurrentCase(context, false) && !accountReadOnly() && !caseBusy(context)
     && !window.FundsMainAccountsActions?.blocked(context)
     && !externalImportPending(context)
     && ![...accountDataWrites].some(write => String(write.caseId) === String(context.caseId))

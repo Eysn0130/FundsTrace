@@ -37,6 +37,7 @@
           if (!snapshot) throw new Error('图谱已变化，请重新操作');
         } else if (action === 'new') snapshot = { nodes: [], edges: [] };
         if (!current(value)) return false;
+        if (!options.ready(action)) throw new Error('画布正在处理，请稍后操作');
         let path = '/api/canvases/save';
         let body = { case_id: context.caseId, canvas_id: action === 'new' ? null : context.canvasId, name, snapshot };
         if (action === 'clone') { path = '/api/canvases/clone'; body = { case_id: context.caseId, from_canvas: context.canvasId, name, snapshot }; }

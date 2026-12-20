@@ -242,7 +242,8 @@
     }
     try {
       if (prepare) prepare(result);
-      await loadGraph(true, context);
+      // The editor owns the one row refresh after checking the write receipt.
+      await loadGraph(true, context, { tableQuery: 'caller' });
       if (isCurrentCase(context) && JSON.stringify([...state.tracked].sort(order)) !== JSON.stringify([...afterIds].sort(order))) {
         throw new Error('刷新期间追踪集合已变化，无法确认本次操作。');
       }
