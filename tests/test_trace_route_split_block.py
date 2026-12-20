@@ -115,3 +115,41 @@ def test_two_closed_orders_do_not_fall_back_to_either_reading(monkeypatch):
     monkeypatch.setattr(balance_chain, "closed_rows", lambda *args, **kwargs: [b, a])
     monkeypatch.setattr(balance_chain, "closed_rows_by_time", lambda *args, **kwargs: [a, b])
     assert balance_chain.closed_rows_read(1, A, "CNY", a["trade_time"], b["trade_time"]) == (None, "readings_disagree")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_another_exact_closing_sequence_in_either_print_direction_blocks_the_time_proof(
+        client, make_case, reverse):
+    from decimal import Decimal
+
+    # Between 08:00 and 11:00, 0 -> 100.03 -> 80.02 -> 50.00 reconciles.
+    # The complete printed order also closes with an alternative opening:
+    # 80.02 -> 89.02 -> 80.02 -> 50 -> 59 -> 50 -> 0 -> 1 -> 0 -> 100.03.
+    prior = ("08:00:00", E, "出", "50.00", "0.00")
+    credit, first, second = _FORCED[1:]
+    printed = [first, ("12:00:00", E, "进", "9.00", "89.02"), ("13:00:00", E, "出", "9.00", "80.02"),
+               second, ("14:00:00", E, "进", "9.00", "59.00"), ("15:00:00", E, "出", "9.00", "50.00"),
+               prior, ("16:00:00", E, "进", "1.00", "1.00"), ("17:00:00", E, "出", "1.00", "0.00"), credit]
+    for sequence in (printed, [prior, credit, first, second]):
+        for previous, row in zip(sequence, sequence[1:]):
+            assert Decimal(previous[-1]) + (1 if row[2] == "进" else -1) * Decimal(row[3]) == Decimal(row[-1])
+    cid, ids = _start(client, make_case, printed[::-1] if reverse else printed)
+    anchor = ids[B, A, "100.03"]
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    assert "proof" not in _step(client, cid, anchor)
+    assert tracing.route_receipt(cid, 0, anchor) is None
+    assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+
+
+@pytest.mark.parametrize("owner", [A, E])
+def test_a_statement_about_balance_meaning_only_vetoes_its_own_ledger(client, make_case, monkeypatch, owner):
+    from test_trial_trace_decision import AVAILABLE, declaration, intake_note
+
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid, ids = _start(client, make_case, [*_FORCED[:3], *_LATER, _FORCED[-1]])
+    anchor = ids[B, A, "100.03"]
+    intake_note(client, cid, declaration(account=owner, day="2026-05-19", balance=AVAILABLE))
+    assert len(balance_chain._statements(cid)) == 1
+    expected = [] if owner == A else [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+    assert trace(client, cid, anchor)["picked_ids"] == expected
+    assert bool(tracing.route_receipt(cid, 0, anchor)) is bool(expected)

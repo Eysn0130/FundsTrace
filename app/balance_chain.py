@@ -763,14 +763,18 @@ def _whole_blocks(stream, positions, stamps):
     physical = set(ordered)
     if max(physical) - min(physical) + 1 == len(physical):
         return False
-    if ordered != sorted(physical):
-        # The printed sequence may itself reconcile, even though the clocks
-        # prevented it becoming a posting segment. Do not choose between two
-        # closing orders, with or without the intervening period on the page.
-        for sequence in (sorted(physical), range(min(physical), max(physical) + 1)):
+    # A statement may be printed newest first. Try both directions, with
+    # and without the interleaved period. Only a *different* closing order
+    # competes with the chronological reading. Its clocks cannot veto it:
+    # the evidence at issue is precisely whether those clocks are reliable.
+    printed = sorted(physical)
+    for sequence in (printed, range(printed[0], printed[-1] + 1)):
+        for alternative in (sequence, sequence[::-1]):
+            if alternative == ordered:
+                continue
             if all(stream[i][1].balance is not None and stream[j][1].balance is not None
                    and stream[j][1].balance - stream[i][1].balance in stream[j][1].movements
-                   for i, j in zip(sequence, sequence[1:])):
+                   for i, j in zip(alternative, alternative[1:])):
                 return False
     for i, place in enumerate(ordered):
         if place - 1 in physical and (not i or ordered[i - 1] != place - 1):
@@ -816,7 +820,8 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
     crowded side is returned as found, up to NEIGHBOUR_TIES + 1 ties, and each span judges its own sides."""
     from . import db
 
-    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time from {db.case_flows(case_id)}
+    columns = f"""select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc
+        from {db.case_flows(case_id)}
         where case_id=? and self_account=? and currency=? and trade_time is not null"""
     params = [case_id, account, currency]
     inside = db.q_raw(columns + " and trade_time between ? and ?", [*params, start, end])
