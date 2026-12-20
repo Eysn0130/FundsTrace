@@ -150,13 +150,15 @@ from .cases import ServiceError
 #      currency and scoped order declarations across table and archive input.
 #  39  amount-sign-reading-v13 and bank-endpoints-v8: bind posting scales,
 #      multiple declarations per cell and qualified closing balances.
-REREAD_GENERATION = 39
+#  40  amount-sign-reading-v14, bank-endpoints-v9: preserve final currency
+#      clauses and the monetary role of balance headings with assigned units.
+REREAD_GENERATION = 40
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {39: "f18fa71b162ae4332c595031ddf9389d"}
+READINGS_PINNED = {40: "ffe0835d585a4273d35d0246e135361a"}
 
 
 def readings_digest():

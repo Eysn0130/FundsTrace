@@ -22,7 +22,7 @@ def _post(client, database, cid, view, expected):
     receipt = job["result"]
     base = f"/api/v1/cases/{cid}"
     assert client.get(base + f"/imports/{view['import_id']}").raise_for_status().json()["result"] == receipt
-    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v8"
+    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v9"
     rows = sorted(_observations(client, cid), key=lambda r: r["trade_time"])
     assert [(r["raw_payer_account"], r["raw_payee_account"], r["currency"], r["amount"])
             for r in rows] == expected
@@ -389,3 +389,9 @@ def test_v7_and_v8_do_not_share_the_manual_balance_column_restriction():
     heading = "账户余额 单位：元"
     assert not table_import.bank_role_conflict("counter_account", heading, physical=7)
     assert table_import.bank_role_conflict("counter_account", heading, physical=8)
+
+
+def test_v8_keeps_the_former_assigned_unit_endpoint_reading():
+    heading = "账户余额 单位=元"
+    assert not table_import.bank_role_conflict("counter_account", heading, physical=8)
+    assert table_import.bank_role_conflict("counter_account", heading, physical=9)

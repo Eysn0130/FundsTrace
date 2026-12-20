@@ -250,7 +250,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
         revised = review.raise_for_status().json()
         assert not revised["automatic"] and facts(database, case) == before
         result = complete(client, case, revised, ready=True)["result"]
-        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v13"
+        assert result["ok"] == 1 and result["readings"]["amount_sign"] == "amount-sign-reading-v14"
         cold_reopen(database)
         assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"], r["balance"])
                 for r in _observations(client, case)] == expected
@@ -265,7 +265,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
     result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
     if interrupted:
-        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v13"
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v14"
         client.delete(base + f"/sources/{key}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()
         cold_reopen(database)
@@ -552,4 +552,20 @@ def test_v12_replays_the_previous_posting_scale_and_closing_balance_scope():
     assert _directions(_parse(header, [row])) == [("SYN-P", "SYN-A", "1.00", "USD")]
     header, rows = _books("交易后账户当前人民币余额")
     assert _directions(_parse(header, rows, reading=12)) == [WAIT, *(_payment(r, inverse=True) for r in rows[1:])]
+    assert _directions(_parse(header, rows)) == [_payment(r) for r in rows]
+
+
+def test_v13_keeps_its_last_clause_and_assigned_unit_interpretations():
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    for caption, old, current in [
+        ("原交易币种：EUR；币种（美元）；", "CNY", ("SYN-P", "SYN-A", "1.00", "USD")),
+        ("币种（美元）；币种（港币）；", "USD", "invalid_currency"),
+    ]:
+        top = [caption] + [""] * (len(header) - 1)
+        assert _directions(_parse(top, [header, row], reading=13))[-1] == ("SYN-P", "SYN-A", "1.00", old)
+        assert _directions(_parse(top, [header, row]))[-1] == current
+    header, rows = _books("交易后账户当前人民币余额 单位=元")
+    assert _directions(_parse(header, rows, reading=13)) == [WAIT, *(_payment(r, inverse=True) for r in rows[1:])]
     assert _directions(_parse(header, rows)) == [_payment(r) for r in rows]

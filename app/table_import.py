@@ -489,15 +489,16 @@ FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
 BANK_ENDPOINT_KEY = "bank_endpoints"
-BANK_ENDPOINT_VERSION = 8
+BANK_ENDPOINT_VERSION = 9
 BANK_ENDPOINT_V3 = "bank-endpoints-v3"
 BANK_ENDPOINT_V4 = "bank-endpoints-v4"
 BANK_ENDPOINT_V5 = "bank-endpoints-v5"
 BANK_ENDPOINT_V6 = "bank-endpoints-v6"
 BANK_ENDPOINT_V7 = "bank-endpoints-v7"
 BANK_ENDPOINT_V8 = "bank-endpoints-v8"
+BANK_ENDPOINT_V9 = "bank-endpoints-v9"
 BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4, 5: BANK_ENDPOINT_V5,
-                       6: BANK_ENDPOINT_V6, 7: BANK_ENDPOINT_V7, 8: BANK_ENDPOINT_V8}
+                       6: BANK_ENDPOINT_V6, 7: BANK_ENDPOINT_V7, 8: BANK_ENDPOINT_V8, 9: BANK_ENDPOINT_V9}
 _TRIAL_ENDPOINTS = object()
 # A session records the version available when it was prepared. The source
 # records the reading actually used by its profile. In generation 30 even
@@ -5085,6 +5086,8 @@ def note_posting_order(plan):
 
 def _physical_endpoints(reading):
     """Only v5 and later classify physical columns. Accept the session or source version."""
+    if reading in (9, BANK_ENDPOINT_V9):
+        return 9
     if reading in (8, BANK_ENDPOINT_V8):
         return 8
     if reading in (7, BANK_ENDPOINT_V7):
@@ -7585,8 +7588,8 @@ def _posting_title(name):
 
 
 def _statement_assignments():
-    """Use the new grammar on the active reading, keeping the cutover fixed once registered."""
-    return _POSTING_UNITS.get() >= min(14, table_amount_sign.VERSION)
+    """The v13 grammar did not split an empty final clause or normalize assignments."""
+    return _POSTING_UNITS.get() >= 14
 
 
 def _money_title(text):
@@ -9217,7 +9220,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                      if physical and _own_competition(candidates, field)}
         _explicit_identity(candidates, identity_shown, identity_remapped)
         candidates.update(witnesses)
-    if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5, BANK_ENDPOINT_V6, BANK_ENDPOINT_V7, BANK_ENDPOINT_V8):
+    if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5, BANK_ENDPOINT_V6, BANK_ENDPOINT_V7, BANK_ENDPOINT_V8, BANK_ENDPOINT_V9):
         for item in candidates.get("self_account", ()):
             if item.get("own_mixed"):
                 item["compare_own_kind"] = True
@@ -11468,7 +11471,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     reading = options.get("_amount_sign")
     if reading == table_amount_sign.VERSION:
         options["_amount_sign"] = True
-    with (posting_units(reading if reading in (8, 9, 10, 11, 12) else options.get("_amount_sign") is True),
+    with (posting_units(reading if reading in (8, 9, 10, 11, 12, 13) else options.get("_amount_sign") is True),
           table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
@@ -12330,7 +12333,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     # v7 scaled the posting but still compared all balance units to the original currency.
-    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10, 11, 12))
+    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10, 11, 12, 13))
     current_posting = competing_books or (sign_reading and amount_sign == 8)
     check_posting = current_posting or (sign_reading and amount_sign == 7)
     posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
@@ -12810,7 +12813,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 check_direction_declaration = bool(declarations) and actual_mode == "B"
                 if sign_reading and posting_headers is not headers:
                     posting_headers = headers
-                    holder_columns = tuple(_holder_columns(headers)) if amount_sign is True or amount_sign == 12 else ()
+                    holder_columns = tuple(_holder_columns(headers)) if amount_sign is True or amount_sign in (12, 13) else ()
                     posting_columns = (_posting_columns(headers, candidates if current_posting else None)
                                        if check_posting and candidates.get("amount") else None)
                     bindings = posting_columns if check_posting else _legacy_posting_columns(headers, candidates)
@@ -13327,7 +13330,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             and actual_mode == "B" and not fixed_layout):
                         proof_columns = _bank_identity_proof(
                             adopted_cells, candidates, row_candidates, cells,
-                            own_conflict=bank_endpoints in (BANK_ENDPOINT_V7, BANK_ENDPOINT_V8)
+                            own_conflict=bank_endpoints in (BANK_ENDPOINT_V7, BANK_ENDPOINT_V8, BANK_ENDPOINT_V9)
                             and identity_complement.CONFLICT_FIELD in details)
                     fallback_roles = ()
                     if manual_mapping_evidence:

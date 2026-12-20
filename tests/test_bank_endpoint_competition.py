@@ -21,7 +21,7 @@ def _check_income(client, database, cid, view):
     import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 1
-    assert job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v8"
+    assert job["result"]["readings"]["bank_endpoints"] == "bank-endpoints-v9"
     cold_reopen(database)
     records = _records(client, cid, view)
     assert (records[2]["reason_code"], records[2]["flow_id"]) == ("conflicting_field", None)
@@ -244,7 +244,7 @@ def test_archive_only_changes_under_the_new_reading():
     for version, count, reading in [(1, 2, None), (2, 2, "bank-endpoints-v2"), (3, 1, "bank-endpoints-v3"),
                                     (4, 1, "bank-endpoints-v4"), (5, 1, "bank-endpoints-v5"),
                                     (6, 1, "bank-endpoints-v6"), (7, 1, "bank-endpoints-v7"),
-                                    (8, 1, "bank-endpoints-v8")]:
+                                    (8, 1, "bank-endpoints-v8"), (9, 1, "bank-endpoints-v9")]:
         plan = table_archive.parse(io.BytesIO(payload), structure_reading=True, bank_endpoints=version)
         assert (len(plan["rows"]), plan.get("bank_endpoints")) == (count, reading)
 
