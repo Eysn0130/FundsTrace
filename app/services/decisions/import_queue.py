@@ -646,8 +646,11 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 schemas["column_samples"] = tools["column_samples"].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
-                result = investigate.agent(provider, decision, asked.text + "\n" + procedure, asked.question,
-                                           asked.options, tools, schemas, target, active)
+                omitted = sorted(asked.review_columns - asked.shown_columns)
+                context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
+                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
+                result = investigate.agent(provider, decision, asked.text, asked.question,
+                                           asked.options, tools, schemas, target, active, supplement=context + procedure)
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:

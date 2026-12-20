@@ -290,3 +290,44 @@ def test_no_refusal_line_carries_any_value_the_model_sent():
         assert "未执行" in refusal or refusal in investigate.REFUSALS.values(), refusal
         for sent in (number, "12345678"):
             assert sent not in refusal and sent not in json.dumps(provider.official_review_receipt), refusal
+
+
+def _mixed_turn(name=wire.SUBMIT, *, complete=True):
+    call = {"index": 0, "id": "call_2", "type": "function",
+            "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(GOOD)}}
+    frames = [gate._chunk({"role": "assistant", "content": "SYN early text"}),
+              gate._chunk({"tool_calls": [call]}), gate._chunk({}, "tool_calls"), gate._USAGE]
+    return gate._stream(*frames, *(["[DONE]"] if complete else []))
+
+
+def test_mixed_hand_in_discards_both_parts_before_a_single_constrained_answer():
+    tool, ran = _tool()
+    fresh = {"answer": "R2", "basis": ["R2"], "excluded": [], "confidence": .8}
+    answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(fresh)], (tool, _submit()),
+                                     answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer == fresh and ran == ["G1"]
+    assert len(seen) == 3 and "tools" not in seen[-1] and "json_schema" in seen[-1]
+    assert seen[1]["messages"] == seen[-1]["messages"]
+    receipt = provider.official_review_receipt
+    assert receipt["terminal_tool"] is False and receipt["final_round_constrained"]
+    assert receipt["native_turns"][-1]["early_answer"]["rejected"] == "mixed_submission"
+    assert "SYN early text" not in json.dumps(receipt)
+    assert provider.last_review_tool_progress == (1, 1)
+
+
+@pytest.mark.parametrize("reply", [_mixed_turn(GROUP), _mixed_turn("other_tool"), _mixed_turn(complete=False)])
+def test_mixed_evidence_or_incomplete_turn_never_retries(reply):
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), reply, gate.says(GOOD)], (tool, _submit()),
+                                     answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer is None and len(seen) == 2 and ran == ["G1"]
+    assert not provider.official_review_receipt
+
+
+def test_mixed_submission_then_invalid_text_is_not_retried_or_replaced_by_the_old_call():
+    tool, ran = _tool()
+    bad = {"answer": "DEFER", "basis": [], "excluded": [], "confidence": .8}
+    answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(bad), gate.says(GOOD)],
+                                     (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer is None and provider.last_review_stage == "verdict_invalid"
+    assert len(seen) == 3 and ran == ["G1"] and not provider.official_review_receipt
