@@ -41,7 +41,9 @@ def _private_identity(heading, roles=()):
 RULE_ONLY = "field_rule_only"
 NEW_COLUMN_SUGGESTED = "new_column_suggested"
 COLUMN_ROLE_CONFLICT = "column_role_conflict"
-registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED, COLUMN_ROLE_CONFLICT}, kind="improvable")
+STATUS_UNRESOLVED = "status_unresolved"
+registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED, COLUMN_ROLE_CONFLICT, STATUS_UNRESOLVED},
+                          kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
 # Direction and own identity are often given outside the columns (a declaration,
@@ -382,6 +384,13 @@ def plan(case_id, import_id, preview, *, layout=None):
         # Mixed real markers still go through the full direction and memory checks.
         nonbinary = set()
         summary = preview["table_summary"]
+        # A memo alone cannot clear an opaque posting status. Use the
+        # complete count, never the sampled reasons: a single posted row can
+        # still gain a memo. A balance can help even an unposted observation.
+        size = summary.get("record_total")
+        all_status_held = (type(size) is int and size > 0 and summary.get("accepted") == 0
+                           and summary.get("unresolved") == size
+                           and summary.get("reason_counts") == {"unknown_status": size})
         if (text_direction and complete
                 and len(ends) == 1 and header == 1
                 and len(summary["documents"]) == 1 and summary["record_total"] == last - header
@@ -415,6 +424,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
+            elif choices == ("summary",) and all_status_held:
+                skipped.append((position, key, STATUS_UNRESOLVED))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))
             else:

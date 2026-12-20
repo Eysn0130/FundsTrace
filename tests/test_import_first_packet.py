@@ -238,3 +238,33 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
 @pytest.mark.parametrize("heading", ["渠道名称", "交易摘要", "机构备注", "账户余额", "交易金额(分)", "手续费"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
+
+
+@pytest.mark.parametrize("posted,with_balance,accepted", [(False, False, 0), (True, False, 1), (False, True, 3)])
+def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_blocked(
+        client, make_case, models, posted, with_balance, accepted):
+    from test_import_summary_agreement import _ledger
+    from test_folder_evidence import complete
+
+    seen, rule = models
+    rule["answer"] = lambda *_: ("summary", .96)
+    # Without a closing balance step, a row with an opaque status
+    # has no independent proof that it was posted.
+    lines = [",".join(c for i, c in enumerate(line.split(",")) if with_balance or i != 7)
+             for line in _ledger("交易摘要信息").decode().splitlines()]
+    text = [lines[0] + ",交易状态"] + [
+        line + (",成功" if posted and index == 1 else ",尚未判明") for index, line in enumerate(lines[1:])]
+    cid = make_case()
+    raw = ("\n".join(text) + "\n").encode()
+    view = preview(client, cid, raw)
+    summary = view["table_summary"]
+    assert summary["record_total"] == 4 and summary["reason_counts"]["unknown_status"] == 4 - accepted
+    assert import_queue.settle(client.app, 20)
+    assert [asked_column(packet) for _, packet in seen] == (["C9" if with_balance else "C8"] * 2 if accepted else [])
+    if not accepted:
+        assert not staged(client, cid, view).raise_for_status().json()["decisions"]
+        [outcome] = db.q_raw("select outcome,reason from model_attempts where case_id=? and position like '%:c8'", [cid])
+        assert outcome == {"outcome": "undecided", "reason": "status_unresolved"}
+    job = complete(client, cid, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == accepted
+    assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").raise_for_status().content == raw
