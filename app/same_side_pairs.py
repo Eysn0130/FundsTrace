@@ -54,10 +54,11 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v11"
+POLICY = "same-side-pending-v12"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
-NUMBERS_VERSION = "3"
+# v4 also reads retained RAR/7z members lacking a complete number register.
+NUMBERS_VERSION = "4"
 GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
@@ -74,6 +75,7 @@ VERDICTS = ("same", "separate", "open")
 # numbers that differ are "distinct".
 # v10: one unused optional description cannot hide a B1 number question.
 # v11: a standing separate verdict also vetoes a later ledger-based fold.
+# v12: recheck old groups against the expanded archive number register.
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
