@@ -142,8 +142,9 @@ def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, mode
 
 
 @pytest.mark.parametrize("version", ["import-column-use-v3", "import-column-use-v4", "import-column-use-v5", "import-column-use-v6"])
+@pytest.mark.parametrize("restored", [False, True])
 def test_previous_summary_requires_current_physical_evidence_and_a_separate_commit(
-        client, make_case, models, tmp_path, database, version):
+        client, make_case, models, tmp_path, database, version, restored):
     from test_cross_source_support import cold_reopen
     from test_import_open_fields import _ledger
 
@@ -183,10 +184,25 @@ def test_previous_summary_requires_current_physical_evidence_and_a_separate_comm
         assert status() == "superseded"
         assert client.post(url + "/apply", json=payload).status_code == 409
     install(prior)
-    path.write_bytes(original.replace(b"memo", b"note"))
-    assert status() == "superseded"
-    assert client.post(url + "/apply", json=payload).status_code == 409
-    path.write_bytes(original)
+    if restored:
+        path.write_bytes(original.replace(b"memo", b"note"))
+        assert status() == "superseded"
+        assert client.post(url + "/apply", json=payload).status_code == 409
+        path.write_bytes(original)
+        cold_reopen(database)
+        assert status() == "suggested"
+        assert client.get(url, params={"revision": revision}).raise_for_status().json()["read_only"]
+        for selected in (choice, {"receipt_id": row["position"]}):
+            refused = client.post(url + "/apply", json={**payload, "column_decisions": [selected]})
+            assert refused.status_code == 409 and refused.json()["error"]["code"] == "ready_evidence_unavailable"
+        assert sessions(case) == 1 and active_sources(case) == [source]
+        assert client.get(api + "/flows").json()["total"] == 2
+        fresh = client.post(url + "/apply", json={"ready_revision": revision, "manual_review": True,
+                                                  "preview_only": True}).raise_for_status().json()
+        assert not fresh["committed"] and fresh["preview"]["ready_evidence"]["revision"] != revision
+        assert active_sources(case) == [source]
+        return
+    # Only a continuously valid source can still use the prior suggestion.
     assert status() == "suggested"
     assert client.post(url + "/apply", json={**payload, "ready_revision": "0" * 32}).status_code == 409
     if version == "import-column-use-v3":
