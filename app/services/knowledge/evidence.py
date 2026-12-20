@@ -5,7 +5,7 @@ import re
 from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE, same_subject, subjects, visible_text
+from .amount_binding import CODE, EXTENT, PAYMENT_MODIFIER, WHEN, same_subject, subjects, visible_text
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -96,7 +96,9 @@ def amounts_in_yuan(text):
     return {fact.value for fact in amount_binding.facts(text) if fact.currency == "CNY" and fact.value is not None}
 
 
-_ATTRIBUTION = re.compile(r"(?:来源|出处|[参详]?见|参考(?:文件|资料)?|依据)(?:为|是)?")
+_ATTRIBUTION = re.compile(r"(?:(?:资料|文件|数据|信息|原文)?来源|出处|出自|原文(?:见)?|[参详]?见|参考(?:文件|资料)?|依据)"
+                          r"(?:为|是)?$")
+_LABEL_TRIM = " \t（(【】[]-*：:"
 
 
 def _statement(text):
@@ -105,7 +107,7 @@ def _statement(text):
 
 
 def _named_statements(text, pattern):
-    """A heading looks forward. A separate attribution closes the preceding statement."""
+    """Scope each filename separately, even if a sentence closes two citations."""
     text = visible_text(text)
     # Punctuation inside a registered title is not a sentence boundary.
     plain = pattern.sub(lambda hit: " " * len(hit[0]), text)
@@ -114,47 +116,42 @@ def _named_statements(text, pattern):
     for boundary in re.finditer(r"[。；;！？!?\r\n]+|$", plain):
         row = text[start:boundary.start()]
         start = boundary.end()
-        if not row.strip():
-            continue
+        offset = 0
         hits = list(pattern.finditer(row))
-        if not hits:
-            if active:
-                body.append(row)
-            else:
-                previous = previous + "。" + row if previous and _CONTINUATION.match(row) else row
-            continue
-        if active:
-            yield active, "。".join(body)
-            active, body = None, []
-        prefix = row[:hits[0].start()]
-        heading = row.lstrip().startswith("#")
-        marker = _ATTRIBUTION.fullmatch(prefix.strip(" \t（(【[-*：:"))
-        if (previous and not heading and (marker or prefix.strip() in ("（", "("))
-                and len(hits) == 1 and _statement(previous)):
-            yield hits[0][1] or hits[0][0], previous
-            # A locator or the next claim can follow the closing filename.
-            previous = row[hits[0].end():]
-            continue
-        previous = ""
-        if not heading and _statement(prefix) and not _statement(row[hits[-1].end():]):
-            # Inline suffixes, including multiple parenthesized names in a row.
-            offset = 0
-            for hit in hits:
-                yield hit[1] or hit[0], row[offset:hit.start()]
-                offset = hit.end()
-            continue
         for i, hit in enumerate(hits):
+            name = hit[1] or hit[0]
+            prefix = row[offset:hit.start()]
+            offset = hit.end()
+            tail = row[offset:hits[i+1].start() if i+1 < len(hits) else len(row)]
+            label = prefix.strip(_LABEL_TRIM)
+            heading = prefix.lstrip().startswith("#")
+            # A suffix can close a claim on this line or on the previous
+            # line. A leading title remains in force up to the next title.
+            inline = (not heading and _statement(prefix) and
+                      (_ATTRIBUTION.search(label) or prefix.rstrip().endswith(("（", "(")) or not _statement(tail)))
             if active:
-                yield active, "。".join(body)
-            active = hit[1] or hit[0]
-            end = hits[i+1].start() if i+1 < len(hits) else len(row)
-            body = [prefix + " " + row[hit.end():end]]
-            prefix = ""
+                yield active, "".join(body) + prefix
+                active, body, prefix = None, [], "" if not inline else prefix
+            if inline:
+                yield name, prefix
+            elif (not heading and previous and _statement(previous)
+                  and (_ATTRIBUTION.fullmatch(label) or (not label and not _statement(tail)))):
+                yield name, previous
+            else:
+                active, body = name, [prefix + " "]
+            previous = ""
+        rest = row[offset:] + boundary[0]
+        if active:
+            body.append(rest)
+        elif previous and (_CONTINUATION.match(rest) or rest.lstrip().startswith(("-", "*", "+", "|"))):
+            previous += rest
+        else:
+            previous = rest
     if active:
-        yield active, "。".join(body)
+        yield active, "".join(body)
 
 
-_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未)")
+_CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款)")
 _RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
 
 
@@ -191,19 +188,37 @@ def asserts_paid(text):
     return any(True for _ in _arrivals(text))
 
 
-_RECEIPT = (r"(?:[到入][账帐]|收款(?!人|方|账户)|收到(?:了)?(?:该笔|这笔|此笔)?"
+_RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|收到(?:了)?(?:该笔|这笔|此笔)?(?:{EXTENT})?"
             r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
-    r"|(?P<refund>已(?:经|成功|完成)?退款|退款(?:已)?(?:完成|成功))"
-    r"|(?P<payment>已(?:经|成功|完成)?(?:向[\u4e00-\u9fff]{1,24}?)?(?:支付|付款?)|支付(?:已)?(?:完成|成功))"
+    r"|(?P<refund>已(?:经|成功|完成)?退款(?![到入]账)|退款(?:已)?(?:完成|成功))"
+    rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)|支付(?:已)?(?:完成|成功))"
+    r"|(?P<settled>已经?结清|结清了)"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    rf"|(?P<arrival>(?:已经?(?:成功|实际|确认|完成)?|成功|确认|(?<=未)(?:实际)?|(?<=没有)|(?<=并非)|(?<=不曾)){_RECEIPT}"
-    rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
+    rf"|(?P<arrival>(?:已经?|(?<=未)|(?<=没有)|(?<=并非)|(?<=不曾)|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
+    rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
+    r"|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
     r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
     r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
 _UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
 _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+
+
+class PaymentDetail(NamedTuple):
+    extent: str
+    when: str
+
+    @classmethod
+    def read(cls, before, phrase):
+        modifier = re.search(rf"(?:{EXTENT}|{WHEN})$", before)
+        text = (modifier[0] if modifier else "") + phrase
+        extent = re.search(EXTENT, text)
+        when = re.search(WHEN, text)
+        extent = extent[0] if extent else ""
+        if extent in ("全部", "足额", "悉数", "全数"):
+            extent = "全额"
+        return cls(extent, when[0] if when else "")
 
 
 def results(text):
@@ -215,7 +230,9 @@ def results(text):
                     or (match[0].startswith("确认") and before.endswith(("未", "待")))):
                 continue
             place = ""
-            if match.lastgroup == "signing":
+            if match.lastgroup in ("arrival", "payment"):
+                place = PaymentDetail.read(before, match[0])
+            elif match.lastgroup == "signing":
                 place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
             yield (match.lastgroup, positive, codes, place), match[0]
@@ -231,6 +248,7 @@ class Records(NamedTuple):
     def read(cls, blocks):
         records = cls(set(), set(), set())
         for text in blocks:
+            text = amount_binding.assertion_text(text, carrier=True)
             records.identifiers.update(s for s in subjects(text) if s.number)
             records.outcomes.update(outcome for outcome, _ in results(text))
             records.amounts.update(amount_binding.facts(text))
@@ -262,6 +280,16 @@ def unsupported_result(text, found, question=""):
                 continue
             if not target and refs and kind in ("arrival", "missing"):
                 continue
+            if isinstance(place, PaymentDetail):
+                if polarity != positive:
+                    return phrase
+                if place.extent and location.extent and place.extent != location.extent:
+                    return phrase
+                if place.when and location.when and place.when != location.when:
+                    return phrase
+                if (not place.extent or location.extent) and (not place.when or location.when):
+                    related.add(polarity)
+                continue
             # A signature alone supplies no place. Competing places on
             # the same record cannot establish a single location.
             if place and location and place != location and polarity:
@@ -274,6 +302,10 @@ def unsupported_result(text, found, question=""):
 
 
 def record_risk(text, records, question="", *, named=False):
+    try:
+        text = amount_binding.assertion_text(text)
+    except ValueError:
+        return "amount"
     if unsupported_result(text, records.outcomes, question):
         return "result"
     claims = amount_binding.claims(text, question)
