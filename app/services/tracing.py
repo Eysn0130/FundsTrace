@@ -33,7 +33,8 @@ BATCH_STEP_LIMIT = 10
 # v13: an exact opposite balance movement vetoes both directions of an amount match.
 # v14: a closed ledger can establish retention up to (but not including) the next debit.
 # v15: a single book printed in separate blocks can supply a verified time chain.
-TRACE_POLICY = "trace-window-v15"
+# v16: recheck the original posting, mirror changes and both orientations of a printed book.
+TRACE_POLICY = "trace-window-v16"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 

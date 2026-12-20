@@ -78,7 +78,8 @@ from .table_import import _ISO_CURRENCIES
 # v31: a number proves a transfer only when the receipt may follow the payment (posting_order, AHEAD).
 # v32: a 120-second pair with a lone record of its relation within LONE_REACH waits with it (lone_nearby).
 # v33: a pending group one closed ledger proves pair by pair folds by rule (closed_side, mirror_closed_side).
-POLICY = "ledger-mirror-pairs-v33"
+# v34: recheck balance eligibility, the competing interval, order conflicts and intervening movements.
+POLICY = "ledger-mirror-pairs-v34"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait

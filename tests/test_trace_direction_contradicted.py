@@ -74,7 +74,8 @@ _BOOK = [("09:00:00", E, "出", "1.00", "101.00"), ("09:01:00", B, "进", "50.00
 
 
 @pytest.mark.parametrize("direction", ["target", "source"])
-def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_case, database, direction):
+@pytest.mark.parametrize("previous", ["trace-window-v12", "trace-window-v15"])
+def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_case, database, direction, previous):
     cid = make_case("SYN reverse balance")
     imported(client, cid, _book(*_BOOK), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
@@ -84,13 +85,13 @@ def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_ca
     assert detail["decision"] == {"status": "pending", "rule": "direction_contradicted"}
     assert detail["picked_ids"] == []
     assert registry.classes()["direction_contradicted"] == "improvable"
-    database.x("update trace_status set policy='trace-window-v12' where case_id=?", [cid])
+    database.x("update trace_status set policy=? where case_id=?", [previous, cid])
     assert graph(client, cid)["trace_stale"]
     client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
     value = graph(client, cid)
     assert not value["trace_stale"] and value["tracked_ids"] == [int(anchor)]
     assert value["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "direction_contradicted"}]
-    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v15"}]
+    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v16"}]
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": True})
     assert review.json()["review"]["trace_steps"] == [{"direction": direction, **detail["decision"]}]
 

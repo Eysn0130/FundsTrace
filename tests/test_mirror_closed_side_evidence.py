@@ -50,6 +50,36 @@ def test_balance_mapping_keeps_values_but_only_book_balances_prove_pairs(client,
         r.serial: f"{r.balance:.2f}" for r in cell.rows if r.side in ("payer", "payee")}
 
 
+def test_cold_open_rechecks_a_v33_fold_carried_by_an_available_balance(client, database, make_case):
+    cid = make_case()
+    cell = _cell(54, TWO, extra=GAP_BEFORE)
+    for name, blob in _render([cell]).items():
+        if not name.startswith("A"):
+            register(client, cid, (name, blob))
+            continue
+        path = f"/api/v1/cases/{cid}/imports"
+        blob = blob.replace("余额".encode(), "账户可用余额".encode(), 1)
+        view = client.post(path + "/preview", files={"file": (name, blob)}).raise_for_status().json()
+        view = client.post(f"{path}/{view['import_id']}/preview", json={
+            "mode": "B", "mapping": {**view["mapping"], "balance": "账户可用余额"}}).raise_for_status().json()
+        assert complete(client, cid, view)["stage"] == "done"
+
+    # Reproduce the previous projection of two transfers, without changing either observation.
+    ids = {r["trade_no"]: r["id"] for r in _rows(client, cid, cell)}
+    for i in range(2):
+        payer, payee = (ids[f"SYN-00054-{side}{i}"] for side in ("P", "R"))
+        database.x("""insert into mirror_pairs (case_id, flow_id, kept_id, peer_id, rule)
+                      values (?,?,?,?,'closed_side'), (?,?,?,?,'closed_side')""",
+                   [cid, payer, payer, payee, cid, payee, payer, payer])
+    database.x("update mirror_state set policy='ledger-mirror-pairs-v33' where case_id=?", [cid])
+    assert counted(client, cid) == (10, [{"currency": "CNY", "amount": "608.00"}], 2)
+    _reopen(database)
+    assert counted(client, cid) == (12, [{"currency": "CNY", "amount": "1208.00"}], 0)
+    _check_pairs(peers(client, cid), cell, False)
+    assert database.q("select policy from mirror_state where case_id=?", [cid]) == [
+        {"policy": "ledger-mirror-pairs-v34"}]
+
+
 def test_net_zero_gap_in_open_book_needs_every_intervening_movement(client, database, make_case):
     cid = make_case()
     cells = [_cell(n, TWO, extra=GAP_BEFORE) for n in (51, 52, 53)]
