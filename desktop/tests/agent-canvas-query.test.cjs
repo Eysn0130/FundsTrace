@@ -34,7 +34,7 @@ async function setup(t) {
     if (req.headers['sec-fetch-site']) return res.writeHead(403).end();
     assert.equal(req.headers['x-ft-canvas-owner'], 'desktop-main');
     if (body.method === 'tools/list') {
-      const grant = randomUUID();
+      const grant = body.grant;
       registrations.push(body);
       grants.set(grant, body);
       return res.end(JSON.stringify({grant, tools:names.map(name => ({name}))}));
@@ -47,17 +47,24 @@ async function setup(t) {
     if (hold) { hold.started.resolve(); await hold.done.promise; }
     res.end(JSON.stringify({content:[{type:'text',text:'synthetic result'}]}));
   });
+  const messages = new Map();
   const hostPort = await serve(t, async (req,res,body) => {
     assert.equal(req.headers['x-fundstrace-desktop'], undefined);
     assert.equal(req.headers['x-ft-canvas-owner'], undefined);
+    assert.equal(req.headers['x-ft-canvas-generation'], undefined);
     forwarded.push(body);
-    res.end('accepted');
+    const {sessionId,requestId} = body.payload.args.request;
+    const message = {id:randomUUID(), source:{kind:'user',rpcId:requestId}};
+    messages.set(requestId,message);
+    const host = hosts.find(h => h.agents.has(sessionId));
+    if (host) host.ctx.emit('agent/inbox/inserted',{agent:host.agents.get(sessionId),message});
+    res.end(JSON.stringify({type:'server-response',rpcId:body.rpcId,result:{ok:true,value:{accepted:true}}}));
   });
   const hosts = [];
   const startHost = async ({canvasBridge}) => {
     const child = new EventEmitter(), channel = new EventEmitter(), ctx = new EventEmitter();
     const tools = new Map(), writes = [];
-    ctx.effect = () => {};
+    ctx.effect = ctx.inject = () => {};
     for (const [from,to] of [[child,channel],[channel,child]]) {
       from.connected = true;
       from.send = value => {
@@ -76,7 +83,7 @@ async function setup(t) {
       createMcpToolDefinition:(_ctx, def) => def,
     });
     const canvas = canvasBridge.attach(child);
-    const host = {ctx, tools, writes, canvas, port:hostPort, peer:'fixture', stop:async () => child.emit('exit')};
+    const host = {ctx, agents:new Map(), tools, writes, canvas, port:hostPort, peer:'fixture', stop:async () => child.emit('exit')};
     hosts.push(host);
     return host;
   };
@@ -84,18 +91,19 @@ async function setup(t) {
   t.after(() => gateway.dispose());
   const open = async (id, sessionId, caseId='1') => {
     const path = await gateway.open(id, caseId);
-    const bind = (selection={}) => gateway.bindCanvas(id, {path,caseId,sessionId,canvasId:'0',revision:'a'.repeat(32),...selection});
+    let generation;
+    const bind = (selection={}) => generation = gateway.bindCanvas(id, {path,caseId,sessionId,canvasId:'0',revision:'a'.repeat(32),...selection});
     bind();
     const post = async (url,body) => fetch(gateway.origin+url, {method:'POST',
-      headers:{...gateway.headersFor(id),'content-type':'application/json','x-ft-canvas-owner':'desktop-main'},
+      headers:{...gateway.headersFor(id),'x-ft-canvas-generation':String(generation),'content-type':'application/json','x-ft-canvas-owner':'desktop-main'},
       body:JSON.stringify(body)});
     const prompt = async (changes={}) => {
       const request = {sessionId, requestId:randomUUID(), mode:'queue', content:[{type:'text',text:'synthetic question'}],...changes};
-      const body = {type:'client-request',method:'session/prompt',payload:{args:{request}}};
+      const body = {type:'client-request',rpcId:randomUUID(),method:'session/prompt',payload:{args:{request}}};
       const reply = await post(path+'api/session/prompt',body);
-      assert.equal(await reply.text(), 'accepted');
+      assert.deepEqual(await reply.json(), {type:'server-response',rpcId:body.rpcId,result:{ok:true,value:{accepted:true}}});
       assert.deepEqual(forwarded.at(-1), body);
-      return {id:randomUUID(), source:{kind:'user',rpcId:request.requestId}};
+      return messages.get(request.requestId);
     };
     return {bind,prompt,post,path};
   };
@@ -107,9 +115,11 @@ async function setup(t) {
 
 function session(host,id) {
   const {ctx,tools} = host;
-  const agent = {session:{id}, model:{current:()=>local}};
-  function claim(message, insert=true) {
-    if (insert) ctx.emit('agent/inbox/inserted', {agent,message});
+  const agent = {session:{id}, model:{current:()=>local}, cancel(cause,options) {
+    assert.equal(cause.kind,'hook'); assert.equal(options.keepInbox,true);
+  }};
+  host.agents.set(id,agent);
+  function claim(message) {
     ctx.emit('agent/inbox/claimed', {agent,message,turn:1});
     return tools.get(agent)?.get('case_db_schema');
   }
@@ -174,10 +184,9 @@ test('only a local current prompt can use its registration, including queued and
   await win.prompt({sessionId:'s2'});
   assert.equal(registrations.length,0);
   const queued = await win.prompt();
-  host.ctx.emit('agent/inbox/inserted', {agent,message:queued});
   win.bind({sessionId:'s2'}); win.bind();
   await win.prompt({requestId:queued.source.rpcId});
-  assert.equal(claim(queued,false), undefined);
+  assert.equal(claim(queued), undefined);
   const old = claim(await win.prompt());
   assert.throws(()=>route('http://127.0.0.1:42002/v1'),/失效/);
   await assert.rejects(call(old),/失效/);

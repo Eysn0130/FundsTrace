@@ -51,18 +51,26 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
         const {type, id, call, params} = message;
         if (type === 'ftdb.ready') return task.ready.resolve(true);
         if (type === 'ftdb.end') return revoke(id);
+        if (type === 'ftdb.inserted' && !task.messageId) {
+          task.messageId = message.messageId;
+          clearTimeout(task.timer);
+          task.timer = setTimeout(task.close, 1800000);
+          return;
+        }
         if (type === 'ftdb.claim') {
           if (message.sessionId !== task.owner.sessionId || message.requestId !== task.requestId
               || message.address !== address || task.claimed) return revoke(id);
           task.claimed = true;
           return;
         }
-        if (type !== 'ftdb.call' || !task.claimed || typeof call !== 'string' || call.length > 64) return;
-        const response = await ask({method:'tools/call', grant:task.grant, params}, 60000).catch(() => null);
+        if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;
+        const verify = type === 'ftdb.verify';
+        const response = await ask(verify ? {method:'verify', grant:task.grant}
+          : {method:'tools/call', grant:task.grant, params}, 60000).catch(() => null);
         if (tasks.get(id) !== task) return;
-        if (response?.status === 400) {
+        if (!verify && response?.status === 400) {
           send({type:'ftdb.result', id, call, result:{isError:true, content:[{type:'text', text:'请核对工具名称和参数。'}]}});
-        } else if (response?.status === 200) {
+        } else if (response?.status === 200 && (!verify || response.result?.current === true)) {
           send({type:'ftdb.result', id, call, result:response.result});
         } else revoke(id);
       });
@@ -73,25 +81,44 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
           address = url;
           send({type:'ftdb.route', address});
         },
-        async prepare(owner, request) {
+        async prepare(owner, request, update) {
           if (!address || !owner || owner.signal.aborted || signal.aborted || !child.connected
-              || request?.sessionId !== owner.sessionId || typeof request.requestId !== 'string'
-              || !request.requestId || request.requestId.length > 256 || !request.content?.length) return;
+              || request?.sessionId !== owner.sessionId) return;
+          // Editing and steering reuse the queued message id. Reconfirm only
+          // the original window's live queue item, never a reloaded old row.
+          let previous;
+          if (update) {
+            if (!['edit','steer'].includes(request.action?.kind) || !request.itemId) return;
+            previous = [...tasks.values()].find(t => t.owner === owner && !t.claimed && t.messageId === request.itemId);
+            if (!previous) return;
+          } else if (!request.content?.length) return;
+          const requestId = update ? previous.requestId : request.requestId;
+          if (typeof requestId !== 'string' || !requestId || requestId.length > 256) return;
           const {sessionId, canvasId, generation, revision} = owner;
-          const {status, result} = await ask({method:'tools/list', caseKey, canvasId, generation, revision, sessionId});
-          if (status !== 200 || !result.grant) return;
+          // Know which grant to retire even if the response is lost. The
+          // sidecar also checks the deadline under its registration lock.
+          const grant = randomUUID();
+          const reply = await ask({method:'tools/list', caseKey, canvasId, generation, revision, sessionId,
+            grant, deadline:Date.now()+4000}).catch(() => null);
+          if (reply?.status !== 200 || reply.result.grant !== grant) {
+            void ask({method:'revoke', grant}).catch(() => {});
+            return;
+          }
+          const {result} = reply;
           const id = randomUUID(), ready = Promise.withResolvers();
           const close = () => revoke(id);
-          const task = {owner, requestId:request.requestId, grant:result.grant, ready, close, timer:setTimeout(close, 3000)};
+          const task = {owner, requestId, grant, ready, close, timer:setTimeout(close, 3000)};
           tasks.set(id, task);
           if (!child.connected || owner.signal.aborted || signal.aborted) return close();
           owner.signal.addEventListener('abort', close, {once:true});
-          send({type:'ftdb.offer', id, sessionId, requestId:request.requestId, tools:result.tools, address});
-          if (await ready.promise && tasks.has(id)) {
-            clearTimeout(task.timer);
-            task.timer = setTimeout(close, 1800000);
-            return close;
-          }
+          send({type:'ftdb.offer', id, sessionId, requestId, tools:result.tools, address,
+            replaces:previous?.id, itemId:update ? request.itemId : undefined});
+          if (!await ready.promise || !tasks.has(id)) return;
+          clearTimeout(task.timer);
+          // The plugin's acknowledgement precedes admission. Only inserted
+          // extends the short pending lifetime to cover a user queue.
+          task.timer = setTimeout(close, 30000);
+          return {close, settled:() => send({type:'ftdb.settled',id})};
         },
       };
     },
@@ -108,17 +135,37 @@ export async function preparePrompt(req, res, binding, next) {
     const raw = Buffer.concat(chunks);
     try {
       const rpc = JSON.parse(raw);
-      if (rpc.type === 'client-request' && rpc.method === 'session/prompt') {
-        const cancel = await binding.host.canvas.prepare(owner, rpc.payload?.args?.request);
-        if (cancel) {
-          if (res.destroyed || next.destroyed) cancel();
+      const update = rpc.method === 'session/updateQueue';
+      if (rpc.type === 'client-request' && req.url === binding.path+'api/'+rpc.method) {
+        const registration = await binding.host.canvas.prepare(owner, rpc.payload?.args?.request, update);
+        if (registration) {
+          if (res.destroyed || next.destroyed) registration.close();
           else {
-            next.once('error', cancel);
-            next.once('response', response => { if (response.statusCode !== 200) cancel(); });
+            next.once('error', registration.close);
+            next.once('response', response => settleAdmission(response, registration, rpc.rpcId));
           }
         }
       }
     } catch { /* No tools on a failed registration. Ordinary chat remains available. */ }
     if (!next.destroyed && !res.destroyed) next.end(raw);
   } catch { next.destroy(); }
+}
+
+// Observe a bounded copy while the unmodified upstream receipt is forwarded.
+// A successful duplicate may still have inserted nothing. The Host knows that
+// synchronously by the time the service has returned its receipt.
+function settleAdmission(response, {close, settled}, rpcId) {
+  if (response.statusCode !== 200) return close();
+  let raw = '';
+  response.on('data', chunk => { if (raw.length <= 32768) raw += chunk.toString('utf8'); });
+  response.once('error', close);
+  response.once('aborted', close);
+  response.once('end', () => {
+    try {
+      const rpc = JSON.parse(raw);
+      if (rpc.type === 'server-response' && rpc.rpcId === rpcId && rpc.result?.ok === true
+          && rpc.result.value?.accepted === true) return settled();
+    } catch { /* Unknown receipt. */ }
+    close();
+  });
 }

@@ -272,7 +272,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     next.on('error',()=>{if (!res.headersSent) res.writeHead(502); res.end();});
     res.on('close',()=>next.destroy());
     if (binding?.host.canvas?.enabled && binding.canvas && req.method === 'POST' &&
-        target === binding.path+'api/session/prompt' && Number(req.headers['content-length']) <= 1024 * 1024) {
+        req.headers['x-ft-canvas-generation'] === String(binding.canvas.generation) &&
+        ['api/session/prompt','api/session/updateQueue'].includes(target.slice(binding.path.length)) &&
+        Number(req.headers['content-length']) <= 1024 * 1024) {
       await preparePrompt(req, res, binding, next);
     } else req.pipe(next);
   });
@@ -331,6 +333,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       const lifetime = new AbortController();
       binding.canvas = {canvasId, sessionId, revision, generation:++generation,
         signal:lifetime.signal, abort:() => lifetime.abort()};
+      return binding.canvas.generation;
     },
     async open(id,caseId) {
       const view=acquireView(id);

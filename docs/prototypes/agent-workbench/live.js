@@ -71,6 +71,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const connected = () => panel.isConnected && window.frameElement === panel;
   const created = dock().caseOf(window).slice(caseId.length + 1);
   const queryChanged = () => { if (connected()) dock().queryChanged?.(window); };
+  window.FundsQueryGeneration = (sender, id) => connected() && sender === frame.contentWindow
+    ? dock().queryGeneration?.(window, id) : null;
   window.FundsLiveQuery = () => {
     const id = active?.harnessId;
     if (!id || !connected() || !embed || state?.current !== id || !state.state || removed.has(id)

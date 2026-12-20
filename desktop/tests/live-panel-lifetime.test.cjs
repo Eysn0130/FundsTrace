@@ -328,3 +328,36 @@ test('only the current live Session lends a canvas, and folding leaves the same 
     assert.equal(issued.at(-1).sessionId,'SYN1');
   }
 });
+
+test('a sending composer keeps the original generation across paint, attachment serialization and ABA', async () => {
+  const {installTransport} = await import('../harness/workbench/canvas-plugin.mjs');
+  const start = bridge.indexOf('const generation = id => window.parent.FundsQueryGeneration');
+  const end = bridge.indexOf('let annotations;',start);
+  assert.ok(start > 0 && end > start);
+  let phase='plain', publish, generation=7;
+  const state={getSnapshot:()=>({phase}), subscribe:listener=>{publish=listener;return ()=>{};}};
+  const env={window:{parent:{FundsQueryGeneration:()=>generation}},current:'s1',previewing:false,Headers,
+    ctx:{conversation:{input:{for:()=>({state})}}},
+    fetch:(url,init)=>({url,body:init.body,generation:new Headers(init.headers).get('x-ft-canvas-generation')})};
+  const stop=vm.runInNewContext('('+installTransport.toString()+')();'+bridge.slice(start,end)+
+    ';watchSubmission({session:{sessionId:"s1"}})',env);
+  function post(requestId,method='session/prompt') {
+    const body=JSON.stringify({method,payload:{args:{request:{sessionId:'s1',requestId}}}});
+    const result=env.__DSH_TRANSPORT__.fetch('api/'+method,{body});
+    assert.equal(result.body,body);
+    return result.generation;
+  }
+  for (const change of [1,2,0]) {
+    const before=generation;
+    phase='sending';publish();
+    await new Promise(resolve=>setImmediate(resolve));
+    generation+=change;publish();
+    assert.equal(post('first'),String(before));
+    assert.equal(post('other'),null);
+    phase='plain';publish();
+    assert.equal(post('late'),null);
+  }
+  assert.equal(post('edit','session/updateQueue'),String(generation));
+  assert.equal(post('other','session/rename'),null);
+  stop();
+});

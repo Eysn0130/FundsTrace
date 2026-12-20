@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import http from 'node:http';
+import vm from 'node:vm';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {createGateway} from '../workbench/gateway.mjs';
@@ -44,10 +45,14 @@ async function runDesktop() {
       }});
     const path = await gateway.open(1, caseId);
     const {sessionId, canvasId, revision} = owner;
-    gateway.bindCanvas(1, {path, caseId, canvasId, sessionId, revision});
+    const generation = gateway.bindCanvas(1, {path, caseId, canvasId, sessionId, revision});
     const request = {sessionId, requestId:randomUUID(), mode:'queue', content:[{type:'text',text:'Synthetic books'}]};
-    installConnection(ctx, {transport:{fetch:(url, init) => fetch(gateway.origin+path+url, {...init,
-      headers:{...init.headers,...gateway.headersFor(1)}})}});
+    const browser = {Headers,window:{FundsQueryRequest:(method, payload) =>
+      method==='session/prompt' && payload.requestId===request.requestId ? generation : null},
+      fetch:(url, init) => fetch(gateway.origin+path+url, {...init,
+        headers:{...Object.fromEntries(new Headers(init.headers)),...gateway.headersFor(1)}})};
+    vm.runInNewContext(started.transport,browser);
+    installConnection(ctx, {transport:browser.__DSH_TRANSPORT__});
     const response = await ctx.connection.rpc.call('/api','session/prompt',{args:{request}});
     assert.deepEqual(response, {ok:true, value:{accepted:true}});
     assert.deepEqual(await exited, [0,null]);
@@ -159,14 +164,17 @@ async function runAgent() {
   try {
     agent = await ctx.agentLoop.create(owner.sessionId, {provider, model});
     assert.equal(ctx.tools.getAll(agent).length, 0);
-    process.send({type:'synthetic-ready', port:harness.address().port, address});
+    const table = [];
+    ctx.emit('webserver/index-inject',table);
+    assert.equal(table[0].placement,'head');
+    process.send({type:'synthetic-ready', port:harness.address().port, address, transport:table[0].text});
     await admitted.promise;
     await agent.whenIdle();
     if (failures.length) throw new AggregateError(failures);
     assert.deepEqual(places.sort(), ['copy.csv:2','copy.csv:3','payer.csv:2','payer.csv:3']);
     assert.equal(ctx.tools.getAll(agent).length, 0);
     assert.ok(!(await ctx.skills.list({scope:agent})).some(s => s.name === 'case-database'));
-    const events = agent.session.snapshotEvents();
+    const events = await agent.session.readEvents();
     assert.equal(events.filter(e => e.type==='tool/result' && !e.data.message.isError).length, 9);
     assert.equal(events.findLast(e => e.type==='assistant/message').data.message.content.at(-1).text, 'Synthetic investigation complete');
     console.log('Official DSH loop + MCP + synthetic relay:', sent.join(' -> '), places);

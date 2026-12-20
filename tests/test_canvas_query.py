@@ -1,6 +1,7 @@
 """Canvas MCP through the desktop sidecar. All ledger inputs come from synthetic imports."""
 import json
 import os
+from time import time
 from uuid import uuid4
 
 import pytest
@@ -29,6 +30,8 @@ def binding(client, scope, canvas=0):
 
 
 def send(desktop, payload, status=200):
+    if payload.get("method") == "tools/list":
+        payload = {"grant": str(uuid4()), "deadline": int(time() * 1000) + 4000, **payload}
     response = desktop.post(PATH, json=payload)
     assert response.status_code == status, response.text
     return response.json()
@@ -134,3 +137,48 @@ def test_dsh_local_canvas(books, client, database):
             thread.join(5)
         assert not thread.is_alive()
         assert not boundary.canvas_queries.tasks
+
+
+def test_verify_before_model_rechecks_revision_and_read_original(books, desktop, client, database):
+    scope, copy = books
+    owner = binding(client, scope)
+    grant = register(desktop, owner)
+    call(desktop, grant, "schema")
+    group = call(desktop, grant, "summary", **SUMMARY).splitlines()[2].split()[0]
+    rows = call(desktop, grant, "drill", handle=group)
+    handle = next(line.split()[0] for line in rows.splitlines() if "copy.csv" in line)
+    source = json.loads(call(desktop, grant, "drill", handle=handle))["source_id"]
+    assert source == copy["source_id"]
+    check = {"method": "verify", "grant": grant}
+    assert send(desktop, check) == {"current": True}
+    other = register(desktop, owner)
+    before = {"method": "verify", "grant": other}
+    path, = (database.DATA_DIR / "uploads").glob(f"{source}.*")
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    send(desktop, check, 409)
+    path.write_bytes(data)
+    send(desktop, check, 409)
+    assert send(desktop, before) == {"current": True}
+    assert withdraw(client, scope["case_id"], copy) == 200
+    send(desktop, before, 409)
+
+
+def test_registration_late_after_deadline_is_not_published(books, desktop, client, monkeypatch):
+    from app.services import canvas_query
+    scope, _ = books
+    owner = binding(client, scope)
+    now = time()
+    monkeypatch.setattr(canvas_query, "time", lambda: now + 5)
+    send(desktop, {"method": "tools/list", **owner, "deadline": int(now * 1000) + 4000}, 409)
+    assert not desktop.app.canvas_queries.tasks
+
+
+@pytest.mark.skipif(not os.environ.get("FT_HARNESS_STAGE"), reason="Requires local DSH runtime modules")
+def test_dsh_canvas_lifecycle(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    subprocess.run([os.environ.get("FT_HARNESS_NODE", "node"), "desktop/harness/tests/canvas-lifecycle.mjs"],
+                   check=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+                   "FT_HARNESS_STAGE": str(Path(os.environ["FT_HARNESS_STAGE"]).resolve())})

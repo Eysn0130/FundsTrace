@@ -403,7 +403,7 @@
   }
   // A fold changes presentation only. A new graph generation, revision or
   // Session ends the old grant synchronously, even if this panel is reused.
-  let lastQuery = null;
+  let lastQuery = null, queryGeneration = null;
   function syncQuery() {
     if (!live || !window.FundsAgentWorkbench.bindCanvas) return;
     const {caseId, canvasId} = scope();
@@ -414,7 +414,7 @@
     const next = session && revision && caseStamp(caseId) === session.created
       ? {path:session.path, sessionId:session.id, caseId, canvasId, generation, canvasGeneration, revision} : null;
     if (JSON.stringify(next) === JSON.stringify(lastQuery)) return;
-    window.FundsAgentWorkbench.bindCanvas(next || {path:lastQuery.path});
+    queryGeneration = window.FundsAgentWorkbench.bindCanvas(next || {path:lastQuery.path});
     lastQuery = next;
   }
   function bind() {
@@ -468,6 +468,11 @@
       return harnessFor(frameFor(sender).dataset.caseId);
     }) : undefined,
     canvasOf(sender){return frameFor(sender).dataset.canvasId},
+    queryGeneration(sender, id) {
+      if (current?.contentWindow !== sender) return null;
+      syncQuery();
+      return lastQuery?.sessionId === id ? queryGeneration : null;
+    },
     queryChanged(sender) { if (current?.contentWindow === sender) syncQuery(); },
     // Files and diffs from the conversation open in the left main area's 成果 page.
     preview(sender, target) {

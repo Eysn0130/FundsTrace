@@ -11,11 +11,13 @@
 
 ## 画布会话与上游升级
 
-- [网关](../desktop/harness/workbench/gateway.mjs)按窗口持有绑定。同一案件的多个窗口共用一个案件 Host。[Main 适配器](../desktop/harness/workbench/canvas-query.mjs)只对绑定路径的官方 `POST api/session/prompt` 关联会话号和提问请求号，原请求原样转发。仅识别有明确长度且不超过 1 MiB 的请求，超出、无有效绑定或注册失败时保留原会话功能，不借出查询权限。
-- [桌面专用入口](../desktop_backend.py)只接受 Main 的回环请求。[画布服务](../app/services/canvas_query.py)核案件创建时间、画布与分析修订，调用 `for_canvas(scope, active)` 取得本题四项定义。Main 持有注册号。Host 通过原父子管道接收定义和调用结果，不取得桌面认证头或数据库路径。每次提问分别注册，工具共享该题的查表和下钻状态。题目结束即撤销。遗留注册最长 30 分钟，一个桌面后端最多同时保留 128 项。
+- [网关](../desktop/harness/workbench/gateway.mjs)按窗口持有绑定。同一案件的多个窗口共用一个案件 Host。[嵌入插件](../desktop/harness/client/embed/client.js)在官方输入框进入发送状态时记下 Main 分配的绑定代次。Web 连接通过上游的 `webserver/index-inject` 和 `ClientTransportHooks.fetch` 传递该代次。[Main 适配器](../desktop/harness/workbench/canvas-query.mjs)在绑定路径的 `api/session/prompt` 和 `api/session/updateQueue` 核对代次和会话号，消费代次头并原样转发 RPC 正文。等待绘制或附件编码期间发生重绑，旧提问不能借用新授权。仅识别有明确长度且不超过 1 MiB 的请求，超出、无有效绑定或注册失败时保留原会话功能，不借出查询权限。
+- [桌面专用入口](../desktop_backend.py)只接受 Main 的回环请求。[画布服务](../app/services/canvas_query.py)核案件创建时间、画布与分析修订，调用 `for_canvas(scope, active)` 取得本题四项定义。Main 持有注册号。Host 通过原父子管道接收定义和调用结果，不取得桌面认证头或数据库路径。每次提问分别注册，工具共享该题的查表和下钻状态。题目结束即撤销。登记请求以 Main 的 4 秒截止时刻为准。插件就绪后最多等 30 秒入队，收到入队事件才转为排队任务。业务拒绝、重复受理但未入队或登记超时会回收登记。只对原窗仍有效的同一排队消息重新核权，编辑或提前发送由新登记接续，删除即结束。单次授权最长 30 分钟，一个桌面后端最多同时保留 128 项。
 - [案件 Host](../desktop/harness/workbench/host.mjs)用原 Web profile 装载[画布插件](../desktop/harness/workbench/canvas-plugin.mjs)。按 DSH 实际入队和取用的消息号关联请求，在 `ToolStep` 捕获之前用 `createScope`、`createMcpToolDefinition` 和 `tools.register` 逐个挂载 `mcp__fundstrace__case_db_*`，使用同一管道传递 MCP 工具清单和调用。只给当前 Agent，用前核对本机 9B 选择和 pi-ai 实际回环地址。排队提问各自持有授权。设置、浏览器和终端 Host 不挂载。普通会话历史按 DSH 原机制保存在本案，含查证调用的消息不得转给其他模型。
+- [查证历史](../desktop/harness/workbench/canvas-history.mjs)用 `readonlyView().evaluateState` 从会话原始事件识别查证来源，覆盖压缩前缀、重开和继承历史。含查证的会话在 `llm/stream` 拒绝其他模型，并通过 `sessionLogDeepSeek.registerExclusion` 排除会话日志贡献。没有查证记录的会话仍可正常选择模型。
+- 已记录工具结果与模型实收分开。下一次送模前复核原任务、案件创建时间、画布、分析修订和已回读的原件。失效则停止该次调查，保留其他排队消息。尚未交付的失效结果用官方 `tool/result` 替换当前上下文中的内容，原事件仍在本地。
 - 可用的 DSH Skills 注册表在本题收到 `case-database` 规程。后台[复审规程](../app/services/decisions/procedures.py)仍由复审按题装入。知识库查证沿独立的[本机入口](../desktop/harness/knowledge/home-bridge.mjs)及其开关。四工具不授予 Wiki、通用库或复审会话访问权。
-- 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
+- 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
 ## 查表和计数
 

@@ -3,8 +3,7 @@ import asyncio
 import json
 import re
 from threading import Event, Lock
-from time import monotonic
-from uuid import uuid4
+from time import monotonic, time
 
 from fastapi import HTTPException
 
@@ -19,6 +18,8 @@ class _Task:
         cid = int(case_key.split("-", 1)[0])
         canvas = int(owner["canvasId"])
         self.case_id, self.case_key = cid, case_key
+        self.sources = set()
+        self.canvas = canvas
         self.expiry = monotonic() + 1800
         self.closed = Event()
         self.serial = Lock()  # A registration owns mutable schema and drill state.
@@ -27,6 +28,7 @@ class _Task:
                     or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
                 raise HTTPException(409)
             revision = analysis_snapshot.revision(cid, owner["revision"])
+        self.revision = revision
         scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
                      generation=owner["generation"], analysis_revision=revision)
         tools = case_database_review.for_canvas(scope, lambda: self.active() and self.same_case())
@@ -39,6 +41,22 @@ class _Task:
     def active(self):
         return not self.closed.is_set() and monotonic() < self.expiry
 
+    def verify(self):
+        # Only the shared original-cell reader produces this receipt. Recheck
+        # each such retained file before allowing the next model request.
+        from . import imports
+        with self.serial:
+            if not self.active():
+                raise HTTPException(409)
+            for source in self.sources:
+                imports._source(imports._source_session(self.case_id, source))
+            with db.read_lock():
+                analysis_snapshot.revision(self.case_id, self.revision)
+                if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
+                        "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
+                    raise HTTPException(409)
+            return {"current": True}
+
     def call(self, params):
         with self.serial:
             if not self.active():
@@ -48,7 +66,9 @@ class _Task:
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
             try:
-                text, _ = self.tools[params["name"]].run(params["arguments"])
+                text, receipt = self.tools[params["name"]].run(params["arguments"])
+                if receipt["numbers"].get("original_rows"):
+                    self.sources.add(json.loads(text)["source_id"])
             except ReviewToolFailure as error:
                 if error.code == "target_invalid":
                     raise HTTPException(400) from None
@@ -70,7 +90,10 @@ class CanvasQueries:
             raise HTTPException(400)
         method = body.get("method")
         if method == "tools/list":
-            if (set(body) != {"method", "caseKey", "canvasId", "sessionId", "generation", "revision"}
+            if (set(body) != {"method", "caseKey", "canvasId", "sessionId", "generation", "revision", "deadline", "grant"}
+                    or not isinstance(body["grant"], str) or not re.fullmatch(
+                        "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", body["grant"])
+                    or type(body["deadline"]) is not int
                     or not isinstance(body["caseKey"], str) or not re.fullmatch(r"[1-9][0-9]{0,9}-.{1,64}", body["caseKey"])
                     or not isinstance(body["canvasId"], str) or not re.fullmatch(r"0|[1-9][0-9]{0,17}", body["canvasId"])
                     or not isinstance(body["sessionId"], str) or not 0 < len(body["sessionId"]) <= 256
@@ -78,16 +101,19 @@ class CanvasQueries:
                     or not isinstance(body["revision"], str) or not re.fullmatch("[0-9a-f]{32}", body["revision"])):
                 raise HTTPException(400)
             task = _Task(body)
-            grant = uuid4().hex
+            grant = body["grant"]
             with self.lock:
+                # A stalled worker must not publish after Main has stopped waiting.
+                if time() * 1000 >= body["deadline"] or grant in self.tasks:
+                    raise HTTPException(409)
                 self.tasks = {key: t for key, t in self.tasks.items() if t.active()}
                 if len(self.tasks) >= 128:
                     raise HTTPException(503)
                 self.tasks[grant] = task
             return {"grant": grant, "tools": [{"name": t.name, "description": t.description,
                                                "inputSchema": t.input_schema} for t in task.tools.values()]}
-        if (method not in ("tools/call", "revoke") or not isinstance(body.get("grant"), str)
-                or set(body) != ({"method", "grant"} if method == "revoke" else {"method", "grant", "params"})):
+        if (method not in ("tools/call", "verify", "revoke") or not isinstance(body.get("grant"), str)
+                or set(body) != ({"method", "grant"} if method != "tools/call" else {"method", "grant", "params"})):
             raise HTTPException(400)
         with self.lock:
             if method == "revoke":
@@ -97,6 +123,12 @@ class CanvasQueries:
             task = self.tasks.get(body["grant"])
         if not task:
             raise HTTPException(409)
+        if method == "verify":
+            try:
+                return task.verify()
+            except Exception:
+                task.closed.set()
+                raise HTTPException(409) from None
         return task.call(body["params"])
 
     async def serve(self, receive, reply):

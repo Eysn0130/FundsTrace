@@ -763,8 +763,8 @@ else {
           });
         });
         ipcMain.on('fundstrace:agent-canvas', (event, selection) => {
-          if (!quitting && updates.allowed(event, origin, owned)) agentGateway.bindCanvas(event.sender.id, selection);
-          event.returnValue = null;
+          event.returnValue = !quitting && updates.allowed(event, origin, owned)
+            ? agentGateway.bindCanvas(event.sender.id, selection) ?? null : null;
         });
         ipcMain.on('fundstrace:agent-revoke', event => {
           if (updates.allowed(event, origin, owned)) agentGateway.close(event.sender.id);
