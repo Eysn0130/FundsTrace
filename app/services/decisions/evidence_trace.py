@@ -28,7 +28,7 @@ from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _recor
                             _tied, _valid_id, _when, _written, ordered)
 
 # v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
-VERSION = "evidence-trace-v8"
+VERSION = "evidence-trace-v9"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
