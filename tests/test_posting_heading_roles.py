@@ -647,3 +647,19 @@ def test_spaced_title_and_unread_currency_list_replay_before_rechecking():
         for version, currency in [(14, old14), (15, old15), (True, None)]:
             expected = ("SYN-P", "SYN-A", "1.00", currency) if currency else "invalid_currency"
             assert _directions(_parse(top, [header, row], reading=version))[-1] == expected
+
+
+@pytest.mark.parametrize("caption, prior, current", [
+    ("入账 账户币种：美元；入账币种：港币；", "HKD", None),
+    ("对方账户 入账币种（港币）；账户币种（美元）；", "HKD", "USD"),
+    ("币种：美元，缅元（代码：MMK）；", "USD", None),
+    ("入账币种（美元），对方入账币种（港币）；", None, "USD"),
+])
+def test_v16_replays_the_original_caption_boundaries(caption, prior, current):
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    top = [caption] + [""] * (len(header) - 1)
+    for reading, currency in [(16, prior), (True, current)]:
+        expected = ("SYN-P", "SYN-A", "1.00", currency) if currency else "invalid_currency"
+        assert _directions(_parse(top, [header, row], reading=reading))[-1] == expected
