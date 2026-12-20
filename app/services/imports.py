@@ -2498,7 +2498,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 # The user's own import in every other respect: listed, confirmed with its
                 # main-account choice and history check, redone after a stop (review H-2).
                 request[REREAD_REPLACES_KEY] = review_of
-                require_replacement(session, request)
+                require_replacement({**session, "source_state": "retained"}, request)
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -2722,13 +2722,20 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         if session["stage"] in _active_stages or session["stage"] == "done":
             raise ServiceError(409, "import_already_started", "任务已开始或已完成，请查看导入进度")
         revision = body.revision if apply_physical_layout else getattr(body, "ready_revision", None)
+        same_mapping = (not apply_physical_layout and body.mode == session["mode"]
+                        and body.mapping == json.loads(session["mapping_json"] or "{}"))
         if surface == "v1" and revision is not None:
-            import_ready_evidence.require_revision(session, revision)
+            # Expiry ends the evidence grant. Only a plain echo of the saved
+            # history entry may read the original anew and issue a new revision.
+            renew = (same_mapping and not any((trial_roles, trial_layout_decision, field_note_policy, reference_trial,
+                                               reference_rule, subaccount_choice, posting_ballot))
+                     and getattr(body, "model_fields_set", vars(body).keys()) <= {"mode", "mapping", "ready_revision"})
+            import_ready_evidence.require_revision(session, revision, renew=renew)
         request = json.loads(session.get("request_json") or "{}")
         if revision is None:
             require_replacement(session, request)
             if (surface == "v1" and session["stage"] == "ready" and request.get(import_ready_evidence._KEY)
-                    and import_column_decision.frozen(request)):
+                    and (import_column_decision.frozen(request) or (request.get("_table_overrides") and not same_mapping))):
                 raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
         refresh_account_feedback = stored_profile == table_import.AMBIGUOUS_CSV_SOURCE_PROFILE
@@ -2802,8 +2809,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
         column_choice = getattr(body, "column_decisions", None)
         released_summary = False
-        if (apply_physical_layout or column_edits is not None or body.mode != session["mode"]
-                or body.mapping != json.loads(session["mapping_json"] or "{}")):
+        if column_edits is not None or not same_mapping:
             # The user decides this mapping now; a frozen model choice no longer applies.
             if column_choice is not None:
                 raise ServiceError(422, "column_decision_invalid", "请在同一预览中确认映射建议")
@@ -3611,13 +3617,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
             if replaced := request.get(REREAD_REPLACES_KEY):
                 # The user confirmed a new reading of this original: its registration goes with this
                 # write, and canvas references and verdicts follow its rows (review H-2).
-                active = db.q_raw("""select batch_id from import_source_operations where case_id=? and source_id=? and active""",
-                                  [session["case_id"], replaced])
-                if not active:
-                    raise ServiceError(409, "reread_source_changed", "这份原件的旧登记已经变化，请关闭后重新核对")
+                batch_id = require_replacement(current, request)
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
-                _withdraw_batch(session["case_id"], active[0]["batch_id"])
+                _withdraw_batch(session["case_id"], batch_id)
                 upgrade_reread.own_retained_flows(session["case_id"])
             # A new reading of a registered original meets the case without that registration,
             # as its preview did.
@@ -4642,21 +4645,29 @@ def _registered_original(cid, source_id):
 
 
 def replacement_current(session, request):
-    """The original registration must still own its receipted batch and the same original."""
-    replaced = request.get(REREAD_REPLACES_KEY)
-    if not replaced:
-        return True
     try:
-        original = _registered_original(session["case_id"], replaced)
+        require_replacement(session, request)
     except ServiceError:
         return False
-    return (original["active_batch_id"] is not None and original["sha256"] == session["sha256"]
-            and original["size_bytes"] == session["size_bytes"] and _source_available(original))
+    return True
 
 
 def require_replacement(session, request):
-    if not replacement_current(session, request):
+    """Return only the original's still active, receipted batch. Even
+    hard-linked uploads can become independent through a path replacement."""
+    replaced = request.get(REREAD_REPLACES_KEY)
+    if not replaced:
+        return None
+    try:
+        original = _registered_original(session["case_id"], replaced)
+    except ServiceError:
+        raise ServiceError(409, "reread_source_changed", "原批次已变化，请重新打开导入记录核对") from None
+    if (original["active_batch_id"] is None or original["sha256"] != session["sha256"]
+            or original["size_bytes"] != session["size_bytes"]):
         raise ServiceError(409, "reread_source_changed", "原批次已变化，请重新打开导入记录核对")
+    _source(original)
+    _source(session)
+    return original["active_batch_id"]
 
 
 def source_metadata(case_id, source_id):

@@ -504,3 +504,28 @@ it('reads the original ready positions without repreviewing or asking again', as
   fireEvent.click(screen.getByRole('button', { name: /继续导入/ }));
   expect(open).toHaveBeenCalledWith(ready);
 });
+
+it('can explicitly withdraw a frozen summary from history before renewing the revision', async () => {
+  const frozen = { ...decision('model_header_choice'), field: 'summary' as const, status: 'frozen' as const,
+    agreement: { withdrawable: true }, proof: { kind: 'summary_column_agreement' } };
+  const client = clientFor([{ planned: true, decisions: [frozen] }]);
+  client.repreview = vi.fn(async () => ({ ...preview, ready_evidence: { ...preview.ready_evidence!, revision: 'b'.repeat(32) } }));
+  const mapping = { ...preview.mapping, summary: columns[1] };
+  const ready = { ...preview, surface: 'v1', stage: 'ready', source_available: true, mapping,
+    request: { mode: 'B', mapping, ready_revision: revision } };
+  client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
+  const open = vi.fn();
+  render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
+    client={client} onClose={vi.fn()} onOpen={open} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
+  const undo = await screen.findByRole('button', { name: /撤回.*摘要/ });
+  expect(client.repreview).not.toHaveBeenCalled();
+  fireEvent.click(undo);
+  fireEvent.click(undo);
+  await waitFor(() => expect(client.repreview).toHaveBeenCalledExactlyOnceWith(preview.import_id, {
+    mode: 'B', mapping, ready_revision: revision, column_decisions: [{ receipt_id: position, rejected_by_user: true }],
+  }, expect.any(AbortSignal)));
+  await waitFor(() => expect(client.imports).toHaveBeenCalledTimes(2));
+  expect(client.commit).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});

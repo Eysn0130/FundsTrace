@@ -489,3 +489,39 @@ test.each(['missing', 'empty', 'undecided'])('after the original deadline the %s
     expect(calls.repreviews).toEqual([]);
   } finally { flow.dispose(); vi.useRealTimers(); }
 });
+
+test.each(['network_error', 'source_changed', 'stop', 'revoke', 'edit'])(
+  'the queued rule commit while B is uploading survives only a transient progress failure: %s', async action => {
+    vi.useFakeTimers();
+    const b = Promise.withResolvers(), scope = new AbortController(), commits = [], reads = [];
+    const repreview = vi.fn(), askColumn = vi.fn();
+    const flow = createImportWorkflow({ target: { caseId: '1' }, signal: scope.signal, columnWaitMs: 0,
+      client: {
+        preview: async file => file.name === 'A' ? preview('A', { column_questions: 1 }) : b.promise,
+        columnDecisions: async id => {
+          reads.push(id);
+          if (reads.length === 1) return { revision, planned: false, pending: 0, questions: [], decisions: [] };
+          throw Object.assign(new Error('synthetic read failure'), { code: action === 'source_changed' ? action : 'network_error' });
+        },
+        commit: async (id, body) => { commits.push([id, body.ready_revision]); return { case_id: '1', import_id: id }; },
+        job: async id => ({ case_id: '1', import_id: id, stage: 'done', result: { ok: 1 } }),
+        repreview, askColumn,
+      } });
+    try {
+      const upload = flow.upload(() => [{ name: 'A' }, { name: 'B' }]);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(reads).toEqual(['A', 'A']);
+      expect(commits).toEqual([]);
+      if (action === 'stop') flow.stop();
+      if (action === 'revoke') scope.abort();
+      if (action === 'edit') flow.edit('1', { mapping: {} });
+      b.resolve(preview('B'));
+      await upload;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(commits).toEqual(action === 'network_error' ? [['B', revision], ['A', revision]]
+        : ['source_changed', 'edit'].includes(action) ? [['B', revision]] : []);
+      expect(repreview).not.toHaveBeenCalled();
+      expect(askColumn).not.toHaveBeenCalled();
+      if (action === 'network_error') expect(flow.snapshot().items[0].columnError).toContain('synthetic');
+    } finally { flow.dispose(); vi.useRealTimers(); }
+  });

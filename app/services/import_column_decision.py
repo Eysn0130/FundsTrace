@@ -121,20 +121,18 @@ def admit(case_id, import_id, session, request, choices, revision):
     entries, withdrawn = [], []
     applied = {item["receipt_id"]: item for item in current.get("decisions", ())}
     for choice in choices:
-        if choice.rejected_by_user and choice.receipt_id in applied:
-            # An agreed column already read into this session (the preview's revision has moved on since).
-            if choice.confirmed_by_user or applied[choice.receipt_id]["basis"] != AGREED:
-                raise ServiceError(422, "column_decision_invalid", "只有自动采用的映射可以撤回")
-            withdrawn.append((choice.receipt_id, applied[choice.receipt_id]["decision"]))
+        if choice.rejected_by_user:
+            # Only a choice actually frozen into this revision may write a rejection.
+            entry = applied.get(choice.receipt_id)
+            if choice.confirmed_by_user or not entry or entry["basis"] != AGREED:
+                raise ServiceError(422, "column_decision_invalid", "只能撤回本次预览已采用的映射")
+            withdrawn.append((choice.receipt_id, entry["decision"]))
             continue
         staged = _staged(case_id, import_id, session, choice, revision)
-        if (staged["proof"]["kind"] == import_agreement.SUMMARY_KIND and not choice.rejected_by_user
+        if (staged["proof"]["kind"] == import_agreement.SUMMARY_KIND
                 and (len(choices) != 1 or "confirmed_by_user" not in choice.model_fields_set)):
             raise ServiceError(422, "column_decision_invalid", "自动摘要须单独按当前预览核对")
-        if choice.rejected_by_user:
-            withdrawn.append((choice.receipt_id, staged))
-        else:
-            entries.append(_entry(choice, staged, {item["receipt_id"] for item in rejected}))
+        entries.append(_entry(choice, staged, {item["receipt_id"] for item in rejected}))
     places = {(entry["member_path"], entry["header_row"], entry["field"]) for entry in entries}
     gone = {receipt for receipt, _staged_ in withdrawn}
     if len(places) != len(entries) or len(gone) != len(withdrawn) or gone & {entry["receipt_id"] for entry in entries}:
@@ -283,7 +281,7 @@ def _staged(case_id, import_id, session, choice, revision):
             raise ServiceError(422, "column_decision_unproven", "摘要列核证已失效，请重新预览")
     elif staged.get("basis") == RULED:
         # The balance-chain rule: proved again over the retained original now.
-        if not choice.rejected_by_user and not choice.confirmed_by_user and not _verify_rule(
+        if not choice.confirmed_by_user and not _verify_rule(
                 case_id, import_id, session, staged):
             raise ServiceError(422, "column_decision_unproven", "余额链认定已失效，请重新预览")
     elif staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
@@ -292,10 +290,7 @@ def _staged(case_id, import_id, session, choice, revision):
         if not _confirmation_valid(session, revision, choice.receipt_id, staged):
             imports._source(session)
             raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
-    if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] not in (
-            import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND)):
-        raise ServiceError(422, "column_decision_invalid", "只有自动采用的映射可以撤回")
-    if staged["field"] == "direction" and not choice.rejected_by_user:
+    if staged["field"] == "direction":
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
         from .decisions import import_proofs, import_queue
@@ -402,9 +397,18 @@ def receipt(request):
 
 def listed(request):
     """Frozen and superseded choices in the staged view's shape."""
+    from . import import_ready_evidence
+
     current = request.get(KEY) or {}
-    return [{"position": entry["receipt_id"], **entry["decision"], "status": status}
-            for status, items in (("frozen", current.get("decisions", ())),
-                                  ("superseded", current.get("superseded", ())),
-                                  ("rejected", current.get("rejected", ())))
-            for entry in items]
+    result = []
+    for status, items in (("frozen", current.get("decisions", ())),
+                          ("superseded", current.get("superseded", ())),
+                          ("rejected", current.get("rejected", ()))):
+        for entry in items:
+            row = {**entry["decision"], "position": entry["receipt_id"], "status": status}
+            # A manual confirmation can retain the same original proof.
+            # Derive the action from the frozen basis, never the old gate.
+            if status == "frozen" and request.get(import_ready_evidence._KEY) and entry["basis"] == AGREED:
+                row["agreement"] = {**(row.get("agreement") or {}), "withdrawable": True}
+            result.append(row)
+    return result

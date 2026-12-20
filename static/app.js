@@ -6884,8 +6884,8 @@ async function refreshMirrorRows(context) {
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
-// The submit lock belongs to this operation on this modal. Closing it still
-// permits a graph refresh on the original binding, never on a later modal.
+// Graph and row counts belong to the binding even after another modal
+// opens. Selection, feedback and the submit lock belong only to this modal.
 function beginMirrorSubmission(selection, context) {
   if (state.ctx !== selection || selection.closed || !isCurrentCase(context)
       || selection.mirrorSubmitting || selection.mirrorPaging) return;
@@ -6895,7 +6895,7 @@ function beginMirrorSubmission(selection, context) {
   const current = () => selection.mirrorSubmitting === token && contextIsCurrent(selection, context);
   return {
     current, round: mirrorJudgment.round,
-    canRefresh: () => isCurrentCase(context) && (!state.ctx || state.ctx.closed || state.ctx === selection),
+    canRefresh: () => isCurrentCase(context),
     release() {
       if (selection.mirrorSubmitting !== token) return;
       selection.mirrorSubmitting = false;
