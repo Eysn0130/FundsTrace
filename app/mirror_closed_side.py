@@ -385,25 +385,16 @@ def _closures(case_id, groups, horizon, pending, account_rows):
         return {}, {}
     ledgers = {(own, currency) for own, currency, _, _ in spans}
     closes, reach = balance_chain._window_checks(case_id, ledgers, pending=pending)
-    # Also check plain third-party statements naming a directory account.
-    # This is a veto only: don't change the book on which any entry posts
-    # or let a number shared by two institutions select one of them.
-    books = {}
-    for group, _ in windows:
-        for key, row in group.rows.items():
-            if key in account_rows and row["resolution_policy"]:
-                books.setdefault(row["raw_self_account"], set()).add(row["self_account"])
-    if books:
-        from . import mirror_relations
-        claims = mirror_relations.ledger_claims(case_id)[1]
-        claims.update({number: book for number, targets in books.items() if len(targets) == 1 for book in targets})
-        check, _ = balance_chain._window_checks(case_id, ledgers, account_claims=claims, pending=pending)
+    # The original numbers are additional search keys only. Both spans
+    # must respect the same declared order and third-book evidence.
+    allows = mirror_pairs._directory_windows(
+        case_id, (row for group, _ in windows for key, row in group.rows.items() if key in account_rows))
+    if allows:
         original = closes
 
-        def closes(span, **kwargs):
-            return original(span, **kwargs) and (span[0] not in scoped or check(span, **kwargs))
+        def closes(span, *, members=None, peer=None):
+            return original(span, members=members, peer=peer) and allows(span, interior=members is not None)
 
-        scoped = set(claims.values())
     # The opposite book is already checked independently for rivals.
     # A third book naming this side is independent evidence of a gap.
     scopes = {(sides[own], sides[peer][0]) for _, sides in windows
