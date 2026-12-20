@@ -52,11 +52,12 @@ def closed_reader(database, tmp_path, mode):
     code = script.split("$VerifyCode = @'\n", 1)[1].split("\n'@", 1)[0]
     closed = tmp_path / "retained"
     shutil.copytree(database.DATA_DIR / "uploads", closed / "uploads")
-    with database._lock:
-        database._con.close()
-        database._con = None
 
     def check(mutation=""):
+        with database._lock:
+            if database._con is not None:
+                database._con.close()
+                database._con = None
         copy = closed / "fund.duckdb"
         shutil.copyfile(database.DB_PATH, copy)
         if mutation:
@@ -89,10 +90,27 @@ def test_retained_cases_resolve_to_the_same_uploads_and_package_records(client, 
         (f"""update import_sessions set result_json=json_merge_patch(result_json,
              '{{"table_summary":{{"members":[]}}}}') where case_id={isolated}""", "upload-session"),
         (f"update import_sessions set result_json='{{}}' where case_id={original}", "upload-session"),
+        (f"""update import_sessions set result_json=json_merge_patch(result_json,
+             '{{"table_summary":{{"currency_totals":{{"USD":"950.30"}}}}}}') where case_id={original}""", "receipt-amounts"),
+        (f"""update import_sessions set result_json=json_merge_patch(result_json,
+             '{{"table_summary":{{"currency_totals":{{"USD":"0.00"}}}}}}') where case_id={isolated}""", "receipt-amounts"),
+        (f"update batches set rows_imported=905 where case_id={restored}", "batch-facts"),
+        (f"update batches set rows_dup=1 where case_id={original}", "batch-facts"),
+        (f"update batches set rows_skipped=1 where case_id={isolated}", "batch-facts"),
+        (f"update batches set filename='other.csv' where case_id={restored}", "batch-facts"),
     ]:
         result = check(sql)
         assert result.returncode == 1, sql
         assert result.stderr.strip() == f"Retention check failed at {label}."
+
+    for key in ("ok", "total", "rows_dup", "skipped", "record_total", "accepted", "effective_added",
+                "cancelled", "excluded_flows", "unresolved", "non_monetary", "non_transaction", "auxiliary"):
+        patch = {key: 905}
+        if key not in ("ok", "total", "rows_dup", "skipped"):
+            patch = {"table_summary": patch}
+        result = check(f"""update import_sessions set result_json=json_merge_patch(result_json, '{json.dumps(patch)}')
+                           where case_id={original}""")
+        assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at receipt-counts.", key
 
     for cid in (original, restored):
         for old, new, label in [
@@ -115,8 +133,11 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
               f"/api/canvases?case_id={cid}", f"/api/canvases/{canvas}?case_id={cid}",
               f"/api/graph?case_id={cid}", f"/api/graph?case_id={cid}&canvas_id={canvas}",
               f"/api/main-accounts?case_id={cid}", f"/api/account-ids/list?case_id={cid}",
-              f"{base}/sources/{active}/report", f"{base}/sources/{active}/metadata",
-              f"{base}/imports?import_id={active}", f"{base}/sources/{active}/file", f"{base}/sources/{original}/file"]
+              f"/api/batches?case_id={cid}"]
+    for source in {active, original}:
+        routes.extend([f"{base}/sources/{source}/report", f"{base}/sources/{source}/metadata",
+                       f"{base}/imports?import_id={source}", f"{base}/sources/{source}/file",
+                       f"{base}/imports/{source}/review?member_path=table.csv"])
     routes.extend(f"{base}/flows/{row['id']}/sources" for row in flows(client, cid))
     answers = {}
     for route in set(routes):
@@ -126,15 +147,34 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
     program = """
     const assert = require('node:assert/strict');
     const {workbenchCheckpoint} = require('./desktop/tests/upgrade-data-smoke.cjs');
-    const {answers, data, fixture, binding} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const {answers, data, fixture, binding, sources} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
     const read = async route => { assert.ok(Object.hasOwn(answers, route)); return new Response(answers[route]); };
     const check = () => workbenchCheckpoint({read}, data, fixture, binding);
     (async () => {
-      for (const [part, mutate] of [
+      const changes = [
         ['/flows?', page => { page.items[1].amount = '900.02'; }],
         ['/api/graph?', graph => { graph.edges.pop(); }],
         ['/api/canvases/', canvas => { canvas.snapshot.edges[0].data.ids = []; }],
-      ]) {
+        ['/api/batches?', batches => { batches[0].rows_imported = 903; }],
+      ];
+      for (const source of sources) {
+        const receipt = '/imports?import_id=' + source, report = '/sources/' + source + '/report';
+        const review = '/imports/' + source + '/review?';
+        changes.push(
+          [receipt, page => { page.items[0].result.table_summary.currency_totals.CNY = '12345678902479.70'; }],
+          [receipt, page => { page.items[0].result.table_summary.cancelled = 1; }],
+          [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].column_index = '8'; }],
+          [report, page => { page.items[0].details.source_field_evidence =
+            page.items[0].details.source_field_evidence.replace('SYN-INST-1', 'SYN-UP-OTHER'); }],
+          [report, page => { page.items[0].details.source_time_evidence =
+            page.items[0].details.source_time_evidence.replace('10:00:00', '10:01:00'); }],
+          [report, page => { page.items[0].details.flow_sha256 = '0'.repeat(64); }],
+          [report, page => { page.items[0].source_row++; }],
+          [review, page => { page.items[1].original[6].value = '900.02'; }],
+          [review, page => { page.items[0].original[1].column = 1; }],
+        );
+      }
+      for (const [part, mutate] of changes) {
         const key = Object.keys(answers).find(path => path.includes(part));
         const saved = answers[key], changed = JSON.parse(saved);
         mutate(changed);
@@ -146,7 +186,7 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
       if (binding) await assert.rejects(check(), {code:'ERR_ASSERTION'});
     })().catch(error => { console.error(error); process.exitCode = 1; });
     """
-    payload = dict(answers=answers, data=str(database.DATA_DIR), fixture=str(tmp_path),
+    payload = dict(answers=answers, data=str(database.DATA_DIR), fixture=str(tmp_path), sources=sorted({original, active}),
                    binding=dict(caseId=cid, canvasId=str(canvas)) if freeze else None)
     subprocess.run(["node", "-e", program], cwd=ROOT, input=json.dumps(payload).encode(), check=True, timeout=20)
 
@@ -192,13 +232,46 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
         (f"delete from tracked_flows where case_id={cid} and canvas_id={canvas}", "workbench-canvas"),
         (f"update canvases set snapshot='{{}}' where case_id={cid}", "canvas-snapshot"),
         (f"delete from flow_sources where case_id={cid}", "upload-sources"),
+        (f"delete from import_source_operations where source_id='{original}'", "retired-operation"),
+        (f"update import_records set source_row=1 where source_id='{original}' and record_no=1", "source-journal"),
+        (f"update import_records set disposition='imported' where source_id='{original}'", "source-journal"),
+        (f"""update import_sessions set result_json=json_merge_patch(result_json,
+             '{{"table_summary":{{"mapping_evidence":[]}}}}') where import_id='{original}'""", "source-columns"),
+        (f"""update import_records set details_json=json_merge_patch(details_json,'{{"flow_sha256":"changed"}}')
+             where source_id='{original}' and record_no=2""", "source-amount"),
     ]:
         result = check(sql)
         assert result.returncode == 1 and result.stderr.strip() == f"Retention check failed at {label}."
     for source in (original, active):
+        result = check(f"""update import_sessions set result_json=json_merge_patch(result_json,
+            '{{"table_summary":{{"currency_totals":{{"CNY":"12345678902479.70"}}}}}}') where import_id='{source}'""")
+        assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at receipt-amounts."
+        for old, new, label in [
+            ("SYN-INST-1", "SYN-UP-OTHER", "source-fields"),
+            ("10:00:00", "10:01:00", "source-time"),
+            ('column_index\\":2', 'column_index\\":1', "source-time"),
+        ]:
+            result = check(f"""update import_records set details_json=replace(details_json,'{old}','{new}')
+                               where source_id='{source}' and record_no=1""")
+            assert result.returncode == 1 and result.stderr.strip() == f"Retention check failed at {label}."
         file = tmp_path / "retained" / "uploads" / f"{source}.csv"
         assert file.read_bytes() == data
         file.unlink()
         result = check()
         assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at original-kept."
         file.write_bytes(data)
+
+    # The restored revision owns its old IDs again. The undone reread keeps
+    # its separate historical receipt, without becoming another active batch.
+    base = f"/api/v1/cases/{cid}"
+    assert client.post(f"{base}/reread/revert").json()["state"] == "reverted"
+    revision = client.get(f"{base}/stats").json()["analysis_revision"]
+    assert revision and revision not in {rows[0]["analysis_revision"], current[0]["analysis_revision"]}
+    assert sorted(flows(client, cid), key=lambda row: row["trade_no"]) == [
+        {**row, "analysis_revision": revision} for row in rows]
+    workbench_readback(client, database, tmp_path, cid, canvas, original, original, False)
+    history = client.get(f"{base}/imports?import_id={active}").json()["items"]
+    assert len(history) == 1 and history[0]["upgrade_reverted"]
+    assert history[0]["result"]["table_summary"]["currency_totals"] == {"CNY": "12345678901579.70"}
+    reverted = check()
+    assert reverted.returncode == 0, reverted.stderr

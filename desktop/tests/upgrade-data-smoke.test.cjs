@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot } = require('./upgrade-data-smoke.cjs');
+const { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, assertReceipt } = require('./upgrade-data-smoke.cjs');
 
 test('old-version fixture has a chronological CNY cycle and a separate exact USD path', () => {
   const [header, ...rows] = fixtureCsv().toString('utf8').trimEnd().split('\r\n').map(line => line.split(','));
@@ -19,6 +19,31 @@ test('old-version fixture has a chronological CNY cycle and a separate exact USD
   assert.deepEqual(rows.map(row => row[1]), ['2026-01-01 10:00:00', '2026-01-01 10:01:00',
     '2026-01-01 10:02:00', '2026-01-01 10:03:00', '2026-01-01 10:04:00']);
   assert.equal(fixtureCsv(true).toString('utf8').trim().split('\r\n').length, 2);
+});
+
+test('the original receipt keeps exact native currencies and all five accepted rows', () => {
+  const totals = { CNY:'10000000000000000.02', USD:'50.30' };
+  const receipt = {total:5, ok:5, skipped:0, rows_dup:0, table_summary:{
+    record_total:5, accepted:5, effective_added:5, cancelled:0, excluded_flows:0, unresolved:0,
+    non_monetary:0, non_transaction:0, auxiliary:0, reason_counts:{transaction_valid:5},
+    currency_totals:{...totals},
+  }};
+  const check = value => assertReceipt(value, 5, totals);
+  check(receipt);
+  for (const change of [
+    result => { result.table_summary.currency_totals.USD = '950.30'; },
+    result => { result.table_summary.currency_totals.CNY = '10000000000000000.01'; },
+    result => { result.table_summary.currency_totals = {CNY:'10000000000000050.32'}; },
+    result => { result.table_summary.currency_totals.USD = 50.3; },
+    result => { delete result.table_summary.effective_added; },
+    ...['total', 'ok', 'skipped', 'rows_dup'].map(key => result => { result[key]++; }),
+    ...['record_total', 'accepted', 'effective_added', 'cancelled', 'excluded_flows', 'unresolved',
+      'non_monetary', 'non_transaction', 'auxiliary'].map(key => result => { result.table_summary[key]++; }),
+  ]) {
+    const wrong = structuredClone(receipt);
+    change(wrong);
+    assert.throws(() => check(wrong), {code:'ERR_ASSERTION'});
+  }
 });
 
 test('package comparison remaps only flow identities while preserving saved geometry and money', () => {
