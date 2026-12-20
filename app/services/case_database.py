@@ -363,16 +363,16 @@ def _registered_clock(locator, document, header, stamp, profile):
     precision, _ = time_precision.of(stamp, source)
     if precision != "time":
         return precision
-    clocks = [item for items in candidates.values() for item in items if parts[item["index"]][0] != "date"]
-    if len(clocks) == 1:
-        # A split date and HHMMSS have one validated clock literal.
-        item = clocks[0]
-        value = values[item["index"]]
-        literal = table_time_formats.plain_time(value) or value
-        return import_row_clock._resolution(import_row_clock._clock_digits(literal, item))
-    if stamp.microsecond:
-        return "fraction"
-    return "second" if stamp.second or time_precision.writes_seconds(source, stamp=stamp) else "minute"
+    # The registered reader has checked agreement. Intersect the written
+    # precisions here: the normalized stamp loses explicit :00 and .000.
+    digits = []
+    for index, (entry, binding) in enumerate(selected):
+        if parts[index][0] == "date":
+            continue
+        wall = entry["wall_clock"]
+        literal = table_time_formats.plain_time(wall) or wall
+        digits.append(import_row_clock._clock_digits(literal, binding))
+    return import_row_clock._resolution(max(digits)) if digits else None
 
 
 def _source_record(row, documents):
