@@ -15,14 +15,16 @@ import zipfile
 
 if __package__:
     from .release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
-    from .upgrade_baseline import (FORMAT_CHECKS, dual_library, load_baseline, passed_report, require_true, same_identity,
+    from .upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
+                                   require_true, same_identity,
                                    valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
-                                   validate_packaged_backend, validate_upgrade_account)
+                                   validate_packaged_backend, validate_production_download, validate_upgrade_account)
 else:
     from release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
-    from upgrade_baseline import (FORMAT_CHECKS, dual_library, load_baseline, passed_report, require_true, same_identity,
+    from upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
+                                  require_true, same_identity,
                                   valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
-                                  validate_packaged_backend, validate_upgrade_account)
+                                  validate_packaged_backend, validate_production_download, validate_upgrade_account)
 
 REPOSITORY = "Eysn0130/FundsTrace"
 WORKFLOW = ".github/workflows/windows-candidate.yml"
@@ -233,6 +235,11 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
     require(isinstance(fresh, dict) and fresh.get("status") == "passed" and fresh.get("mode") == "fresh" and
             fresh.get("targetVersion") == version and fresh.get("currentInstallerSha256") == target_sha256 and
             fresh.get("currentInstallerBytes") == target_bytes, "Original fresh-user identity differs")
+    result = {"evidenceRoot": str(base), "installerPath": str(installer),
+              "originalManifestSha256": digest(manifests[0]),
+              "originalChecksumsSha256": digest(base / "windows-candidate.sha256"),
+              "nativeManifestSha256": native_sha256, "targetVersion": version,
+              "targetSha256": target_sha256, "targetBytes": target_bytes, "upgradeBaseline": baseline}
     if dual_library(version):
         for key, name in (("smokeReportSha256", "native-backend-smoke.json"),
                           ("installerReportSha256", "native-installer-smoke.json"),
@@ -244,13 +251,9 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
         validate_packaged_backend(candidate, read_report(base, "native-backend-smoke.json"))
         verify_upgrade_reports(base, baseline, target_sha256, target_bytes,
                                private_update=candidate.get("inAppUpdateFixture"))
-        verify_fresh_reports(base, baseline, target_sha256, target_bytes)
-    return {"evidenceRoot": str(base), "installerPath": str(installer),
-            "originalManifestSha256": digest(manifests[0]),
-            "originalChecksumsSha256": digest(base / "windows-candidate.sha256"),
-            "nativeManifestSha256": native_sha256, "targetVersion": version,
-            "targetSha256": target_sha256, "targetBytes": target_bytes,
-            "upgradeBaseline": baseline}
+        result["formatBackend"] = format_backend(candidate, sums)
+        verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"])
+    return result
 
 
 def verify_payload(source, payload_root):
@@ -367,6 +370,8 @@ def verify_production_update(folder, installer):
             cycle.get("cacheInitiallyEmpty") is True and cycle.get("downloadedInstallerIntegrityVerified") is True and
             isinstance(cycle.get("installerSha512"), str) and re.fullmatch(r"[A-Za-z0-9+/]{86}==", cycle["installerSha512"]),
             "Production update identity differs")
+    if dual_library(installer["currentVersion"]):
+        validate_production_download(update)
     return cycle["installerSha512"]
 
 
@@ -454,13 +459,14 @@ def collect_reports(report_root, source):
         wrapper = passed_report(read_report(report_root / "standard-user", "compatibility.json"),
                                 "compatibility.json", current=False)
         require(wrapper["checks"].get("cleanup") is True, "User cleanup incomplete")
-    verify_fresh_reports(report_root, baseline, source["targetSha256"], source["targetBytes"])
+    verify_fresh_reports(report_root, baseline, source["targetSha256"], source["targetBytes"],
+                         backend=source.get("formatBackend"))
     return reports
 
 
-def verify_fresh_reports(report_root, baseline, sha256, size):
+def verify_fresh_reports(report_root, baseline, sha256, size, *, backend):
     folder = report_root / "fresh-standard-user"
-    validate_fresh_account(lambda name: read_report(folder, name), baseline, sha256, size)
+    validate_fresh_account(lambda name: read_report(folder, name), baseline, sha256, size, backend=backend)
     if dual_library(baseline["targetVersion"]):
         verify_optional_close(folder)
 
@@ -537,7 +543,7 @@ def main():
         value = read_json(args.source)
         current = verify_artifact(value["evidenceRoot"], value["targetVersion"], value["targetSha256"],
                                   value["targetBytes"], value["upgradeBaseline"])
-        require(all(current[key] == value[key] for key in current), "Original evidence changed during recheck")
+        require(all(current[key] == value.get(key) for key in current), "Original evidence changed during recheck")
         value.update(schemaVersion=1, status="passed", testRun=args.test_run, testCommit=args.commit,
                      reports=collect_reports(args.report_root, value))
         validate_receipt(value)

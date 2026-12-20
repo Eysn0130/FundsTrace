@@ -175,6 +175,9 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     private = fault != "without-update"
     reports, _, fresh = fresh_candidate((release_candidate[0], identity), version="0.2.1",
                                         baseline=artifact["baseline"], update=private)
+    formats = json.loads(fresh["installed-formats-smoke.json"])
+    formats["backendManifestSha256"] = original["nativeManifestSha256"]
+    fresh["installed-formats-smoke.json"] = json.dumps(formats).encode()
     standard = standard_contents(reports)
     for file in reports.glob("native-*"):
         (base / file.name).write_bytes(file.read_bytes())
@@ -275,6 +278,11 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
           ("inAppUpdateDataChecks", "upgradedRereadSettled", None))],
     *[(account, "native-installed-app-smoke.json", "updateRelaunchClose", key, 1)
       for account in ("", "standard-user") for key in CLOSE_FLAGS],
+    *[("standard-user", "native-installed-app-smoke.json", field, wrong) for field, wrong in (
+        ("updateCycle.requests.validCompleted", 0), ("updateCycle.requests.corruptCompleted", 0),
+        ("updateCycle.requests.validCompleted", 2), ("updateCycle.requests.corruptCompleted", True),
+        ("privateFixtureCleanupFailed", True), ("wrapperFailedCheck", "privateFixtureCleanup"),
+    )],
     ("standard-user", "native-installed-app-smoke.json", "updateCycle", "installerSha256", "c" * 64),
     ("", "native-installed-app-smoke.json", "updateCycle", "nextVersion", "0.2.1"),
     "without-update",

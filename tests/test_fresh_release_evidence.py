@@ -7,7 +7,7 @@ import pytest
 
 from scripts import release_evidence as evidence
 from scripts.transfer_windows_candidate import standard_archive
-from test_candidate_recheck import BACKEND_OK, CLOSE_FLAGS, change_report, current_reports, synthetic_baseline
+from test_candidate_recheck import BACKEND_EXE, BACKEND_OK, CLOSE_FLAGS, change_report, current_reports, synthetic_baseline
 from test_release_evidence import (
     SOURCE, RUN, candidate, sha, write_json, startup_candidate,
     rebind_candidate, standard_contents, write_standard, bind_llama,
@@ -27,7 +27,10 @@ def current_account(files, reports, prefix, *, update=False):
         if path.startswith(prefix) and "/" not in path[len(prefix):]:
             name = path[len(prefix):]
             if name in ("native-installer-smoke.json", "native-installed-app-smoke.json"):
-                data = json.dumps({**json.loads(files[name]), **json.loads(data)}).encode()
+                prior, current = json.loads(files[name]), json.loads(data)
+                if "startup" in current:
+                    current["startup"] = {**prior["startup"], **current["startup"]}
+                data = json.dumps({**prior, **current}).encode()
             files[name] = data
     if update:
         installer = json.loads(files["native-installer-smoke.json"])
@@ -46,7 +49,8 @@ def current_account(files, reports, prefix, *, update=False):
         app["updateRelaunchClose"] = dict.fromkeys(CLOSE_FLAGS, True)
         app["updateCycle"] = {"currentVersion": "0.2.1", "nextVersion": "0.2.2", "privateFixtureOnly": True,
                               "productionFeedModified": False, "tlsVerificationDisabled": False, "installerSha256": "d" * 64,
-                              "requests": dict.fromkeys(("manifest", "truncate", "corrupt", "valid"), 1)}
+                              "requests": dict(manifest=5, truncate=1, corrupt=1, valid=1, transferredBytes=500000,
+                                               rejected=0, tlsFailures=0, corruptCompleted=1, validCompleted=1)}
         files["native-installer-smoke.json"] = json.dumps(installer).encode()
         files["native-installed-app-smoke.json"] = json.dumps(app).encode()
 
@@ -59,7 +63,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
         fresh.pop(name, None)
     if version == "0.2.1":
         baseline = baseline or synthetic_baseline(version)
-        reports = current_reports(baseline, installer["sha256"], installer["bytes"])
+        manifest = (base / "backend/funds-trace-backend/build-manifest.json").read_bytes()
+        reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest))
         main = {name: (base / name).read_bytes() for name in reports if "/" not in name}
         main["native-backend-smoke.json"] = json.dumps(BACKEND_OK).encode()
         standard = standard_contents(base)
@@ -105,11 +110,17 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     if baseline:
         value["checks"]["nativeBackendSmoke"] = "passed"
         value.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"])
+        for name, data in (("build-manifest.json", manifest), ("funds-trace-backend.exe", BACKEND_EXE)):
+            path = "build/desktop/electron/win-unpacked/resources/backend/" + name
+            value["files"].append(dict(path=path, bytes=len(data), sha256=sha(data)))
     value["checks"]["freshInstallerLifecycle"] = "passed"
     value["freshUserCompatibilitySha256"] = sha(fresh["compatibility.json"])
     write_json(base / "windows-candidate.json", value)
     sums = base / "windows-candidate.sha256"
     with sums.open("a") as output:
+        for item in value["files"]:
+            if item["path"].startswith("build/desktop/electron/win-unpacked/"):
+                output.write(f"{item['sha256']}  {item['path']}\n")
         output.write(f"{sha((base / 'windows-candidate.json').read_bytes())}  build/desktop/windows-candidate.json\n")
         for name, contents in fresh.items():
             output.write(f"{sha(contents)}  build/desktop/fresh-standard-user/{name}\n")
@@ -140,6 +151,13 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
 
 
 @pytest.mark.parametrize("fault,reason", [
+    (("fresh", "installed-formats-smoke.json", "backendExecutableSha256", "e" * 64), "backendExecutableSha256"),
+    (("fresh", "installed-formats-smoke.json", "backendManifestSha256", "a" * 64), "backendManifestSha256"),
+    (("fresh", "installed-formats-smoke.json", "cases.0.effectiveAmountTotals.0.amount", "1025.48"), "effectiveAmount"),
+    (("fresh", "installed-formats-smoke.json", "cases.1.restoredFactsAndSources", False), "restoredFacts"),
+    (("fresh", "installed-formats-smoke.json", "cases.2.reimportAddsZero", False), "reimportAddsZero"),
+    (("main", "native-installed-app-smoke.json", "privateFixtureCleanupFailed", True), "Application error"),
+    (("standard", "native-installed-app-smoke.json", "startup.agent.entered", 3200), "milestones"),
     (("main", "native-backend-smoke.json", "checks.eofShutdown", None), "eofShutdown"),
     (("main", "native-installer-smoke.json", "checks.uninstallRegistrationRemoved", None), "uninstallRegistration"),
     (("standard", "standard-user-environment.json", "standardToken", False), "standardToken"),

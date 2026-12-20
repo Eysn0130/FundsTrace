@@ -3,6 +3,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -183,6 +184,8 @@ def valid_native_close(caption):
 def _clean_application(report):
     markers = report.get("mainProcessErrorMarkers")
     return (report.get("instrumentationFailed", False) is False and report.get("rendererFaults", []) == []
+            and report.get("privateFixtureCleanupFailed", False) is False
+            and all(report.get(key) is None for key in ("wrapperFailedCheck", "failureType", "failureLine", "failureId"))
             and not {"startupNativeFailure", "failure", "failureDetail", "startupFailure", "productionFailure",
                      "startupLayoutFailure", "startupObservationFailure", "titlebarFailure",
                      "nativeWindowIconFailure"}.intersection(report)
@@ -310,6 +313,90 @@ def _validate_import_recovery(recovery):
                 "Import recovery scope differs")
 
 
+def _number(value):
+    return (type(value) is int and abs(value) < 2**53) or (type(value) is float and math.isfinite(value))
+
+
+def _validate_startup(app):
+    startup = app.get("startup")
+    times = startup.get("agent") if isinstance(startup, dict) else None
+    require(isinstance(times, dict) and all(type(times.get(key)) is int and 0 <= times[key] < 10**7
+            for key in ("workbench-ready", "session-bound", "input-ready", "entered")),
+            "Missing or invalid installed startup milestones")
+    # The workbench and Agent initialize concurrently. Entry waits for both.
+    require(times["session-bound"] <= times["input-ready"] <= times["entered"]
+            and times["workbench-ready"] <= times["entered"], "Installed startup milestones out of order")
+
+
+def _rectangle(value):
+    require(isinstance(value, dict) and all(type(value.get(key)) is int and abs(value[key]) < 2**53
+            for key in ("x", "y", "width", "height")) and value["width"] > 0 and value["height"] > 0,
+            "Invalid installed window bounds")
+    return value
+
+
+def _scale(record):
+    scale = record.get("scaleFactor")
+    require(_number(scale) and scale > 0, "Invalid installed window scale")
+    return scale
+
+
+def _validate_maximized(record):
+    native = record.get("native") if isinstance(record, dict) else None
+    require(isinstance(native, dict) and native.get("status") == "passed"
+            and native.get("failedCheck") is None and native.get("processBound") is True
+            and native.get("maximized") is True and native.get("minimized") is False
+            and native.get("normalizationAvailable") is False
+            and all(key in native and native[key] is None for key in ("electronWindow", "electronMinTrack", "frameInsets")),
+            "Missing or inconsistent maximized window state")
+    scale = _scale(native)
+    if "dpi" in native:
+        require(type(native["dpi"]) is int and native["dpi"] / 96 == scale, "Maximized window DPI differs")
+    area, client, raw = (_rectangle(native.get(key)) for key in ("workArea", "client", "window"))
+    # The client fills the work area to within one physical pixel. The HWND includes the thick frame.
+    require(all(abs(client[key] - area[key]) <= 1 for key in ("x", "y", "width", "height"))
+            and all(raw[pos] <= client[pos] and raw[pos] + raw[size] >= client[pos] + client[size]
+                    for pos, size in (("x", "width"), ("y", "height"))), "Maximized window differs from work area")
+
+
+def _validate_caption_change(action, maximized):
+    clicked, observed = (("MaximizeButtonClicked", "MaximizedObserved") if maximized
+                         else ("RestoreButtonClicked", "RestoredObserved"))
+    require_true(action, ("PointerInputInjected", clicked, observed), "window caption")
+    require(action.get("InputSource") == "SendInput-on-bound-visible-caption", "Unexpected window input")
+    for phase, expected in (("Before", not maximized), ("After", maximized)):
+        state = action.get(phase)
+        require(isinstance(state, dict) and state.get("Maximized") is expected and state.get("Minimized") is False,
+                "Inconsistent window caption transition")
+
+
+def _validate_presentation(memory):
+    before, changed, saved = (_rectangle(memory.get(key)) for key in ("before", "changed", "savedNormalBounds"))
+    require(any(before[key] != changed[key] for key in ("width", "height")), "Installed window did not resize")
+    require(abs(saved["x"]) <= 100000 and abs(saved["y"]) <= 100000
+            and saved["width"] <= 32768 and saved["height"] <= 32768, "Invalid persisted window bounds")
+    first, later, restored = (memory.get(key) for key in ("maximizedBeforeClose", "maximizedAfterRelaunch", "restored"))
+    _validate_maximized(first)
+    _validate_maximized(later)
+    require_true(first, ("persistedNormalBoundsUnchanged",), "before close")
+    require_true(later, ("sameUserRestart",), "maximized restart")
+    require_true(restored, ("sameUserRestart", "persistedNormalBoundsUnchanged"), "restored window")
+    if "interaction" in first["native"]:
+        _validate_caption_change(first["native"]["interaction"], True)
+    if "nativeRestore" in restored:
+        _validate_caption_change(restored["nativeRestore"], False)
+    native = _rectangle(restored.get("native"))
+    scale, reopened_scale = _scale(memory), _scale(restored)
+    # Compare both observations to the original resize, in DIP at each window's own DPI.
+    for key in ("x", "y", "width", "height"):
+        expected = changed[key] / scale
+        require(abs(saved[key] - expected) <= 2 and abs(native[key] / reopened_scale - expected) <= 2,
+                f"Installed window restore differs: {key}")
+    width = memory.get("expectedSidebarWidth")
+    require(_number(width) and width > 0 and _number(restored.get("sidebarWidth"))
+            and abs(restored["sidebarWidth"] - width) <= 1, "Restored sidebar width differs")
+
+
 def _validate_installed_application(installer, app, private_update):
     checks = installer["checks"]
     require("mode" not in app, "Startup helper cannot prove installed application lifecycle")
@@ -322,6 +409,7 @@ def _validate_installed_application(installer, app, private_update):
         "installedAnalysisCaptionBoundToWindow", "installedWorkspaceWindowIcon", "installedAnalysisWindowIcon",
         "installedGraphScreenshot", *GRAPH_CHECKS,
     ), "installed application")
+    _validate_startup(app)
     if private_update:
         require("installedMaximizedWindowRecovery" not in checks and "presentationMemory" not in app,
                 "Private update cannot also prove a normal maximized restart")
@@ -339,6 +427,7 @@ def _validate_installed_application(installer, app, private_update):
                 and memory.get("changedSize") is True and same_identity(memory.get("nativeUserResize"), {
                     "source": "SendInput-native-resize-edge", "userResizeObserved": True,
                 }), "Installed presentation diagnostics differ")
+        _validate_presentation(memory)
         titlebar = app.get("titlebar")
         require(isinstance(titlebar, dict) and valid_native_close(titlebar.get("nativeClose")),
                 "Installed native close not bound to installed process")
@@ -382,8 +471,46 @@ def _validate_private_update(app, version, current):
     if current:
         if cycle.get("productionFeed", False) is not False:
             raise ValueError("Private update cannot use production feed")
+        for kind in ("corrupt", "valid"):
+            completed = requests.get(kind + "Completed")
+            require(type(completed) is int and 0 < completed <= requests[kind],
+                    f"Missing or inconsistent private update completion: {kind}")
+        require(type(requests.get("transferredBytes")) is int and requests["transferredBytes"] > 0,
+                "Private update transferred no bytes")
         require_true(app["checks"], ("installedUpdateAvailableFromTrustedPrivateHttps",), "private update")
         require_true(app.get("updateRelaunchClose"), UPDATE_CLOSE_CHECKS, "updateRelaunchClose")
+
+
+def validate_production_download(update):
+    """installed-production-update-journey.cjs allows one recovery via the old client's UI."""
+    cycle = update["updateCycle"]
+    attempts = cycle.get("downloadAttempts")
+    observations = update.get("productionUpdateObservations")
+    require(isinstance(attempts, list) and len(attempts) in (1, 2)
+            and isinstance(observations, dict) and same_identity(observations.get("downloadAttempts"), attempts),
+            "Production download observations differ")
+    for attempt in attempts:
+        require(isinstance(attempt, dict) and type(attempt.get("durationMs")) is int
+                and 0 <= attempt["durationMs"] < 2**53, "Invalid production download duration")
+    retry_checks = ("installedProductionFailedDownloadRetainsOldApplication",
+                    "installedProductionUpdateRecheckedAfterError")
+    if len(attempts) == 2:
+        first = attempts[0]
+        require(first.get("phase") == "error" and first.get("errorCode") in (
+            "UNKNOWN", "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_REFUSED",
+            "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_CONTENT_LENGTH_MISMATCH",
+        ), "Invalid production download retry")
+        require_true(update["checks"], retry_checks, "production download retry")
+    else:
+        require(not any(key in update["checks"] for key in retry_checks), "Unrecorded production download retry")
+    final = attempts[-1]
+    require(final.get("phase") == "ready" and "errorCode" in final and final["errorCode"] is None
+            and type(cycle.get("downloadMs")) is int and cycle["downloadMs"] == final["durationMs"],
+            "Production download did not finish ready")
+    # A fast download may reach ready before the first progress poll.
+    observed, percent = cycle.get("downloadProgressObserved"), cycle.get("maxObservedPercent")
+    require(type(observed) is bool and _number(percent) and 0 <= percent <= 100 and (observed or percent == 0),
+            "Inconsistent production download progress")
 
 
 def validate_upgrade_checks(installer, app, version, *, private_update, production_update=False, recovery=None):
@@ -455,7 +582,55 @@ def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_
     return installer, app
 
 
-def validate_fresh_account(read, baseline, sha256, size):
+def format_backend(candidate, sums):
+    """Both paths must come from the same checked candidate, not from the format helper."""
+    root = "build/desktop/electron/win-unpacked/resources/backend/"
+    files = {item["path"]: item for item in candidate["files"]}
+    result = {}
+    for name, field in (("build-manifest.json", "backendManifestSha256"),
+                        ("funds-trace-backend.exe", "backendExecutableSha256")):
+        path = root + name
+        record = files.get(path)
+        require(record and record["bytes"] > 0 and record["sha256"] == sums.get(path),
+                f"Missing or inconsistent packaged backend: {name}")
+        result[field] = record["sha256"]
+    require(result["backendManifestSha256"] == candidate.get("nativeManifestSha256"),
+            "Format backend differs from native build manifest")
+    return result
+
+
+def _validate_formats(report, backend):
+    for key in ("backendManifestSha256", "backendExecutableSha256"):
+        require(isinstance(backend, dict) and isinstance(backend.get(key), str)
+                and re.fullmatch(r"[0-9a-f]{64}", backend[key]) and report.get(key) == backend[key],
+                f"Installed formats backend differs: {key}")
+    # installed-formats-smoke.cjs exports each case, then restores and reimports it.
+    # The offsetting source rows survive in the raw packages of both chains.
+    expected = {
+        "four-formats": (3, 3, {"CNY": "125.48", "USD": "4.56"}, 4, 0, 0, 0),
+        "chain": (8, 2, {"CNY": "3.00"}, 2, 0, 6, 3),
+        "chain-conflict": (8, 2, {"CNY": "3.00"}, 1, 5, 2, 3),
+        "suffixless": (1, 1, {"USD": "2.03"}, 1, 0, 0, 0),
+    }
+    cases = report.get("cases")
+    require(isinstance(cases, list) and len(cases) == len(expected), "Incomplete installed formats cases")
+    for case in cases:
+        label = case.get("label") if isinstance(case, dict) else None
+        require(isinstance(label, str) and label in expected, "Duplicate or unknown installed formats case")
+        raw, effective, money, replay, unresolved, cancelled, excluded = expected.pop(label)
+        totals = [{"currency": currency, "amount": amount} for currency, amount in money.items()]
+        facts = {
+            "rawFlows": raw, "effectiveFlows": effective, "rawAmountTotals": totals, "effectiveAmountTotals": totals,
+            "restoredFactsAndSources": True, "reimportAddsZero": True, "replayCount": replay,
+            "coverage": {"scope": "source_reported_flows", "unresolved_records": unresolved,
+                         "non_monetary_records": 0, "cancelled_records": cancelled, "excluded_flows": excluded,
+                         "financial_interpretation_complete": unresolved == 0},
+        }
+        for key, value in facts.items():
+            require(same_identity(case.get(key), value), f"Installed formats case differs: {label}.{key}")
+
+
+def validate_fresh_account(read, baseline, sha256, size, *, backend=None):
     version = baseline["targetVersion"]
     current = dual_library(version)
 
@@ -505,6 +680,7 @@ def validate_fresh_account(read, baseline, sha256, size):
                 "currentAtomicCanvas", "currentEofReopened", "currentSourceFilesUnchanged",
             ), section)
         require(formats.get("mode") == "installed-frozen-public-imports", "Wrong installed formats journey")
+        _validate_formats(formats, backend)
         require(fresh.get("currentVersion") == version and same_identity(fresh.get("upgradeBaseline"), baseline),
                 "Fresh installed version or baseline differs")
         fixture = fresh.get("presentationPreferenceFixture")

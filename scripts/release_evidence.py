@@ -400,7 +400,9 @@ def _lifecycle_reports(candidate, summary, evidence, standard, contents, install
     """Verify the archived reports again, without trusting the transfer's verdict."""
     version = summary["tag"][1:]
     baseline = {"targetVersion": version}
+    backend = None
     if upgrade_baseline.dual_library(version):
+        backend = upgrade_baseline.format_backend(candidate, sums)
         pair = candidate.get("upgradeBaseline")
         _require(isinstance(pair, dict), "Missing candidate upgrade baseline")
         baseline = upgrade_baseline.validate_baseline(
@@ -421,7 +423,7 @@ def _lifecycle_reports(candidate, summary, evidence, standard, contents, install
                 updates.add(app["updateCycle"]["installerSha256"])
         _require(len(updates) <= 1, "Update installer differs between accounts")
     upgrade_baseline.validate_fresh_account(lambda name: _json_value(contents[name]), baseline,
-                                            installer["sha256"], installer["bytes"])
+                                            installer["sha256"], installer["bytes"], backend=backend)
     for name, value in contents.items():
         _require(hashlib.sha256(value).hexdigest() == sums.get("build/desktop/fresh-standard-user/" + name),
                  f"Fresh-user original checksum mismatch: {name}")
