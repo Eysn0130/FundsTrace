@@ -59,7 +59,7 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
 # This review can suggest a value only. A 4B result cannot qualify a 9B answer.
-DIRECTION_HINT_VERSION = "direction-confirm-v6-qwen35-9b"
+DIRECTION_HINT_VERSION = "direction-confirm-v7-investigated-qwen35-9b"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -611,23 +611,6 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                                       measured=review_measured, active=active)
         if not active():
             return "stale"
-        if (DIRECTION_HINT_VERSION and not narrowed and decision.review_gate
-                and decision.review_gate.reason == "review_vote_unmeasured"
-                and decision.gate.reason == "confidence_below_gate"
-                and decision.review == "direction" and set(scope["fields"]) == {"direction"}
-                and all(first.choice == "direction" for first in decision.first.values())):
-            # The independent vote already agrees with both first answers,
-            # of which at least one cleared the threshold. Do not ask the
-            # same reviewer to vote again after showing it those answers.
-            region = _whole_region(case_id, import_id, scope)
-            if region is None or not active():
-                return "stale"
-            refusal = _direction_refusal(region, target_column, require_pair=True)
-            if refusal == import_proofs.DIRECTION_CONFLICT:
-                return refusal
-            if refusal is None:
-                return replace(decision, review_gate=gates.Gate(True, "direction", None),
-                               payload={"field": "direction", "column": target_column})
         # Even an independent match is only a proposal. If we have no
         # admissible proof, let the host inspect the competing originals.
         if decision.review_gate and decision.review_gate.reason in {
@@ -671,6 +654,22 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
+                elif (DIRECTION_HINT_VERSION and not narrowed
+                      and decision.review_gate.reason == "review_vote_unmeasured"
+                      and decision.gate.reason == "confidence_below_gate"
+                      and decision.review == result.answer == "direction"
+                      and set(scope["fields"]) == {"direction"}
+                      and all(first.choice == "direction" for first in decision.first.values())):
+                    # A blind match is never a hand-in. Only the investigator's
+                    # own return after evidence can support a confirmation hint.
+                    if not result.terminal_matched or not result.partial[1]:
+                        reason = "review_vote_unmeasured"
+                    else:
+                        region = _whole_region(case_id, import_id, scope)
+                        if region is None or not active():
+                            return "stale"
+                        reason = _direction_refusal(region, target_column, require_pair=True)
+                # Keep every unmeasured answer outside automatic admission.
                 elif not review_measured:
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
@@ -1406,8 +1405,6 @@ def _terminal_positions(case_id, import_id, revision):
     if not records or not revision or _bound_revision(records[0]) != revision:
         return None
     session = records[0]
-    if not imports._source_available(session):
-        return {}
     prefix = revision[:12]
     rows = db.q_raw("""select distinct position from model_attempts where case_id=? and domain=?
                        and starts_with(position, ?) and recorded_at>=?""",
@@ -1422,8 +1419,6 @@ def _terminal_positions(case_id, import_id, revision):
         return {}
     documents = {}
     if session["stage"] == "ready":
-        if not _live(case_id, import_id, revision, session["sha256"]):
-            return {}
         manifest = json.loads(session["request_json"])[import_ready_evidence._KEY]
         # Earlier single text-file previews have exactly one member.
         fallback = 0 if session["suffix"] in {".csv", ".txt", ".tsv"} else None
@@ -1451,7 +1446,10 @@ def _terminal_positions(case_id, import_id, revision):
         member, doc = documents[index, header]
         if code[1:].isdigit():
             labels = doc.get("region_columns", {}).get(str(header))
-            if int(code[1:]) > len(labels if isinstance(labels, list) else doc.get("columns", ())):
+            width = doc.get("region_widths", {}).get(str(header))
+            if width is None:
+                width = len(labels if isinstance(labels, list) else doc.get("columns", ()))
+            if int(code[1:]) > width:
                 continue
             code = code.upper()
         elif code not in table_import.MODEL_COLUMN_FIELDS:
@@ -1468,7 +1466,9 @@ def _progress(case_id, import_id, revision, ready, planned, queued, planning, de
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
     if decisions is None:
-        decisions = staged(case_id, import_id, revision)
+        decisions, live = _staged_for_display(case_id, import_id, revision)
+        if not live:
+            return {"planned": ready, "questions": [], "pending": 0}
     suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
     found = registry.latest(case_id, DOMAIN, planned.values())
     shown = []
@@ -1501,8 +1501,10 @@ def poll(app, case_id, import_id, revision):
     # cannot be paired with an older database view missing its suggestions.
     inputs = _poll_inputs(app, case_id, import_id, revision)
     with db.read_snapshot():
-        decisions = staged(case_id, import_id, revision)
-        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs, decisions)}
+        decisions, live = _staged_for_display(case_id, import_id, revision)
+        progress = (_progress(case_id, import_id, revision, *inputs, decisions)
+                    if live else {"planned": True, "questions": [], "pending": 0})
+        return {"revision": revision, "decisions": decisions, **progress}
 
 
 def cells(app, case_id, import_id, revision):
@@ -1533,8 +1535,8 @@ def _positions(layout):
     return count
 
 
-def staged(case_id, import_id, revision):
-    """Staged decisions of the current preview revision."""
+def _staged_for_display(case_id, import_id, revision):
+    """Check the retained original for both locations and active suggestions."""
     _require(case_id, import_id, revision)
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
@@ -1542,6 +1544,17 @@ def staged(case_id, import_id, revision):
     from .. import import_column_decision, imports
 
     session = imports._session(case_id, import_id)
+    try:
+        imports._source(session)
+    except ServiceError as error:
+        if not rows or error.code not in ("source_missing", "source_changed"):
+            raise
+        # Preserve the receipt for inspection without offering the old
+        # position, any confirmation or authority to replace the batch.
+        return [{**json.loads(row["decision_json"]), "position": row["position"], "status": "superseded"}
+                for row in rows], False
+    if _bound_revision(_session_state(case_id, import_id)) != revision:
+        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     request = json.loads(session["request_json"] or "{}")
     decisions = []
     for row in rows:
@@ -1549,7 +1562,7 @@ def staged(case_id, import_id, revision):
         current = import_column_decision.suggestion(session, revision, row["position"], original)
         decisions.append({"position": row["position"], **(current or original),
                           "status": "suggested" if current else "superseded"})
-    return decisions + import_column_decision.listed(request)
+    return decisions + import_column_decision.listed(request), True
 
 
 def _prune(case_id):

@@ -41,7 +41,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # v4: show the checked first answers, trigger and blind vote only during investigation.
 # v5: discard mixed submissions after evidence and require a fresh constrained final answer.
 # v6: the investigator receives the original first packet and its explicit omissions.
-VERSION = "investigate-v6"
+# v7: all forms of final hand-in share one correction.
+VERSION = "investigate-v7"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",

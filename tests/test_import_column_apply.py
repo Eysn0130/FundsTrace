@@ -393,6 +393,13 @@ def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(c
     assert import_queue.settle(client.app, 20)
     [row] = staged(client, case, view).raise_for_status().json()["decisions"]
     assert (row["column"], row["field"], row["admission"]) == (5, "counter_account", "confirm_required")
+    from app.services import imports
+    source = imports._path(view["import_id"], ".csv")
+    raw = source.read_bytes()
+    source.write_bytes(raw[:-2] + b"X!")
+    stale = staged(client, case, view).raise_for_status().json()
+    assert not stale["questions"] and [x["status"] for x in stale["decisions"]] == ["superseded"]
+    source.write_bytes(raw)
     binding = import_queue._region_binding(case, view["import_id"], row["scope"])
     with pytest.raises(evidence_import.Unavailable, match="stale"):
         evidence_import._read(binding)
@@ -569,3 +576,59 @@ def test_history_never_attaches_an_ambiguous_short_location_to_a_different_revis
     monkeypatch.setattr(import_queue, "_skipped", {})
     reply = staged(client, case, first).raise_for_status().json()
     assert reply["planned"] and not reply["questions"] and not reply["pending"]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_cold_unanswered_location_does_not_outlive_the_original(
+        client, database, make_case, models, monkeypatch, tmp_path, committed):
+    from test_cross_source_support import cold_reopen
+
+    case = make_case()
+    with monkeypatch.context() as stub:
+        stub.setattr(import_queue.import_columns, "answer", lambda *a, **kw: "investigation_unserved")
+        view = preview(client, case, OPEN_DIRECTION)
+        assert import_queue.settle(client.app, 15)
+        if committed:
+            assert complete(client, case, view, ready=True)["result"]["ok"] == 0
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    cold_reopen(database)
+    file = tmp_path / "data" / "uploads" / (view["import_id"] + ".csv")
+    raw = file.read_bytes()
+    history = db.q_raw("select * from model_attempts where case_id=? order by position", [case])
+    for damaged in (True, False):
+        if damaged:
+            file.write_bytes(raw[:-2] + b"X!")
+            assert file.read_bytes() != raw and file.stat().st_size == len(raw)
+        else:
+            file.unlink()
+        response = staged(client, case, view)
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == ("source_changed" if damaged else "source_missing")
+        file.write_bytes(raw)
+        reply = staged(client, case, view).raise_for_status().json()
+        assert any(q.get("column") == 3 and q["reason"] == "investigation_unserved" for q in reply["questions"])
+    assert db.q_raw("select * from model_attempts where case_id=? order by position", [case]) == history
+
+
+def test_ready_cold_wider_second_header_keeps_its_own_question(client, database, make_case, models, monkeypatch):
+    from test_cross_source_support import cold_reopen
+
+    case = make_case()
+    raw = ("交易日期,交易金额,借贷标志,本方账号,对方账号,对方户名\n"
+           "2026-01-01,100.25,借,SYN-A,SYN-B,合成乙\n"
+           "2026-01-02,100.25,借,SYN-A,SYN-B,合成乙\n"
+           "交易日期,交易金额,借贷标志,本方账号,对方账号,对方户名,业务附言\n"
+           "2026-01-03,100.25,借,SYN-A,SYN-B,合成乙,合成说明一\n"
+           "2026-01-04,100.25,借,SYN-A,SYN-B,合成乙,合成说明二\n")
+    view = preview(client, case, raw.encode())
+    assert import_queue.settle(client.app, 15)
+    before = staged(client, case, view).raise_for_status().json()
+    assert any(q["header_row"] == 4 and q.get("column") == 7 and q["state"] == "undecided"
+               for q in before["questions"])
+    count = len(models[0])
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    cold_reopen(database)
+    assert staged(client, case, view).raise_for_status().json() == before
+    assert len(models[0]) == count

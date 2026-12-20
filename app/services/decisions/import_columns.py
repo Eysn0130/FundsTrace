@@ -151,6 +151,8 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
         role = "待判" if number == column else "已定" if item.decided is not None else "参照"
         if progress and item.decided == TIED:
             role = "并列候选"
+        elif progress and item.decided == "remembered":
+            role = "记忆待确认"
         line = column_line(item, role, header_row, sample_rows)
         if progress and item.decided in COLUMN_TARGETS:
             line += " 规则定位=" + COLUMN_TARGETS[item.decided]

@@ -292,8 +292,8 @@ def test_no_refusal_line_carries_any_value_the_model_sent():
             assert sent not in refusal and sent not in json.dumps(provider.official_review_receipt), refusal
 
 
-def _mixed_turn(name=wire.SUBMIT, *, complete=True):
-    call = {"index": 0, "id": "call_2", "type": "function",
+def _mixed_turn(name=wire.SUBMIT, *, complete=True, call_id="call_2"):
+    call = {"index": 0, "id": call_id, "type": "function",
             "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(GOOD)}}
     frames = [gate._chunk({"role": "assistant", "content": "SYN early text"}),
               gate._chunk({"tool_calls": [call]}), gate._chunk({}, "tool_calls"), gate._USAGE]
@@ -331,3 +331,15 @@ def test_mixed_submission_then_invalid_text_is_not_retried_or_replaced_by_the_ol
                                      (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
     assert answer is None and provider.last_review_stage == "verdict_invalid"
     assert len(seen) == 3 and ran == ["G1"] and not provider.official_review_receipt
+
+
+@pytest.mark.parametrize("second", [_mixed_turn(call_id="call_3"), _text(json.dumps(GOOD))], ids=["mixed", "text"])
+def test_rejected_hand_in_cannot_buy_a_third_answer(second):
+    tool, ran = _tool()
+    bad = {**GOOD, "basis": ["R0"]}
+    answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, bad, "call_2"),
+                                      second, gate.says(GOOD)], (tool, _submit()),
+                                     answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer is None and provider.last_review_stage == "verdict_invalid"
+    assert len(seen) == 3 and ran == ["G1"]
+    assert provider.official_review_receipt is None

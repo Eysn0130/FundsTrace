@@ -168,6 +168,10 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
     [remembered] = _decisions(client, other, later)
     assert (remembered["column"], remembered["basis"]) == (3, "remembered_confirmation")
     assert [asked_column(text) for _, text in seen] == ["C8", "C8"]
+    for _, text in seen:
+        packet = json.loads(text)["state"]
+        assert "记忆待确认 R1C3" in packet and "已定 R1C3" not in packet
+        assert "规则定位=原币交易发生金额" in packet
     assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
 
 

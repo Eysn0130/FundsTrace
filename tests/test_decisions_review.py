@@ -341,7 +341,11 @@ def test_only_the_whole_marker_column_can_be_suggested_after_a_weak_match(
     if allowed:
         [proposal] = result["decisions"]
         assert (proposal["field"], proposal["column"], proposal["admission"]) == ("direction", 3, "confirm_required")
-        assert len(provider.prompts) == 1 and provider.prompts[0][4] is None
+        blind, investigation = provider.prompts
+        assert blind[4] is None and "首判候选" not in blind[0]
+        assert investigation[4]["columns"] == [3] and "首判候选" in investigation[0]
+        counts = proposal["material_counts"]
+        assert counts["review_terminal_matched"] == 1 and counts["review_tools_forwarded"] == 2
         assert direction_attempt(case)[:2] == ("suggested", None)
     else:
         assert not result["decisions"]
@@ -388,7 +392,8 @@ def test_a_blind_match_checks_unfamiliar_flags_against_the_full_balance_chain(
            f"2026-01-01 10:04:00,60.00,{outgoing},1137.00,SYN-F,00000123,CNY\n")
     preview(client, case, raw.encode())
     assert import_queue.settle(client.app, 15)
-    assert len(provider.prompts) == 1
+    assert len(provider.prompts) == 2
+    assert "首判候选" not in provider.prompts[0][0] and "首判候选" in provider.prompts[1][0]
     assert direction_attempt(case)[:2] == ("undecided", "direction_balance_conflict")
     assert not db.q_raw("select 1 from flows where case_id=?", [case])
 
@@ -493,9 +498,30 @@ def test_a_previous_review_cannot_settle_the_same_question_after_the_upgrade(
     provider.reply = {"choice": "direction"}
     import_queue.enqueue(client.app, case, view["import_id"], view)
     assert import_queue.settle(client.app, 10)
-    assert len(provider.prompts) == 3
+    assert len(provider.prompts) == 4
     assert provider.prompts[0][0] == provider.prompts[2][0]
+    assert "首判候选" not in provider.prompts[2][0] and "首判候选" in provider.prompts[3][0]
     [entry] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                          params={"revision": view["ready_evidence"]["revision"]}).raise_for_status().json()["decisions"]
     assert entry["review"] == {"model": "qwen35-9b", "choice": "direction"}
     assert entry["admission"] == "confirm_required" and not db.q_raw("select 1 from flows")
+
+def test_low_confidence_blind_match_cannot_survive_an_unserved_investigation(client, make_case, runtime):
+    from app.services.desktop_model_trial import ProviderError
+
+    class Interrupted(Answers):
+        def review_counterparty(self, *args, **kwargs):
+            if kwargs.get("tools"):
+                self.interrupted = True
+                self.last_review_stage = "review_interrupted"
+                raise ProviderError("synthetic interruption")
+            return super().review_counterparty(*args, **kwargs)
+
+    provider = Interrupted({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15) and provider.interrupted
+    assert direction_attempt(case)[:2] == ("failed", "investigation_interrupted")
+    assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])

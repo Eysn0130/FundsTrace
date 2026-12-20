@@ -286,6 +286,10 @@ class _ReviewExchange:
         if (not withdrawn and approved.get("tools") and self.answer_schema is not None
                 and self.provider.answer_format == "json_schema" and not isinstance(result, wire.WitnessCall)
                 and (result is None or self.submit is not None)):
+            # A refused submit_verdict already spent this question's
+            # single correction. Early text and mixed calls share it.
+            if self.verdict_refused:
+                self._refuse("verdict_invalid", "Final answer refused twice")
             withdrawn = "early_answer"
             # Revocation can stop the retry before it acquires its own request entry.
             self.requests[-1]["withdrawn_because"] = withdrawn
