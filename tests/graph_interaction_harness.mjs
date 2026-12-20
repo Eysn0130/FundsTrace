@@ -984,7 +984,7 @@ test('initial layout: a named canvas without valid saved coordinates runs one au
 });
 
 function openingProjectionScene() {
-  const f=graphInteractions({geometry:true}),fits=[],pending=[];
+  const f=graphInteractions({geometry:true}),fits=[],pending=[],openings=[];
   const cameraEvents=new Map(),container=f.h.element('#graphContainer');
   container.addEventListener=(type,listener)=>{if(!cameraEvents.has(type))cameraEvents.set(type,new Set());cameraEvents.get(type).add(listener)};
   container.removeEventListener=(type,listener)=>cameraEvents.get(type)?.delete(listener);
@@ -1005,6 +1005,9 @@ function openingProjectionScene() {
   f.env.fitGraph=(...args)=>{fits.push(f.state.graph.getNodes().map(item=>item.model.id));return f.fitGraph(...args)};
   f.env.AbortController=AbortController;
   f.env.document.readyState='loading';
+  // The graph fixture has no laid-out cells to measure.
+  f.h.element('#flowTable').querySelector('.flow-amount-value').closest=()=>null;
+  f.h.run(readFileSync(new URL('../static/table-workspace.js',import.meta.url),'utf8'));
   f.h.run(readFileSync(new URL('../static/canvas-investigation.js',import.meta.url),'utf8'));
   const nodes=['SYN-A','SYN-B','SYN-C'].map(account=>({account,name:account,in_cnt:1,out_cnt:1}));
   const edge=(source,target,id)=>({source,target,ids:[id],cnt:1,total:'0.01',currencies:['CNY'],
@@ -1032,8 +1035,23 @@ function openingProjectionScene() {
     }
   };
   return {...f,fits,pending,full,snapshot,projected,flush,settle,
-    async open(){await f.h.run('loadCanvas(7)');await flush()},
-    async deliver(value=projected,index=pending.length-1){pending[index].resolve(response(value));await flush();settle()},
+    async open(){
+      // The opening now joins the time projection. Drive the camera while
+      // this exact opening is waiting, then await it after its reply.
+      const read={};
+      openings.push(read);
+      read.done=f.h.run('loadCanvas(7)').catch(error=>{read.error=error}).finally(()=>{read.settled=true});
+      await flush();
+      if(read.error)throw read.error;
+      assert.equal(pending.length,openings.length);
+      assert.ok(!read.settled,'the opening must still be waiting for its own projection');
+    },
+    async deliver(value=projected,index=pending.length-1){
+      pending[index].resolve(response(value));
+      await openings[index].done;
+      if(openings[index].error)throw openings[index].error;
+      await flush();settle();
+    },
     cameraEvent(type){for(const listener of cameraEvents.get(type)||[])listener({button:0})},
     geometry:()=>JSON.stringify({positions:f.state.positions,bends:f.state.edgeBendPos,ratios:f.state.edgeLabelPos}),
   };

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Optional
+import hashlib
 import threading
 import unicodedata
 
@@ -16,7 +17,7 @@ from test_funds_projection import flow, event
 def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           min_amount: Optional[str] = None, max_amount: Optional[str] = None,
           tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
-          tracked: int = 0, canvas_id: int = 0,
+          tracked: int = 0, canvas_id: Optional[int] = None,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
           counter_exact: bool = False, entity: str = "", granularity: str = "events"):
     try:
@@ -34,7 +35,7 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
     if tracked:
         # 仅已上图：限定当前画布的追踪集合
         conds.append("id in (select flow_id from tracked_flows where case_id = ? and canvas_id = ?)")
-        params += [case_id, canvas_id]
+        params += [case_id, canvas_id or 0]
 
     def like(v):
         return f"%{v.strip()}%"
@@ -151,7 +152,17 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
         events = event_resolution.summary(case_id)
         from app import source_ledger
         source_ledger.decorate(case_id, rows)
-        return {"total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
+        # Keep every R4 field. A canvas-bound page now also identifies its
+        # full selection, independently of the visible rows and pagination.
+        canvas = {}
+        if tracked or canvas_id is not None or not ids:
+            selected = canvas_id or 0
+            numbers = db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?",
+                               [case_id, selected])
+            payload = ','.join(str(i) for i in sorted(r['flow_id'] for r in numbers))
+            canvas = dict(case_id=case_id, canvas_id=selected,
+                          membership_digest=hashlib.sha256(payload.encode('ascii')).hexdigest())
+        return {**canvas, "total": total, "page": page, "size": size, "rows": rows, "resolution": resolution,
                 "analysis_revision": revision, "case_event_summary": events, "funds": funds, "time_filter_basis": time_filter_basis, "time_ordering": "within_basis"}
 
 
@@ -181,6 +192,7 @@ def page_case(database, make_case):
     database.x('update flows set balance=-0.01 where case_id=? and id=?', [cid, huge])
     database.x('update flows set trade_time=null,balance=null where case_id=? and id=4', [cid])
     database.x('insert into source_ledger_index(case_id,flow_id) values (?,8)', [cid])
+    database.x("insert into canvases(id,case_id,name) values (7,?,'SYN tracked')", [cid])
     for number in (2, 4, huge):
         database.x('insert into tracked_flows(case_id,canvas_id,flow_id) values (?,7,?)', [cid, number])
     flow(database, foreign, 100, '999.99')
@@ -194,7 +206,8 @@ def test_full_public_dto_matches_frozen_r4_for_filters_and_deep_pages(client, da
     selections = [{}, {'ids': '1,2'}, {'ids': '2'}, {'ids': '4'},
                   {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING'},
                   {'tfrom': '2026-01-01T11:59:59Z', 'tto': '2026-01-01T12:00:01Z'},
-                  {'tracked': 1, 'canvas_id': 7}]
+                  {'ids': '2', 'canvas_id': 7}, {'tracked': 1, 'canvas_id': 7},
+                  {'ids': '2', 'tracked': 1}, {'ids': '2', 'tracked': 1, 'canvas_id': 0}]
     for selection in selections:
         for page in (1, 2, 99):
             params = {'case_id': cid, 'granularity': granularity, 'page': page, 'size': 3, **selection}
@@ -258,6 +271,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
     def write():
         started.set()
         with database.transaction():
+            database.x('insert into tracked_flows(case_id,canvas_id,flow_id) values (?,0,?)', [cid, huge])
             database.x('update flows set amount=0.02 where case_id=? and id=?', [cid, huge])
             analysis_snapshot.invalidate(cid, refresh_source_index=False)
         finished.set()
@@ -282,5 +296,7 @@ def test_page_totals_wire_funds_and_revision_hold_one_view(client, database, mak
             future.result(timeout=3)
     assert dispatched and actual.json() == expected
     fresh = client.get('/api/flows', params=params).json()
+    assert expected['membership_digest'] == hashlib.sha256(b'').hexdigest()
+    assert fresh['membership_digest'] == hashlib.sha256(str(huge).encode('ascii')).hexdigest()
     assert fresh['analysis_revision'] != expected['analysis_revision']
     assert next(row for row in fresh['rows'] if row['id'] == huge)['amount'] == '0.02'

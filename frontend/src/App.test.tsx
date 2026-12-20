@@ -31,6 +31,9 @@ function fakeApi(): FundsApi {
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
 function embeddedHost() {
+  const host = window as Window & { FundsAppNavigation?: { panelAccess: () => { canvasGeneration: number; writable: boolean } } };
+  const access = { canvasGeneration: 1, revision: 0, writable: true };
+  host.FundsAppNavigation = { panelAccess: () => access };
   const messages = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
   const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window, data: { channel: WORKSPACE_CHANNEL, version: 1, ...data } })));
   const bind = (extra = {}) => send({ type: 'context', caseId: '1', name: '合成案件甲', generation: 1, retainedCaseIds: [], active: true, ...extra });
@@ -44,7 +47,7 @@ function embeddedHost() {
     fireEvent.change(screen.getByLabelText('选择流水文件'), { target: { files: [new File(['synthetic'], 'synthetic.csv', { type: 'text/csv' })] } });
     fireEvent.click(await screen.findByRole('button', { name: '确认导入' }));
   };
-  return { messages, send, bind, requests, answer, upload, close: () => messages.mockRestore() };
+  return { messages, send, bind, requests, answer, upload, access, close: () => { delete host.FundsAppNavigation; messages.mockRestore(); } };
 }
 
 describe('FundsTrace case workspace', () => {
@@ -415,9 +418,8 @@ describe('FundsTrace case workspace', () => {
   });
 
   it('uses parent-controlled case selection and retains the old case until a new-case context arrives', async () => {
-    const messages = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
+    const { messages, send, close } = embeddedHost();
     const api = fakeApi(); const flows = vi.spyOn(api, 'flows'); const create = vi.spyOn(api, 'createCase');
-    const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window, data: { channel: WORKSPACE_CHANNEL, version: 1, ...data } })));
     try {
       render(<App api={api} embedded />);
       await screen.findByRole('button', { name: '合成案件甲' });
@@ -442,7 +444,7 @@ describe('FundsTrace case workspace', () => {
       await screen.findByRole('button', { name: '核对流水 SYN-3' });
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.getByRole('button', { name: '合成案件甲' }).textContent).toContain('工作已保留');
-    } finally { messages.mockRestore(); }
+    } finally { close(); }
   });
 
   it('displays exact money and bigint identity in the verification dialog', async () => {
@@ -759,6 +761,19 @@ describe('embedded source withdrawal', () => {
     return { file, confirmation: screen.getByRole('dialog', { name: '删除文件的导入？' }) };
   }
 
+  it('reads the members of a past receipt without reporting a new write', async () => {
+    const h = embeddedHost(), api = fakeApi();
+    api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', result: completed.result })] });
+    const job = vi.spyOn(api, 'job');
+    try {
+      render(<App api={api} embedded />); h.bind();
+      fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+      fireEvent.click(await screen.findByRole('button', { name: '查看回执' }));
+      await waitFor(() => expect(job).toHaveBeenCalledOnce());
+      expect(h.requests()).toEqual([]);
+    } finally { h.close(); }
+  });
+
   it.each([true, false])('notifies the current host once after withdrawal and removes the file when refresh acknowledgment is %s', async refreshed => {
     const h = embeddedHost(), api = fakeApi();
     const withdraw = vi.fn(async () => receipt);
@@ -773,7 +788,7 @@ describe('embedded source withdrawal', () => {
       await h.answer('data-changed', refreshed, refreshed ? undefined : '合成宿主刷新失败');
       await waitFor(() => expect(file.isConnected).toBe(false));
       expect(withdraw).toHaveBeenCalledOnce();
-      expect(withdraw).toHaveBeenCalledWith('1', receipt.source_id, receipt.batch_id, expect.any(AbortSignal));
+      expect(withdraw).toHaveBeenCalledWith('1', receipt.source_id, receipt.batch_id);
       expect(h.requests()).toHaveLength(before + 1);
       const notices = h.messages.mock.calls.map(([message]) => message).filter(message =>
         message.type === 'feedback' && message.event?.id === `withdraw-refresh:${receipt.source_id}`);
@@ -799,20 +814,63 @@ describe('embedded source withdrawal', () => {
     } finally { h.close(); }
   });
 
-  it('drops a late withdrawal reply after a same-case rebind', async () => {
-    const h = embeddedHost(), api = fakeApi(), pending = deferred<typeof receipt>();
-    const withdraw = vi.fn((_caseId: string, _sourceId: string, _batchId: string, _signal?: AbortSignal) => pending.promise);
+  it.each(['read-only', 'new canvas'])('rechecks the host at withdrawal dispatch before the next context event (%s)', async reason => {
+    const h = embeddedHost(), api = fakeApi();
+    const withdraw = vi.fn(async () => receipt);
     api.withdrawImportSource = withdraw;
+    try {
+      const { file, confirmation } = await openConfirmation(h, api);
+      if (reason === 'new canvas') h.access.canvasGeneration++;
+      else h.access.writable = false;
+      fireEvent.click(within(confirmation).getByRole('button', { name: '删除导入' }));
+      await waitFor(() => expect((within(confirmation).getByRole('button', { name: '删除导入' }) as HTMLButtonElement).disabled).toBe(true));
+      expect(withdraw).not.toHaveBeenCalled();
+      expect(file.isConnected).toBe(true);
+    } finally { h.close(); }
+  });
+
+  it.each(['rebind', 'switch', 'return'])('settles a dispatched withdrawal only for the original case after %s', async change => {
+    const h = embeddedHost(), api = fakeApi(), pending = deferred<typeof receipt>();
+    const post = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+    const withdraw = api.withdrawImportSource = vi.fn((_caseId: string, _sourceId: string, _batchId: string, signal?: AbortSignal) =>
+      new Promise<typeof receipt>((resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')));
+        void pending.promise.then(resolve);
+      }));
     try {
       const { confirmation } = await openConfirmation(h, api);
       const before = h.requests().length;
       fireEvent.click(within(confirmation).getByRole('button', { name: '删除导入' }));
       await waitFor(() => expect(withdraw).toHaveBeenCalledOnce());
-      h.bind({ generation: 2 });
-      expect(withdraw.mock.calls[0][3]?.aborted).toBe(true);
+      if (change === 'rebind') h.bind({ generation: 2 });
+      else h.bind({ caseId: '2', name: cases[1].name, generation: 2 });
+      if (change === 'return') h.bind({ generation: 3 });
+      expect(withdraw.mock.calls[0][3]).toBeUndefined();
+      expect(confirmation.isConnected).toBe(false);
       await act(async () => pending.resolve(receipt));
+      expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'data' });
       expect(h.requests()).toHaveLength(before);
+      expect(withdraw).toHaveBeenCalledOnce();
       expect(screen.queryByRole('dialog', { name: '删除文件的导入？' })).toBeNull();
+      await screen.findByRole('button', { name: change === 'switch' ? '核对流水 SYN-2' : '核对流水 SYN-1' });
+    } finally { h.close(); vi.unstubAllGlobals(); }
+  });
+
+  it('retires the open deletion confirmation even after the same screen becomes writable again', async () => {
+    const h = embeddedHost(), api = fakeApi();
+    const withdraw = api.withdrawImportSource = vi.fn(async () => receipt);
+    try {
+      const { confirmation } = await openConfirmation(h, api);
+      const remove = within(confirmation).getByRole<HTMLButtonElement>('button', { name: '删除导入' });
+      h.access.revision++;
+      h.access.writable = false;
+      h.send({ type: 'data-changed', caseId: '1', generation: 1 });
+      h.access.writable = true;
+      h.bind();
+      expect(remove.disabled).toBe(true);
+      fireEvent.click(remove);
+      expect(withdraw).not.toHaveBeenCalled();
     } finally { h.close(); }
   });
 });
@@ -1010,4 +1068,176 @@ it('pairs both parties in the verification dialog without replacing the source i
   expect(value('交易金额')).toBe('9,999,999,999,999,999.99 CNY');
   expect(value('交易后余额')).toBe('未提供');
   expect(dialog.getByRole('region',{name:'流水来源'})).toBeTruthy();
+});
+
+it('retires a pending revert on current host invalidation while keeping the case draft', async () => {
+  const h = embeddedHost(), api = fakeApi();
+  const revert = vi.fn();
+  api.revertReread = revert;
+  api.reread = async id => ({ case_id: id, state: 'current', generation: 26, message: null,
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null });
+  try {
+    render(<App api={api} embedded />); h.bind();
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    fireEvent.change(screen.getByLabelText('账号筛选'), { target: { value: 'SYN-DRAFT' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    const previous = screen.getByRole('button', { name: '确认退回' });
+    h.send({ type: 'data-changed', caseId: '2', generation: 1 });
+    expect(previous.isConnected).toBe(true);
+    h.access.revision++;
+    fireEvent.click(previous);
+    expect(revert).not.toHaveBeenCalled();
+    h.send({ type: 'data-changed', caseId: '1', generation: 1 });
+    expect(previous.isConnected).toBe(false);
+    fireEvent.click(previous);
+    expect(revert).not.toHaveBeenCalled();
+    await screen.findByRole('button', { name: '退回上一修订' });
+    expect(screen.getByLabelText<HTMLInputElement>('账号筛选').value).toBe('SYN-DRAFT');
+  } finally { h.close(); }
+});
+
+it('withdraws a previously offered confirmation on status failure without retrying a failed first read', async () => {
+  const h = embeddedHost(), api = fakeApi();
+  const revert = api.revertReread = vi.fn();
+  let reads = 0;
+  api.reread = async id => {
+    if (++reads > 1) throw new Error('合成状态读取失败');
+    return { case_id: id, state: 'current', generation: 26, message: null, restoring: true,
+      progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null };
+  };
+  try {
+    render(<App api={api} embedded />); h.bind();
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    const confirmation = screen.getByRole('button', { name: '确认退回' });
+    await waitFor(() => expect(confirmation.isConnected).toBe(false), { timeout: 3500 });
+    await screen.findByText('合成状态读取失败');
+    expect(screen.queryByRole('button', { name: '确认退回' })).toBeNull();
+    expect(revert).not.toHaveBeenCalled();
+    expect(reads).toBe(3);
+  } finally { h.close(); }
+});
+
+it('passes the original revert request through and notifies its original case after a rebind', async () => {
+  const h = embeddedHost(), api = fakeApi(), post = vi.fn();
+  const result = { case_id: '1', state: 'current' as const, generation: 26, message: null,
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null };
+  const pending = deferred<typeof result>();
+  const revert = api.revertReread = vi.fn(() => pending.promise);
+  api.reread = async () => result;
+  vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+  try {
+    render(<App api={api} embedded />); h.bind();
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
+    expect(revert).toHaveBeenCalledWith('1', '8'.repeat(32));
+    h.bind({ caseId: '2', name: '合成案件乙', generation: 2 });
+    expect(screen.queryByRole('dialog', { name: '导入记录' })).toBeNull();
+    await act(async () => pending.resolve(result));
+    expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'reread' });
+    expect(revert).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); h.close(); }
+});
+
+it('keeps a peer withdrawal read-only when reopening a standalone receipt menu', async () => {
+  let channel: { onmessage?: (event: { data: unknown }) => void };
+  vi.stubGlobal('BroadcastChannel', class {
+    onmessage?: (event: { data: unknown }) => void;
+    constructor() { channel = this; }
+    postMessage() {}
+    close() {}
+  });
+  const api = fakeApi(), sourceId = preview.import_id, batchId = completed.result!.batch_id;
+  const result = { ...completed.result!, source_id: sourceId };
+  api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', result })] });
+  api.job = async () => ({ ...completed, result });
+  const withdraw = api.withdrawImportSource = vi.fn(async () => ({ case_id: '1', source_id: sourceId, batch_id: batchId }));
+  api.importSourceMetadata = vi.fn(async () => ({
+    case_id: '1', source_id: sourceId, filename: preview.filename, sha256: 'a'.repeat(64), size_bytes: 9,
+    registered_at: '2026-11-19T09:00:00Z', material_name: null, source_available: true, active_batch_id: batchId, withdrawn: false,
+  }));
+  const withdrawal = { id: 'pending-one', sourceId, batchId };
+  const receive = async (kind: string, check?: typeof withdrawal) => act(async () => {
+    channel.onmessage?.({ data: { caseId: '1', kind, withdrawal: check } });
+  });
+  try {
+    render(<App api={api} embedded={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看回执' }));
+    const file = await screen.findByRole('treeitem', { name: /synthetic\.csv/ });
+    const menu = async () => {
+      fireEvent.contextMenu(file, { clientX: 100, clientY: 120 });
+      return screen.findByRole<HTMLButtonElement>('menuitem', { name: '删除文件…' });
+    };
+    await receive('withdrawal-pending', withdrawal);
+    await receive('data');
+    await receive('data', { ...withdrawal, id: 'other' });
+    const remove = await menu();
+    fireEvent.click(remove);
+    const confirm = screen.queryByRole('button', { name: '删除导入' });
+    if (confirm) fireEvent.click(confirm);
+    await act(async () => {});
+    expect(api.importSourceMetadata).toHaveBeenCalled();
+    expect(withdraw).not.toHaveBeenCalled();
+    expect(remove.disabled).toBe(true);
+    fireEvent.keyDown(remove, { key: 'Escape' });
+    expect(remove.isConnected).toBe(false);
+    await receive('withdrawal-not-applied', withdrawal);
+    expect(screen.getByText(/本次撤回未生效/)).toBeTruthy();
+    await receive('data');
+    expect(screen.queryByText(/原批次仍在/)).toBeNull();
+    const fresh = await menu();
+    expect(fresh.disabled).toBe(false);
+    expect(api.importSourceMetadata).toHaveBeenCalledTimes(2);
+    expect(withdraw).not.toHaveBeenCalled();
+    fireEvent.click(fresh);
+    fireEvent.click(screen.getByRole('button', { name: '删除导入' }));
+    await waitFor(() => expect(file.isConnected).toBe(false));
+    expect(withdraw).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/本次撤回未生效/)).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('keeps a standalone check with its case and releases only the verified rollback', async () => {
+  let receive!: (event: { data: unknown }) => void;
+  const post = vi.fn(), api = fakeApi();
+  vi.stubGlobal('BroadcastChannel', class {
+    set onmessage(listener: typeof receive) { receive = listener; }
+    postMessage = post;
+    close() {}
+  });
+  const id = 'synthetic-attempt', batchId = '9007199254740994', revision = 'a'.repeat(32);
+  const check = { id, batchId };
+  let completed = false;
+  api.stats = async caseId => ({ ...stats(caseId), analysis_revision: revision });
+  api.flows = async caseId => ({ ...page(caseId), analysis_revision: revision });
+  api.withdrawalStatus = vi.fn(async () => ({ state: 'not_applied', batch_active: true, case_id: '1', source_id: null, batch_id: batchId,
+    operation_id: completed ? id : 'another', analysis_revision: revision }));
+  const retry = () => screen.queryByRole('button', { name: '核对撤回结果' });
+  try {
+    render(<App api={api} embedded={false} />);
+    const choose = async (index: number) => {
+      fireEvent.click(await screen.findByRole('button', { name: cases[index].name }));
+      await screen.findByRole('button', { name: '核对流水 SYN-' + cases[index].id });
+    };
+    await choose(0);
+    act(() => receive({ data: { caseId: '1', kind: 'withdrawal-pending', withdrawal: check } }));
+    expect(retry()).not.toBeNull();
+    await choose(1);
+    expect(retry()).toBeNull();
+    act(() => receive({ data: { caseId: '2', kind: 'data', withdrawal: check } }));
+    await choose(0);
+    fireEvent.click(retry()!);
+    await screen.findByText(/撤回结果仍待核对/);
+    expect(post).not.toHaveBeenCalled();
+    completed = true;
+    fireEvent.click(retry()!);
+    await screen.findByText(/本次撤回未生效/);
+    expect(retry()).toBeNull();
+    expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'withdrawal-not-applied', withdrawal: check });
+    expect(api.withdrawalStatus).toHaveBeenCalledTimes(2);
+    expect(api.withdrawalStatus).toHaveBeenCalledWith('1', batchId, id, undefined, expect.any(AbortSignal));
+  } finally { vi.unstubAllGlobals(); }
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ImportSourceMetadata } from '../../../contracts/api-v1';
 import { useFeedback } from '../feedback/Feedback';
 import { displayOperationalTime, formatFileSize, formatImportDuration } from '../lib/format';
@@ -13,6 +13,7 @@ export type ImportMenuAnchor = {
   branch?: { open: boolean; toggle: () => void };
 };
 export type ImportFileAction = 'download' | 'open' | 'reveal';
+export const ImportMenuInvalidation = createContext<((dismiss: () => void, signal: AbortSignal) => void) | null>(null);
 interface Command { label: string; icon: string; run: () => void; disabled?: boolean; danger?: boolean; stay?: boolean }
 
 function ImportActionPopover({ id, anchor, label, headingId, descriptionId, role = 'menu', placement, children, onClose }: {
@@ -104,6 +105,8 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   onFileAction: (action: ImportFileAction, sourceId: string, filename: string) => void; documents: Record<string, unknown>[];
 }) {
   const port = useFeedback();
+  const watchMenu = useContext(ImportMenuInvalidation);
+  const dismiss = useEffectEvent(() => onClose());
   const lifetime = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<'menu' | 'info' | 'withdraw'>('menu');
   const [metadata, setMetadata] = useState<ImportSourceMetadata>();
@@ -120,16 +123,19 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   const nativeCopy = !!sourceId && !!actions?.sourceCopy && !isArchive && /\.(csv|tsv|txt|dat|xls|xlsx|xlsm|et|html?|docx|pdf)$/i.test(sourceName);
   const withdrawn = item.job?.withdrawn || metadata?.withdrawn;
   const originalKind = original.kind === 'folder' ? '文件夹' : isArchive ? '压缩包' : '文件';
-  const canWithdraw = !withdrawn && !!client.withdrawImportSource && !!metadata?.active_batch_id
+  const registered = !withdrawn && !!metadata?.active_batch_id
     && metadata.active_batch_id === result?.batch_id;
+  const canWithdraw = registered && !!client.withdrawImportSource;
   const canRemove = isOriginal && !item.queryingOnly && (['queued', 'ready', 'failed', 'skipped'].includes(item.phase) || item.phase === 'done' && item.job?.withdrawn);
   const loadingMetadata = !!sourceId && !!client.importSourceMetadata && !metadata && !metadataProblem;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController(); lifetime.current = controller;
     const abort = () => controller.abort();
     scopeSignal.addEventListener('abort', abort, { once: true });
     if (scopeSignal.aborted) controller.abort();
+    // Retire the menu and its read together. The workflow owns any write already sent.
+    watchMenu?.(() => { controller.abort(); dismiss(); }, controller.signal);
     if (sourceId && client.importSourceMetadata && !controller.signal.aborted) {
       void client.importSourceMetadata(sourceId, controller.signal).then(value => {
         if (controller.signal.aborted) return;
@@ -138,7 +144,7 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
       }).catch(error => { if (!controller.signal.aborted) setMetadataProblem((error as Error).message); });
     }
     return () => { scopeSignal.removeEventListener('abort', abort); controller.abort(); };
-  }, [client, scopeSignal, sourceId]);
+  }, [client, scopeSignal, sourceId, watchMenu]);
 
   const copy = (value: string, label: string) => {
     void (async () => {
@@ -152,21 +158,21 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   };
   const fileAction = (kind: ImportFileAction) => { if (sourceId) onFileAction(kind, sourceId, sourceName); };
   const confirm = async () => {
-    if (!canWithdraw || writeBusy || deleting || !metadata?.active_batch_id) return;
     const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || !canWithdraw || writeBusy || deleting || !metadata?.active_batch_id) return;
     setFailure(''); setDeleting(true);
     try {
       await onWithdraw(metadata.active_batch_id);
-      if (!signal?.aborted) onClose();
+      if (!signal.aborted) onClose();
     } catch (error) {
-      if (!signal?.aborted) setFailure((error as Error).message);
+      if (!signal.aborted) setFailure((error as Error).message);
     } finally {
-      if (!signal?.aborted) setDeleting(false);
+      if (!signal.aborted) setDeleting(false);
     }
   };
-  const deleteCommand: Command | undefined = canWithdraw ? {
+  const deleteCommand: Command | undefined = registered ? {
     label: isOriginal ? `删除${originalKind}…` : `删除所属${originalKind}…`,
-    icon: 'trash', disabled: writeBusy, danger: true, stay: true, run: () => setMode('withdraw'),
+    icon: 'trash', disabled: writeBusy || !canWithdraw, danger: true, stay: true, run: () => setMode('withdraw'),
   } : undefined;
   const current: Command[] = [
     ...(anchor.branch ? [{ label: anchor.branch.open ? '收起成员' : '展开成员', icon: 'folder', run: anchor.branch.toggle }] : []),
@@ -195,7 +201,11 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
   if (canRemove) danger.push({ label: item.phase === 'queued' ? '移出待导入项' : '从列表移除', icon: 'trash', run: onRemove, danger: true });
   if (isOriginal && deleteCommand) danger.push(deleteCommand);
   const show = (command: Command) => <button key={command.label} type="button" role="menuitem" tabIndex={-1} data-danger={command.danger || undefined}
-    disabled={command.disabled} onClick={() => { if (!command.stay) onClose(); command.run(); }}><ImportIcon name={command.icon} />{command.label}</button>;
+    disabled={command.disabled} onClick={() => {
+      if (lifetime.current?.signal.aborted) return;
+      if (!command.stay) onClose();
+      command.run();
+    }}><ImportIcon name={command.icon} />{command.label}</button>;
   const field = (label: string, value: ReactNode) => <><dt>{label}</dt><dd>{value}</dd></>;
   const total = (key: string) => documents.length && documents.every(document => typeof document[key] === 'number')
     ? documents.reduce((sum, document) => sum + (document[key] as number), 0).toLocaleString('zh-CN') : '—';

@@ -1089,6 +1089,11 @@ class RereadSummary(ContractModel):
     restored: bool = False
 
 
+class RereadRevertRequest(ContractModel):
+    """The particular P5 write the user reviewed, including any appended re-read."""
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class RereadApplyRequest(ContractModel):
     """``force_large``: re-read a case too large for one package member now; its package
     cannot be exported until case packages split large tables."""
@@ -1109,6 +1114,7 @@ class RereadStatus(ContractModel):
     summary: RereadSummary | None
     message: str | None
     revert_available: bool
+    revert_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     revert_blocked: str | None
     needs_review: list[RereadSkippedSource]
     queued: bool | None = None

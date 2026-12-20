@@ -159,6 +159,23 @@ test('case and canvas A-B-A changes revoke work at every awaited preflight bound
   }
 });
 
+test('saving rechecks availability after collection on the same binding', async () => {
+  for (const action of ['save', 'clone']) {
+    const h = harness(), snapshot = deferred();
+    h.onCollect(() => snapshot.promise);
+    const command = h.workspace.run(action); await flush();
+    assert.equal(h.collections.length, 1);
+    h.setReady(false);
+    snapshot.resolve(fullSnapshot());
+    assert.equal(await command, false);
+    assert.equal(h.writes().length, 0);
+    assert.equal(h.workspace.blocked(), false);
+    h.setReady(true);
+    assert.equal(await h.workspace.run(action), true);
+    assert.equal(h.writes().length, 1);
+  }
+});
+
 test('a delayed mutation uses its captured payload and cannot publish into a newer A-B-A binding', async () => {
   for (const kind of ['case', 'canvas']) {
     const h = harness(), pending = deferred(); h.onRequest(() => pending.promise);
@@ -304,6 +321,7 @@ function viewHarness() {
       this.classList = { toggle() {} }; }
     addEventListener(type, handler) { const list = this.listeners.get(type) || []; list.push(handler); this.listeners.set(type, list); }
     fire(type, options = {}) { const event = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...options };
+      this['on' + type]?.(event);
       for (const handler of this.listeners.get(type) || []) handler(event); return event; }
     click() { if (!this.disabled) this.onclick?.(); }
     focus() { if (!this.disabled) document.activeElement = this; }
@@ -365,4 +383,17 @@ test('a queued native close event cannot cancel a newly reopened naming form', a
   assert.equal(h.element('canvasActionForm').open, true); assert.equal(settled, false);
   assert.equal(h.document.activeElement, h.element('canvasActionName'));
   h.submit(); assert.equal(await second, '合成名称'); assert.equal(h.requests.length, 0);
+});
+
+test('a captured delete submit cannot approve another opening on the same binding', async () => {
+  const h = viewHarness(), form = h.element('canvasNameForm');
+  const first = h.controller.run('delete'); await flush();
+  const submit = form.onsubmit || form.listeners.get('submit')[0];
+  h.controller.revoke();
+  assert.equal(await first, false);
+  const next = h.controller.run('delete'); await flush();
+  submit({ preventDefault() {} }); await flush();
+  assert.equal(h.requests.length, 0);
+  h.submit(); await next;
+  assert.equal(h.requests.length, 1);
 });

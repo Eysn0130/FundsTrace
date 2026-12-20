@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import duckdb
+import pytest
 
 
 def _probe(root, step, change=None):
@@ -16,7 +17,7 @@ def _probe(root, step, change=None):
     env.pop("RR_CHANGE", None)
     if change is not None:
         env["RR_CHANGE"] = change
-    proc = subprocess.run([sys.executable, "-I", "scripts/reread_memory_probe.py"], env=env, check=True,
+    proc = subprocess.run([sys.executable, "-I", "-B", "scripts/reread_memory_probe.py"], env=env, check=True,
                           capture_output=True, text=True, timeout=120)
     return [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
 
@@ -46,6 +47,12 @@ def test_reread_keeps_every_cent_unless_change_is_explicit(tmp_path):
         if choice == "1":
             assert after == [(source, member, row, Decimal("12.35") if amount == Decimal("12.34") else amount,
                               currency, balance) for source, member, row, amount, currency, balance in before]
+            assert after != before
+            assert any(item.get("result") == "reverted" for item in _probe(root, "revert"))
+            assert _amounts(root) == before
+            with pytest.raises(subprocess.CalledProcessError):
+                _probe(root, "revert")
+            assert _amounts(root) == before
         else:
             assert after == before
             assert any(item.get("result") == "unchanged" for item in reports)

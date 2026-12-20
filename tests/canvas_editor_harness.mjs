@@ -9,7 +9,7 @@ const response = (value, status = 200) => ({ ok: status === 200, status,
   headers: { get: () => 'application/json' }, json: async () => value, text: async () => JSON.stringify(value) });
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-function editor({ relationships = [], navigation = false } = {}) {
+function editor({ relationships = [], navigation = false, sharedTracked } = {}) {
   const h = harness('app.js'), env = h.run('globalThis'), state = h.run('state');
   h.element('#bulkDir').value = 'target'; h.element('#bulkX').value = '5';
   const events = new Map(), elementEvents = new Map(), messages = [], searches = [], boxes = [1, 2].map(id => ({ dataset: { id: String(id) }, checked: true }));
@@ -62,7 +62,7 @@ function editor({ relationships = [], navigation = false } = {}) {
   const feedback = h.run('createFeedbackStore()'); feedback.bind(h.run('caseContext()'));
   env.window.FundsFeedback = feedback;
   state.positions = { 'SYN-A': { x: 3, y: 4 }, 'SYN-B': { x: 5, y: 6 } };
-  const tracked = new Map([['1:0', [1]], ['2:0', [90]], ['1:7', [70]]]);
+  const tracked = sharedTracked ?? new Map([['1:0', [1]], ['2:0', [90]], ['1:7', [70]]]);
   const graph = ids => ({ tracked_ids: [...ids], nodes: ids.length ? [{ account: 'SYN-A' }, { account: 'SYN-B' }] : [],
     edges: ids.length ? relationships.map(edge => ({ ...edge })) : [], main_accounts: [], focus_nodes: [] });
   state.lastGraph = graph([1]); state.tracked = new Set([1]); env.renderGraph();
@@ -507,6 +507,24 @@ test('write refresh leaves the table renderer latest anchor selection intact', a
   assert.equal(f.boxes[0].checked, false); assert.equal(f.boxes[1].checked, true);
 });
 
+test('an unsettled or failed screen cannot remove a row even after the graph has loaded', async () => {
+  const f = editor(), writes = [];
+  f.intercept((path, opts) => { if (opts.method === 'PUT') writes.push(path); });
+  f.state.firstScreen = { context: f.h.run('caseContext()') };
+  for (const failed of [false, true]) {
+    if (failed) { delete f.state.firstScreen; f.state.screenFailed = true; }
+    f.membership.syncAvailability();
+    assert.equal(f.membership.snapshot().available, false);
+    assert.equal((await f.membership.set(['1'], false)).status, 'unavailable');
+    assert.equal(await f.h.run('untrackFlows([1])'), false);
+    assert.deepEqual(f.tracked.get('1:0'), [1]);
+    assert.deepEqual(writes, []);
+  }
+  const reopened = editor();
+  assert.equal(await reopened.h.run('untrackFlows([1])'), true);
+  assert.deepEqual(reopened.tracked.get('1:0'), []);
+});
+
 test('membership batch accepts string IDs, retains existing geometry and camera, and is one undo step', async () => {
   const f = editor(), render = f.env.renderGraph, before = f.snapshot();
   f.models[0].x = 44;
@@ -782,6 +800,23 @@ test('membership publishes external graph and history changes and rejects malfor
   unsubscribe();
 });
 
+for (const change of ['replacement', 'rebind', 'return']) test('clear confirmation retires on ' + change, async () => {
+  const f = editor(), gate = deferred();
+  f.env.confirm = () => gate.promise;
+  const old = f.h.element('#btnClearGraph').onclick();
+  if (change === 'replacement') await f.membership.set([2], true);
+  else {
+    if (change === 'return') f.env.selectCase(2);
+    f.env.selectCase(1);
+    await f.env.loadGraph();
+  }
+  const before = [...f.tracked.get('1:0')], size = f.h.requests.length;
+  gate.resolve(true);
+  assert.equal(await old, false);
+  assert.deepEqual(f.tracked.get('1:0'), before);
+  assert.equal(f.h.requests.slice(size).some(r => r.options?.method === 'PUT'), false);
+});
+
 test('bulk tracking and clear are reversible; cancel clear creates no history', async () => {
   const f = editor(); f.h.element('#bulkDir').value = 'source'; f.h.element('#bulkX').value = '5';
   await f.h.element('#btnBulkTrack').onclick(); assert.deepEqual(f.tracked.get('1:0'), [1, 2]);
@@ -997,6 +1032,7 @@ test('a concurrent tracked-set change observed by graph refresh is never admitte
   });
   assert.equal(await f.h.run('trackFlows([2])'), false);
   assert.deepEqual(f.tracked.get('1:0'), [1, 2, 99]);
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, 1);
   assert.equal(f.history.status().count, 0); assert.equal(f.state.graphLoading, true); assert.equal(f.state.tracked.size, 0);
 });
 
@@ -1669,4 +1705,750 @@ test('bulk route review starts after membership is read back and never resubmits
     await new Promise(resolve => setTimeout(resolve, 5));
   assert.deepEqual(calls, ['bulk', { case_id: 1, canvas_id: 0, trace_reviews: tickets }, 'status']);
   assert.ok(f.state.tracked.has(3));
+});
+
+for (const offline of [false, true]) test('clear CAS rejection withdraws the old amounts until a complete reread, offline=' + offline, async () => {
+  const f = editor(), read = deferred(), responseGate = deferred();
+  const revision = 'a'.repeat(32);
+  const graph = (ids, amounts) => ({ ...f.state.lastGraph, analysis_revision: revision, membership_digest: ids.join('-'),
+    tracked_ids: ids, edges: ids.map((id, index) => ({ source: 'SYN-A', target: 'SYN-' + id, ids: [id], amount: amounts[index] })) });
+  f.state.tracked = new Set([1, 2]); f.state.lastGraph = graph([1, 2], ['10.00', '15.00']);
+  f.tracked.set('1:0', [2, 4]);
+  let conflict = true, fail = offline, revoked = 0, table = [1, 2];
+  f.env.window.FundsTableDrafts = { withdrawOpening() { table = []; }, openingCurrent: () => true };
+  f.env.doSearch = async () => {
+    table = [...f.state.tracked];
+    return f.state.firstScreen?.follow(Promise.resolve(true)) ?? true;
+  };
+  f.h.run('exportWorkspace = { refresh() {}, revoke() { globalThis.retireFile(); } }');
+  f.env.retireFile = () => revoked++;
+  f.intercept((path, options) => {
+    if (path === '/api/track/state' && conflict) {
+      assert.deepEqual(JSON.parse(options.body).expected_ids, [1, 2]); conflict = false;
+      return response({ detail: '画布追踪已变更，请刷新后重试' }, 409);
+    }
+    if (path.startsWith('/api/graph?') && f.tracked.get('1:0').length) {
+      read.resolve();
+      return responseGate.promise.then(() => fail ? response({ detail: 'offline' }, 503) : response(graph([2, 4], ['15.00', '31.00'])));
+    }
+  });
+  const clear = f.h.element('#btnClearGraph').onclick();
+  await Promise.race([read.promise, clear]);
+  assert.deepEqual(table, []);
+  assert.equal(f.state.tracked.size, 0, JSON.stringify(f.messages));
+  assert.equal(f.h.element('#btnCanvasSave').disabled, true);
+  assert.ok(revoked > 0);
+  responseGate.resolve();
+  assert.equal(await clear, false);
+  if (offline) {
+    assert.equal(f.state.screenRefreshRequired, true);
+    assert.deepEqual(table, []);
+    fail = false;
+    assert.equal(await f.env.refreshChangedScreen({ retry: true }), true);
+  }
+  assert.deepEqual([...f.state.tracked], [2, 4]); assert.deepEqual(table, [2, 4]);
+  assert.deepEqual(f.state.lastGraph.edges.map(edge => edge.amount), ['15.00', '31.00']);
+  assert.equal(f.h.requests.filter(r => r.options?.method === 'PUT').length, 1);
+  assert.equal(f.history.status().count, 0);
+  assert.equal(f.h.element('#btnCanvasSave').disabled, false);
+  await f.h.element('#btnClearGraph').onclick();
+  assert.deepEqual(f.tracked.get('1:0'), []);
+  assert.equal(f.h.requests.filter(r => r.options?.method === 'PUT').length, 2);
+});
+
+function editorScreen(f) {
+  let rows = [...f.state.tracked];
+  f.env.window.FundsTableDrafts = { withdrawOpening() { rows = []; }, openingCurrent: () => true };
+  f.env.doSearch = async () => {
+    rows = [...f.state.tracked];
+    return f.state.firstScreen?.follow(Promise.resolve(true)) ?? true;
+  };
+  f.env.window.FundsAppNavigation = { invalidateCaseData() {} };
+  return () => rows;
+}
+
+for (const remove of [true, false]) for (const early of [false, true])
+test(`pending batch withdrawal retires a delayed row PUT, remove=${remove}, settlement first=${early}`, async () => {
+  const f = editor(), gate = deferred(), sent = deferred(), rows = editorScreen(f);
+  const before = remove ? [1, 2] : [2], after = remove ? [2] : [1, 2];
+  f.state.lastGraph.tracked_ids = before; f.state.tracked = new Set(before);
+  f.tracked.set('1:0', before);
+  let channel;
+  f.env.window.BroadcastChannel = class { constructor() { channel = this; } };
+  f.h.run(source('unified-import.js'));
+  const withdrawal = { id: 'untracked-other-batch', batchId: '31' };
+  const receive = kind => channel.onmessage({ data: { kind, caseId: '1', withdrawal } });
+  f.intercept((path, options) => {
+    if (path === '/api/track/state' && f.tracked.get('1:0') === before) {
+      const body = JSON.parse(options.body);
+      assert.deepEqual(body.expected_ids, before); assert.deepEqual(body.desired_ids, after);
+      f.tracked.set('1:0', after); sent.resolve();
+      return gate.promise.then(() => response({ ok: true, tracked_ids: after }));
+    }
+  });
+  const writing = f.h.run(remove ? 'untrackFlows([1])' : 'trackFlows([1])');
+  await sent.promise;
+  receive('withdrawal-pending');
+  if (early) { receive('data'); await flush(); }
+  assert.deepEqual(rows(), []);
+  assert.equal(f.h.requests.some(r => r.path.startsWith('/api/graph?')), false);
+  gate.resolve(); await writing;
+  const puts = () => f.h.requests.filter(r => r.options.method === 'PUT').map(r => JSON.parse(r.options.body).desired_ids);
+  assert.deepEqual(puts(), [after]);
+  assert.deepEqual(f.tracked.get('1:0'), after);
+  assert.equal(f.messages.some(m => /已移除|已上图/.test(m.message)), false);
+  if (!early) { assert.equal(f.state.tracked.size, 0); receive('data'); }
+  await flush();
+  assert.deepEqual([...f.state.tracked].sort(), after); assert.deepEqual(rows().sort(), after);
+  assert.deepEqual(puts(), [after]);
+});
+
+for (const reason of ['missing', 'moved', 'export conflict', 'unrelated', 'stale history']) test('held Excel and old screen after ' + reason, async () => {
+  const f = editor(), gate = deferred(), revision = 'a'.repeat(32);
+  const missing = reason === 'missing', unrelated = reason === 'unrelated', stale = reason === 'stale history';
+  if (missing) { f.h.run('activateCanvas(7)'); f.state.graphLoading = false; }
+  const graph = (ids, amounts) => ({ ...f.state.lastGraph, analysis_revision: revision, membership_digest: ids.join('-'),
+    tracked_ids: ids, edges: ids.map((id, index) => ({ source: 'SYN-A', target: 'SYN-' + id, ids: [id], amount: amounts[index] })) });
+  f.state.tracked = new Set([1, 2]); f.state.lastGraph = graph([1, 2], ['10.00', '15.00']);
+  if (reason === 'moved' || stale) {
+    f.state.graphView.nodeItems.set('SYN-A', { getModel: () => f.models[0] });
+    f.event('funds:selection-drag-start', { detail: { ids: ['SYN-A'] } });
+    f.models[0].x += 30;
+    f.event('funds:selection-drag-end', { detail: { committed: true, dx: 30 } });
+    assert.equal(f.history.status().count, 1);
+  }
+  f.intercept(path => {
+    if (path.startsWith('/api/export/tracked.xlsx')) return reason === 'export conflict'
+      ? { ...response({ detail: 'changed' }, 409), headers: { get: key => key === 'X-FundsTrace-Canvas-Error' ? 'membership' : null } }
+      : { ...response({}), blob: () => gate.promise };
+    if (path.startsWith('/api/graph?')) return response(graph([2, 4], ['15.00', '31.00']));
+    if (path === '/api/track/state') return response({ detail: missing ? '画布不存在' : '流水不存在' }, 404);
+  });
+  if (stale) await f.h.run('loadGraph(false, caseContext())');
+  const rows = editorScreen(f);
+  f.h.element('#exportActions').showModal = function () { this.open = true; };
+  f.h.run('exportWorkspace.open()');
+  const file = f.h.element('#btnExportXlsx').onclick(); await flush();
+  if (reason !== 'export conflict') {
+    assert.equal(f.h.run('exportWorkspace.status().pending'), true);
+    f.h.element('#btnExportCancel').onclick();
+    assert.equal(await f.h.element(reason === 'moved' || stale ? '#btnUndo' : '#btnClearGraph').onclick(), false);
+  }
+  gate.resolve(new Blob(['synthetic'])); await file; await flush();
+  assert.equal(f.h.downloads.length, unrelated || stale ? 1 : 0);
+  assert.equal(f.h.element('#exportFeedback').textContent, unrelated || stale ? '已开始下载' : '');
+  if (stale) { assert.equal(f.history.status().canUndo, true); assert.equal(f.history.status().canRedo, false); }
+  const expected = missing ? [] : unrelated ? [1, 2] : [2, 4];
+  assert.deepEqual([...f.state.tracked], expected); assert.deepEqual(rows(), expected);
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, missing || unrelated ? 1 : 0);
+  if (!missing && !unrelated) assert.deepEqual(f.state.lastGraph.edges.map(e => e.amount), ['15.00', '31.00']);
+});
+
+test('Excel needs the verified opening ledger and rechecks it at delivery', async () => {
+  const f = editor(), body = deferred();
+  let verified = false, pending = false, requests = 0;
+  f.state.firstScreen = { context: f.h.run('caseContext()'), dirty: false };
+  f.env.window.FundsTableDrafts = { openingCurrent: () => verified };
+  f.env.window.FundsUnifiedImport = { pendingWithdrawal: () => pending };
+  f.intercept(path => {
+    if (!path.startsWith('/api/export/tracked.xlsx')) return;
+    requests++;
+    return { ...response({}), blob: () => body.promise };
+  });
+  const start = () => f.h.element('#btnExportXlsx').onclick();
+  await start();
+  verified = true; f.state.firstScreen.dirty = true;
+  await start();
+  f.state.firstScreen.dirty = false; pending = true;
+  await start();
+  assert.equal(requests, 0);
+  pending = false;
+  const writing = start(); await flush();
+  assert.equal(requests, 1);
+  verified = false; body.resolve(new Blob(['synthetic'])); await writing;
+  assert.equal(f.h.downloads.length, 0);
+  assert.equal(f.h.element('#exportFeedback').textContent, '');
+});
+
+async function hideExcel(f) {
+  f.h.element('#exportActions').showModal = function () { this.open = true; };
+  f.h.run('exportWorkspace.open()');
+  const file = f.h.element('#btnExportXlsx').onclick();
+  await flush();
+  assert.equal(f.h.run('exportWorkspace.status().pending'), true);
+  f.h.element('#btnExportCancel').onclick();
+  assert.equal(f.h.element('#exportActions').open, false);
+  return { file };
+}
+
+for (const action of ['remove','add','clear','bulk','undo','redo','same']) test('receipt before graph: ' + action, async () => {
+  const f = editor(), body = deferred(), graph = deferred();
+  if (['remove','undo','redo'].includes(action)) await f.h.run('trackFlows([2])');
+  if (action === 'redo') await f.h.element('#btnUndo').onclick();
+  const before = f.h.requests.length;
+  let reading = false;
+  const amounts = () => f.tracked.get('1:0').map(id => id === 1 ? '15.00' : '10.00');
+  f.intercept(path => {
+    if (path.startsWith('/api/export/tracked.xlsx')) {
+      const blob = new Blob([JSON.stringify(amounts())]);
+      return { ...response({}), blob: () => body.promise.then(() => blob) };
+    }
+    if (path.startsWith('/api/graph?')) {
+      reading = true;
+      return graph.promise.then(() => response({ ...f.state.lastGraph, tracked_ids: f.tracked.get('1:0') }));
+    }
+  });
+  const { file } = await hideExcel(f);
+  const edit = action === 'remove' ? f.h.run('untrackFlows([2])')
+    : action === 'add' ? f.h.run('trackFlows([2])') : action === 'same' ? f.h.run('trackFlows([1])')
+    : f.h.element({ clear:'#btnClearGraph', bulk:'#btnBulkTrack', undo:'#btnUndo', redo:'#btnRedo' }[action]).onclick();
+  await flush(); assert.ok(reading, JSON.stringify(f.messages));
+  body.resolve(new Blob(['old'])); await file;
+  const delivered = [f.h.downloads.length, f.h.element('#exportFeedback').textContent];
+  graph.resolve(); await edit;
+  assert.deepEqual(delivered, action === 'same' ? [1, '已开始下载'] : [0, '']);
+  assert.equal(f.h.requests.slice(before).filter(r => r.path.startsWith('/api/track/')).length, 1);
+  const expected = action === 'clear' ? [] : ['add','bulk','redo'].includes(action) ? [1,2] : [1];
+  assert.deepEqual([...f.state.tracked].sort(), expected);
+  assert.deepEqual(f.tracked.get('1:0'), expected);
+  if (expected.length) {
+    await f.h.element('#btnExportXlsx').onclick();
+    assert.equal(f.h.downloads.length, delivered[0] + 1);
+    assert.deepEqual(JSON.parse(await f.h.objectUrls.at(-1).blob.text()),
+      expected.length === 2 ? ['15.00','10.00'] : ['15.00']);
+  }
+});
+
+test('history refresh freezes a tracked query through a failed read', async () => {
+  const f = editor(), gate = deferred(), revision = 'a'.repeat(32);
+  let rows = [], fail = false, waiting = false;
+  f.env.renderFlows = values => { rows = Array.from(values, row => row.amount); };
+  f.h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
+  f.h.run(source('table-workspace.js'));
+  f.state.stats = { analysis_revision: revision };
+  f.intercept(path => {
+    const ids = f.tracked.get('1:0'), digest = ids.join('-');
+    if (path.startsWith('/api/graph?')) return response({ ...f.state.lastGraph, analysis_revision: revision,
+      membership_digest: digest, tracked_ids: ids });
+    if (path.startsWith('/api/flows?')) {
+      if (fail) { waiting = true; return gate.promise; }
+      const rows = ids.map(id => ({ id, amount: id === 1 ? '15.00' : '10.00' }));
+      return response({ case_id: 1, canvas_id: 0, rows, total: rows.length, size: 50, page: 1,
+        analysis_revision: revision, membership_digest: digest });
+    }
+  });
+  await f.h.run('loadGraph(false)');
+  await f.h.run('trackFlows([2])');
+  f.h.element('#fTracked').checked = true;
+  assert.equal(await f.h.run('doSearch(1)'), true, f.h.element('#resultInfo').title);
+  assert.deepEqual(rows, ['15.00','10.00']);
+  f.h.element('#fKw').value = 'draft'; fail = true;
+  const undo = f.h.element('#btnUndo').onclick(); await flush();
+  assert.ok(waiting, JSON.stringify(f.messages));
+  const held = rows;
+  gate.resolve(response({ detail:'offline' }, 503));
+  assert.equal(await undo, true);
+  assert.deepEqual([...f.state.tracked], [1]);
+  assert.deepEqual([held, rows], [[], []]);
+  assert.match(f.h.element('#resultInfo').title, /请重试/);
+  fail = false;
+  await f.h.run('doSearch(1, { refresh:true })');
+  assert.deepEqual(rows, ['15.00']);
+  const url = new URL(f.h.requests.at(-1).path, 'http://synthetic.local');
+  assert.equal(url.searchParams.get('tracked'), '1'); assert.ok(!url.searchParams.get('kw'));
+  assert.equal(f.h.element('#fKw').value, 'draft');
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, 2);
+  assert.equal(await f.h.element('#btnRedo').onclick(), true);
+  assert.deepEqual(rows, ['15.00','10.00']);
+});
+
+for (const rejection of ['time members','time revision','time missing','time offline','time foreign','time malformed',
+  'edge members','edge revision','edge unrelated','edge missing','row revision','row missing','path revision','path missing','case missing','case retained'])
+test('receipt contradiction: ' + rejection, async () => {
+  const f = editor(), body = deferred(), rows = editorScreen(f);
+  const { state, h, env } = f;
+  state.canvasId = 7; state.canvasName = 'SYN';
+  const revision = 'a'.repeat(32), digest = 'b'.repeat(64);
+  Object.assign(state.lastGraph, { analysis_revision: revision, membership_digest: digest });
+  const missing = rejection.endsWith('missing') && rejection !== 'row missing';
+  const valid = /offline|unrelated|retained|foreign|malformed|row missing/.test(rejection);
+  const next = { ...state.lastGraph, case_id: 1, canvas_id: 7,
+    analysis_revision: rejection.endsWith('revision') ? 'd'.repeat(32) : revision,
+    membership_digest: rejection.endsWith('revision') ? digest : 'c'.repeat(64),
+    tracked_ids: rejection.endsWith('revision') ? [1] : [2] };
+  const hits = [];
+  f.intercept(path => {
+    hits.push(path);
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob: () => body.promise };
+    if (path.startsWith('/api/graph?')) return response(next);
+    if (path === '/api/canvas/investigation/time' || path === '/api/canvas/investigation/paths') {
+      if (rejection.endsWith('foreign')) return response({ ...next, canvas_id: 19 });
+      if (rejection.endsWith('malformed')) return response({ ...next, membership_digest: 'bad' });
+      return missing ? response({ detail:'画布不存在' },404)
+        : valid ? response({ detail:'offline' },503) : response(rejection.startsWith('path')
+          ? { case_id:'1', canvas_id:'7', analysis_revision:next.analysis_revision, paths:[] } : next);
+    }
+    if (path.startsWith('/api/context/1?')) return valid ? response({detail:'流水不存在'},404)
+      : response({ anchor:{id:'1'}, analysis_revision:next.analysis_revision, review:{token:'synthetic'}, rows:[] });
+    if (path === '/api/context/edge') return missing ? response({detail:'画布不存在'},404)
+      : response({ detail: valid ? '所选关系已变更，请刷新图谱后重新打开核对'
+      : rejection.endsWith('revision') ? '图谱依据已更新，请刷新后核对' : '图谱上的关系成员已更新，请刷新后核对' },409);
+    if (path === '/api/canvases/save') return Promise.reject(new Error('lost'));
+    if (path.startsWith('/api/canvases?')) return response(missing ? [] : [{ id: 7, name: 'SYN' }]);
+  });
+  const { file } = await hideExcel(f);
+  if (rejection.startsWith('time') || rejection.startsWith('path')) {
+    env.AbortController = AbortController; env.document.readyState = 'loading';
+    h.element('#investigationDialog').showModal = function () { this.open = true; };
+    h.run(source('canvas-investigation.js'));
+    if (rejection.startsWith('time')) {
+      await env.window.FundsInvestigation.execute('timeWindow');
+      assert.ok(hits.includes('/api/canvas/investigation/time'));
+    } else {
+      let search;
+      h.element('#pathSearch').addEventListener = (_, fn) => { search = fn; };
+      h.element('#pathResults').replaceChildren = () => {};
+      await env.window.FundsInvestigation.execute('findGraphPaths');
+      h.element('#pathSource').value = 'SYN-A'; h.element('#pathTarget').value = 'SYN-B';
+      await search();
+      assert.ok(hits.includes('/api/canvas/investigation/paths'));
+    }
+  } else if (rejection.startsWith('row')) {
+    await h.run('openContext(1)').catch(error => assert.equal(error.status,404));
+    assert.ok(hits.some(path => path.startsWith('/api/context/1?')));
+  } else if (rejection.startsWith('edge')) {
+    await h.run("openContext(null,{view:state.graphView, revision:state.graphView.revision, source:'SYN-A',target:'SYN-B', forward_ids:['1'],reverse_ids:[],analysis_revision:state.lastGraph.analysis_revision,membership_digest:state.lastGraph.membership_digest})")
+      .catch(error => assert.equal(error.status,missing ? 404 : 409));
+    assert.ok(hits.includes('/api/context/edge'));
+  } else {
+    env.window.__collectSnapshot = async () => ({ nodes:[], edges:[] });
+    h.run('caseWorkspace.open()'); h.element('#btnExportCase').onclick();
+    h.element('#caseSaveCanvas').checked = true;
+    await h.element('#caseSubmit').onclick();
+    assert.equal(h.run('caseWorkspace.status().phase'), 'unknown');
+    await h.element('#caseSubmit').onclick();
+    assert.equal(hits.filter(p => p === '/api/canvases/save').length, 1);
+    assert.ok(hits.includes('/api/canvases?case_id=1'));
+    assert.equal(hits.some(p => p.endsWith('/export')), false);
+  }
+  body.resolve(new Blob(['old'])); await file; await flush();
+  assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], valid ? [1,'已开始下载'] : [0,'']);
+  const ids = valid ? [1] : missing ? [] : next.tracked_ids;
+  if (!valid && !missing) assert.equal(state.lastGraph.analysis_revision, next.analysis_revision);
+  assert.deepEqual([...state.tracked], ids); assert.deepEqual(rows(), ids);
+});
+
+function mountSidebar({ h, env, state }, revision) {
+  let change, mount, scroll, inspect;
+  const viewport = h.element('#flowTableScroll');
+  viewport.addEventListener = (type, fn) => { if (type === 'scroll') scroll = fn; };
+  const table = h.element('#flowTbody');
+  table.addEventListener = (name, fn) => { if (name === 'change') change = fn; if (name === 'dblclick') inspect = fn; };
+  h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
+  h.element('#btnFlowOverview').closest = () => null;
+  h.element('#btnFlowDisplay').getAttribute = () => 'false';
+  env.refreshStats = async () => { state.stats = { analysis_revision: revision }; };
+  const create = env.document.createElement;
+  env.document.createElement = tag => Object.assign(create(tag), { append() {} });
+  env.document.createComment = () => ({ replaceWith() {} });
+  for (const key of ['.flow-table-tools', '#flowTableScroll', '#flowHorizontalScroll']) h.element('#tab-search ' + key).before = () => {};
+  const listen = env.window.addEventListener;
+  env.window.addEventListener = (type, fn) => type === 'DOMContentLoaded' ? mount = fn : listen(type, fn);
+  h.run(source('table-workspace.js'));
+  mount();
+  state.stats = { analysis_revision: revision };
+  return { viewport, scroll, change, inspect };
+}
+
+for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committed', 'layout page']) test('sidebar search during membership readback: ' + timing, async () => {
+  const undo = timing.startsWith('undo'), early = timing === 'old page';
+  const committed = timing.endsWith('committed'), layout = timing === 'layout page';
+  const f = editor(), { h, env, state } = f, revision = 'a'.repeat(32);
+  const fileBody = deferred();
+  const sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const painted = deferred(), render = env.renderGraph;
+  let hold = false;
+  env.renderGraph = () => {
+    render();
+    if (layout && hold && state.tracked.size === 1) h.run("layoutJob = { phase:'computing' }");
+    if (state.tracked.size === (layout ? 1 : 2)) painted.resolve();
+  };
+  const writes = [], searches = [];
+  const amounts = ['15.00', '10.00'];
+  if (layout) { amounts.push(...Array(49).fill('1.00')); f.tracked.set('1:0', []); }
+  const { viewport, scroll, change } = mountSidebar(f, revision);
+  f.intercept((path, options) => {
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob: () => fileBody.promise };
+    const ids = f.tracked.get('1:0');
+    const digest = committed || layout ? (ids.join('') || '0').padStart(64, '0') : ids.join('-');
+    const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: digest };
+    if (path === '/api/track/state') {
+      const body = JSON.parse(options.body);
+      writes.push([body.expected_ids, body.desired_ids]);
+      if (hold && writes.length === (undo ? 2 : 1)) {
+        assert.deepEqual(body.expected_ids, ids);
+        if (committed) f.tracked.set('1:0', body.desired_ids);
+        sent.resolve();
+        return receipt.promise.then(() => {
+          if (!committed) f.tracked.set('1:0', body.desired_ids);
+          return response({ ok: true, tracked_ids: body.desired_ids });
+        });
+      }
+    }
+    if (path.startsWith('/api/graph?')) {
+      const reply = response({ ...state.lastGraph, ...scope, tracked_ids: ids });
+      if (hold) { reading.resolve(); return graph.promise.then(() => reply); }
+      return reply;
+    }
+    if (path.startsWith('/api/flows?')) {
+      const params = new URL(path, 'http://synthetic.local').searchParams;
+      const number = Number(params.get('page'));
+      searches.push(layout ? number : params.get('kw'));
+      const rows = amounts.map((amount, index) => ({ id: index + 1, amount }));
+      const page = response({ ...scope, rows: rows.slice((number - 1) * 50, number * 50), total: rows.length, size: 50, page: number });
+      return early && hold ? painted.promise.then(() => page) : page;
+    }
+  });
+  await h.run('loadGraph(false)');
+  await h.element('#btnSearch').onclick();
+  if (undo) await h.run('trackFlows([2])');
+  const excel = committed && await hideExcel(f);
+  hold = true;
+  let command;
+  if (undo) { command = h.element('#btnUndo').onclick(); await sent.promise; }
+  else {
+    h.element('#btnFlowOverview').onclick();
+    const toggle = checked => change({ target: { dataset:{ id:'2' }, checked, matches: () => true }, stopImmediatePropagation() {} });
+    toggle(true); await sent.promise; toggle(false);
+  }
+  if (!early && !committed) { receipt.resolve(); await reading.promise; }
+  if (!undo && !layout) h.element('#btnCloseFlowOverview').onclick();
+  searches.length = 0;
+  let search;
+  if (layout) {
+    graph.resolve(); await painted.promise; await flush();
+    assert.ok(h.run('layoutJob'));
+    Object.assign(viewport, { clientHeight:200, scrollHeight:2000, scrollTop:1800 });
+    scroll(); await flush();
+    h.run('layoutJob = null'); f.event('funds:graph-metric');
+  } else {
+    h.element('#fKw').value = 'SYN';
+    search = h.element('#btnSearch').onclick();
+    h.element('#fKw').value = 'draft';
+    if (early) { assert.equal(searches.length, 1); receipt.resolve(); await reading.promise; }
+    if (!committed) assert.equal(f.membership.awaitingGraph, true);
+    await flush();
+    if (committed) {
+      fileBody.resolve(new Blob(['old'])); await excel.file;
+      assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0, '']);
+      receipt.resolve();
+    } else assert.equal(searches.length, early ? 1 : 0);
+  }
+  hold = false; graph.resolve();
+  await Promise.all([command, search]); await flush();
+  if (f.membership.snapshot().busy) {
+    const settled = deferred();
+    const unsubscribe = f.membership.subscribe(status => { if (!status.busy) settled.resolve(); });
+    await settled.promise; unsubscribe();
+  }
+  if (layout) {
+    assert.deepEqual({ writes, ids:f.tracked.get('1:0'), displayed:[...state.tracked], history:f.history.status().count, searches },
+      { writes:[[[],[2]],[[2],[]]], ids:[], displayed:[], history:2, searches:[1,1] });
+    viewport.scrollTop = 1799; scroll(); await flush();
+    assert.deepEqual(searches, [1,1,2]);
+    assert.equal(writes.length, 2);
+    assert.equal(f.history.status().count, 2);
+    h.element('#btnCloseFlowOverview').onclick();
+    assert.equal(await h.element('#btnUndo').onclick(), true);
+    assert.deepEqual([...state.tracked], [2]);
+    assert.equal(await h.element('#btnRedo').onclick(), true);
+    assert.deepEqual([...state.tracked], []);
+    return;
+  }
+  assert.deepEqual({ writes, ids:f.tracked.get('1:0'), displayed:[...state.tracked], history:f.history.status().count },
+    { writes:[[[1],[1,2]],[[1,2],[1]]], ids:[1], displayed:[1], history:undo ? 1 : 2 });
+  assert.deepEqual(searches, Array((undo ? 1 : 2) + (early || committed ? 1 : 0)).fill('SYN'));
+  assert.equal(h.element('#fKw').value, 'draft');
+  const travel = async (button, ids) => {
+    assert.equal(await h.element(button).onclick(), true);
+    assert.deepEqual([...state.tracked], ids);
+  };
+  if (undo) await travel('#btnRedo', [1,2]);
+  else { await travel('#btnUndo', [1,2]); await travel('#btnRedo', [1]); }
+});
+
+for (const timing of ['Q1 first', 'Q2 first', 'older continuation', 'card before receipt', 'card during read',
+  'card after read', 'undo card during read', 'undo card concurrent',
+  'undo card concurrent page last', 'undo card concurrent page first', 'undo card same page last',
+  'undo card concurrent re-add page last', 'undo card concurrent re-add page first', 'undo old card page last'])
+test('membership command ownership: ' + timing, async () => {
+  const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
+  const { change, inspect, viewport, scroll } = mountSidebar(f, revision);
+  const undo = !timing.startsWith('card'), card = timing.includes('card'), continuation = timing === 'older continuation';
+  const body = deferred(), sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const concurrent = timing.includes('concurrent'), withPage = timing.includes(' page ');
+  const readd = timing.includes('re-add'), oldCard = timing.includes('old card');
+  const first = deferred(), second = deferred(), searches = [], writes = [], painted = [];
+  const graphReads = [], peerWrites = [];
+  const amounts = ['15.00', '10.00'];
+  if (continuation) amounts.push(...Array(49).fill('1.00'));
+  let holding = false, cards = 0;
+  const connect = client => client.intercept((path, options) => {
+    const ids = f.tracked.get('1:0');
+    const delayed = holding && client === f;
+    const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: ids.join('').padStart(64, '0') };
+    if (path.startsWith('/api/export/tracked.xlsx')) {
+      const blob = new Blob([JSON.stringify(ids.map(id => amounts[id - 1]))]);
+      return { ...response({}), blob: () => body.promise.then(() => blob) };
+    }
+    if (path === '/api/track/state') {
+      const { expected_ids, desired_ids } = JSON.parse(options.body);
+      (client === f ? writes : peerWrites).push([expected_ids, desired_ids]);
+      assert.equal(options.method, 'PUT');
+      assert.deepEqual(expected_ids, ids);
+      if (delayed) {
+        if (!oldCard) f.tracked.set('1:0', desired_ids);
+        sent.resolve();
+        return receipt.promise.then(() => response({ ok:true, tracked_ids:desired_ids }));
+      }
+    }
+    if (path.startsWith('/api/graph?')) {
+      const reply = response({ ...client.state.lastGraph, ...scope, tracked_ids: ids });
+      if (client === f) graphReads.push(ids);
+      if (delayed) { reading.resolve(); return graph.promise.then(() => reply); }
+      return reply;
+    }
+    if (path.startsWith('/api/flows?')) {
+      const params = new URL(path, 'http://synthetic.local').searchParams;
+      const page = Number(params.get('page')), key = params.get('kw');
+      const rows = amounts.map((amount, index) => ({ id:index + 1, amount }));
+      if (client === f) searches.push([key, page]);
+      const reply = response({ ...scope, rows:rows.slice((page - 1) * 50, page * 50), total:rows.length, size:50, page });
+      return delayed ? (key === 'Q2' || withPage ? second : first).promise.then(() => reply) : reply;
+    }
+    if (path.startsWith('/api/context/1?')) {
+      cards++;
+      const anchor = { id:'1', amount:'15.00', currency:'CNY', context_relation:'anchor' };
+      const reply = response({ ...scope, anchor, rows:[anchor], review:{ token:'SYN-' + cards } });
+      return delayed ? first.promise.then(() => reply) : reply;
+    }
+  });
+  connect(f);
+  await h.run('loadGraph(false)');
+  await h.element('#btnSearch').onclick();
+  if (undo) await h.run('trackFlows([2])');
+  const { file } = await hideExcel(f);
+  searches.length = 0;
+  graphReads.length = 0;
+  const render = f.env.renderGraph;
+  f.env.renderGraph = (...args) => { painted.push([...state.tracked]); render(...args); };
+  holding = true;
+  let command;
+  if (undo) { command = h.element('#btnUndo').onclick(); await sent.promise; }
+  else {
+    h.element('#btnFlowOverview').onclick();
+    const toggle = checked => change({ target:{ dataset:{ id:'2' }, checked, matches:() => true }, stopImmediatePropagation() {} });
+    toggle(true); await sent.promise; toggle(false);
+    h.element('#btnCloseFlowOverview').onclick();
+  }
+  const openRow = () => inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
+    preventDefault() {}, stopImmediatePropagation() {} });
+  if (card) {
+    if (oldCard) {
+      // The card snapshots the old set while the undo PUT is still in flight.
+      openRow(); await flush();
+      assert.equal(cards, 1);
+      f.tracked.set('1:0', writes[1][1]);
+    }
+    if (withPage) {
+      h.element('#btnSearch').onclick();
+      assert.deepEqual(searches, [[null,1]]);
+    }
+    if (timing !== 'card before receipt') { receipt.resolve(); await reading.promise; }
+    // The pending graph read may already have captured our PUT when a
+    // different window changes the same canvas again.
+    if (readd) {
+      const peer = editor({ sharedTracked:f.tracked });
+      mountSidebar(peer, revision);
+      connect(peer);
+      await peer.h.run('loadGraph(false)');
+      await peer.h.element('#btnSearch').onclick();
+      assert.deepEqual([...peer.state.tracked], [1]);
+      peer.h.element('#btnFlowOverview').onclick();
+      await peer.h.element('#overviewTrackAll').onchange({ target:{ checked:true } });
+      assert.deepEqual([...peer.state.tracked], [1,2]);
+      assert.equal(peer.history.status().count, 1);
+    } else if (concurrent) f.tracked.set('1:0', [2]);
+    if (!oldCard) openRow();
+    await flush();
+    assert.equal(cards, 1);
+    if (timing.endsWith('page first')) { second.resolve(); await flush(); }
+    if (timing !== 'card after read') first.resolve();
+    if (timing.endsWith('page last')) { await flush(); second.resolve(); }
+  } else {
+    const submit = key => { h.element('#fKw').value = key; return h.element('#btnSearch').onclick(); };
+    if (continuation) {
+      Object.assign(viewport, { clientHeight:200, scrollHeight:2000, scrollTop:1800 });
+      scroll(); await flush();
+    } else submit('Q1');
+    submit('Q2');
+    assert.deepEqual(searches, [continuation ? [null,2] : ['Q1',1], ['Q2',1]]);
+    (timing === 'Q2 first' ? second : first).resolve();
+  }
+  await flush();
+  body.resolve(); await file;
+  assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0,'']);
+  const closedBeforeGraph = state.ctx?.closed;
+  if (card && !oldCard && !concurrent && timing !== 'card after read') assert.equal(closedBeforeGraph, true);
+  if (timing === 'Q1 first') { second.resolve(); await flush(); }
+  holding = false; receipt.resolve(); graph.resolve();
+  await command; await flush();
+  if (f.membership.snapshot().busy) {
+    const done = deferred();
+    const unsubscribe = f.membership.subscribe(status => { if (!status.busy) done.resolve(); });
+    await done.promise; unsubscribe();
+  }
+  first.resolve(); second.resolve(); await flush();
+  if (concurrent) {
+    const expected = readd ? [1,2] : [2];
+    assert.deepEqual(writes, [[[1],[1,2]],[[1,2],[1]]]);
+    if (readd) assert.deepEqual(peerWrites, [[[1],[1,2]]]);
+    assert.deepEqual(f.tracked.get('1:0'), expected);
+    assert.equal(f.history.status().count, 0);
+    assert.deepEqual([...state.tracked], expected);
+    assert.deepEqual(painted, [expected]);
+    assert.deepEqual(graphReads, [[1],expected]);
+    assert.equal(closedBeforeGraph, true);
+    return;
+  }
+  if (oldCard || timing === 'undo card same page last') {
+    assert.deepEqual(painted, [[1]]);
+    assert.deepEqual(graphReads, [[1]]);
+  }
+  assert.deepEqual({ writes, stored:f.tracked.get('1:0'), shown:[...state.tracked], history:f.history.status().count },
+    { writes:[[[1],[1,2]],[[1,2],[1]]], stored:[1], shown:[1], history:undo ? 1 : 2 });
+  if (card) {
+    assert.equal(state.ctx.closed, true);
+    openRow(); await flush();
+    assert.equal(state.ctx.phase, 'ready');
+    assert.equal(state.ctx.data.review.token, 'SYN-2');
+    h.run('closeContext()');
+    assert.equal(writes.length, 2);
+  } else {
+    assert.deepEqual(searches.slice(2), [['Q2',1]]);
+    assert.equal(h.element('#fKw').value, 'Q2');
+    assert.equal(h.element('#queryState').textContent, '已应用');
+  }
+  await h.element('#btnExportXlsx').onclick();
+  assert.equal(h.downloads.length, 1);
+  assert.deepEqual(JSON.parse(await h.objectUrls.at(-1).blob.text()), ['15.00']);
+  const travel = undo ? ['Redo'] : ['Undo','Undo','Redo','Redo'];
+  for (const [index, button] of travel.entries()) {
+    assert.equal(await h.element('#btn' + button).onclick(), true);
+    assert.equal(writes.length, 3 + index);
+    assert.deepEqual([...state.tracked], index % 2 ? [1] : [1,2]);
+  }
+});
+
+// Hold the first row refresh until the card is open, then let the queued
+// reversal or an external change invalidate its two-member ticket.
+for (const timing of ['before receipt', 'during read', 'after read', 'external conflict', 'external offline'])
+test('field refusal during local reversal: ' + timing, async () => {
+  const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
+  const external = timing.startsWith('external');
+  const { change, inspect } = mountSidebar(f, revision);
+  const sent = deferred(), firstPut = deferred(), refreshing = deferred(), rows = deferred();
+  const reversed = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const body = deferred(), refusal = deferred(), writes = [], checks = [];
+  const scope = { source_id:'2'.repeat(32), sha256:'b'.repeat(64), parser_version:'funds-trace-table-v87',
+    member_path:'table.csv', source_row:2, header_row:1 };
+  f.intercept((path, options) => {
+    const ids = f.tracked.get('1:0');
+    const basis = { case_id:1, canvas_id:0, analysis_revision:revision, membership_digest:ids.join('').padStart(64,'0') };
+    const anchor = { id:'1', amount:'15.00', currency:'CNY', context_relation:'anchor' };
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob:() => body.promise };
+    if (path === '/api/track/state') {
+      const { expected_ids, desired_ids } = JSON.parse(options.body);
+      writes.push([expected_ids, desired_ids]);
+      assert.deepEqual(expected_ids, ids);
+      if (external && writes.length === 2) {
+        f.tracked.set('1:0', [2]);
+        reversed.resolve();
+        return receipt.promise.then(() => timing === 'external conflict'
+          ? response({ detail:'画布追踪已变更，请刷新后重试' },409) : response({ detail:'服务暂不可用' },503));
+      }
+      f.tracked.set('1:0', desired_ids);
+      (writes.length === 1 ? sent : reversed).resolve();
+      return (writes.length === 1 ? firstPut : receipt).promise.then(() => response({ tracked_ids:desired_ids, ok:true }));
+    }
+    if (path.startsWith('/api/graph?')) {
+      const result = response({ ...state.lastGraph, ...basis, tracked_ids:ids });
+      if (writes.length === 2) { reading.resolve(); return graph.promise.then(() => result); }
+      return result;
+    }
+    if (path.startsWith('/api/flows?')) {
+      const result = response({ ...basis, page:1, size:50, total:2, rows:[{ id:1, amount:'15.00' }, { id:2, amount:'10.00' }] });
+      if (writes.length === 1) { refreshing.resolve(); return rows.promise.then(() => result); }
+      return result;
+    }
+    if (path.startsWith('/api/context/1?')) return response({ ...basis, anchor, rows:[anchor], review:{ token:'SYN-field' } });
+    if (path.startsWith('/api/context/1/record/1?')) return response({ originals:[{ citation_scope:scope,
+      source_row:2, member_path:'table.csv', cells:[{ column:3, header:'对方账号', value:'SYN-B' }] }] });
+    if (path === '/api/context/1/record/1/verify') {
+      checks.push([options.method, options.headers['X-FundsTrace-Review'], JSON.parse(options.body)]);
+      return refusal.promise.then(() => response({ detail:'图谱上的关系成员已更新，请重新打开核对' },409));
+    }
+  });
+  await h.run('loadGraph(false)'); await h.element('#btnSearch').onclick();
+  h.element('#btnFlowOverview').onclick();
+  const toggle = checked => change({ target:{ dataset:{ id:'2' }, checked, matches:() => true }, stopImmediatePropagation() {} });
+  toggle(true); await sent.promise; toggle(false);
+  h.element('#btnCloseFlowOverview').onclick();
+  firstPut.resolve(); await refreshing.promise;
+  assert.deepEqual([...state.tracked], [1,2]);
+  const { file } = await hideExcel(f);
+  inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
+    preventDefault() {}, stopImmediatePropagation() {} });
+  await flush();
+  assert.equal(state.ctx.phase, 'ready');
+  await h.run("openContextRecord('1', {focus(){}})");
+  assert.match(h.element('#ctxDetailContent').innerHTML, /核证所引原列/);
+  h.element('#ctxFieldCandidate').value = 'account';
+  h.element('#ctxFieldColumn').value = '3';
+  h.element('#ctxFieldColumn').onchange();
+  h.element('#ctxVerifyField').isConnected = h.element('#ctxFieldStatus').isConnected = true;
+  rows.resolve(); await reversed.promise;
+  if (!external && timing !== 'before receipt') { receipt.resolve(); await reading.promise; }
+  const check = h.element('#ctxVerifyField').onclick();
+  if (timing !== 'after read') {
+    refusal.resolve(); await flush();
+    assert.equal(state.ctx.closed, true);
+  }
+  body.resolve(new Blob(['old'])); await file;
+  assert.deepEqual([h.downloads.length,h.element('#exportFeedback').textContent], [0,'']);
+  receipt.resolve(); graph.resolve();
+  const done = deferred();
+  const unsubscribe = f.membership.subscribe(status => { if (!status.busy) done.resolve(); });
+  await done.promise; unsubscribe();
+  refusal.resolve(); await check; await flush();
+  assert.deepEqual(checks, [['POST','SYN-field',{ case_id:1, canvas_id:0, analysis_revision:revision,
+    candidate:'account', citation:{ ...scope, column:3 } }]]);
+  assert.equal(state.ctx.closed, true);
+  assert.deepEqual(writes, [[[1],[1,2]],[[1,2],[1]]]);
+  if (external) {
+    assert.deepEqual(f.tracked.get('1:0'), [2]);
+    assert.deepEqual([...state.tracked], [2]);
+    assert.equal(f.history.status().count, 0);
+    assert.equal(f.membership.awaitingGraph, false);
+    return;
+  }
+  assert.deepEqual(f.tracked.get('1:0'), [1]);
+  assert.deepEqual([...state.tracked], [1]);
+  assert.equal(f.history.status().count, 2);
+  for (const [index, button] of ['Undo','Undo','Redo','Redo'].entries()) {
+    assert.equal(await h.element('#btn' + button).onclick(), true);
+    assert.deepEqual([...state.tracked], index % 2 ? [1] : [1,2]);
+    assert.equal(writes.length, 3 + index);
+  }
+  assert.equal(checks.length, 1);
 });

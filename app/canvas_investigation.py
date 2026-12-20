@@ -399,10 +399,15 @@ def _resolve_account(token, metadata):
             if token in {item.get("display_account"), item.get("account_number"), *item.get("cards", [])}}
 
 
-def _resolution_metadata(case_id):
+def _resolution_metadata(body):
     from . import event_resolution, analysis_snapshot, funds_projection
+    from .services import trace_review
+    case_id = body.case_id
     resolution = evidence_resolution.summary(case_id)
     return {"analysis_revision": analysis_snapshot.revision(case_id),
+            # Windows and paths can hide a same-size replacement. Compare the
+            # full canvas under the same read lock as the scoped result.
+            "membership_digest": trace_review.canvas_membership(case_id, body.canvas_id),
             "case_event_summary": event_resolution.summary(case_id),
             "statistics_policy": funds_projection.POLICY,
             "resolution_revision": resolution["revision"] if resolution is not None else None}
@@ -445,6 +450,9 @@ def _graph(rows, mirrors, by_id):
 
 
 def time_projection(body, *, ledger_display=False):
+    from .services import book_scope
+    if books := book_scope.active:
+        books.require_projection(body.case_id, body.canvas_id)
     rows, selected, mirrors, summary, date_only = _load(body, timeline=True)
     if body.until is not None:
         # The canvas's source postings the frame leaves out for the same reason.
@@ -469,7 +477,7 @@ def time_projection(body, *, ledger_display=False):
     for edge in edges:
         edge["source_display_account"] = _display_account(edge["source"], metadata)
         edge["target_display_account"] = _display_account(edge["target"], metadata)
-    policy = _resolution_metadata(body.case_id)
+    policy = _resolution_metadata(body)
     timeline = defaultdict(list)
     for row in eligible:
         # One clock basis only: the selection's records then compare with each other.
@@ -673,7 +681,7 @@ def paths(body):
             "limits": {"max_hops": body.max_hops, "max_paths": body.max_paths, "search_steps": min(examined, MAX_SEARCH_STEPS),
                        "max_search_steps": MAX_SEARCH_STEPS, "max_search_states": MAX_SEARCH_STATES,
                        "max_canvas_flows": MAX_FLOWS},
-            **_resolution_metadata(body.case_id),
+            **_resolution_metadata(body),
             "semantics": "simple_directed_paths; same_currency; " +
                          ("strictly_increasing_transit_ledger_times; " if chronological else "topological_only; ") +
                          "relationship_amounts_are_not_principal; separate_recorded_book_first_exit_attribution"}

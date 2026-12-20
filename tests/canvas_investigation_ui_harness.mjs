@@ -132,12 +132,51 @@ function fixture() {
 // tests/time_playback_harness.mjs drives this fixture with public API responses.
 export { fixture, flush };
 
+for (const fail of [false, true]) test('opening follows the time window through its visible subset, failure=' + fail, async () => {
+  const h = fixture();
+  h.state.presentation.timeWindow = { end: time1 };
+  let visible, finished = false;
+  h.env.renderGraph = () => {
+    const projected = h.api.displayGraph(h.state.lastGraph);
+    visible = h.api.scopeGraph({ nodes: projected.nodes.slice(0, 1), edges: [] }, projected);
+  };
+  h.env.renderGraph();
+  const opening = h.api.waitForOpeningProjection().then(() => { finished = true; });
+  await flush();
+  assert.equal(finished, false);
+  h.respond(0); await flush();
+  assert.equal(finished, false);
+  assert.deepEqual(h.calls.map(call => call.path), ['/api/canvas/investigation/time', '/api/graph/view']);
+  if (fail) {
+    h.reject(1);
+    await assert.rejects(opening, /synthetic unavailable/);
+    assert.equal(visible.nodes.length, 0);
+  } else {
+    h.respond(1, { nodes: [{ account: 'A' }], edges: [] });
+    await opening;
+    assert.equal(visible.nodes[0].account, 'A');
+  }
+  assert.equal(h.calls.length, 2);
+});
+
+test('opening rejects a late time projection after A-B-A', async () => {
+  const h = fixture();
+  h.state.presentation.timeWindow = { end: time1 };
+  h.render();
+  const opening = h.api.waitForOpeningProjection();
+  h.rebind(2); h.rebind(1);
+  h.respond(0);
+  await assert.rejects(opening);
+  assert.equal(h.currentVisible().nodes.length, 0);
+});
+
 test('bounded display remains empty while pending or failed and only an explicit retry sends another request', async () => {
   const h = fixture(), original = JSON.stringify(h.state.lastGraph);
   h.state.presentation.timeWindow = { start: '', end: time1, includeUndated: false };
   for (let i = 0; i < 3; i++) assert.equal(h.api.displayGraph(h.state.lastGraph).edges.length, 0);
   assert.equal(h.calls.length, 1); assert.equal(h.calls[0].body.end, time1);
   h.reject(0); await flush();
+  await assert.rejects(h.api.waitForOpeningProjection(), /synthetic unavailable/);
   for (let i = 0; i < 4; i++) { h.api.sync(); assert.equal(h.api.displayGraph(h.state.lastGraph).nodes.length, 0); }
   assert.equal(h.calls.length, 1, 'a persistent read error must not trigger an automatic retry loop');
   assert.match(h.element('investigationScope').textContent, /synthetic unavailable/);
