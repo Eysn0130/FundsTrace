@@ -747,7 +747,10 @@ def graph(case_id: int, canvas_id: int = 0, response: Response = None,
 
 @app.post("/api/canvas/investigation/time")
 def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
-    with db._lock:
+    # Reopening a saved time window is part of the workbench's first screen.
+    # The binding, observed rows and resulting totals must share its snapshot.
+    from . import analysis_snapshot
+    with analysis_snapshot.case_read_snapshot(body.case_id):
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
         return canvas_investigation.time_projection(

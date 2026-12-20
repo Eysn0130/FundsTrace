@@ -89,6 +89,31 @@ def test_cold_workbench_reads_committed_canvases_and_facts_during_write(client, 
     assert client.get(stats).json()["analysis_revision"] != data[stats]["analysis_revision"]
 
 
+def test_time_filtered_opening_reads_the_committed_canvas_without_waiting_for_a_writer(client, make_case):
+    cid = make_case("SYN time-limited opening")
+    register(client, cid, book("ledger.csv", [
+        _line("09:00:00", OURS, THEIRS, "贷", 100, 100),
+        _line("10:00:00", OURS, THEIRS, "借", 40, 60),
+    ]))
+    named = create_canvas(client, cid, "SYN filtered")
+    ids = [row["id"] for row in db.q("select id from flows where case_id=? order by trade_time", [cid])]
+    client.post("/api/track", json={"case_id": cid, "canvas_id": named, "flow_ids": ids}).raise_for_status()
+    body = {"case_id": cid, "canvas_id": named, "start": "2041-03-02T09:30:00", "include_undated": False}
+    url = "/api/canvas/investigation/time"
+    old = analysis_snapshot.revision(cid)
+    with ThreadPoolExecutor(1) as pool:
+        with db.import_transaction(single_thread=True):
+            db.x("delete from tracked_flows where case_id=? and canvas_id=?", [cid, named])
+            analysis_snapshot.invalidate(cid)
+            response = pool.submit(client.post, url, json=body).result(timeout=10).raise_for_status().json()
+            assert response["analysis_revision"] == old
+            assert [(row["id"], row["amount"]) for row in response["flows"]] == [(str(ids[1]), "40.00")]
+    current = client.post(url, json=body).raise_for_status().json()
+    assert current["analysis_revision"] != old and current["flows"] == []
+    other = make_case("SYN unrelated window")
+    assert client.post(url, json={**body, "case_id": other}).status_code == 404
+
+
 def test_canvas_read_rejects_another_case_and_a_withdrawn_canvas(client, make_case):
     cid, other = make_case("SYN owner"), make_case("SYN other")
     named = create_canvas(client, cid, "SYN private")
