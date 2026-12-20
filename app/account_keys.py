@@ -73,22 +73,48 @@ def _splits(value):
     return tuple(sorted(places))
 
 
+_NAMED_SPELLINGS = """select payer_account a,trim(payer_name) n from flows where case_id=?
+            union all select payee_account,trim(payee_name) from flows where case_id=?
+            union all select self_account,trim(self_name) from flows where case_id=?"""
+
+
 def _spellings(case_id):
     """``{spelling: {name written with it}}`` for the account and card spellings of the case."""
-    rows = db.q_raw("""select a raw,list(distinct n) filter (where coalesce(n,'')<>'') stated from (
-            select payer_account a,trim(payer_name) n from flows where case_id=?
-            union all select payee_account,trim(payee_name) from flows where case_id=?
-            union all select self_account,trim(self_name) from flows where case_id=?
+    rows = db.q_raw(f"""select a raw,list(distinct n) filter (where coalesce(n,'')<>'') stated from (
+            {_NAMED_SPELLINGS}
             union all select own_card,null from flow_source_cards where case_id=?
             union all select own_account,null from flow_source_cards where case_id=?)
         where coalesce(a,'')<>'' group by a""", [case_id] * 5)
     return {row["raw"]: set(row["stated"] or ()) for row in rows}
 
 
+def conflicting_spelling_cases():
+    """Stored aliases may predate the holder check even on a case with no ledger folds."""
+    from .account_identity import _holder_conflict
+
+    for row in db.q_raw("select distinct case_id from account_spellings"):
+        case_id = row["case_id"]
+        # Only examine names attached to an existing alias or its target.
+        # The target itself need not be a written spelling.
+        groups = db.q_raw(f"""with aliases as (
+                select raw,account from account_spellings where case_id=?
+                union select account,account from account_spellings where case_id=?)
+            select list(distinct n) stated from ({_NAMED_SPELLINGS}) names
+            join aliases on a=raw where coalesce(n,'')<>''
+            group by account having count(distinct n)>1""", [case_id] * 5)
+        if any(_holder_conflict(group["stated"]) for group in groups):
+            yield case_id
+
+
 def _clusters(spellings):
     """The spellings of one key that join: ``[[spelling]]``, each list one account."""
+    from .account_identity import _holder_conflict
+
     def fits(raw, cluster):
-        return all(not names[raw] or not names[other] or names[raw] & names[other] for other in cluster)
+        # A common name cannot cancel a contradictory holder on either
+        # spelling. Keep the existing overlap requirement for named pairs.
+        return all((not names[raw] or not names[other] or names[raw] & names[other])
+                   and not _holder_conflict(names[raw] | names[other]) for other in cluster)
 
     names = spellings
     split = defaultdict(list)

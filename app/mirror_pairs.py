@@ -87,7 +87,8 @@ from .table_import import _ISO_CURRENCIES
 # v41: require the complete posting order and recheck directory carrier identities.
 # v42: compare directory aliases and declared orders on both sides before folding.
 # v43: recheck the full book, including ordinary tables and orders outside the time cut.
-POLICY = "ledger-mirror-pairs-v43"
+# v44: compare scoped physical order declarations and rebind manual pairs after a split.
+POLICY = "ledger-mirror-pairs-v44"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -4029,6 +4030,19 @@ def _standing_facts(case_id):
     return facts, rows
 
 
+def standing_constraints(case_id):
+    """Pair constraints on current observations, before any proposed ledger fold.
+
+    Use the same replay as the review modal (including replacements and
+    re-bound sources). Projecting onto representatives first can erase a
+    separation when two different pairs then have the same key.
+    """
+    facts, _ = _standing_facts(case_id)
+    for pair, (relation, _) in facts.items():
+        left, right = sorted(pair)
+        yield left, right, relation
+
+
 def _applies(pair, fact, rows, decisions, classes=None):
     """The two records through which a standing fact applies now, else None.
 
@@ -4175,8 +4189,19 @@ def _card_names(case_id, links):
     owners = defaultdict(set)
     if not links:
         return owners, {}
-    for row in db.q_raw(f"""select distinct self_account,trim(self_name) own_name from {db.case_flows(case_id)}
-            where case_id=? and coalesce(trim(self_name),'')<>''""", [case_id]):
+    # A ledger comparison uses the aliases decided here. Counting owners after that
+    # comparison can make a name unique only while the resulting alias is absent.
+    # Keep typed endpoints, spellings and unambiguous card links stated by the sources.
+    for row in db.q_raw(f"""with tied as (
+            select card,min(account) account from card_account_bindings
+            where case_id=? group by card having count(distinct account)=1)
+        select distinct coalesce(e.entity_id,t.account,s.account,f.self_account) self_account,
+            trim(f.self_name) own_name
+        from {db.case_source_flows(case_id)} f
+        left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        left join tied t on t.card=coalesce(s.account,f.self_account)
+        where coalesce(trim(f.self_name),'')<>''""", [case_id]):
         owners[row["own_name"]].add(row["self_account"])
     ids = sorted({flow_id for pair in links for flow_id in pair})
     cards = sorted({card for card, _ in links.values()})
@@ -4237,27 +4262,8 @@ def _judged_cards(case_id):
     return before != set(found)
 
 
-def rebuild(case_id):
-    """Replace this case's pairs and pending groups inside the caller's transaction.
-
-    Returns True when the stored pairs or group verdicts changed.
-    """
-    # Spellings of one number are read as one account (F15), and the card
-    # aliases the user's answers state come next: they decide on which
-    # relation the records of those answers now stand.
-    from . import account_keys
-    aliased = account_keys.refresh(case_id)
-    aliased = _judged_cards(case_id) or aliased
-    # The user's facts about pairs of records apply before the rules, for as
-    # long as both records of a pair are present, whatever is imported or
-    # withdrawn around them (a later import can make a rule applicable to
-    # records the user already judged):
-    # "same" locks the pair as one transfer and keeps both records out of the
-    # rules and of other groups; "separate" keeps the two from pairing with
-    # each other under any rule, while each may still pair with other records.
-    # Pairs without a fact follow the rules, or are registered for judgment.
-    classes = _Classes(case_id)
-    facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
+def _judged_pairs(case_id, classes, facts, rows, decisions):
+    """Apply current facts to both sides and choose the observations for the group."""
     locked, judged, held, apart, same = [], [], set(), set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = _applies(pair, fact, rows, decisions, classes)
@@ -4282,6 +4288,69 @@ def rebuild(case_id):
         order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
+    return locked, judged, held, apart
+
+
+def _insert_groups(case_id, groups):
+    sources = _sources(case_id, {member for group in groups for member in group["members"]})
+    if groups:
+        rows = [(group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
+                 hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
+                                                  for source in sorted(sources.get(flow_id, ()))),
+                                           default=str).encode()).hexdigest()[:32],
+                 group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False), group["verdict"])
+                for group in groups]
+        columns = [list(column) for column in zip(*rows)]
+        # One statement over parallel arrays: executemany writes row by row.
+        db.x("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
+                location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
+                select ?,unnest(?::varchar[]),'same_pair','same_transfer','["same","separate"]',unnest(?::boolean[]),
+                    unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::smallint[]),
+                    unnest(?::varchar[]),?,unnest(?::varchar[])""",
+             [case_id, *columns[:7], POLICY, columns[7]])
+        members = [(flow_id, group["key"], group["sides"][flow_id]) for group in groups for flow_id in group["members"]]
+        db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*members))])
+
+
+def _insert_pairs(case_id, found):
+    if found:
+        values = [(folded, kept, kept, rule) for kept, folded, rule in found]
+        values += [(kept, kept, folded, rule) for kept, folded, rule in found]
+        db.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule)
+                select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*values))])
+
+
+def rebuild(case_id):
+    """Replace this case's pairs and pending groups inside the caller's transaction.
+
+    Returns True when the stored pairs or group verdicts changed.
+    """
+    # Spellings of one number are read as one account (F15), and the card
+    # aliases the user's answers state come next: they decide on which
+    # relation the records of those answers now stand.
+    from . import account_identity, account_keys, event_resolution
+    aliased = account_keys.refresh(case_id)
+    if _judged_cards(case_id):
+        aliased = True
+        # Identities read under the former aliases no longer fit the records: what was derived
+        # under them is derived again with each record as written, until the case is read.
+        if account_identity.readings_changed(case_id):
+            event_resolution.rebuild(case_id, force_full=True)
+            return True
+    # The user's facts about pairs of records apply before the rules, for as
+    # long as both records of a pair are present, whatever is imported or
+    # withdrawn around them (a later import can make a rule applicable to
+    # records the user already judged):
+    # "same" locks the pair as one transfer and keeps both records out of the
+    # rules and of other groups; "separate" keeps the two from pairing with
+    # each other under any rule, while each may still pair with other records.
+    # Pairs without a fact follow the rules, or are registered for judgment.
+    classes = _Classes(case_id)
+    facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
+    locked, judged, held, apart = _judged_pairs(case_id, classes, facts, rows, decisions)
     withheld = set()
     short_order, long_order = defaultdict(list), defaultdict(list)
     balance_conflicts = set()
@@ -4314,42 +4383,18 @@ def rebuild(case_id):
     found += closed
     groups = [group for group in groups if group["key"] not in settled]
     del classes
-    sources = _sources(case_id, {member for group in groups for member in group["members"]})
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
     db.x("delete from mirror_group_members where case_id=?", [case_id])
-    if groups:
-        rows = [(group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
-                 hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
-                                                  for source in sorted(sources.get(flow_id, ()))),
-                                           default=str).encode()).hexdigest()[:32],
-                 group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False), group["verdict"])
-                for group in groups]
-        columns = [list(column) for column in zip(*rows)]
-        # One statement over parallel arrays: executemany writes row by row.
-        db.x("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
-                location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
-                select ?,unnest(?::varchar[]),'same_pair','same_transfer','["same","separate"]',unnest(?::boolean[]),
-                    unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::smallint[]),
-                    unnest(?::varchar[]),?,unnest(?::varchar[])""",
-             [case_id, *columns[:7], POLICY, columns[7]])
-        members = [(flow_id, group["key"], group["sides"][flow_id]) for group in groups for flow_id in group["members"]]
-        db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
-                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
-             [case_id, *map(list, zip(*members))])
+    _insert_groups(case_id, groups)
     changed_groups = stored_groups != {(group["key"], group["verdict"]) for group in groups}
     before = {(row["flow_id"], row["kept_id"], row["peer_id"], row["rule"]) for row in db.q_raw(
         "select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=?", [case_id])}
     after = {(folded, kept, kept, rule) for kept, folded, rule in found} | {
         (kept, kept, folded, rule) for kept, folded, rule in found}
     db.x("delete from mirror_pairs where case_id=?", [case_id])
-    if found:
-        values = [(folded, kept, kept, rule) for kept, folded, rule in found]
-        values += [(kept, kept, folded, rule) for kept, folded, rule in found]
-        db.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule)
-                select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
-             [case_id, *map(list, zip(*values))])
+    _insert_pairs(case_id, found)
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
     if before != after:
@@ -4384,11 +4429,29 @@ def _closed_side_folds(case_id, groups, found, classes, apart, disputed):
     return _keeping(proofs, classes), settled
 
 
+_WAITING = "waiting-for-ledger"
+
+
+def defer_rebuild(case_id):
+    """Retire dependent results without making startup run the full mirror search."""
+    for table in ("mirror_pairs", "mirror_group_members", "mirror_groups"):
+        db.x(f"delete from {table} where case_id=?", [case_id])
+    db.x("insert or replace into mirror_state(case_id,policy) values (?,?)", [case_id, _WAITING])
+
+
+def resume_retired(case_id):
+    """A failed attempt rolls back to the deferred marker in the caller's transaction."""
+    if db.q_raw("select 1 from mirror_state where case_id=? and policy=?", [case_id, _WAITING]):
+        return rebuild(case_id)
+    return False
+
+
 def ensure():
     """Startup: compute pairs for cases written before this policy existed."""
     from . import analysis_snapshot
     stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
-        where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
+        where coalesce(m.policy,'') not in (?,?) and exists(select 1 from flows f where f.case_id=c.id)""",
+                     [POLICY, _WAITING])
     if stale:
         # One case per transaction: a startup stopped midway keeps the cases
         # already done, and the next start continues with the rest.
@@ -4647,7 +4710,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from datetime import datetime, timezone
     from uuid import uuid4
     from fastapi import HTTPException
-    from . import analysis_snapshot
+    from . import analysis_snapshot, same_side_pairs
     # Refusals the modal explains (or that point to a pair answer) are
     # service errors: v1 passes their code and message through, while it
     # rewrites an HTTP 409 detail into a generic message.
@@ -4759,7 +4822,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
                  for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
         decision_id = decision_ids[0]
-        rebuild(case_id)
+        same_side_pairs.rebuild_after_decision(case_id, named, previous_mirror=standing)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
         from .services import tracing
@@ -4994,12 +5057,11 @@ def fact_groups(case_id, flow_ids):
                 # open same-side pair): only the later answer holds until they
                 # are judged one; then both say the same and neither is dormant.
                 target = frozenset(classes.rep(flow_id) for flow_id in pair)
-                if any(len(classes.of(flow_id)) > 1 for flow_id in pair) and (
-                        len(target) < 2 or mapped.get(target, (None,))[0] != relation
-                        or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
-                    group["facts"]["dormant"] = SAME_SIDE_DORMANT
+                if any(len(classes.of(flow_id)) > 1 for flow_id in pair):
+                    if (len(target) < 2 or mapped.get(target, (None,))[0] != relation
+                            or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
+                        group["facts"]["dormant"] = SAME_SIDE_DORMANT
                 elif (relation == "same" and not any(row["confirmed"] for row in members)
-                      and all(members[0][key] == members[1][key] for key in ("raw_payer_account", "raw_payee_account"))
                       and _applies(pair, facts[pair], rows, decisions, classes) is None):
                     group["facts"]["dormant"] = "两侧账号已无法唯一对应，原同笔认定暂不生效，两条记录分别计数"
                 result.append(group)

@@ -311,18 +311,130 @@ def declared_references(case_id, flow_ids):
     return found
 
 
-def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+def _independent_mirrors(case_id, affected, decisions):
+    """Reproject the original answers onto the split books. No rule search at startup."""
+    from . import mirror_pairs
+    if not decisions:
+        return [], []
+    # A split changes neither source admission nor original amounts.
+    # Use the narrow keys of the original observations (including
+    # rebound sources) and their current classes. Source admission cannot
+    # change on a split. Only a matched cancellation can suppress an
+    # otherwise financial posting; avoid planning that join for every case.
+    classes = mirror_pairs._Classes(case_id)
+    members = {member for answer in decisions.values() for flow in answer["sides"] for member in classes.of(flow)}
+    keys = {r["id"]: r for r in db.q_raw("""
+        select * from retiring_ledger_keys(?,?) where id in (select unnest(?::bigint[]))""",
+        [case_id, sorted(members), sorted(members)])}
+    cancelled = db.q_raw("""select 1 from import_records where case_id=? and disposition='cancelled'
+                            and reason_code='matched_cancellation' limit 1""", [case_id])
+    if cancelled:
+        active = db.q_raw(f"""select id from {db.case_source_flows(case_id)}
+                              where id in (select unnest(?::bigint[]))""", [sorted(keys)])
+        keys = {r["id"]: keys[r["id"]] for r in active}
+    rows = {}
+    for row in db.q_raw(f"""
+            select f.id,f.amount,f.currency,f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.payer_account raw_payer_account,f.payee_account raw_payee_account,
+                f.amount>0 and f.currency in {mirror_pairs._CURRENCIES_SQL} and f.trade_time is not null valid,
+                exists(select 1 from event_members e where e.case_id=f.case_id and e.flow_id=f.id
+                       and e.status='confirmed') confirmed
+            from flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))""",
+            [case_id, sorted(keys)]):
+        row.update(keys[row["id"]])
+        payer, payee = row["payer_account"], row["payee_account"]
+        row["shaped"] = bool(row["valid"] and payer and payee and payer != payee
+                             and row["self_account"] in (payer, payee))
+        row["basis"] = "utc" if row["trade_time_utc"] is not None else "unqualified"
+        rows[row["id"]] = row
+    facts = {pair: fact for pair, fact in mirror_pairs.pair_facts(case_id, decisions, rows).items()
+             if pair <= rows.keys() and all(set(classes.of(flow)) <= rows.keys() for flow in pair)}
+    facts, rows, decisions = mirror_pairs._onto_representatives(case_id, facts, rows, decisions, classes)
+    changed = {classes.rep(flow) for flow in affected}
+    facts = {pair: fact for pair, fact in facts.items() if not changed.isdisjoint(pair)
+             and decisions[fact[1]]["actor"] == "user"}
+    groups, judged, _, _ = mirror_pairs._judged_pairs(case_id, classes, facts, rows, decisions)
+    return groups, mirror_pairs._keeping(judged, classes)
+
+
+def retire_ledger_folds(case_id, *, recheck_mirrors=False):
+    """Detach dependent representatives without running the case-wide
+    comparison on the startup connection. Keep the original judgments.
+    The worker replays the split books before publishing new identities.
+    """
+    # Only an endpoint previously translated from another member or
+    # supplied by a folded posting changes on the split. A payment on the
+    # surviving key can have its own, independent two-sided proof.
+    from . import mirror_pairs
+    decisions = mirror_pairs._decisions(case_id)
+    originals = sorted({flow for item in decisions.values() for flow in item["sides"]})
+    affected = {row["id"] for row in db.q_raw("""
+        with displaced as (select member from ledger_identities where case_id=$cid)
+        select id from retiring_ledger_keys($cid,$originals) k where
+            k.self_account in (select member from displaced)
+            or k.payer_account in (select member from displaced)
+            or k.payee_account in (select member from displaced)
+            or k.id in (select flow_id from ledger_leg_folds where case_id=$cid and held is null)""",
+        {"cid": case_id, "originals": originals})}
+    # A same-side class can include a second, independently judged
+    # equivalence. Replay that reader only for overlapping classes. Pure
+    # ledger copies can be detached directly.
+    removed = db.q_raw("""delete from same_side_folds where case_id=? and kept_id in (
+            select s.kept_id from same_side_folds s join ledger_leg_folds l
+              on l.case_id=s.case_id and l.flow_id=s.flow_id
+            where s.case_id=? and l.held is null) returning flow_id""", [case_id, case_id])
+    affected.update(row["flow_id"] for row in removed)
+    ids = sorted(affected)
+    if ids and db.q_raw("""select 1 from event_members where case_id=? and flow_id in
+            (select unnest(?::bigint[])) limit 1""", [case_id, ids]):
+        _rebuild_events(case_id, force_full=True)
+    if removed and db.q_raw("""select 1 from same_side_group_members where case_id=?
+            and flow_id in (select unnest(?::bigint[])) limit 1""", [case_id, [r["flow_id"] for r in removed]]):
+        from . import same_side_pairs
+        same_side_pairs.rebuild(case_id)
+    if recheck_mirrors:
+        # Retire obsolete automatic proofs before the first read. Reapply
+        # only independent user answers here. Complete competition belongs
+        # on the per-case worker, even when no identities were joined.
+        mirror_pairs.defer_rebuild(case_id)
+        affected.update(originals)
+    if not affected:
+        return
+    # Touching a displaced number does not necessarily depend on its alias.
+    # Recheck after the same-side split, before retiring the rest as whole pairs.
+    restored, pairs = _independent_mirrors(case_id, affected, decisions)
+    affected.update(flow for a, b, _ in pairs for flow in (a, b))
+    affected.update(flow for group in restored for flow in group["members"])
+    ids = sorted(affected)
+    db.x("""delete from mirror_pairs where case_id=$cid and
+          (flow_id in (select unnest($ids::bigint[])) or peer_id in (select unnest($ids::bigint[])))""",
+         {"cid": case_id, "ids": ids})
+    groups = [row["group_key"] for row in db.q_raw("""select distinct group_key from mirror_group_members
+        where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids])]
+    if groups:
+        for table in ("mirror_group_members", "mirror_groups"):
+            db.x(f"delete from {table} where case_id=? and group_key in (select unnest(?::varchar[]))",
+                 [case_id, groups])
+    mirror_pairs._insert_groups(case_id, restored)
+    mirror_pairs._insert_pairs(case_id, pairs)
+
+
+def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None, ledgers_read=False):
     """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
+    ``ledgers_read``: the caller is ``account_identity``, deriving the case
+    again under the identities it has just read.
     """
     from . import account_identity, account_keys, mirror_pairs, same_side_pairs
     # Spellings of one account number are one account (F15) for every reader below.
     account_keys.refresh(case_id)
-    # Which keys are one ledger: stored only and read by nothing yet, so it is read after this
-    # transaction and cannot fail it.
-    account_identity.read_later(case_id)
+    # Which keys are one ledger is read from the whole case after this transaction, which it cannot
+    # fail: until then no identity stands and everything below counts each record as written. An
+    # answer about a pair changes no record, and the identities stand through it.
+    if not ledgers_read and pair_decision is None:
+        account_identity.read_later(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger
