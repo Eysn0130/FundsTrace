@@ -2442,16 +2442,10 @@ def export_graph_html(body: GraphHtmlIn):
     # behind its relations, as for PNG and PDF.
     nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
     direction_edges = _snapshot_direction_edges(edges)
-    unposted = any(edge.records for edge in direction_edges)
-    if unposted and body.case_id is None:
-        raise HTTPException(422, "导出方向待核原行必须指定案件")
-    # Old case-bound snapshots omit the default canvas. Never fall back
-    # to case-wide questions for a relation without a selectable flow.
-    canvas_id = 0 if unposted and body.canvas_id is None else body.canvas_id
-    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, canvas_id,
-                                 _snapshot_flow_ids(edges) if canvas_id is not None else None,
+    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
+                                 _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
                                  direction_edges=direction_edges, window=body.view.time_window if body.view else None,
-                                 membership=body.membership_digest, require_originals=unposted)
+                                 membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -2820,12 +2814,20 @@ def _check_canvas_membership(case_id, canvas_id, membership):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  direction_edges=None, window=None, require_originals=False):
+                  direction_edges=None, window=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
     either precedes the check (the export is refused) or follows the read (the
     file states the basis of the snapshot it carries)."""
+    require_originals = any(edge.records for edge in direction_edges or ())
+    if require_originals:
+        if case_id is None:
+            raise HTTPException(422, "导出方向待核原行必须指定案件")
+        # Older snapshots omit the default canvas. A relation with no flow
+        # ID must still be a current member of that particular canvas.
+        if canvas_id is None:
+            canvas_id = 0
     if (expected is not None or membership is not None) and case_id is None:
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
@@ -2837,7 +2839,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if require_originals:
             _require_canvas(case_id, canvas_id)
         _check_canvas_membership(case_id, canvas_id, membership)
-        if not note:
+        if not note and not require_originals:
             return ""
         view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id,
                     start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)

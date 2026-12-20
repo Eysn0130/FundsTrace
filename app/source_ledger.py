@@ -1023,8 +1023,8 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=No
             if whole or key in originals:
                 originals.discard(key)
                 count += 1
-    # Unlike a bitmap's note, HTML will actually render the submitted
-    # relations. Every locator must match, including on a mixed money edge.
+    # Every locator supplied with a drawing must match, including on a
+    # mixed money edge. Dropping just the note leaves a stale drawing.
     if require_originals and originals:
         raise StaleOriginal()
     return count

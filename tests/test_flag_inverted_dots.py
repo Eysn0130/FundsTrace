@@ -245,7 +245,7 @@ def test_direction_dot_click_uses_the_real_scoped_graph_and_original_pages(clien
     assert result.returncode == 0 and "direction original opens" in result.stdout, result.stdout + result.stderr
 
 
-def _export_labels(client, case, graph, *, window=None, canvas=0, legacy=False):
+def _export_inputs(case, graph, *, window=None, canvas=0, legacy=False):
     # The drawn money IDs and the selected source questions have different
     # scopes, especially for a window showing only one unposted original.
     html = raw_graph_snapshot(case, graph)
@@ -261,6 +261,12 @@ def _export_labels(client, case, graph, *, window=None, canvas=0, legacy=False):
         html["view"].update(scope="visible", mode="filtered")
     if window:
         image["time_window"] = html["view"]["time_window"] = window
+    return html, image
+
+
+def _export_labels(client, case, graph, *, window=None, canvas=0, legacy=False):
+    html, image = _export_inputs(case, graph, window=window, canvas=canvas, legacy=legacy)
+
     def export(kind, data):
         return client.post("/api/export/graph." + kind, json=data).raise_for_status()
 
@@ -334,15 +340,25 @@ def test_only_unposted_utc_question_can_be_selected_without_expanding_funds(clie
     labels = _export_labels(client, case, graph, window=window)
     assert all("1 条记录收付方向未能认定" in note for note in labels)
     assert "UTC 绝对时刻" in labels[2]
-    # Neither stale records nor a second canvas can broaden an explicit time or membership scope.
+    # A picture of the original full canvas cannot be labelled with a
+    # narrower interval. The real filtered picture above remains usable.
+    def refused(cid, snapshot, **scope):
+        html, image = _export_inputs(cid, snapshot, **scope)
+        statuses = {kind: client.post("/api/export/graph." + kind, json=payload).status_code
+                    for kind, payload in (("html", html), ("png", image), ("pdf", image))}
+        assert statuses == {"html": 409, "png": 409, "pdf": 409}
+
     full = _graph(client, case)
-    assert all("1 条记录收付方向未能认定" in note for note in _export_labels(client, case, full, window=window))
+    refused(case, full, window=window)
+    assert all("4 条记录收付方向未能认定" in note for note in _export_labels(client, case, full))
     empty = create_canvas(client, case, "SYN-empty")
     other = make_case("SYN-other")
     for cid, canvas in [(case, empty), (other, 0)]:
         bad_scope = {**visible, "case_id": cid, "canvas_id": canvas}
         assert client.post("/api/canvas/investigation/time", json=bad_scope).status_code == 422
-        snapshot = {**_graph(client, cid, canvas), "edges": graph["edges"], "nodes": graph["nodes"]}
-        assert all("收付方向未能认定" not in note for note in _export_labels(client, cid, snapshot, canvas=canvas))
+        clean = _graph(client, cid, canvas)
+        snapshot = {**clean, "edges": graph["edges"], "nodes": graph["nodes"]}
+        refused(cid, snapshot, canvas=canvas)
+        assert all("收付方向未能认定" not in note for note in _export_labels(client, cid, clean, canvas=canvas))
     bad = client.post("/api/graph/view", json={"case_id": case, "canvas_id": empty, **limits, **window})
     assert bad.status_code == 422 and bad.json()["detail"]["code"] == "time_basis_incomparable"
