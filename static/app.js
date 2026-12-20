@@ -236,6 +236,7 @@ function initWatermark() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  let opening;
   try {
     initWatermark();
     bindUI();
@@ -254,7 +255,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     checkOpening();
     // During canvas resolution the opening still owns the saved display and
     // filters. Coalesce a data notification until that binding is known.
-    const opening = state.firstScreen = { context: startupContext, dirty: false };
+    opening = state.firstScreen = { context: startupContext, dirty: false };
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
     checkOpening();
@@ -286,21 +287,29 @@ window.addEventListener('DOMContentLoaded', async () => {
     await settleFirstScreen(opening, namedLink && state.canvasId ? state.search.page || 1 : 1);
     checkOpening(true);
     delete state.firstScreen;
+    window.FundsCanvasEditor?.membership?.syncAvailability?.();
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
   } catch (error) {
-    const opening = state.firstScreen;
-    delete state.firstScreen;
-    if (opening && !opening.keepPage && isCurrentCase(opening.context)) withdrawFirstScreen();
+    if (state.firstScreen === opening) delete state.firstScreen;
+    if (opening && isCurrentCase(opening.context)) {
+      // A failed desktop opening cannot become an editable session through
+      // a late refresh or a table retry. Only a new binding can grant that.
+      state.screenFailed = true;
+      if (!opening.keepPage) withdrawFirstScreen(error);
+      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+    }
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'failed' }));
     throw error;
   }
 });
 
-function withdrawFirstScreen() {
-  window.FundsTableDrafts.withdrawOpening();
+function withdrawFirstScreen(error) {
+  if (state.ctx && !state.ctx.closed) closeContext();
+  window.FundsTableDrafts.withdrawOpening(error);
   if (!state.lastGraph) return;
   state.graphLoading = true;
+  window.FundsCanvasEditor?.membership?.withdraw?.();
   revokeGraphReads();
   cancelGraphLayout();
   closeDrawer();
@@ -311,6 +320,33 @@ function withdrawFirstScreen() {
   state.graph?.clear(); state.graphInited = false;
   window.FundsInvestigation?.sync?.();
   updateHeader();
+}
+
+// P5 completion, or a page from a different snapshot. Use the same bounded
+// graph/table/projection read after ready, without a second desktop signal.
+async function refreshChangedScreen({ retry = false } = {}) {
+  if (state.screenFailed && !retry) return false;
+  const active = state.firstScreen;
+  if (active && isCurrentCase(active.context)) {
+    if (!active.refresh) { active.dirty = true; return false; }
+    // The opener owns settlement and reporting, including failed reloads.
+    active.refresh();
+    return false;
+  }
+  const context = caseContext();
+  const screen = state.firstScreen = { context, dirty: true };
+  try {
+    await settleFirstScreen(screen, state.search.page || 1);
+    return isCurrentCase(context);
+  } catch (error) {
+    if (isCurrentCase(context)) withdrawFirstScreen(error);
+    return false;
+  } finally {
+    if (state.firstScreen === screen) {
+      delete state.firstScreen;
+      window.FundsCanvasEditor?.membership?.syncAvailability?.();
+    }
+  }
 }
 
 // A completion notification can replace the first table read, or arrive while
@@ -371,6 +407,7 @@ async function settleFirstScreen(opening, page) {
 }
 
 async function refreshAll({ tableQuery = 'refresh' } = {}) {
+  if (state.screenFailed) return;
   const context = caseContext();
   const opening = state.firstScreen;
   if (tableQuery !== 'caller' && opening && isCurrentCase(opening.context)) {
@@ -474,10 +511,9 @@ async function applyPendingFocusEdge() {
 async function refreshStats() {
   const context = caseContext();
   const opening = state.firstScreen;
-  const request = opening && (opening.statsRequest = {});
+  const request = state.statsRequest = {};
   const stats = await api(`/api/stats?case_id=${context.caseId}`);
-  if (!isCurrentCase(context, false)) return;
-  if (opening && (opening !== state.firstScreen || request !== opening.statsRequest || !isCurrentCase(context))) return;
+  if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)) return;
   state.stats = stats;
   updateHeader();
 }
@@ -3555,7 +3591,7 @@ function externalImportPending(context = caseContext()) { return !!window.FundsI
 function bindCanvases() {
   let missingCanvasId = null;
   const named = () => !!state.canvasId;
-  const ready = () => !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && state.canvasId !== missingCanvasId && !layoutJob && !state.graphLoading
+  const ready = () => !state.screenFailed && !state.firstScreen && !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && state.canvasId !== missingCanvasId && !layoutJob && !state.graphLoading
     && !window.FundsMainAccountsActions?.blocked(caseContext())
     && !window.FundsCanvasEditor?.history?.status?.().busy && !cancelAnnotationDrag
     && !state.graphSelection?.status?.().dragging;
@@ -4001,6 +4037,7 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
 }
 
 async function loadGraph(retry = true, context = caseContext()) {
+  if (state.screenFailed && !state.firstScreen) return;
   let read;
   do { read = await readGraphData(retry, context); }
   while (read && isCurrentCase(context) && read.sequence !== graphRequestSequence);
@@ -4012,6 +4049,16 @@ async function loadGraph(retry = true, context = caseContext()) {
   // account. Reconcile only the same full scene, never a filtered projection
   // or an identity revision. Every model still receives its fresh facts.
   const previous = state.lastGraph;
+  if (state.ctx && !state.ctx.closed
+      && (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest)) {
+    // Only an acknowledged in-place judgment may reopen this panel. Even
+    // then, retire the old ticket, rows and detail before the next drawing.
+    if (state.ctx.reloadingDecision && state.ctx.mirrorSubmitting) beginContextRead(state.ctx, context, g);
+    else closeContext();
+  }
+  if (previous.analysis_revision && previous.analysis_revision !== g.analysis_revision) {
+    window.FundsTableDrafts?.withdrawOpening?.();
+  }
   const sameSize = !rebinding && !view.visibleIds && !state.justAdded?.size
     && view.nodeItems?.size >= 8000 && view.index === view.fullIndex
     && previous.membership_digest && g.membership_digest && previous.membership_digest !== g.membership_digest
@@ -4082,21 +4129,25 @@ function refreshStaleTracing(graph, context) {
   // and 60 seconds, never in a tight loop.
   const key = `${context.caseId}:${context.generation}`;
   if (!graph?.trace_stale) { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; return; }
-  if (state.traceRefreshing === key) return;
+  if (state.screenFailed || state.traceRefreshing === key) return;
   if (state.traceRefreshFailureKey !== key) { state.traceRefreshFailureKey = key; state.traceRefreshFailures = 0; }
   const failures = state.traceRefreshFailures;
   const pause = failures ? TRACE_REFRESH_BACKOFF[Math.min(failures, TRACE_REFRESH_BACKOFF.length) - 1]
     : state.traceRefreshTried === key ? TRACE_REFRESH_BACKOFF[0] : 0;
   state.traceRefreshing = key;
   setTimeout(() => {
-    if (!isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
+    if (state.screenFailed || !isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
     void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
-      .then(answer => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; traceWithdrawnNotice(answer, context); })
+      .then(answer => {
+        if (state.screenFailed || !isCurrentCase(context)) return;
+        if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0;
+        traceWithdrawnNotice(answer, context);
+      })
       .catch(() => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures += 1; })
       .finally(() => {
         if (state.traceRefreshing === key) state.traceRefreshing = null;
         state.traceRefreshTried = key;
-        if (isCurrentCase(context)) void loadGraph(true, context);
+        if (!state.screenFailed && !state.graphLoading && isCurrentCase(context)) void loadGraph(true, context);
       });
   }, pause);
 }
@@ -6406,6 +6457,9 @@ const contextColumns = 14;
 
 function contextIsCurrent(request, context) {
   return !!request && state.ctx === request && !request.closed && isCurrentCase(context)
+    && !state.screenFailed && !state.firstScreen
+    && (!request.data || (request.load?.revision === state.lastGraph?.analysis_revision
+      && request.load?.membership === state.lastGraph?.membership_digest))
     && $('#ctxModal').style.display !== 'none';
 }
 
@@ -6916,6 +6970,7 @@ async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pa
       method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
         member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
     if (result?.group_key !== key) return;
+    if (contextIsCurrent(selection, context)) selection.reloadingDecision = true;
     await loadGraph();
     await refreshMirrorRows(context);
     if (!contextIsCurrent(selection, context)) return;
@@ -6998,6 +7053,8 @@ async function loadMirrorPairPage(selection, key, offset) {
 // A judgment changes which transaction-table rows render light and select
 // together; re-read the current page in place.
 async function refreshMirrorRows(context) {
+  if (isCurrentCase(context) && state.lastGraph.analysis_revision
+      && state.lastGraph.analysis_revision !== state.stats?.analysis_revision) await refreshStats();
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
@@ -7022,6 +7079,7 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
     const scroll = $('#ctxTableScroll').scrollTop;
+    selection.reloadingDecision = true;
     await loadGraph();
     await refreshMirrorRows(context);
     if (!contextIsCurrent(selection, context)) return;
@@ -7051,6 +7109,7 @@ function closeContext() {
   if (previous) state.ctx = { ...previous, closed: true, phase: 'closed', data: null, detail: null,
     fieldReceipt: null, submission: null };
   $('#ctxModal').style.display = 'none';
+  $('#ctxAnchor').textContent = ''; $('#ctxPos').textContent = '';
   $('#ctxTbody').innerHTML = ''; $('#ctxSuggest').innerHTML = '';
   $('#ctxDetailContent').innerHTML = ''; $('#ctxTrackStatus').textContent = '';
   syncContextSelection();
@@ -7139,7 +7198,28 @@ function syncContextSelection() {
   contextTableScroll?.sync();
 }
 
+function beginContextRead(request, context, graph) {
+  const { analysis_revision: revision, membership_digest: membership } = graph;
+  const load = { revision, membership };
+  const previous = request.context, previousToken = request.data?.review?.token;
+  request.modelTrialRequest?.abort();
+  request.checkWatch?.abort();
+  $('#ctxPairCheck')?.remove?.();
+  stopContextExplanations(request);
+  Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null, reloadingDecision: false });
+  $('#ctxAnchor').textContent = '';
+  $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').innerHTML = '';
+  $('#ctxTrackStatus').textContent = '';
+  $('#ctxPos').textContent = '正在读取流水…';
+  $('#ctxTbody').innerHTML = `<tr><td colspan="${contextColumns}" class="context-empty" role="status">正在读取流水…</td></tr>`;
+  $('#ctxSuggest').innerHTML = '';
+  syncContextSelection();
+  revokeContext(previous, previousToken);
+  return load;
+}
+
 async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding = null) {
+  if (state.screenFailed || state.firstScreen || state.graphLoading || window.FundsInvestigation?.projectionReady?.() === false) return;
   const previous = state.ctx;
   previous?.checkWatch?.abort();
   const x = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
@@ -7163,20 +7243,9 @@ async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding
 
 async function loadContext() {
   if (!state.ctx || state.ctx.closed || state.ctx.phase === 'tracking') return;
-  const context = caseContext(), request = state.ctx, load = {};
-  const previous = request.context, previousToken = request.data?.review?.token;
-  request.modelTrialRequest?.abort();
-  request.checkWatch?.abort();
-  $('#ctxPairCheck')?.remove?.();
-  stopContextExplanations(request);
-  Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null });
-  $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').innerHTML = '';
-  $('#ctxTrackStatus').textContent = '';
-  $('#ctxPos').textContent = '正在读取流水…';
-  $('#ctxTbody').innerHTML = `<tr><td colspan="${contextColumns}" class="context-empty" role="status">正在读取流水…</td></tr>`;
-  $('#ctxSuggest').innerHTML = '';
-  syncContextSelection();
-  revokeContext(previous, previousToken);
+  const context = caseContext(), request = state.ctx;
+  const load = beginContextRead(request, context, state.lastGraph);
+  const { revision, membership } = load;
   let value;
   if (request.edge) {
     if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
@@ -7189,7 +7258,15 @@ async function loadContext() {
   }
   const token = value?.review?.token;
   if (!contextIsCurrent(request, context) || request.load !== load) { revokeContext(context, token); return; }
-  if (!contextEdgeIsCurrent(request)) { revokeContext(context, token); throw new Error('图谱已更新，请重新打开追踪核对'); }
+  if (!contextEdgeIsCurrent(request) || revision !== state.lastGraph.analysis_revision
+      || membership !== state.lastGraph.membership_digest || value?.analysis_revision !== revision
+      || !request.edge && String(value?.anchor?.id) !== String(request.flowId)
+      || value?.membership_digest != null && value.membership_digest !== membership) {
+    revokeContext(context, token);
+    closeContext();
+    toast('画布数据已变化，请重新查询后打开核对。', 'warn');
+    return;
+  }
   if (!value?.anchor || !Array.isArray(value.rows) || !token) throw new Error('流水核对格式无效');
   request.data = value; request.phase = 'ready';
   renderContextRelation(value);

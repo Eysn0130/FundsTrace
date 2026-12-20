@@ -68,10 +68,56 @@ function check(h, expected) {
 }
 function rejected(h) {
   assert.deepEqual(h.phases, ['failed']);
+  assert.equal(h.element('flowTableScroll').getAttribute('aria-busy'), 'false');
+  assert.doesNotMatch(h.element('resultInfo').textContent, /查询中|正在读取|正在刷新/);
   assert.equal(h.rows().length, 0);
   assert.equal(h.state.tracked.size, 0);
   assert.equal(h.state.lastGraph.edges.length, 0);
   assert.ok(!h.context.window.fundsWorkbenchReady);
+}
+
+// A P5 completion can overtake the first page or arrive after the host
+// already received ready. A held old response cannot win either race.
+for (const early of [true, false]) {
+  let epoch = before;
+  const held = deferred();
+  const h = workbench(async (key, n) => {
+    const result = epoch[key];
+    if (early && key === 'flows' && n === 1) await held.promise;
+    return result;
+  });
+  const start = h.start();
+  if (early) await flush();
+  else await start;
+  assert.deepEqual(h.phases, early ? [] : ['ready']);
+  epoch = after;
+  await h.context.refreshChangedScreen();
+  await start;
+  check(h, after);
+  held.resolve(); await flush();
+  check(h, after);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, 2);
+}
+
+// Explicit queries, including a revert, keep the submitted parameters even
+// when the draft changes before the mismatching response arrives.
+for (const [old, fresh] of [[before, after], [after, reverted]]) {
+  let epoch = old;
+  const h = workbench(key => epoch[key], true);
+  await h.start();
+  h.context.window.FundsTableDrafts.restore([String(old.flows.rows[0].id)]);
+  assert.equal(h.context.window.FundsTableDrafts.capture().length, 1);
+  h.input('fName', 'submitted');
+  epoch = fresh;
+  const read = h.context.doSearch(1);
+  h.input('fName', 'draft');
+  assert.equal(await read, true);
+  check(h, fresh);
+  assert.equal(h.context.window.FundsTableDrafts.capture().length, 0);
+  assert.deepEqual(h.reads.filter(r => r.key === 'flows').map(r => r.url.searchParams.get('name')),
+    [null, 'submitted', 'submitted']);
+  assert.equal(h.element('fName').value, 'draft');
+  assert.equal(h.element('queryState').textContent, '待查询');
 }
 
 function savedWorkbench(answer) {
@@ -84,6 +130,32 @@ function savedWorkbench(answer) {
   }, 'saved');
   h.context.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
   return h;
+}
+
+for (const action of ['query', 'scroll', 'stable']) {
+  const { old, fresh } = wire.swap;
+  let epoch = old;
+  const h = savedWorkbench(key => {
+    const value = epoch[key];
+    if (key !== 'flows') return value;
+    const page = Number(h.reads.at(-1).url.searchParams.get('page'));
+    return { ...value, size: 1, page, rows: [value.rows[page - 1]] };
+  });
+  h.state.search.size = 1;
+  await h.start();
+  if (action !== 'stable') epoch = fresh;
+  if (action === 'query') await h.context.doSearch(1);
+  else {
+    const scroll = h.element('flowTableScroll');
+    scroll.scrollHeight = scroll.clientHeight;
+    scroll.dispatchEvent({ type: 'wheel', deltaX: 0, deltaY: 100 });
+    await flush();
+  }
+  const stable = action === 'stable';
+  check(h, { ...epoch, flows: { rows: epoch.flows.rows.slice(0, stable ? 2 : 1) } });
+  assert.equal(h.visible().funds.totals[0].upper, '100.00');
+  assert.equal(h.paints.some(rows => rows.length === 2), stable);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, stable ? 1 : 2);
 }
 
 // Membership changes alone, even when the time window and the rows in
@@ -201,6 +273,42 @@ for (const key of ['time', 'view']) {
   await assert.rejects(h.start(), /scope revoked/);
   rejected(h);
   assert.equal(h.reads.some(r => r.key === 'flows'), false);
+}
+
+// Run the timer separate from the held refresh transport. A failed startup
+// retires both the original read and its background success/error callbacks.
+for (const late of ['success', 'error', 'timer']) {
+  const page = deferred(), refresh = deferred();
+  const h = workbench(async (key, n) => {
+    if (key === 'graph' && n === 1) return { ...after.graph, trace_stale: true };
+    if (key === 'track/refresh') return refresh.promise;
+    if (key === 'flows' && n === 1) { await page.promise; throw new Error('SYN 503'); }
+    return after[key];
+  });
+  const timers = [];
+  h.context.setTimeout = (run, delay) => { if (!delay) timers.push(run); return timers.length; };
+  h.context.jsonOpts = body => ({ body });
+  const startup = h.start(); await flush();
+  const run = () => timers.splice(0).forEach(fn => fn());
+  if (late !== 'timer') run();
+  page.resolve(); await assert.rejects(startup);
+  run();
+  if (late === 'error') refresh.resolve(Promise.reject(new Error('SYN trace failed')));
+  else refresh.resolve({ trace_stale: false });
+  await flush();
+  rejected(h);
+  assert.equal(h.reads.filter(r => r.key === 'track/refresh').length, late === 'timer' ? 0 : 1);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, 1);
+  assert.equal(h.state.screenFailed, true);
+  h.element('flowTableScroll').dispatchEvent({ type: 'keydown', key: 'ArrowUp',
+    target: h.element('flowTableScroll'), preventDefault() {}, stopImmediatePropagation() {} });
+  await flush();
+  assert.deepEqual(h.phases, ['failed']);
+  assert.equal(h.state.screenFailed, true);
+  assert.equal(h.reads.filter(r => r.key === 'stats').length, 2);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, 2);
+  assert.equal(h.rows().length, after.flows.rows.length);
+  assert.match(h.element('resultInfo').textContent, /只读/);
 }
 
 // A real timeout revokes publication, including a late transport success.

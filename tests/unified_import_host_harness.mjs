@@ -22,7 +22,7 @@ function harness(url = 'http://synthetic.test/?case_id=1', loader, ports = {}) {
     caseContext: () => ({ ...context }), isCurrentCase: value => value.caseId === context.caseId && value.generation === context.generation,
     toast: value => warnings.push(value), fetch: async path => { requests.push(path); return ports.fetch ? ports.fetch(path) : { ok: true, json: async () => ({ case_id: '1', items: [] }) }; },
     setTimeout: (callback, delay) => { ports.delays?.push(delay); Promise.resolve().then(callback); return 0; },
-    localStorage: ports.localStorage };
+    refreshChangedScreen: () => ports.refresh?.(context), localStorage: ports.localStorage };
   vm.runInNewContext(source, sandbox);
   return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners,
     replacement: () => replacement, switchCase(value) { context = value; listeners.get('funds:feedback-binding')?.(); } };
@@ -91,7 +91,8 @@ test('a case an upgrade re-read is announced once per revision, after the re-rea
     needs_review: [], summary: { completed_at_utc: '2026-12-04T00:00:00Z', total: 1 } };
   let reads = 0;
   const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-  const ports = { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
+  const refreshed = [];
+  const ports = { localStorage: storage, refresh: binding => refreshed.push(binding.generation), fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
     ? (++reads < 2 ? { ...done, state: 'running', message: null, summary: null, progress: { done: 0, total: 1 } } : done)
     : { case_id: '1', items: [] } }) };
   const settle = async () => { for (let turn = 0; turn < 30; turn++) await new Promise(next => setImmediate(next)); };
@@ -102,6 +103,14 @@ test('a case an upgrade re-read is announced once per revision, after the re-rea
   const again = harness(undefined, undefined, ports);
   await again.api.restore(); await settle();
   assert.equal(again.warnings.length, 0);
+  assert.deepEqual(refreshed, [1]);
+  // Another window has already announced the same revision. This one
+  // observed the prior, pending state and still has to replace its graph.
+  reads = 0;
+  const watching = harness(undefined, undefined, ports);
+  await watching.api.restore(); await settle();
+  assert.equal(watching.warnings.length, 0);
+  assert.deepEqual(refreshed, [1, 1]);
   const other = harness(undefined, undefined, { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
     ? { ...done, case_id: '2' } : { case_id: '1', items: [] } }) });
   await other.api.restore(); await settle();

@@ -116,10 +116,11 @@
     window.FundsNeighborhoodActions?.update();
   }
 
-  const mainAccountsBlocked = () => !!window.FundsImportWorkflow?.externalStatus?.(caseContext())?.length || !!window.FundsAccountActions?.blocked(caseContext()) || !!window.FundsMainAccountsActions?.blocked(caseContext());
+  const editsBlocked = () => !!state.firstScreen || !!state.screenFailed
+    || !!window.FundsImportWorkflow?.externalStatus?.(caseContext())?.length || !!window.FundsAccountActions?.blocked(caseContext()) || !!window.FundsMainAccountsActions?.blocked(caseContext());
 
   function update(status = history.status()) {
-    const unavailable = status.busy || state.graphLoading || !state.caseId || !!layoutJob || !!gesture || mainAccountsBlocked();
+    const unavailable = status.busy || state.graphLoading || !state.caseId || !!layoutJob || !!gesture || editsBlocked();
     for (const [selector, available, label, name, shortcut] of [
       ['#btnUndo', status.canUndo, status.undoLabel, '撤销', 'Ctrl+Z / ⌘Z'], ['#btnRedo', status.canRedo, status.redoLabel, '重做', 'Ctrl+Shift+Z / ⇧⌘Z'],
     ]) {
@@ -682,7 +683,8 @@
       confirmedIds: confirmed, desiredIds: desired ? Object.freeze([...desired].sort(order)) : confirmed,
       pendingIds: Object.freeze([...pending].sort(order)), failures: Object.freeze(failures),
       busy: current && (membershipDraining || history.status().busy),
-      available: current && !!state.caseId && !state.graphLoading && !!state.graph && !gesture && !mainAccountsBlocked() });
+      available: current && !!state.caseId && !state.graphLoading && !!state.graph && !gesture && !editsBlocked()
+        && window.FundsInvestigation?.projectionReady?.() !== false });
   }
 
   function publishMembership() {
@@ -737,7 +739,7 @@
           // collapse to the latest value without bypassing that command boundary.
           await history.run('更新流水上图状态', async () => {
             if (token !== membershipToken || !isCurrentCase(context)) return;
-            if (state.graphLoading || gesture || layoutJob || mainAccountsBlocked()) throw new Error('画布尚未就绪，请稍后重试。');
+            if (state.graphLoading || gesture || layoutJob || editsBlocked()) throw new Error('画布尚未就绪，请稍后重试。');
             for (const [id, intent] of membershipDesired) {
               if (state.tracked.has(Number(id)) === intent.included) membershipDesired.delete(id);
               else batch.push([id, intent]);
@@ -820,12 +822,14 @@
     return result;
   }
 
-  const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, subscribe(listener) {
-    if (typeof listener !== 'function') throw new TypeError('Membership subscription requires a function.');
-    membershipListeners.add(listener);
-    try { listener(membershipSnapshot()); } catch (_) { /* Isolate view observers. */ }
-    return () => { membershipListeners.delete(listener); };
-  } });
+  const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
+    withdraw() { invalidateMembership(); invalidateResolution(); },
+    subscribe(listener) {
+      if (typeof listener !== 'function') throw new TypeError('Membership subscription requires a function.');
+      membershipListeners.add(listener);
+      try { listener(membershipSnapshot()); } catch (_) { /* Isolate view observers. */ }
+      return () => { membershipListeners.delete(listener); };
+    } });
   function invalidateResolution() {
     gesture = null;
     history.invalidate();
@@ -945,11 +949,11 @@
 
   function command(label, action) {
     const context = caseContext();
-    if (history.status().busy || gesture || state.graphLoading || !state.caseId || layoutJob || mainAccountsBlocked()) {
+    if (history.status().busy || gesture || state.graphLoading || !state.caseId || layoutJob || editsBlocked()) {
       syncControls(); return Promise.resolve(false);
     }
     return history.run(label, async () => {
-      if (!isCurrentCase(context)) return;
+      if (!isCurrentCase(context) || state.screenFailed || state.firstScreen) return;
       await action(context);
       if (isCurrentCase(context)) await waitLayout(context);
     }).catch(error => { if (isCurrentCase(context)) toast(error.message || '画布操作失败', 'err'); return false; });
@@ -997,7 +1001,7 @@
   }
 
   async function travel(redo) {
-    if (!homePageActive() || history.status().busy || gesture || state.graphLoading || layoutJob || mainAccountsBlocked()) return false;
+    if (!homePageActive() || history.status().busy || gesture || state.graphLoading || layoutJob || editsBlocked()) return false;
     const context = caseContext();
     try { return await (redo ? history.redo() : history.undo()); }
     catch (error) { if (isCurrentCase(context)) toast('无法恢复画布：' + error.message, 'err'); return false; }
@@ -1020,7 +1024,7 @@
   // Display gestures share the normal command lock and snapshot boundary.
   // The token prevents a late pointer from finishing another binding's gesture.
   function beginDisplayGesture() {
-    if (gesture || history.status().busy || state.graphLoading || !state.caseId || layoutJob || mainAccountsBlocked()) return null;
+    if (gesture || history.status().busy || state.graphLoading || !state.caseId || layoutJob || editsBlocked()) return null;
     const token = {};
     gesture = { context: caseContext(), before: captureHistory(), token };
     update();

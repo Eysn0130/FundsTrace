@@ -507,6 +507,24 @@ test('write refresh leaves the table renderer latest anchor selection intact', a
   assert.equal(f.boxes[0].checked, false); assert.equal(f.boxes[1].checked, true);
 });
 
+test('an unsettled or failed screen cannot remove a row even after the graph has loaded', async () => {
+  const f = editor(), writes = [];
+  f.intercept((path, opts) => { if (opts.method === 'PUT') writes.push(path); });
+  f.state.firstScreen = { context: f.h.run('caseContext()') };
+  for (const failed of [false, true]) {
+    if (failed) { delete f.state.firstScreen; f.state.screenFailed = true; }
+    f.membership.syncAvailability();
+    assert.equal(f.membership.snapshot().available, false);
+    assert.equal((await f.membership.set(['1'], false)).status, 'unavailable');
+    assert.equal(await f.h.run('untrackFlows([1])'), false);
+    assert.deepEqual(f.tracked.get('1:0'), [1]);
+    assert.deepEqual(writes, []);
+  }
+  const reopened = editor();
+  assert.equal(await reopened.h.run('untrackFlows([1])'), true);
+  assert.deepEqual(reopened.tracked.get('1:0'), []);
+});
+
 test('membership batch accepts string IDs, retains existing geometry and camera, and is one undo step', async () => {
   const f = editor(), render = f.env.renderGraph, before = f.snapshot();
   f.models[0].x = 44;

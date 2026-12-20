@@ -78,7 +78,7 @@
     const watch = String(context.caseId) + ':' + String(context.generation);
     if (rereadWatched.has(watch)) return;
     rereadWatched.add(watch);
-    let status;
+    let status, pending = false;
     try {
       // Marked pending before the first screen, then running: followed until it ends, however
       // long a large case takes, backing off to one read a minute (review L7). A case change ends it.
@@ -86,14 +86,23 @@
         const response = await fetch(path);
         if (!response.ok || !current(context)) return;
         status = await response.json();
+        if (!current(context)) return;
         if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
+        pending = true;
         await new Promise(resolve => setTimeout(resolve, delay));
         if (!current(context)) return;
       }
     } finally { rereadWatched.delete(watch); }
-    if (!status || status.case_id !== String(context.caseId) || status.state !== 'current' || !status.message || !status.summary) return;
+    if (!status || status.case_id !== String(context.caseId) || !status.summary) return;
+    if (status.state === 'reverted' && pending) { void refreshChangedScreen(); return; }
+    if (status.state !== 'current') return;
     const mark = String(status.generation) + ':' + String(status.summary.completed_at_utc);
-    try { if (localStorage.getItem(rereadKey(context)) === mark) return; } catch { /* said again when storage is unavailable */ }
+    let announced = false;
+    try { announced = localStorage.getItem(rereadKey(context)) === mark; } catch { /* storage unavailable */ }
+    // Another window may have announced this commit while we were reading
+    // the old revision. Toast suppression must not suppress invalidation.
+    if (pending || !announced) void refreshChangedScreen();
+    if (announced || !status.message) return;
     toast(String(status.message).slice(0, 200) + ' 可在“案件与导入 → 导入记录”中查看明细或退回。');
     try { localStorage.setItem(rereadKey(context), mark); } catch { /* said again when storage is unavailable */ }
   }
