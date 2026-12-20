@@ -18,13 +18,12 @@ external. A number written with holder names that cannot be one name is reused (
 stays in the list, so a row with one reused number still counts one, and the check refuses it.
 
 Status in 0.2.1: not wired to any question and not used by any calibration; it is not part of this version's
-frozen tool set or framework digest. Path one stays off until it is wired, and until the own keys here also
-hold the other numbers of an adopted ledger identity (#342), with a test. Which identity card numbers are
+frozen tool set or framework digest. Path one stays off until it is wired. Which identity card numbers are
 left out (by shape, or only next to words such as 身份证 or 证件) is the advisor's to confirm before wiring.
 """
+from collections import defaultdict
 from datetime import datetime
 import re
-import unicodedata
 from typing import NamedTuple
 
 from ... import account_identity, account_keys
@@ -52,7 +51,7 @@ class Number(NamedTuple):
 
 
 def _key(text):
-    return account_keys.spelling_key(unicodedata.normalize("NFKC", text).strip())
+    return account_keys.spelling_key(text)
 
 
 def _dated(key):
@@ -146,40 +145,97 @@ def numbers_in(cells, read, own, reused=lambda _key: False):
 
 # --- reading the case ------------------------------------------------------------
 
-def own_numbers(case_id, record, *, originals_only=False):
-    """The keys of the record's own account: its stored and original spellings, its cards and their accounts,
-    and the other numbers a standing ledger identity holds as its book.
-
-    ``originals_only`` leaves out what rests on a user's answer: a card alias only an answer states
-    (mirror_card_aliases) and a ledger whose numbers include one such alias. A number counts as ours on
-    that answer only to make a check more careful, never to let a conclusion stand (advisor, 2026-12-17)."""
+def _books(case_id):
     from ... import db
 
-    # The stored own account is read through every card alias and identity, an answer's included; on the
-    # originals alone the record starts from the number and card it was written with.
-    found = db.q_raw(f"""select {'' if originals_only else 'self_account,'}raw_self_account,self_card
-                        from effective_flows where case_id=? and id=?""", [case_id, int(record.id)])
-    written = {value for row in found for value in row.values() if value}
-    keys = {key for key in map(_key, written) if key}
-    if keys:
-        aliases = db.q_raw("""select card,account from card_account_aliases a where case_id=? and (not ? or exists(
-                select 1 from card_account_bindings b where b.case_id=a.case_id and b.card=a.card and b.account=a.account))""",
-                           [case_id, originals_only])
-        for row in aliases:
-            pair = {_key(row["card"] or ""), _key(row["account"] or "")}
-            if pair & keys:
-                keys |= {key for key in pair if key}
-        held = db.q_raw("select member,ledger from standing_ledger_identities where case_id=?", [case_id])
-        if originals_only:
-            answered = {_key(row[column] or "") for row in db.q_raw(
-                "select card,account from mirror_card_aliases where case_id=?", [case_id]) for column in ("card", "account")}
-            apart = {_key(row["ledger"]) for row in held if {_key(row["member"]), _key(row["ledger"])} & answered}
-            held = [row for row in held if _key(row["ledger"]) not in apart]
-        books = {_key(row["ledger"]) for row in held if {_key(row["member"]), _key(row["ledger"])} & keys}
-        keys |= {key for row in held if _key(row["ledger"]) in books
-                 for key in (_key(row["member"]), _key(row["ledger"])) if key}
-    # Spellings of one number share its key (account_keys.spelling_key), so the keys cover them.
-    return frozenset(keys)
+    return {row["self_account"] for row in db.q_raw(
+        f"select distinct self_account from {db.case_flows(case_id)} where self_account<>''")}
+
+
+def _relations(case_id, *, originals_only=False, books=None):
+    """Read the current book's links, keeping their basis until after conflicts are checked.
+
+    A card may name a member, not the representative of its book. Only standing identities
+    participate: the comparison tables can still contain the result of a withdrawn export.
+    """
+    from ... import db
+
+    rows = db.q_raw("""select a.card,a.account,case when exists(
+            select 1 from card_account_bindings b where b.case_id=a.case_id and b.card=a.card
+            and b.account=a.account) then 'binding' else 'answer' end basis
+        from card_account_aliases a where a.case_id=?
+        union all select member,ledger,'member' from standing_ledger_identities where case_id=?
+        union all select card,null,'conflict' from card_account_conflicts where case_id=?
+        union all select raw,null,'conflict' from account_spelling_matches where case_id=?
+        union all select distinct endpoint_account,entity_id,'binding' from resolved_endpoints
+            where case_id=? and state='resolved' and endpoint_account<>''
+        union all select distinct endpoint_card,entity_id,
+            case when card_state='conflict' then 'conflict' else 'binding' end
+            from resolved_endpoints where case_id=? and endpoint_card<>'' and (
+                card_state='conflict' or (card_state='confirmed' and state='resolved')
+                or (role='self' and state='card_only' and coalesce(endpoint_account,'')=''))""",
+                    [case_id] * 6)
+    # An export naming only its own card supplies that key directly. Keep opaque entity IDs
+    # intact while following membership, without using a representative display number.
+    pairs = [(_key(row["card"]) or row["card"], _key(row["account"]) or row["account"], row["basis"])
+             for row in rows]
+    targets = defaultdict(set)
+    conflicts, answered = set(), set()
+    for card, account, basis in pairs:
+        if basis == "conflict":
+            conflicts.add(card)
+        else:
+            targets[card].add(account)
+            if basis == "answer":
+                answered.add(card)
+    conflicts.update(card for card, accounts in targets.items() if len(accounts) > 1)
+
+    # A card that also keys a live book cannot bridge that book to the one that names it
+    # as a card. Keep the incoming links to its book for other, unambiguous numbers.
+    if books is None:
+        books = _books(case_id) if targets else ()
+    overlapping = targets.keys() & {_key(book) or book for book in books}
+    links = defaultdict(set)
+    for card, account, basis in pairs:
+        if not card or not account or card in conflicts or account in conflicts or card in overlapping:
+            continue
+        # An answer alone must not be recovered through a standing comparison of that card.
+        # Other cards answered on the same account do not revoke its independent evidence.
+        if originals_only and (basis == "answer" or basis == "member" and (card in answered or account in answered)):
+            continue
+        links[card].add(account)
+        links[account].add(card)
+    return links, conflicts | overlapping
+
+
+def _related(written, links, conflicts):
+    """Follow aliases and membership together, regardless of enumeration order."""
+    reached = {_key(value) or value for value in written if value} - conflicts
+    pending = list(reached)
+    while pending:
+        for value in links[pending.pop()]:
+            if value not in reached:
+                reached.add(value)
+                pending.append(value)
+    return reached
+
+
+def own_numbers(case_id, record, *, originals_only=False):
+    """Numbers of the record's book. An answer can exclude a number from a question, never prove it."""
+    from ... import db
+
+    with db.read_lock():
+        found = db.q_raw("""select self_account,raw_self_account from effective_flows
+                            where case_id=? and id=?""", [case_id, int(record.id)])
+        if not found:
+            return frozenset()
+        [row] = found
+        written = [row["raw_self_account"]]
+        if not originals_only:
+            written.append(row["self_account"])
+        links, conflicts = _relations(case_id, originals_only=originals_only)
+        related = _related(written, links, conflicts)
+    return frozenset(filter(None, map(_key, related - conflicts)))
 
 
 def _holders(case_id, key):
@@ -191,12 +247,14 @@ def _holders(case_id, key):
     # sieve would drop). Stored numbers keep their original writing; the key decides.
     sieve = lambda column: (f"(regexp_replace(translate({column},'{_WIDE}','{_NARROW}'),'[^0-9A-Za-z]','','g')=?"
                             f" or regexp_matches({column},'[^\\x00-\\x7f]'))")
-    rows = db.q_raw(f"""select payer_account a,payer_name n from effective_flows
-                       where case_id=? and {sieve('payer_account')}
-                       union all
-                       select payee_account,payee_name from effective_flows
-                       where case_id=? and {sieve('payee_account')}""",
-                    [case_id, key, case_id, key])
+    # Projected accounts alone would lose the names attached to a member or to a disputed card.
+    rows = db.q_raw(f"""with holders as (
+            select unnest([payer_account,raw_payer_account,payer_card,payee_account,raw_payee_account,
+                           payee_card,self_account,raw_self_account,self_card,self_source_card]) a,
+                   unnest([payer_name,payer_name,payer_name,payee_name,payee_name,
+                           payee_name,self_name,self_name,self_name,self_name]) n
+            from {db.case_flows(case_id)})
+        select distinct a,n from holders where a is not null and n<>'' and {sieve('a')}""", [key])
     return {row["n"] for row in rows if row["n"] and _key(row["a"]) == key}
 
 
@@ -234,14 +292,13 @@ def ledger_key(case_id, number):
     key = _key(number or "")
     if not key:
         return None
-    accounts = {row["self_account"] for row in db.q_raw(
-        "select distinct self_account from effective_flows where case_id=? and self_account is not null", [case_id])}
-    aliases = db.q_raw("select card,account from card_account_aliases where case_id=?", [case_id])
-    named = {account for account in accounts if _key(account) == key}
-    named |= {row["account"] for row in aliases if _key(row["card"] or "") == key and row["account"] in accounts}
-    named |= {row["ledger"] for row in db.q_raw(
-        "select member,ledger from standing_ledger_identities where case_id=?", [case_id])
-        if _key(row["member"]) == key and row["ledger"] in accounts}
+    with db.read_lock():
+        accounts = _books(case_id)
+        links, conflicts = _relations(case_id, books=accounts)
+    if key in conflicts:
+        raise ValueError("number_ambiguous")
+    related = _related([key], links, conflicts)
+    named = {account for account in accounts if (_key(account) or account) in related}
     if len(named) > 1:
         raise ValueError("number_ambiguous")
     return next(iter(named), None)
@@ -257,6 +314,16 @@ def names_us(case_id, record, mirror):
     if account_keys.unusable_identifier(written):
         return "blank"
     key = _key(written)
-    if not key or key not in own_numbers(case_id, record):
+    if written != getattr(record, "account", None) and (not key or key not in own_numbers(case_id, record)):
         return "other"
-    return "us" if key in own_numbers(case_id, record, originals_only=True) else "blank"
+    has_original = bool(getattr(mirror, "ends", ()))
+    if has_original:
+        from . import evidence_trace
+
+        # The displayed counterparty may be our account only because a user identified the payment.
+        field = {"in": "raw_payer_account", "out": "raw_payee_account"}.get(mirror.way)
+        key = _key(evidence_trace._raw(mirror, field)) if field else None
+    if not key or key not in own_numbers(case_id, record, originals_only=True):
+        return "blank"
+    # Even the right digits cannot corroborate a row naming a different holder.
+    return "blank" if has_original and reused(case_id, key) else "us"
