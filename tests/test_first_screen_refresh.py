@@ -42,7 +42,29 @@ def named_swap(client, make_case):
         return dict(graph=graph, flows=flows, time=time, full=full)
 
     old = read([], [b, c])
+    assert sorted((row["流水ID"], row["交易金额"], row["币种"]) for row in records(
+        workbook(client, cid, canvas)["追踪流水"])) == sorted([(str(b), "100.00", "CNY"), (str(c), "20.00", "CNY")])
+    edge = dict(binding, source="SYN-A", target="SYN-B", forward_ids=[str(b)], reverse_ids=[],
+                analysis_revision=old["graph"]["analysis_revision"], membership_digest=old["graph"]["membership_digest"])
+    opened = client.post("/api/context/edge", json=edge).raise_for_status().json()
+    headers = {"X-FundsTrace-Review": opened["review"]["token"]}
     fresh = read([b, c], [b, d])
+    errors = {}
+    for key, response in [
+        ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=[str(b)]), headers=headers)),
+        ("detail", client.get(f"/api/context/0/record/{b}", params=binding, headers=headers)),
+    ]:
+        assert response.status_code == 409
+        assert response.json()["detail"] == "图谱上的关系成员已更新，请重新打开核对"
+        errors[key] = response.json()["detail"]
+    path = client.post("/api/canvas/investigation/paths", json=dict(
+        binding, end=end, start_account="SYN-A", end_account="SYN-B", max_paths=30)).raise_for_status().json()
+    assert [row["id"] for row in path["flows"]] == [str(b)]
+    assert path["membership_digest"] == fresh["graph"]["membership_digest"]
+    visible = client.post("/api/canvas/investigation/paths", json=dict(
+        binding, scope="visible", visible_accounts=["SYN-A", "SYN-B"], visible_edges=[{"source": "SYN-A", "target": "SYN-B"}],
+        start_account="SYN-A", end_account="SYN-D")).raise_for_status().json()
+    assert not visible["paths"] and visible["membership_digest"] == path["membership_digest"]
     assert old["graph"]["analysis_revision"] == fresh["graph"]["analysis_revision"]
     assert old["graph"]["membership_digest"] != fresh["graph"]["membership_digest"]
     assert old["graph"]["funds"] == fresh["graph"]["funds"]
@@ -84,10 +106,34 @@ def named_swap(client, make_case):
                     client.delete(f"/api/canvases/{removed}?case_id={cid}")):
         assert missing.status_code == 404 and missing.headers["X-FundsTrace-Canvas-Error"] == "missing"
     assert client.get("/api/flows", params={"case_id": cid}).json() == default
-    return dict(cid=cid, canvas=canvas, old=old, fresh=fresh,
+    return dict(cid=cid, canvas=canvas, old=old, fresh=fresh, edge=edge, opened=opened, errors=errors, path=path,
                 stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
                 canvases=client.get(f"/api/canvases?case_id={cid}").raise_for_status().json(),
                 saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
+
+
+def path_addition(client, make_case):
+    from test_core_trace_review_10 import seeded, track, export, exported_amounts
+
+    cid, ids = seeded(client, make_case)
+    binding = dict(case_id=cid, canvas_id=0)
+
+    def read(key, amounts):
+        track(client, cid, [ids[key]])
+        graph = client.get("/api/graph", params=binding).raise_for_status().json()
+        flows = client.get("/api/flows", params=binding).raise_for_status().json()
+        book = export(client, cid, graph["analysis_revision"], graph["membership_digest"]).raise_for_status()
+        assert exported_amounts(book) == amounts
+        return dict(graph=graph, flows=flows, stats=client.get("/api/stats", params={"case_id": cid}).json(), canvases=[])
+
+    old = read("SYN-R10-1", ["10.00"])
+    fresh = read("SYN-R10-2", ["10.00", "90.00"])
+    path = client.post("/api/canvas/investigation/paths", json=dict(
+        binding, start_account="SYN-A", end_account="SYN-C", max_paths=30)).raise_for_status().json()
+    assert [row["id"] for row in path["flows"]] == [str(ids["SYN-R10-2"])]
+    assert path["membership_digest"] == fresh["graph"]["membership_digest"] != old["graph"]["membership_digest"]
+    assert path["analysis_revision"] == old["graph"]["analysis_revision"] == fresh["graph"]["analysis_revision"]
+    return dict(cid=cid, old=old, fresh=fresh, path=path)
 
 
 def batch_screens(client, make_case, monkeypatch):
@@ -183,7 +229,8 @@ def test_opening_joins_current_graph_table_and_projections(
     driver = (here / "first_screen_refresh_harness.mjs").read_text(encoding="utf-8")
     swap = named_swap(client, make_case)
     batches = batch_screens(client, make_case, monkeypatch)
-    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, before=before, after=after,
+    added = path_addition(client, make_case)
+    data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, added=added, before=before, after=after,
                 reverted=reverted, edited=edited)
     program = harness[:harness.index("const data = (ids")] + "const wire = " + json.dumps(data) + ";\n" + driver
     result = subprocess.run(["node", "--input-type=module"], cwd=here, input=program, capture_output=True,
@@ -219,3 +266,23 @@ def test_withdrawing_untracked_batch_preserves_the_last_row_edit(client, make_ca
     assert sorted(edge["total"] for edge in graph["edges"]) == (["15.00"] if remove else ["10.00", "15.00"])
     manual = database.q("select flow_id from untracked_flows where case_id=? and canvas_id=0", [cid])
     assert manual == ([{"flow_id": a}] if remove else [])
+
+
+def test_delete_rechecks_confirmation_in_the_canvas_transaction(client, make_case):
+    # The other window can also commit after the final client-side check.
+    swap = named_swap(client, make_case)
+    binding = dict(case_id=swap["cid"], canvas_id=swap["canvas"])
+    url = f"/api/canvases/{swap['canvas']}"
+    fresh, old = swap["fresh"]["graph"], swap["old"]["graph"]
+    params = dict(case_id=swap["cid"], expected_revision=fresh["analysis_revision"],
+                  membership_digest=fresh["membership_digest"])
+    for reason, stale in [("membership", dict(params, membership_digest=old["membership_digest"])),
+                          ("revision", dict(params, expected_revision="0" * 32))]:
+        denied = client.delete(url, params=stale)
+        assert denied.status_code == 409, denied.text
+        assert denied.headers["X-FundsTrace-Canvas-Error"] == reason
+        current = client.get("/api/graph", params=binding).raise_for_status().json()
+        assert current["tracked_ids"] == fresh["tracked_ids"]
+        assert sorted((e["target"], e["total"]) for e in current["edges"]) == [("SYN-B", "100.00"), ("SYN-D", "20.00")]
+    client.delete(url, params=params).raise_for_status()
+    assert client.get(url, params={"case_id": swap["cid"]}).status_code == 404

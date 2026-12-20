@@ -321,6 +321,7 @@ function viewHarness() {
       this.classList = { toggle() {} }; }
     addEventListener(type, handler) { const list = this.listeners.get(type) || []; list.push(handler); this.listeners.set(type, list); }
     fire(type, options = {}) { const event = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...options };
+      this['on' + type]?.(event);
       for (const handler of this.listeners.get(type) || []) handler(event); return event; }
     click() { if (!this.disabled) this.onclick?.(); }
     focus() { if (!this.disabled) document.activeElement = this; }
@@ -382,4 +383,17 @@ test('a queued native close event cannot cancel a newly reopened naming form', a
   assert.equal(h.element('canvasActionForm').open, true); assert.equal(settled, false);
   assert.equal(h.document.activeElement, h.element('canvasActionName'));
   h.submit(); assert.equal(await second, '合成名称'); assert.equal(h.requests.length, 0);
+});
+
+test('a captured delete submit cannot approve another opening on the same binding', async () => {
+  const h = viewHarness(), form = h.element('canvasNameForm');
+  const first = h.controller.run('delete'); await flush();
+  const submit = form.onsubmit || form.listeners.get('submit')[0];
+  h.controller.revoke();
+  assert.equal(await first, false);
+  const next = h.controller.run('delete'); await flush();
+  submit({ preventDefault() {} }); await flush();
+  assert.equal(h.requests.length, 0);
+  h.submit(); await next;
+  assert.equal(h.requests.length, 1);
 });

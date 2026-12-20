@@ -876,6 +876,9 @@ test('recovered deletion keeps a missing-canvas placeholder and prevents writes 
     if (path === '/api/canvases/save') return { canvas_id: 9, name: '合成保留画布' };
     throw new Error('Unexpected synthetic request ' + path);
   });
+  await h.element('btnCanvasDel').click();
+  assert.equal(canvasRequests(h).filter(isWrite).length, 0, 'an incomplete graph cannot authorize deletion');
+  Object.assign(h.state.lastGraph, { analysis_revision:'a'.repeat(32), membership_digest:'b'.repeat(64) });
   await h.element('btnCanvasDel').click(); assert.equal(actions.status().unknown, true);
   assert.equal((await actions.reconcile()).length, 1); assert.equal(actions.acknowledge(), true);
   assert.match(h.state.withdrawnMessage, /画布已删除/);

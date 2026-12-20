@@ -61,7 +61,7 @@ function check(h, expected) {
   }
   if (h.visible()) {
     assert.equal(h.visible().analysis_revision, revision);
-    const projection = expected.time.edges.length === 1 ? expected.time : expected.view;
+    const projection = !expected.time ? expected.graph : expected.time.edges.length === 1 ? expected.time : expected.view;
     assert.deepEqual(plain(h.visible().edges), projection.edges);
     assert.deepEqual(plain(h.visible().funds), projection.funds);
   }
@@ -951,6 +951,33 @@ for (const recover of [false, true]) {
   assert.equal(h.reads.length, count);
 }
 
+async function hiddenExport(h, format, reply, files) {
+  const c = h.context;
+  const dialog = h.element('exportActions');
+  Object.assign(dialog, { toggleAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; } });
+  const requests = [], fetch = c.fetch;
+  Object.assign(c, { downloadBlob(blob, name) { files.push([blob, name]); }, jsonOpts: c.jsonOpts || JSON.stringify,
+    graphImageExportLines: () => [], graphImageExportFlowIds: () => [], exportHiResPng: async () => 'data:image/png,synthetic',
+    fetch: async (path, options) => {
+      if (!path.startsWith('/api/export')) return fetch(path, options);
+      requests.push(path); return { ok: true, blob: () => reply.promise };
+    } });
+  c.window.__collectSnapshot = async () => h.state.lastGraph;
+  vm.runInContext(section(app, 'function installExportWorkspace(', 'function downloadBlob(')
+    + section(app, '  async function exportResponse(', '  exportWorkspace = installExportWorkspace('), c);
+  const output = c.exportWorkspace = c.installExportWorkspace({ getContext: c.caseContext, isCurrent: c.isCurrentCase,
+    getLabels: () => ({}), getScope: () => ({ graphReady: true, graphAccounts: 2, trackedFlows: h.state.tracked.size }),
+    execute: c.executeExportFormat });
+  output.open();
+  const writing = output.submit(format);
+  await flush();
+  assert.equal(requests.length, 1, format);
+  if (format === 'xlsx') assert.ok(requests[0].includes('membership_digest=' + h.state.lastGraph.membership_digest));
+  h.element('btnExportCancel').click();
+  assert.equal(dialog.open, false);
+  return { output, writing, requests };
+}
+
 // Generate against a named, time-filtered graph, then hold delivery after
 // hiding the exporter. Exercise the actual unknown-delete reconciliation.
 for (const format of ['xlsx', 'html', 'png', 'pdf']) for (const missing of [false, true]) test('hidden ' + format + ' delivery after canvas reconciliation, missing=' + missing, async () => {
@@ -982,25 +1009,7 @@ for (const format of ['xlsx', 'html', 'png', 'pdf']) for (const missing of [fals
   };
   h.installCanvases();
   const actions = c.window.FundsCanvasActions;
-  const dialog = h.element('exportActions');
-  Object.assign(dialog, { toggleAttribute() {}, showModal() { this.open = true; }, close() { this.open = false; } });
-  const requests = [];
-  Object.assign(c, { downloadBlob(blob, name) { files.push([blob, name]); }, jsonOpts: JSON.stringify,
-    graphImageExportLines: () => [], graphImageExportFlowIds: () => [], exportHiResPng: async () => 'data:image/png,synthetic',
-    fetch: async path => { requests.push(path); return { ok: true, blob: () => reply.promise }; } });
-  c.window.__collectSnapshot = async () => fresh.graph;
-  vm.runInContext(section(app, 'function installExportWorkspace(', 'function downloadBlob(')
-    + section(app, '  async function exportResponse(', '  exportWorkspace = installExportWorkspace('), c);
-  const output = c.exportWorkspace = c.installExportWorkspace({ getContext: c.caseContext, isCurrent: c.isCurrentCase,
-    getLabels: () => ({}), getScope: () => ({ graphReady: true, graphAccounts: 2, trackedFlows: h.state.tracked.size }),
-    execute: c.executeExportFormat });
-  output.open();
-  const writing = output.submit(format);
-  await flush();
-  assert.equal(requests.length, 1, format);
-  if (format === 'xlsx') assert.ok(requests[0].includes('membership_digest=' + fresh.graph.membership_digest));
-  h.element('btnExportCancel').click();
-  assert.equal(dialog.open, false);
+  const { output, writing } = await hiddenExport(h, format, reply, files);
   await actions.run('delete');
   assert.equal(actions.status().unknown, true);
   assert.equal(await actions.reconcile(), null);
@@ -1182,5 +1191,150 @@ for (const reason of ['404', 'other missing', 'other remains']) test('named dele
     assert.equal(h.state.tracked.size, 0);
     assert.deepEqual(h.rows(), []);
     assert.equal(h.element('btnCanvasSave').disabled, true);
+  }
+});
+
+for (const swap of [true, false]) test('delete confirmation across a late window read, swap=' + swap, async () => {
+  const { old, fresh, canvas, cid } = wire.swap;
+  const gate = deferred(), deletes = [];
+  let epoch = old;
+  const h = savedWorkbench(async (key, count) => {
+    if (key === 'time' && count === 2) { await gate.promise; return epoch.full; }
+    return epoch[key];
+  });
+  await h.start(); check(h, old);
+  const c = h.context;
+  c.document.getElementById = h.element;
+  for (const id of ['canvasActionForm', 'investigationDialog']) {
+    Object.assign(h.element(id), { showModal() { this.open = true; }, close() { this.open = false; } });
+  }
+  vm.runInContext(source('canvas-workspace'), c);
+  c.caseRequest = async (path, options) => {
+    if (options?.method === 'DELETE') { deletes.push(path); return {}; }
+    return [];
+  };
+  h.installCanvases();
+  const pending = c.window.FundsInvestigation.execute('timeWindow');
+  await flush();
+  assert.equal(h.reads.filter(r => r.key === 'time').length, 2);
+  h.element('investigationDialog').close();
+  const remove = () => h.element('btnCanvasRemove').onclick();
+  const dialog = h.element('canvasActionForm');
+  const submit = () => h.element('canvasNameForm').dispatchEvent({ type:'submit', preventDefault() {} });
+  const first = remove(); await flush();
+  assert.equal(dialog.open, true);
+  if (swap) epoch = fresh;
+  gate.resolve(); await pending; await flush(); await flush();
+  check(h, epoch);
+  const open = dialog.open;
+  submit(); await first;
+  assert.deepEqual({ open, deletes:deletes.length }, { open:!swap, deletes:swap ? 0 : 1 });
+  if (swap) {
+    check(h, fresh);
+    const retry = remove(); await flush();
+    assert.equal(dialog.open, true);
+    submit(); submit(); await retry;
+  }
+  assert.deepEqual(deletes, ['/api/canvases/' + canvas + '?case_id=' + cid
+    + '&expected_revision=' + epoch.graph.analysis_revision + '&membership_digest=' + epoch.graph.membership_digest]);
+});
+
+// Use real edge tickets, subsequent 409s, path results, graph and table
+// responses. Only file delivery is held behind the second read.
+for (const action of ['date', 'detail', 'failed refresh', 'missing canvas', 'path addition', 'path swap',
+  'path unchanged', 'ticket expired', 'row missing', 'date offline', 'late ticket'])
+test('hidden Excel before ' + action, async () => {
+  const data = action === 'path addition' ? wire.added : wire.swap;
+  const { old, fresh, opened, errors, path, edge } = data;
+  const changed = ['date', 'detail', 'failed refresh', 'missing canvas', 'path addition', 'path swap'].includes(action);
+  let epoch = action === 'path unchanged' ? fresh : old;
+  const read = key => epoch[key];
+  const h = data === wire.added ? workbench(read, 'saved') : savedWorkbench(read);
+  const c = h.context, reply = deferred(), files = [], late = deferred(), calls = [];
+  c.window.location.search = '?case_id=' + data.cid + '&canvas_id=' + (data.canvas || 0);
+  await h.start();
+  h.installCanvases();
+  c.document.getElementById = h.element;
+  const fetch = c.fetch;
+  c.fetch = async (url, options) => {
+    if (url.startsWith('/api/context/review?')) return { ok:true };
+    if (url === '/api/canvas/investigation/paths') {
+      calls.push(JSON.parse(options.body));
+      return { ok:true, json:async () => plain(path) };
+    }
+    return fetch(url, options);
+  };
+  const { output, writing, requests } = await hiddenExport(h, 'xlsx', reply, files);
+  if (action.startsWith('path')) {
+    c.FundsGraphRelations = c.window.FundsGraphRelations;
+    Object.assign(h.element('investigationDialog'), { showModal() { this.open = true; }, close() { this.open = false; } });
+    h.element('pathResults').replaceChildren = function () { this.innerHTML = ''; };
+    epoch = fresh;
+    await c.window.FundsInvestigation.execute('findGraphPaths');
+    const target = data === wire.added ? 'SYN-C' : 'SYN-B';
+    for (const [id, value] of Object.entries({ Source:'SYN-A', Target:target, Hops:'4', Mode:'topological', Scope:'all', Currency:'all' })) {
+      h.element('path' + id).value = value;
+    }
+    h.element('pathSearch').dispatchEvent({ type:'click' });
+    await flush();
+    assert.equal(calls[0]?.end_account, target);
+    assert.equal(calls[0].scope, 'all');
+  } else {
+    c.bindTableHorizontalScroll = () => ({ sync() {} });
+    vm.runInContext(section(app, 'const fmtMoney =', 'function toast(')
+      + section(app, 'let contextTableScroll = null;', 'async function loadBatches()') + '\nbindContextUI();', c);
+    h.element('ctxAnchor .context-links').isConnected = true;
+    const api = c.api;
+    c.api = async (url, options) => {
+      if (action === 'failed refresh' && epoch === fresh && url.startsWith('/api/stats?')) {
+        throw Object.assign(new Error('temporary'), { status:503 });
+      }
+      if (url === '/api/context/edge') {
+        assert.deepEqual(JSON.parse(options.body), edge);
+        return plain(opened);
+      }
+      if (!url.startsWith('/api/context/')) return api(url, options);
+      calls.push({ url, token:options.headers['X-FundsTrace-Review'] });
+      if (action === 'late ticket') await late.promise;
+      const [status, message] = ({
+        'ticket expired':[409, '核对窗口已失效，请重新打开核对'], 'date offline':[503, 'offline'], 'row missing':[404, '流水不存在'],
+        'missing canvas':[409, '核对画布已失效，请重新打开核对'],
+      })[action] || [409, errors[action] || errors.date];
+      throw Object.assign(new Error(message), { status });
+    };
+    const open = () => c.openContext(null, { ...edge, view:h.state.graphView, revision:h.state.graphView.revision });
+    await open();
+    if (changed) epoch = fresh;
+    const id = edge.forward_ids[0], detail = action === 'detail' || action === 'row missing';
+    if (detail) {
+      const button = { dataset:{ id } };
+      h.element('ctxTbody').dispatchEvent({ type:'click', target:{ closest:() => button } });
+    } else {
+      h.element('ctxStart').value = '2026-03-01';
+      h.element('ctxStart').onchange();
+    }
+    if (action === 'late ticket') { c.closeContext(); await open(); late.resolve(); }
+    await flush();
+    assert.equal(calls[0]?.url.split('?')[0], detail ? '/api/context/0/record/' + id : '/api/context/summary');
+    assert.equal(calls[0].token, opened.review.token);
+  }
+  reply.resolve('file'); await writing; await flush();
+  const published = action.startsWith('path') ? h.element('pathResults').innerHTML.includes('pathDownload') : !h.state.ctx.closed;
+  assert.deepEqual([files.length, h.element('exportFeedback').textContent, published], changed ? [0, '', false] : [1, '已开始下载', true]);
+  if (action === 'failed refresh' || action === 'missing canvas') {
+    assert.deepEqual(h.rows(), []);
+    assert.equal(h.state.tracked.size, 0);
+    assert.equal(h.state.lastGraph.edges.length, 0);
+    assert.equal(h.state.screenRefreshRequired, true);
+    assert.equal(output.status().phase, 'idle');
+    return;
+  }
+  check(h, epoch);
+  if (changed) {
+    assert.deepEqual(plain(h.state.lastGraph.edges.map(e => [e.target, e.total]).sort()), data === wire.added
+      ? [['SYN-B','10.00'],['SYN-C','90.00']] : [['SYN-B','100.00'],['SYN-D','20.00']]);
+    output.open(); await output.submit('xlsx');
+    assert.equal(files.length, 1);
+    assert.ok(requests[1].includes('membership_digest=' + fresh.graph.membership_digest));
   }
 });

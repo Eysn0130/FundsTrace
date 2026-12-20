@@ -151,23 +151,14 @@
       return await response.json();
     } finally { controllers.delete(controller); }
   }
-  function checkProjection(result, context, source, visible = false) {
-    // Both projections attest to the full canvas, even for an empty window.
-    // Only graph/view also returns the complete list of tracked observations.
-    const members = new Set(source.tracked_ids.map(String));
-    const included = value => members.has(String(value));
-    const tracked = result.tracked_ids;
-    const count = result.summary?.tracked_effective_count;
-    const incomplete = source.membership_digest && (visible ? !tracked : result.case_id == null || result.canvas_id == null);
-    const changedMembers = tracked && (tracked.length !== members.size || !tracked.every(included)
-      || new Set(tracked.map(String)).size !== members.size);
+  function checkBasis(result, context, source, visible = false) {
+    // A scoped path or projection is bound to the complete canvas. Its
+    // displayed steps and external evidence rows cannot identify that set.
+    const incomplete = source.membership_digest && (visible ? !result.tracked_ids : result.case_id == null || result.canvas_id == null);
     const wrongBinding = result.case_id != null && String(result.case_id) !== String(context.caseId)
       || result.canvas_id != null && String(result.canvas_id) !== String(context.canvasId || 0);
     if (wrongBinding || source.analysis_revision != null && result.analysis_revision !== source.analysis_revision
-        || result.membership_digest !== source.membership_digest
-        || incomplete || changedMembers
-        || count != null && source.funds?.observation_count != null && count !== source.funds.observation_count
-        || result.edges.some(edge => edge.ids?.some(value => !included(value)))) {
+        || result.membership_digest !== source.membership_digest || incomplete) {
       // A malformed or foreign projection cannot invalidate a good screen.
       // During opening the bounded retry loop already owns this mismatch.
       const revision = source.analysis_revision && /^[0-9a-f]{32}$/.test(result.analysis_revision)
@@ -179,6 +170,19 @@
         Object.assign(error, { status: 409, canvasError: revision ? 'revision' : 'membership' });
       }
       throw error;
+    }
+  }
+  function checkProjection(result, context, source, visible = false) {
+    checkBasis(result, context, source, visible);
+    const members = new Set(source.tracked_ids.map(String));
+    const included = value => members.has(String(value));
+    const tracked = result.tracked_ids;
+    const count = result.summary?.tracked_effective_count;
+    const changedMembers = tracked && (tracked.length !== members.size || !tracked.every(included)
+      || new Set(tracked.map(String)).size !== members.size);
+    if (changedMembers || count != null && source.funds?.observation_count != null && count !== source.funds.observation_count
+        || result.edges.some(edge => edge.ids?.some(value => !included(value)))) {
+      throw Object.assign(new Error('画布数据已变化，请重新读取'), { screenChanged: true });
     }
   }
   function projectionFailure(error, key, context, source) {
@@ -537,14 +541,10 @@
       try {
         const result = await read('/api/canvas/investigation/paths', body);
         if (!currentDialog(t)) return;
-        if (String(result.case_id) === String(body.case_id) && String(result.canvas_id) === String(body.canvas_id)
-            && /^[0-9a-f]{32}$/.test(result.analysis_revision) && dialogSource.analysis_revision
-            && result.analysis_revision !== dialogSource.analysis_revision) {
-          return refreshChangedScreen({ retry: true });
-        }
+        checkBasis(result, dialogContext, dialogSource);
         renderPaths(result, body);
       } catch (error) {
-        if (currentDialog(t) && error.status === 404) await reconcileCanvasError(error, dialogContext);
+        if (currentDialog(t) && [404, 409].includes(error.status)) await reconcileCanvasError(error, dialogContext);
         throw error;
       } finally { if (currentDialog(t)) el('pathSearch').disabled = false; }
     });

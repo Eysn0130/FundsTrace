@@ -660,6 +660,12 @@
     if (screen && isCurrentCase(screen.context)) { screen.dirty = true; return false; }
     return refreshChangedScreen({ retry: true });
   }
+  // The editor has a successful write receipt but is still checking its
+  // graph. Its refresh owns the next query, including after compensation.
+  // Never compare that receipt's new membership against the old drawing.
+  function supersededPage(flight, result) {
+    return flight.membershipChanged && result.analysis_revision === state.lastGraph.analysis_revision;
+  }
   function checkedResult(result, wanted) {
     if (!result || !Array.isArray(result.rows) || !Number.isSafeInteger(result.page) || result.page < 1
       || !Number.isSafeInteger(result.size) || result.size < 1 || result.size > PAGE_SIZE
@@ -717,19 +723,24 @@
       filters, resolution: state.lastGraph?.resolution_revision ?? null, membership: state.lastGraph?.membership_digest, position };
     const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
     pendingQuery = flight;
+    if (window.FundsCanvasEditor?.membership?.awaitingGraph) {
+      flight.membershipChanged = true;
+      status('正在更新画布，稍后查询…');
+      return false;
+    }
     if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
     try {
-      let result = checkedResult(await api('/api/flows?' + parameters), page), clampedReads = 0;
-      if (!live()) return false;
-      if (!screenMatches(result, filters)) return screenChanged();
-      // Deleting a batch may shrink a restored or refreshed deep position.
-      // Re-read only the new last page, in this same query epoch and binding.
-      while (result.page > Math.max(1, Math.ceil(result.total / result.size))) {
-        if (++clampedReads > 2) throw new Error('流水范围持续变化，请重试查询');
-        page = Math.max(1, Math.ceil(result.total / result.size)); parameters.set('page', String(page));
+      let result, clampedReads = 0;
+      for (;;) {
         result = checkedResult(await api('/api/flows?' + parameters), page);
-        if (!live()) return false;
+        if (!live() || supersededPage(flight, result)) return false;
         if (!screenMatches(result, filters)) return screenChanged();
+        // Deleting a batch may shrink a restored or refreshed deep position.
+        // Re-read only the new last page, in this same query epoch and binding.
+        const last = Math.max(1, Math.ceil(result.total / result.size));
+        if (result.page <= last) break;
+        if (++clampedReads > 2) throw new Error('流水范围持续变化，请重试查询');
+        page = last; parameters.set('page', String(page));
       }
       const screen = state.firstScreen;
       if (screen?.checkReread && isCurrentCase(screen.context)) {
@@ -787,7 +798,7 @@
 
   async function loadNeighbor(direction, force = false) {
     const value = query;
-    if (!currentQuery(value)) return false;
+    if (!currentQuery(value) || window.FundsCanvasEditor?.membership?.awaitingGraph) return false;
     const pages = pageNumbers(value), page = direction < 0 ? pages[0] - 1 : pages.at(-1) + 1;
     if (page < 1 || page > Math.ceil(value.total / value.size)) return false;
     if (value.loading) return value.loading.page === page ? value.loading.promise : false;
@@ -801,7 +812,7 @@
     flight.promise = (async () => {
       try {
         const result = checkedResult(await api('/api/flows?' + parameters), page);
-        if (!currentQuery(value)) return false;
+        if (!currentQuery(value) || supersededPage(flight, result)) return false;
         if (!screenMatches(result, value.filters) || result.analysis_revision !== value.revision
             || result.membership_digest !== value.membership) return screenChanged();
         if (result.size !== value.size) throw new Error('流水查询范围已变化，请重新查询');
@@ -1015,6 +1026,12 @@
     openingCurrent: () => currentQuery(query) && state.firstScreen?.graph === state.lastGraph && state.firstScreen?.stats === state.stats,
     get membershipChanged() { return pendingQuery?.membershipChanged; },
     withdrawMembership(digest) {
+      // A local receipt also retires reads that started before it. Their
+      // responses can arrive even after publication, before refreshRows.
+      if (digest === null) {
+        if (pendingQuery) pendingQuery.membershipChanged = true;
+        if (query?.loading) query.loading.membershipChanged = true;
+      }
       // A visible subset, amount or row count cannot identify the full
       // membership. Retire a tracked result before new row actions publish.
       const stale = value => value?.filters.tracked && (digest == null || value.membership !== digest);

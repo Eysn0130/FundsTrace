@@ -319,8 +319,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 });
 
 function withdrawFirstScreen(error) {
-  window.FundsCanvasEditor?.revokeClear?.();
-  if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
+  revokeCanvasOutputs();
   if (state.ctx && !state.ctx.closed) closeContext();
   // A failed refresh can be retried, but an incomplete graph must never
   // authorize an edit or be paired with a replacement table on its own.
@@ -340,6 +339,12 @@ function withdrawFirstScreen(error) {
   state.graph?.clear(); state.graphInited = false;
   window.FundsInvestigation?.sync?.();
   updateHeader();
+}
+
+function revokeCanvasOutputs() {
+  window.FundsCanvasActions?.revokeDelete?.();
+  window.FundsCanvasEditor?.revokeClear?.();
+  if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
 }
 
 // Only a required, current screen read can revoke the binding. Optional
@@ -3816,10 +3821,12 @@ function retireMissingCanvas(context) {
 // screen. A missing flow or rejected optional command does not.
 async function reconcileCanvasError(error, context) {
   if (!isCurrentCase(context)) return;
-  if (error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在')) {
+  if ((error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在'))
+      || (error.status === 409 && error.message === '核对画布已失效，请重新打开核对')) {
     retireMissingCanvas(context);
   } else if (error.status === 409 && (['membership', 'revision'].includes(error.canvasError) || [
       '图谱依据已更新，请刷新后核对', '图谱上的关系成员已更新，请刷新后核对', '画布追踪已变更，请刷新后重试',
+      '流水来源或关联已更新，请重新打开核对', '图谱上的关系成员已更新，请重新打开核对',
       '画布上的流水已在其他窗口变化，请刷新画布后再导出', '来源或关联已更新，请重新分析后导出'].includes(error.message))) {
     await refreshChangedScreen({ retry: true });
   }
@@ -3862,6 +3869,7 @@ function bindCanvases() {
   };
   const actions = window.FundsCanvasWorkspace.create({
     context: caseContext, isCurrent: isCurrentCase, readName: () => state.canvasName,
+    deleteBasis: () => ({ revision: state.lastGraph.analysis_revision, membership: state.lastGraph.membership_digest }),
     ready, canLeave: async context => isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context),
     ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }),
     request: caseRequest, notify: toast, onState: sync, rejected: reconcileCanvasError,
@@ -4261,11 +4269,6 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
   if (visibleIds) for (const id of view.visibleIds) for (const target of nodeTargets(id)) visibleIds.add(target);
   return { overview, visibleIds, root, node, edge, identityFilters,
     selection: { nodeIds: [...new Set([...(selectedIds || [])].map(node).filter(Boolean))], edgeKey: edge(view.selectedEdge) } };
-}
-
-function revokeCanvasOutputs() {
-  window.FundsCanvasEditor?.revokeClear?.();
-  if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
 }
 
 // Both ordinary publications and history travel replace the graph's facts.
@@ -7654,8 +7657,9 @@ async function refreshContextFunds(selection) {
   const links = $('#ctxAnchor .context-links');
   if (!links) return;
   const sequence = selection.fundsRequest = (selection.fundsRequest || 0) + 1;
-  const current = () => contextIsCurrent(selection, selection.context) && contextEdgeIsCurrent(selection)
-    && selection.fundsRequest === sequence && links.isConnected;
+  const { load, context } = selection, token = selection.data.review.token;
+  const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection)
+    && selection.load === load && selection.data?.review?.token === token && selection.fundsRequest === sequence && links.isConnected;
   if (!selection.start && !selection.end && !Object.values(selection.cards || {}).some(items => items.size)) {
     selection.lineFunds = selection.data.review.directional_funds;
     renderContextLines(selection);
@@ -7667,14 +7671,15 @@ async function refreshContextFunds(selection) {
     return;
   }
   try {
-    const { caseId, canvasId } = selection.context;
+    const { caseId, canvasId } = context;
     const result = await api('/api/context/summary', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': selection.data.review.token },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': token },
       body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0,
         flow_ids: visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)) }),
     });
     if (current()) { selection.lineFunds = result; renderContextLines(selection); }
-  } catch (_) {
+  } catch (error) {
+    if (current() && [404, 409].includes(error.status)) await reconcileCanvasError(error, context);
     if (current()) $('#ctxTrackStatus').textContent = '连线范围暂无法核证，请重新打开核对。';
   }
 }
@@ -8874,6 +8879,7 @@ async function openContextRecord(id, button) {
       peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
     });
   } catch (error) {
+    if (current() && [404, 409].includes(error.status)) await reconcileCanvasError(error, context);
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
   }
 }

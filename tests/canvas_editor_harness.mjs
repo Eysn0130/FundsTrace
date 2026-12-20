@@ -2037,3 +2037,94 @@ test('receipt contradiction: ' + rejection, async () => {
   if (!valid && !missing) assert.equal(state.lastGraph.analysis_revision, next.analysis_revision);
   assert.deepEqual([...state.tracked], ids); assert.deepEqual(rows(), ids);
 });
+
+for (const timing of ['reversal', 'undo', 'old page']) test('sidebar search during membership readback: ' + timing, async () => {
+  const undo = timing === 'undo', early = timing === 'old page';
+  const f = editor(), { h, env, state } = f, revision = 'a'.repeat(32);
+  const sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
+  const painted = deferred(), render = env.renderGraph;
+  env.renderGraph = () => { render(); if (state.tracked.size === 2) painted.resolve(); };
+  let hold = false, change, mount;
+  const writes = [], searches = [];
+  const amounts = ['15.00', '10.00'];
+  const table = h.element('#flowTbody');
+  table.addEventListener = (name, fn) => { if (name === 'change') change = fn; };
+  h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
+  h.element('#btnFlowOverview').closest = () => null;
+  h.element('#btnFlowDisplay').getAttribute = () => 'false';
+  env.refreshStats = async () => { state.stats = { analysis_revision: revision }; };
+  const create = env.document.createElement;
+  env.document.createElement = tag => Object.assign(create(tag), { append() {} });
+  env.document.createComment = () => ({ replaceWith() {} });
+  for (const key of ['.flow-table-tools', '#flowTableScroll', '#flowHorizontalScroll']) h.element('#tab-search ' + key).before = () => {};
+  const listen = env.window.addEventListener;
+  env.window.addEventListener = (type, fn) => type === 'DOMContentLoaded' ? mount = fn : listen(type, fn);
+  h.run(source('table-workspace.js'));
+  mount();
+  state.stats = { analysis_revision: revision };
+  f.intercept((path, options) => {
+    const ids = f.tracked.get('1:0'), digest = ids.join('-');
+    const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: digest };
+    if (path === '/api/track/state') {
+      const body = JSON.parse(options.body);
+      writes.push([body.expected_ids, body.desired_ids]);
+      if (hold && !undo && writes.length === 1) {
+        sent.resolve();
+        return receipt.promise.then(() => {
+          f.tracked.set('1:0', body.desired_ids);
+          return response({ ok: true, tracked_ids: body.desired_ids });
+        });
+      }
+    }
+    if (path.startsWith('/api/graph?')) {
+      const reply = response({ ...state.lastGraph, ...scope, tracked_ids: ids });
+      if (hold) { reading.resolve(); return graph.promise.then(() => reply); }
+      return reply;
+    }
+    if (path.startsWith('/api/flows?')) {
+      searches.push(new URL(path, 'http://synthetic.local').searchParams.get('kw'));
+      const rows = amounts.map((amount, index) => ({ id: index + 1, amount }));
+      const page = response({ ...scope, rows, total: 2, size: 50, page: 1 });
+      return early && hold ? painted.promise.then(() => page) : page;
+    }
+  });
+  await h.run('loadGraph(false)');
+  await h.element('#btnSearch').onclick();
+  if (undo) await h.run('trackFlows([2])');
+  hold = true;
+  let command;
+  if (undo) command = h.element('#btnUndo').onclick();
+  else {
+    h.element('#btnFlowOverview').onclick();
+    const toggle = checked => change({ target: { dataset:{ id:'2' }, checked, matches: () => true }, stopImmediatePropagation() {} });
+    toggle(true); await sent.promise; toggle(false);
+    if (!early) receipt.resolve();
+  }
+  if (!early) await reading.promise;
+  if (!undo) h.element('#btnCloseFlowOverview').onclick();
+  searches.length = 0;
+  h.element('#fKw').value = 'SYN';
+  const search = h.element('#btnSearch').onclick();
+  h.element('#fKw').value = 'draft';
+  if (early) { assert.equal(searches.length, 1); receipt.resolve(); await reading.promise; }
+  assert.equal(f.membership.awaitingGraph, true);
+  await flush();
+  assert.equal(searches.length, early ? 1 : 0);
+  hold = false; graph.resolve();
+  await Promise.all([command, search]); await flush();
+  if (f.membership.snapshot().busy) {
+    const settled = deferred();
+    const unsubscribe = f.membership.subscribe(status => { if (!status.busy) settled.resolve(); });
+    await settled.promise; unsubscribe();
+  }
+  assert.deepEqual({ writes, ids:f.tracked.get('1:0'), displayed:[...state.tracked], history:f.history.status().count },
+    { writes:[[[1],[1,2]],[[1,2],[1]]], ids:[1], displayed:[1], history:undo ? 1 : 2 });
+  assert.deepEqual(searches, Array(undo ? 1 : early ? 3 : 2).fill('SYN'));
+  assert.equal(h.element('#fKw').value, 'draft');
+  const travel = async (button, ids) => {
+    assert.equal(await h.element(button).onclick(), true);
+    assert.deepEqual([...state.tracked], ids);
+  };
+  if (undo) await travel('#btnRedo', [1,2]);
+  else { await travel('#btnUndo', [1,2]); await travel('#btnRedo', [1]); }
+});

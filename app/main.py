@@ -1295,11 +1295,23 @@ def canvas_rename(body: CanvasRenameIn):
         return {"ok": True}
 
 @app.delete("/api/canvases/{canvas_id}")
-def canvas_delete(canvas_id: int, case_id: int = 1):
+def canvas_delete(canvas_id: int, case_id: int = 1,
+                  expected_revision: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{32}$")] = None,
+                  membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with _case_transaction(case_id):
         if canvas_id <= 0:
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
+        # Older clients do not send either field. A bound confirmation must
+        # still match both the case facts and this canvas inside the delete.
+        if expected_revision is not None or membership_digest is not None:
+            from . import analysis_snapshot
+            if expected_revision != analysis_snapshot.revision(case_id):
+                raise HTTPException(409, "画布依据已更新，请刷新后重新确认删除",
+                                    headers={"X-FundsTrace-Canvas-Error": "revision"})
+            if membership_digest != trace_review.canvas_membership(case_id, canvas_id):
+                raise HTTPException(409, "画布追踪已变更，请刷新后重新确认删除",
+                                    headers={"X-FundsTrace-Canvas-Error": "membership"})
         db.x("delete from canvases where id = ? and case_id = ?", [canvas_id, case_id])
         # 画布删除时连同该画布的追踪记录（含未判定的追踪步骤）一起清理
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])

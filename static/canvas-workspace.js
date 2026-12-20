@@ -4,11 +4,22 @@
   const titles = { new: '新建画布', clone: '另存为新画布', save: '保存画布', rename: '重命名画布', delete: '删除画布' };
   function create(options) {
     let job = null, unknown = null;
-    const current = value => options.isCurrent(value.context);
+    const current = value => {
+      if (value.revoked || !options.isCurrent(value.context)) return false;
+      if (value.sent || !value.basis) return true;
+      const basis = options.deleteBasis();
+      return value.basis.revision === basis.revision && value.basis.membership === basis.membership;
+    };
     const status = () => ({ pending: !!job, unknown: !!unknown, action: (job || unknown)?.action || '',
       context: (job || unknown)?.context || null, reconciled: !!unknown?.reconciled, external: !!(job || unknown)?.external });
     const sync = () => options.onState?.(status());
     const blocked = () => !!(job || unknown);
+    function revokeDelete() {
+      // Do not cancel an already dispatched write or its reconciliation.
+      if (job?.action !== 'delete' || job.sent) return;
+      job.revoked = true;
+      options.dismiss?.();
+    }
     function revoke() { options.dismiss?.(); root.FundsToolbarMenu?.close('context'); sync(); }
     function uncertain(value, error) {
       return value.sent && !(error?.status >= 400 && error.status < 500);
@@ -20,7 +31,12 @@
       if (action === 'save' && !context.canvasId) action = 'clone';
       if (['rename', 'delete'].includes(action) && !context.canvasId) return false;
       if (!titles[action] || !options.ready(action)) return false;
-      const value = { action, context, sent: false, committed: false };
+      const value = { action, context, sent: false, committed: false,
+        basis: action === 'delete' ? options.deleteBasis?.() : null };
+      if (value.basis && (!/^[0-9a-f]{32}$/.test(value.basis.revision) || !/^[0-9a-f]{64}$/.test(value.basis.membership))) {
+        options.notify('画布依据不完整，请刷新后重新确认删除。', 'warn', context);
+        return false;
+      }
       job = value; sync();
       try {
         if (['new', 'clone', 'delete'].includes(action) && !await options.canLeave(context)) return false;
@@ -42,8 +58,15 @@
         let body = { case_id: context.caseId, canvas_id: action === 'new' ? null : context.canvasId, name, snapshot };
         if (action === 'clone') { path = '/api/canvases/clone'; body = { case_id: context.caseId, from_canvas: context.canvasId, name, snapshot }; }
         if (action === 'rename') { path = '/api/canvases/rename'; body = { case_id: context.caseId, canvas_id: context.canvasId, name }; }
-        if (action === 'delete') path = `/api/canvases/${context.canvasId}?case_id=${context.caseId}`;
-        value.sent = true; sync();
+        if (action === 'delete') {
+          path = `/api/canvases/${context.canvasId}?case_id=${context.caseId}`;
+          if (value.basis) {
+            path += `&expected_revision=${encodeURIComponent(value.basis.revision)}&membership_digest=${encodeURIComponent(value.basis.membership)}`;
+          }
+        }
+        sync();
+        if (!current(value)) return false;
+        value.sent = true;
         const result = await options.request(path, action === 'delete' ? { method: 'DELETE' } : {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         value.committed = true;
@@ -108,7 +131,7 @@
         throw error;
       } finally { if (job === value) job = null; sync(); }
     }
-    return { run, revoke, sync, status, blocked, reconcile, acknowledge, withWrite };
+    return { run, revoke, revokeDelete, sync, status, blocked, reconcile, acknowledge, withWrite };
   }
 
   function createView(doc, options) {
@@ -149,7 +172,13 @@
     }
     function ask(nextAction, context, anchor) {
       open(nextAction, context, anchor);
-      return new Promise(resolve => { resolver = resolve; });
+      return new Promise(resolve => {
+        resolver = resolve;
+        form.onsubmit = event => {
+          event.preventDefault();
+          if (resolver === resolve) submit();
+        };
+      });
     }
     function failure(message, unknown) {
       if (!dialog.open || !options.isCurrent(binding)) return;
@@ -172,8 +201,7 @@
       el('canvasActionAcknowledge').hidden = !state.reconciled;
       dialog.setAttribute('aria-busy', String(state.pending && submitted));
     }
-    form.addEventListener('submit', event => {
-      event.preventDefault();
+    function submit() {
       if (submitted || !resolver || !options.isCurrent(binding)) return;
       const name = el('canvasActionName').value.trim();
       if (action !== 'delete' && !name) { el('canvasActionName').focus(); return; }
@@ -182,7 +210,7 @@
       el('canvasActionCancel').disabled = departurePending;
       el('canvasActionName').disabled = true; el('canvasActionSubmit').disabled = true;
       const done = resolver; resolver = null; done(action === 'delete' ? true : name);
-    });
+    }
     el('canvasActionName').addEventListener('keydown', event => {
       if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault();
     });
