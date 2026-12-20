@@ -980,10 +980,32 @@ def direction_questions(case_id, flow_ids):
 
 
 class StaleOriginal(ValueError):
-    """A requested HTML source relation no longer has the cited support."""
+    """A drawn source observation or original no longer has the cited support."""
 
 
-def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None, require_originals=False):
+def export_observations(case_id, canvas_id, ids, view):
+    """Resolve displayed source IDs before narrowing to the canvas and time frame.
+
+    Looking only among tracked rows would silently discard a removed posting.
+    Like information(), exclude rows that currently represent financial flows.
+    """
+    if not ids:
+        return {}
+    requested = {r["flow_id"] for r in db.q_raw("""
+        select l.flow_id from source_ledger_index l
+        where l.case_id=? and l.flow_id in (select unnest(?::bigint[]))
+          and not exists(select 1 from source_effective_flows f
+                         where f.case_id=l.case_id and f.id=l.flow_id)""", [case_id, sorted(ids)])}
+    if not requested:
+        return {}
+    rows, _ = frame_rows(case_id, canvas_id, view)
+    current = {row["id"]: row for row in rows if row["id"] in requested}
+    if current.keys() != requested:
+        raise StaleOriginal()
+    return current
+
+
+def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None, observations=None):
     """Count the displayed questions, never a client-supplied count. A
     legacy image names only flow IDs: only the complete canvas identifies
     its unposted rows without an explicit selection of original records.
@@ -992,32 +1014,28 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=No
         if flow_ids is None:
             return question_counts(case_id)["direction"]
         return len(direction_questions(case_id, flow_ids))
-    if edges == []:
-        return 0
-    tracked = {r["flow_id"] for r in db.q_raw(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
-    if not tracked:
-        if require_originals:
-            raise StaleOriginal()
-        return 0
+    selected = set(map(int, flow_ids or ()))
+    whole = False
     if edges is None:
-        selected = tracked if flow_ids is None else {int(value) for value in flow_ids}
-        linked = direction_questions(case_id, tracked & selected)
-        whole = selected == tracked
-        originals = set()
-    else:
-        whole = False
-        linked = direction_questions(case_id, tracked.intersection(i for edge in edges for i in edge.ids))
-        pairs = {(edge.source, edge.target, str(i)) for edge in edges for i in edge.ids}
-        originals = {(edge.source, edge.target, r.source_id, r.record_no, r.record_key)
-                     for edge in edges for r in edge.records}
-    if linked and (edges is not None or view is not None):
-        rows, _ = frame_rows(case_id, canvas_id, view, selected_rows(case_id, canvas_id=canvas_id))
-        linked &= {str(row["id"]) for row in rows if edges is None or
-                   (row["payer_account"], row["payee_account"], str(row["id"])) in pairs}
+        tracked = {r["flow_id"] for r in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        if flow_ids is None:
+            selected = tracked
+        whole = bool(tracked) and selected == tracked
+    if observations is None:
+        selected.update(i for edge in edges or () for i in edge.ids)
+        observations = export_observations(case_id, canvas_id, selected, view)
+    linked = direction_questions(case_id, observations)
+    for edge in edges or ():
+        for i in edge.ids:
+            row = observations.get(i)
+            if str(i) not in linked or not row or (row["payer_account"], row["payee_account"]) != (edge.source, edge.target):
+                raise StaleOriginal()
+    originals = {(edge.source, edge.target, r.source_id, r.record_no, r.record_key)
+                 for edge in edges or () for r in edge.records}
     count = len(linked)
     if whole or originals:
-        for row in _inverted_relations(case_id, canvas_id, view, verify_member=require_originals):
+        for row in _inverted_relations(case_id, canvas_id, view, verify_member=True):
             r = row["question_record"]
             key = (row["payer_account"], row["payee_account"], r["source_id"], r["record_no"], r["record_key"])
             if whole or key in originals:
@@ -1025,7 +1043,7 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=No
                 count += 1
     # Every locator supplied with a drawing must match, including on a
     # mixed money edge. Dropping just the note leaves a stale drawing.
-    if require_originals and originals:
+    if originals:
         raise StaleOriginal()
     return count
 

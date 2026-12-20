@@ -31,7 +31,7 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFil
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, counterparty, evidence_resolution
@@ -2405,6 +2405,15 @@ class DirectionEdge(BaseModel):
     ids: list[Annotated[int, Field(gt=0, lt=2**63)]] = []
     records: list[DirectionOriginal] = []
 
+    @field_validator("ids", mode="before")
+    @classmethod
+    def observation_ids(cls, values):
+        # The workbench sends decimal strings. A boolean or a float must
+        # not be coerced to the ID of a different, valid observation.
+        if not isinstance(values, list) or any(_record_id(value) is None for value in values):
+            raise ValueError("方向待核来源编号无效")
+        return values
+
 
 class GraphHtmlIn(BaseModel):
     """前端画布快照：所见即所得导出（保留节点位置/边线型/折点/标注及拖动位置）"""
@@ -2444,7 +2453,8 @@ def export_graph_html(body: GraphHtmlIn):
     direction_edges = _snapshot_direction_edges(edges)
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
                                  _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
-                                 direction_edges=direction_edges, window=body.view.time_window if body.view else None,
+                                 direction_edges=direction_edges, snapshot_edges=edges,
+                                 window=body.view.time_window if body.view else None,
                                  membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
@@ -2778,30 +2788,62 @@ def _snapshot_direction_edges(edges):
         unposted = ids == [] and data.get("cnt") == 0 and data.get("total") is None
         if not (unposted or question or data.get("source_ledger") or data.get("kind") == "source_ledger"):
             continue
+        # ids on the model can include ordinary money. Only the question
+        # declares which of those IDs must still be pending directions.
+        drawn = {_record_id(value) for value in ids} if isinstance(ids, list) else set()
         try:
             relation = DirectionEdge(source=edge.get("source"), target=edge.get("target"),
-                ids=[i for value in ids if (i := _record_id(value)) is not None] if isinstance(ids, list) else [],
+                ids=question.get("ids", []) if isinstance(question, dict) else [],
                 records=question.get("records", []) if isinstance(question, dict) else [])
         except ValueError as error:
             raise HTTPException(422, "方向待核原行定位无效") from error
-        if not relation.ids and (not relation.records or data.get("cnt") not in (None, 0)
-                                 or data.get("total") is not None or data.get("amount_totals")):
+        if None in drawn or not set(relation.ids) <= drawn:
+            raise HTTPException(409, "方向待核编号与连线不符，请刷新画布后再导出")
+        if not drawn and (not relation.records or data.get("cnt") not in (None, 0)
+                          or data.get("total") is not None or data.get("amount_totals")):
             raise HTTPException(409, "来源关系缺少可核实的原行，请刷新画布后再导出")
         result.append(relation)
     return result
 
 
-def _snapshot_flow_ids(edges):
-    """Record IDs behind the export's normalized money relations (its note scope)."""
+def _snapshot_flow_ids(edges, *, include_sources=False):
+    """IDs on the normalized drawing. Money notes omit source-only relations."""
     found = set()
     for edge in edges:
         data = edge.get("data") if isinstance(edge, dict) and isinstance(edge.get("data"), dict) else {}
-        if data.get("kind") == "source_ledger":
+        if not include_sources and data.get("kind") == "source_ledger":
             continue
         for value in data.get("ids") if isinstance(data.get("ids"), list) else ():
             if (record := _record_id(value)) is not None:
                 found.add(record)
     return sorted(found)
+
+
+def _check_snapshot_sources(edges, observations):
+    """An HTML relation may show source records even without a question marker."""
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) else None
+        if not isinstance(data, dict):
+            continue
+        ids = {_record_id(value) for value in data["ids"]} if isinstance(data.get("ids"), list) else set()
+        sources = ids.intersection(observations)
+        pair = edge.get("source"), edge.get("target")
+        if (data.get("kind") == "source_ledger" and ids != sources
+                or any((observations[i]["payer_account"], observations[i]["payee_account"]) != pair for i in sources)):
+            raise HTTPException(409, "来源观察已不在当前连线，请刷新画布后再导出")
+        ledger = data.get("source_ledger")
+        if ledger is None:
+            continue
+        records = ledger.get("records") if isinstance(ledger, dict) else None
+        if (not isinstance(records, list) or not sources or len(records) != len(sources)
+                or ledger.get("count", len(records)) != len(sources)):
+            raise HTTPException(409, "来源观察已变化，请刷新画布后再导出")
+        for record in records:
+            i = _record_id(record.get("id")) if isinstance(record, dict) else None
+            if i not in sources or any(record[k] != observations[i]["source_ledger"].get(k)
+                                       for k in ("source_id", "member_path", "source_row") if k in record):
+                raise HTTPException(409, "来源观察已变化，请刷新画布后再导出")
+            sources.remove(i)
 
 
 def _check_canvas_membership(case_id, canvas_id, membership):
@@ -2814,18 +2856,18 @@ def _check_canvas_membership(case_id, canvas_id, membership):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  direction_edges=None, window=None):
+                  direction_edges=None, snapshot_edges=None, window=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
     either precedes the check (the export is refused) or follows the read (the
     file states the basis of the snapshot it carries)."""
-    require_originals = any(edge.records for edge in direction_edges or ())
+    require_originals = bool(direction_edges)
     if require_originals:
         if case_id is None:
             raise HTTPException(422, "导出方向待核原行必须指定案件")
-        # Older snapshots omit the default canvas. A relation with no flow
-        # ID must still be a current member of that particular canvas.
+        # Older snapshots omit the default canvas. A source relation must
+        # still be a current member of that particular canvas.
         if canvas_id is None:
             canvas_id = 0
     if (expected is not None or membership is not None) and case_id is None:
@@ -2839,16 +2881,27 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         if require_originals:
             _require_canvas(case_id, canvas_id)
         _check_canvas_membership(case_id, canvas_id, membership)
-        if not note and not require_originals:
+        if not note and not require_originals and not flow_ids:
             return ""
-        view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id,
+        # An older ID-only image may also omit canvas_id. Check its source
+        # observations on the default canvas without broadening the money note.
+        source_canvas = canvas_id or 0
+        view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=source_canvas,
                     start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)
-                if window is not None and canvas_id is not None else None)
+                if window is not None else None)
         try:
+            observations = None
+            if snapshot_edges is not None:
+                observations = source_ledger.export_observations(
+                    case_id, source_canvas, _snapshot_flow_ids(snapshot_edges, include_sources=True), view)
+                if observations or require_originals:
+                    _check_snapshot_sources(snapshot_edges, observations)
             direction_count = source_ledger.direction_question_count(
-                case_id, canvas_id, flow_ids, edges=direction_edges, view=view, require_originals=require_originals)
+                case_id, source_canvas, flow_ids, edges=direction_edges, view=view, observations=observations)
         except source_ledger.StaleOriginal as error:
             raise HTTPException(409, "方向待核原行已不在当前画布范围内，请刷新后再导出") from error
+        if not note:
+            return source_ledger.direction_question_export_note(direction_count)
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
