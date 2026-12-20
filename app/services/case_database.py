@@ -1,8 +1,7 @@
 """Read-only case database for the Agent panel and the background review.
 
 A snapshot is a separate DuckDB database holding one case's current ledger
-(``effective_flows`` at the case's analysis revision) as three tables:
-``ledger_rows``, ``accounts`` and ``pairs_known``. It holds no case number and
+and source links at one analysis revision. It holds no case number and
 nothing of any other case. Once loaded it is locked: one thread, a memory
 budget borrowed through ``db.spare_memory``, no Python replacement scans, no
 external access, and a locked configuration, so no statement run on it can
@@ -24,22 +23,25 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import duckdb
 
-from .. import db
+from .. import db, funds_projection, time_precision
 from . import case_database_check as check
 
-TABLES = ("ledger_rows", "accounts", "pairs_known")
+TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
 # One record per standing flow; when several original records support it, the
 # one the review evidence tools cite (decisions/evidence_pair._SOURCE_SQL,
 # applied to the whole case): an active source operation, imported or
 # duplicate, a session with a suffix first, imported before duplicate, then
 # the lowest source and record number.
-_LEDGER_SQL = """with chosen as (
+# Reuse the product's per-observation fact partition. A conflicted observation
+# stays searchable but is outside the ordinary transaction totals.
+_LEDGER_SQL = funds_projection.cte("select * from effective_flows where case_id=$1") + """, chosen as (
     select fs.flow_id,fs.source_id,fs.source_row record_no,r.member_path,r.source_row src_row
     from flow_sources fs
     join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
@@ -47,7 +49,7 @@ _LEDGER_SQL = """with chosen as (
     join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
     left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
     left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
-    where fs.case_id=? and r.disposition in ('imported','duplicate') and op.active is distinct from false
+    where fs.case_id=$1 and r.disposition in ('imported','duplicate') and op.active is distinct from false
     qualify row_number() over (partition by fs.flow_id order by
         (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1
 )
@@ -59,12 +61,48 @@ select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
     f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
     f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
     f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
-    f.summary,f.channel,f.trade_no
-from effective_flows f
+    f.summary,f.channel,f.trade_no,f.trade_time_utc::varchar utc_time,
+    case when em.status='conflict' then null when f.fact_event_id is not null then 'event:'||eg.member_no::varchar
+         else 'flow:'||coalesce(f.fact_rep_id,f.id)::varchar end fact_key,
+    case when em.status is distinct from 'conflict' then f.fact_amount::varchar end fact_amount,
+    case when em.status is distinct from 'conflict' then f.fact_currency end fact_currency,
+    em.status event_status,em.reason event_reason
+from selected_observations f
+left join event_members em on em.case_id=f.case_id and em.flow_id=f.id
+-- One short, lossless group label per event. This member number sets neither order nor display preference.
+left join (select event_id,min(flow_id) member_no from event_members
+           where case_id=$1 and status='confirmed' group by event_id) eg on eg.event_id=f.fact_event_id
 join chosen c on c.flow_id=f.id
 join import_sources s on s.case_id=f.case_id and s.source_id=c.source_id
 left join import_materials mt on mt.case_id=f.case_id and mt.source_id=c.source_id
-where f.case_id=?"""
+where f.case_id=$1"""
+
+# Journal ordinals and member-local physical rows are different keys. A
+# repeated delivery of a ledger is another support, not another observation.
+_RECORDS_SQL = """select r.source_id,r.record_no::varchar record_no,fs.flow_id::varchar flow_no,
+    coalesce(mt.material_name,s.filename) file,r.member_path sheet,r.source_row::varchar src_row,
+    r.disposition,r.reason_code,
+    json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
+    json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
+    json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
+from import_records r join import_sources s using(case_id,source_id)
+left join import_materials mt using(case_id,source_id)
+left join import_source_operations op using(case_id,source_id)
+left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+where r.case_id=? and op.active is distinct from false and r.disposition<>'removed'"""
+
+_PENDING_SQL = """select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
+    (g.candidates_complete and not g.oversize)::varchar candidates_complete
+from mirror_group_members m join mirror_groups g using(case_id,group_key)
+where m.case_id=$1 and g.verdict is null
+union all
+select m.flow_id::varchar,'same_side',m.group_key,null,(not g.oversize)::varchar
+from same_side_group_members m join same_side_groups g using(case_id,group_key)
+where m.case_id=$1 and not coalesce(g.settled,false) and (g.oversize or exists (
+    select 1 from same_side_group_pairs p where p.case_id=m.case_id and p.group_key=m.group_key and p.judged is null))
+union all
+select flow_id::varchar,'event',pending_group,null,null from event_members
+where case_id=$1 and pending_group is not null and status='unknown'"""
 
 # The main-account marks of the case, by the number as each own record wrote it.
 _MAIN_SQL = """select distinct f.raw_self_account account,m.source main_mark
@@ -121,7 +159,14 @@ _SCHEMA = {
         payer_account varchar, payer_name varchar, payer_bank varchar,
         payee_account varchar, payee_name varchar, payee_bank varchar,
         summary varchar, channel varchar, trade_no varchar,
-        primary key (source_id, record_no))""",
+        utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
+        event_status varchar, event_reason varchar, primary key (source_id, record_no))""",
+    "source_records": """create table source_records (
+        source_id varchar, record_no bigint, flow_no bigint, file varchar, sheet varchar, src_row bigint,
+        disposition varchar, reason_code varchar, header_row bigint, source_time timestamp,
+        time_precision varchar, primary key (source_id, record_no))""",
+    "pending_members": """create table pending_members (
+        flow_no bigint, kind varchar, group_key varchar, side varchar, candidates_complete boolean)""",
     "pairs_known": """create table pairs_known (
         flow_no bigint not null primary key, kept_flow_no bigint not null, kind varchar not null,
         basis varchar, decided_by varchar)""",
@@ -129,15 +174,26 @@ _SCHEMA = {
 
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
 DESCRIPTIONS = {
-    "ledger_rows": ("本案生效流水，每条一行。都是登记值，不是原格文字（时间已解析、金额为精确小数、号码取原件写法）；"
-                    "要看原格请用 source_id:record_no 查卷宗或 counterpart_cells", {
+    "ledger_rows": ("本案生效观察，每个 flow_no 一行。登记值，来源仅列首选项。同笔两侧可能都在", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
-        "time": "交易时间（原样；该笔没有登记本地时间时取换算后的 UTC 时间）", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
+        "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
-        "payee_bank": "收款方开户行", "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号"}),
+        "payee_bank": "收款方开户行", "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
+        "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
+        "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
+        "event_status": "事件判定，conflict 为冲突，普通统计排除", "event_reason": "判定原因码"}),
+    "source_records": ("活动来源每个登记位置一行，主键 (source_id,record_no)。按 flow_no 找多份支持，勿联表累加金额", {
+        "source_id": "来源号", "record_no": "登记序号", "flow_no": "关联观察，可空，未必生效",
+        "file": "材料名", "sheet": "成员路径", "header_row": "已登记表头行，可空", "src_row": "物理行",
+        "disposition": "imported 入账、duplicate 重复支持、review 或 unresolved 待核等",
+        "reason_code": "处置原因码", "source_time": "本行交易时钟，未核明为空",
+        "time_precision": "date 日期、date_or_midnight 午夜未定、minute 分、second 秒、fraction 小数秒、空未知"}),
+    "pending_members": ("待核组每成员一行，按 kind 和 group_key 找整组，再按 flow_no 查观察。成员间不一定能配对", {
+        "flow_no": "观察号", "kind": "mirror 双边、same_side 同侧、event 事件",
+        "group_key": "组号", "side": "双边角色", "candidates_complete": "组内候选是否列全，空未知，不能证明组外无竞争"}),
     "accounts": ("本案本方账户（按原件所写的账号），每个一行", {
         "account": "本方账号", "name": "户名，多个用“、”连接", "cards": "用过的卡号，最近的在前",
         "main_mark": "主账号标记来源（manual 人工、auto 自动），不是主账号为空", "records": "记录数",
@@ -219,13 +275,62 @@ class Snapshot:
 _BATCH = 8192
 
 
+def _documents(case_id):
+    # Some two-ended records have no own-ledger header_scope. Keep only
+    # the registered header positions, not the documents or their headings.
+    docs = {}
+    with db.raw_rows("""select import_id,json_extract(result_json,'$.table_summary.documents') documents
+            from import_sessions where case_id=? and stage='done'""", [case_id]) as rows:
+        for row in rows:
+            for item in json.loads(row["documents"] or "[]") or ():
+                docs[row["import_id"], item["member_path"]] = {
+                    "header_row": item.get("header_row"), "header_rows": item.get("header_rows") or ()}
+    return docs
+
+
+def _source_record(row, documents):
+    from . import trace_review
+
+    document = documents.get((row["source_id"], row["sheet"]))
+    if document:
+        row["header_scope"] = trace_review._physical_header(
+            {"header_scope": row["header_scope"], "source_row": int(row["src_row"])}, document)
+    locator = {key: row.pop(key) for key in ("time_evidence", "time_evidence_limited")}
+    scope = row.pop("header_scope")
+    header = scope if scope and scope.isdecimal() and 0 < int(scope) < int(row["src_row"]) else None
+    row.update(header_row=header, source_time=None, time_precision=None)
+    if not locator["time_evidence"] or locator["time_evidence_limited"]:
+        return
+    try:
+        evidence = json.loads(locator["time_evidence"])
+        stamps = {v["wall_clock"] for v in evidence["values"] if v["role"] in ("transaction", "unspecified")}
+        if len(stamps) != 1:
+            return
+        stamp = dt.datetime.fromisoformat(stamps.pop())
+        precision, _ = time_precision.of(stamp, locator)
+        if precision == "time":
+            if stamp.microsecond:
+                precision = "fraction"
+            elif stamp.second or time_precision.writes_seconds(locator, stamp=stamp):
+                precision = "second"
+            else:
+                precision = "minute"
+        if precision:
+            row.update(source_time=str(stamp), time_precision=precision)
+    except (ValueError, KeyError, TypeError):
+        return  # An old or incomplete clock declaration proves no precision.
+
+
 def _copy(connection, table, sql, params):
     """Stream one reading of the main database into a snapshot table, a bounded batch at a time.
     Every column arrives as text (exact: no float money) and is cast by the table's declared type."""
     import pandas as pd
+    documents = _documents(params[0]) if table == "source_records" else None
     with db.raw_rows(sql, params) as rows:
         batch = []
         for row in rows:
+            if documents is not None:
+                _source_record(row, documents)
             batch.append(row)
             if len(batch) == _BATCH:
                 _insert(connection, table, pd.DataFrame(batch, dtype=object))
@@ -245,12 +350,14 @@ def _insert(connection, table, frame):
 def _load(connection, case_id):
     """Fill the snapshot from one committed read of the case; returns the revision it belongs to."""
     from .. import analysis_snapshot
-    for table in ("ledger_rows", "pairs_known"):
+    for table in _SCHEMA:
         connection.execute(_SCHEMA[table])
     connection.execute("create table main_marks (account varchar, main_mark varchar)")
     with analysis_snapshot.case_read_snapshot(case_id):
         revision = analysis_snapshot.revision(case_id)
-        _copy(connection, "ledger_rows", _LEDGER_SQL, [case_id, case_id])
+        _copy(connection, "ledger_rows", _LEDGER_SQL, [case_id])
+        _copy(connection, "source_records", _RECORDS_SQL, [case_id])
+        _copy(connection, "pending_members", _PENDING_SQL, [case_id])
         # Every standing flow must come with the original record it is cited by: a flow
         # without one would silently drop out of the inner join.
         standing = db.q_raw("select count(*) n from effective_flows where case_id=?", [case_id])[0]["n"]
@@ -365,6 +472,13 @@ def release(case_id=None):
 
 
 def schema_text(snap):
+    with snap.lock:
+        if snap.closed:
+            raise SnapshotError("snapshot_closed", "案件快照已关闭。")
+        return _schema_text(snap)
+
+
+def _schema_text(snap):
     lines = []
     for table in TABLES:
         title, columns = DESCRIPTIONS[table]
@@ -378,7 +492,9 @@ def schema_text(snap):
 
 
 RESULT_NOTE = ("结果格式：每格里的竖线写成 ¦、换行写成空格，空值写 ∅，超过每格上限的截断并以 … 结尾；"
-               "带 source_id、record_no 的行以 [source_id:record_no] 开头，末行注明共几行、已列几行。")
+               "[source_id:record_no] 仅定位。SQL 计算、关联与汇总只作线索，不能证明原值。"
+               "按币种统计，分组间同一 fact_key 不能累加。用唯一键排序后 LIMIT、OFFSET 按已列数补页，"
+               "总行数仅针对当前 SQL，截断、筛选或查空不能排除竞争。")
 
 
 @dataclass
@@ -393,6 +509,7 @@ class Result:
     # The (source_id, record_no) of the listed rows, each once in order of first appearance, when every row names
     # a record of `ledger_rows`.
     cited: tuple = ()
+    truncated: bool = False
 
 
 def digest(sql):
@@ -412,27 +529,33 @@ def _cell(value, width):
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
-def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed):
-    header = " | ".join(columns)
-    lines, used = [header], len(header) + 1
+def _render(columns, rows, total, more, *, char_limit, cell_limit, keyed, clue):
+    header = " | ".join(_cell(name, cell_limit) for name in columns)
+    truncated = any(len(name) > cell_limit for name in columns)
+    tail = f"共 {'超过 ' if more else ''}{total} 行，已列 {{}} 行。" + ("只作线索，不能作为依据引用。" if clue else "")
+    budget = char_limit - len(tail.format(len(rows))) - 1
+    if len(header) > budget:
+        return ("列过多，请减少输出列再查。\n" + tail.format(0))[:char_limit], 0, True
+    lines, used = [header], len(header)
     for row in rows:
-        line = " | ".join(_cell(value, cell_limit) for value in row)
+        cells = [_cell(value, cell_limit) for value in row]
+        line = " | ".join(cells)
         if keyed:
             values = dict(zip(columns, row))
             line = f"[{values['source_id']}:{values['record_no']}] " + line
-        if used + len(line) + 1 > char_limit:
+        if used + len(line) + 1 > budget:
             break
+        truncated |= any(len(str(value)) > cell_limit for value in row)
         lines.append(line)
         used += len(line) + 1
     listed = len(lines) - 1
-    lines.append(f"共 {'超过 ' if more else ''}{total} 行，已列 {listed} 行。" +
-                 ("" if keyed else "结果不含记录号，只作线索，不能作为依据引用。"))
-    return "\n".join(lines), listed, not keyed
+    lines.append(tail.format(listed))
+    return "\n".join(lines), listed, truncated or listed < total or more
 
 
-def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
-          timeout=TIMEOUT_SECONDS):
-    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result."""
+@contextmanager
+def checked_read(snap, sql, timeout=TIMEOUT_SECONDS):
+    """One serialized read, including any trusted grouping over the checked selection."""
     with snap.lock:
         if snap.closed:
             raise QueryError("snapshot_closed", "这份案件数据快照已关闭，请重试。")
@@ -440,23 +563,10 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
             checked = check.check(snap.connection, sql, TABLES, snap.reserved)
         except check.Rejected as refused:
             raise QueryError(refused.code, str(refused)) from None
-        # Fixed order: the statement's own ORDER BY, else every column left to right.
-        wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
         timer = threading.Timer(timeout, snap.connection.interrupt)
         timer.start()
         try:
-            cursor = snap.connection.execute(wrapper, [checked.tree])
-            columns = [d[0] for d in cursor.description]
-            kept, total = [], 0
-            while total <= COUNT_LIMIT:
-                batch = cursor.fetchmany(2048)
-                if not batch:
-                    break
-                if len(kept) < row_limit:
-                    kept += batch[:row_limit - len(kept)]
-                total += len(batch)
-            more = total > COUNT_LIMIT
-            known = _known_records(snap.connection, columns, kept)
+            yield checked
         except duckdb.InterruptException:
             raise QueryError("timeout", f"查询超过 {timeout} 秒，已中止。请缩小范围。") from None
         except duckdb.OutOfMemoryException:
@@ -470,11 +580,32 @@ def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=C
         finally:
             timer.cancel()
             snap.used = time.monotonic()
-    text, listed, clue = _render(columns, kept, min(total, COUNT_LIMIT), more,
-                                 char_limit=char_limit, cell_limit=cell_limit, keyed=known is not None)
+
+
+def query(snap, sql, *, row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT, cell_limit=CELL_LIMIT,
+          timeout=TIMEOUT_SECONDS, leads_only=False):
+    """Run one checked SELECT on the snapshot and return a fixed-order, bounded text result."""
+    with checked_read(snap, sql, timeout) as checked:
+        # Fixed order: the statement's own ORDER BY, else every column left to right.
+        wrapper = "select * from json_execute_serialized_sql(?)" + ("" if checked.ordered else " order by all")
+        cursor = snap.connection.execute(wrapper, [checked.tree])
+        columns = [d[0] for d in cursor.description]
+        kept, total = [], 0
+        while total <= COUNT_LIMIT:
+            batch = cursor.fetchmany(2048)
+            if not batch:
+                break
+            if len(kept) < row_limit:
+                kept += batch[:row_limit - len(kept)]
+            total += len(batch)
+        more = total > COUNT_LIMIT
+        known = _known_records(snap.connection, columns, kept)
+    clue = leads_only or known is None
+    text, listed, truncated = _render(columns, kept, min(total, COUNT_LIMIT), more, char_limit=char_limit,
+                                      cell_limit=cell_limit, keyed=known is not None, clue=clue)
     # Each record once, in the order it first appears.
-    cited = () if known is None else tuple(dict.fromkeys(known[:listed]))
-    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited)
+    cited = () if clue else tuple(dict.fromkeys(known[:listed]))
+    return Result(text, min(total, COUNT_LIMIT), listed, more, checked.tables, digest(sql), clue, cited, truncated)
 
 
 def _known_records(connection, columns, rows):
