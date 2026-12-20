@@ -222,7 +222,7 @@ class _ReviewExchange:
         self.measure(self.estimate())
         self._check_active()
 
-    def accept(self, path, raw, versions=()):
+    def accept(self, path, raw, versions=(), *, on_correction=None):
         """`versions` holds every MCP-Protocol-Version header line of the request."""
         if self.failed or self.answer is not None or self.closed:
             raise ValueError("Review is closed")
@@ -236,7 +236,7 @@ class _ReviewExchange:
             return 200, _JSON, self._witness(data)
         if path != self.path:
             raise ValueError("Unexpected review endpoint")
-        return 200, "text/event-stream", self._native(data, raw)
+        return 200, "text/event-stream", self._native(data, raw, on_correction)
 
     def _short_of_time(self):
         """In a background decision: less is left than one more tool turn and the final answer need.
@@ -244,7 +244,7 @@ class _ReviewExchange:
         provider = self.provider
         return bool(provider.decision and provider.deadline - monotonic() < wire.TURN_SECONDS + wire.FINAL_SECONDS)
 
-    def _native(self, data, raw):
+    def _native(self, data, raw, on_correction):
         # A follow-up must deliver the result of the open tool call. Nothing
         # follows a direct answer or a failed turn.
         check = (data, self.provider.protocol, self.prompt, self.pages, self.call, self.witness)
@@ -293,6 +293,9 @@ class _ReviewExchange:
             withdrawn = "early_answer"
             # Revocation can stop the retry before it acquires its own request entry.
             self.requests[-1]["withdrawn_because"] = withdrawn
+            if on_correction is not None and self.provider.decision:
+                self._check_active()
+                on_correction()
             body, result = self._ask(raw, approved, withdrawn)
         self._check_active()
         if isinstance(result, wire.WitnessCall):
@@ -946,6 +949,20 @@ class OfficialReviewProvider(models._LoopbackProvider):
             do_DELETE = do_GET
 
             def do_POST(self):
+                streaming = False
+
+                def begin_correction():
+                    # Two generations share one host POST. Start its SSE
+                    # response between them, without sending any rejected
+                    # text or call. Only a verified final stream has a body.
+                    nonlocal streaming
+                    streaming = True
+                    self.close_connection = True
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
                 status, mime, data = 409, _JSON, b'{"error":"review_gateway_refused"}'
                 # Compared as bytes: a header may carry characters outside ASCII.
                 if self.client_address[0] == "127.0.0.1" and hmac.compare_digest(
@@ -958,7 +975,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                                 raise ValueError("Review request outside size allowance")
                             status, mime, data = session.accept(
                                 self.path, self.rfile.read(amount),
-                                self.headers.get_all("MCP-Protocol-Version") or ())
+                                self.headers.get_all("MCP-Protocol-Version") or (), on_correction=begin_correction)
                         except _VersionRejected:
                             status, data = 400, _VERSION_REJECTED
                             session.failed = True
@@ -966,10 +983,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
                                 HTTPException, ServiceError, models.ProviderError, isolation.Unavailable):
                             session.failed = True
                 try:
-                    self.send_response(status)
-                    self.send_header("Content-Type", mime)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
+                    if streaming:
+                        if status != 200 or session.failed:
+                            return  # No terminal message on an aborted correction.
+                    else:
+                        self.send_response(status)
+                        self.send_header("Content-Type", mime)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
                     self.wfile.write(data)
                 except OSError:
                     with guard:
