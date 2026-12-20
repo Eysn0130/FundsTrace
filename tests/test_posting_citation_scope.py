@@ -252,3 +252,116 @@ def test_only_the_recorded_number_can_explain_padding():
     assert not apart(" 0001-Aa", "0001-Bb", status="reference_in_note")
     for invalid in ("", "\t", "N/A", "P2", "----"):
         assert not apart(invalid, "0001-Aa\t")
+
+
+def _export(rows, label, wide=False, zipped=False):
+    import csv
+    import io
+    from test_cross_source_support import CSV_HEADERS
+
+    fields = [h for h in CSV_HEADERS if wide or h != "交易摘要"]
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fields)
+    writer.writeheader()
+    writer.writerows(rows)
+    member = label + ".csv", stream.getvalue().encode()
+    return (label + ".zip", archive([member])) if zipped else member
+
+
+@pytest.mark.parametrize("zipped", [False, True], ids=["csv", "zip"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("wide", [False, True], ids=["narrow", "wide"])
+def test_empty_summary_does_not_decide_number_support(client, database, make_case, zipped, reverse, wide):
+    cid = make_case()
+    rows = base_rows()
+    rows[2]["备注"] = "PUBLIC-3仅用于查询前笔，不是本笔流水号"
+    pair = [_export(rows, "all", wide, zipped), _export(rows[:2], "part", wide, zipped)]
+    prior, later = [register(client, cid, source) for source in pair[::(-1 if reverse else 1)]]
+    cold_reopen(database)
+    assert funds(client, cid) == (4, CNY_USD)
+    fid = prior["rows"][3]["flow_id"]
+    assert (_row(client, cid, later, 3), _links(client, cid, fid)) == (
+        ("unresolved", "conflicting_field", None), [(prior["source_id"], 3, fid)])
+    other = prior["rows"][2]["flow_id"]
+    assert _links(client, cid, other) == sorted((s["source_id"], 2, other) for s in (prior, later))
+
+
+@pytest.mark.parametrize("kind", ["same-cell", "same-serial", "address", "partial", "group-veto", "group-clean"])
+def test_narrow_number_group(client, make_case, kind):
+    cid = make_case()
+    rows = base_rows()
+    if kind == "same-cell":
+        rows[1]["备注"] = "PUBLIC-3"
+    elif kind == "same-serial":
+        rows[1]["传票号"] = "PUBLIC-3"
+    elif kind == "address":
+        rows[2]["备注"] = "第3行流水号仅用于查询上一笔"
+    else:
+        rows[0]["交易流水号"] = "PUBLIC-3"
+        if kind == "group-veto":
+            rows[3]["备注"] = "第2行流水号仅用于查询上一笔"
+    prior = register(client, cid, _export(rows, "all"))
+    subset = rows[1:2] if kind == "partial" else rows[:2]
+    part = register(client, cid, _export(subset, "part"))
+    assert funds(client, cid) == (4, CNY_USD)
+    for n in (2, 3):
+        fid = prior["rows"][n]["flow_id"]
+        expected = [(prior["source_id"], n, fid)]
+        if kind == "group-clean" or n == 2 and kind in ("address", "same-cell", "same-serial"):
+            expected.append((part["source_id"], n, fid))
+        elif n == 3 or kind != "partial":
+            assert _row(client, cid, part, 2 if kind == "partial" else n) == ("unresolved", "conflicting_field", None)
+        assert _links(client, cid, fid) == sorted(expected)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("wide", [False, True])
+def test_number_support_across_members(client, make_case, reverse, wide):
+    from test_source_ledger import add_source
+
+    cid = make_case()
+    rows = base_rows()
+    rows[2]["备注"] = "PUBLIC-3仅用于查询前笔，不是本笔流水号"
+    members = [_export(rows, "all", wide), _export(rows[:2], "part", wide)]
+    if reverse:
+        members.reverse()
+    view, _ = add_source(client, cid, archive(members), "both.zip")
+    records = {(r["member_path"], r["source_row"]): r for r in source_records(client, cid, view["import_id"])}
+    assert funds(client, cid) == (4, CNY_USD)
+    a, b = (m[0] for m in members)
+    assert records[a, 3]["disposition"] == "imported"
+    assert (records[b, 3]["disposition"], records[b, 3]["flow_id"]) == ("unresolved", None)
+    assert records[a, 2]["flow_id"]
+    assert records[b, 2]["flow_id"] == records[a, 2]["flow_id"]
+    assert records[b, 2]["disposition"] == "duplicate"
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_copy_of_dependent_excerpt_needs_its_origin(client, make_case, monkeypatch, missing):
+    from functools import partial
+
+    cid = make_case()
+    rows = base_rows()
+    rows[2]["备注"] = "PUBLIC-3仅用于查询前笔，不是本笔流水号"
+    full = _export(rows, "full", zipped=True)
+    part = _export(rows[:2], "part", zipped=True)
+    owner = register(client, cid, full)
+    fid = owner["rows"][3]["flow_id"]
+    with monkeypatch.context() as former:
+        former.setattr(overlap, "held_rows", partial(overlap.held_rows, legacy_support=True))
+        old = register(client, cid, part)
+    assert old["rows"][3]["flow_id"] == fid
+    path = imports._path(owner["source_id"], ".zip")
+    if missing:
+        path.rename(path.with_suffix(".offline"))
+    try:
+        copy = register(client, cid, ("copy.zip", part[1]))
+        reason = "registered_original_unreadable" if missing else "conflicting_field"
+        assert _row(client, cid, copy, 3) == ("unresolved", reason, None)
+        assert all(sid != copy["source_id"] for sid, _, _ in _links(client, cid, fid))
+    finally:
+        if missing:
+            path.with_suffix(".offline").rename(path)
+    replay = register(client, cid, ("original.zip", full[1]))
+    assert _row(client, cid, replay, 3) == ("duplicate", "transaction_valid", fid)
+    assert funds(client, cid) == (4, CNY_USD)

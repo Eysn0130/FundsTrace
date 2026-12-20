@@ -2343,7 +2343,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
-              legacy_citations=False):
+              legacy_citations=False, legacy_support=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2352,7 +2352,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     upgrade re-read, app/services/upgrade_reread.py); their rows are not met.
     ``legacy_citations``: reproduce the former one-sided citation reading
     only for historical comparison, never selected by a competitor's age.
+    ``legacy_support``: retain the v13 multi-description gate for comparison.
     """
+    check_support = not (legacy_citations or legacy_support)
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
@@ -2661,6 +2663,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     # text met again), never relabelled as unreadable.
     decided = set()
     groups = {}
+    member_groups = {}
     # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
     unproved = {}
     linked = plan.get("_trial_occurrence_links", {})
@@ -2992,6 +2995,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             [entries] = candidates.values()
             return not any((e[2], e[3], e[5]) in other_number_columns for e in entries)
 
+        def needs_serial(item, original, numbers):
+            # The ordinary number-vector match can have its own independent
+            # issued number. Do not turn that proof, or an unnumbered match,
+            # into a claim based on the mapped serial.
+            if not check_support or not original or not original[3] or not stated_trade_no(item):
+                return False
+            # The same serial in a second role is itself a citation. Only
+            # an independently distinguishable own number can replace it.
+            serial = _number_reading(item["trade_no"])
+            return not any(_reading_relation(serial, value) == "distinct"
+                           for value in own_readings(numbers).values())
+
         # Replaying the row which originated a posting is conclusive. A
         # duplicate of different bytes, however, can repeat a former bad
         # link made on a reused serial. Check its other supports before the
@@ -3010,6 +3025,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             for entry in history[key]:
                 if _same_facts(item, entry[1]):
                     candidates[entry[0]].append(entry)
+            # A physical copy of a dependent excerpt only replays the
+            # excerpt. Its link to a different original must still be proved.
+            if needs_serial(item, original, numbers) and any(
+                    e[4] != members[member] for e in candidates.get(fid, ())):
+                held.add(pos)
+                plan.get("_card_existing_postings", {}).pop(pos, None)
+                copied_rows.discard(pos)
+                contested[pos] = (item, original, key, collision_records[pos].number, True, False, None)
+                continue
             for entry in candidates.get(fid, ()):
                 if entry[4] == members[member]:
                     continue
@@ -3336,6 +3360,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             scope = item.get("_occurrence_scope")
             verified = collision_records[pos].verified
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
+            # A new posting shared across members has no database ID yet.
+            # Keep its proposed leader until both regions have been checked.
+            leader = archive_alias.get(pos)
+            local_support = (leader is not None and member != place_of[leader["_source_row"]][1]
+                             and needs_serial(item, original, _issued_numbers(_unmapped_cells(original, mapped) or {})))
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
                 unreadable_member = archived and (original is None or other is None)
                 # Fact-equal rows of one standalone table: the cells no field
@@ -3362,7 +3391,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     # proving them one: two payments, no dot.
                     separated(pos, relation[1], relation[2], "同表", basis="apart")
                     continue
-                if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
+                if (peer is item or (local_support and peer is leader)
+                        or anchor is not None and membership.get(peer["_source_row"]) == anchor
                         or (pos, peer["_source_row"]) in decided_here
                         # Records the archive alignment reads (D3, B1), as a
                         # standalone table's rows are read (M2, review of df74368):
@@ -3578,9 +3608,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if pos in archive_join:
                 plan.setdefault("_card_existing_postings", {})[pos] = archive_join[pos]
             if pos in archive_alias:
-                leader = archive_alias[pos]
                 plan.setdefault("_card_posting_keys", {})[pos] = (
                     leader["_record_key"], leader.get("_occurrence_key"), leader.get("_occurrence_scope"), leader["_source_row"])
+                if local_support:
+                    held.add(pos)
+                    target = leader["_source_row"]
+                    _, path, row = place_of[target]
+                    entries = [(target, leader, None, path, members[path], row, False)]
+                    # Same row and group proof as for a registered posting.
+                    # The leader position is local and must never be written
+                    # as a flow ID.
+                    peers = [r for r in group if r is not leader and r["_source_row"] not in copies]
+                    match, _ = support_decision(item, original, entries, {None: actual}, peers, read_only[key],
+                                                by_numbers=True)
+                    if match is not None:
+                        member_groups.setdefault(original[9], []).append((pos, target, number, entries))
+                    continue
             # Item 5 (Codex recheck of 99d0198): a source read through its
             # originals, or a trial table, compares originals only to prove its
             # own rows copies of registered rows. Beside such a row, or as such
@@ -3693,7 +3736,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         continue
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
-                    continue
+                    # Text layout controls text comparison, not the authority
+                    # of a mapped number. Check actual proposed joins only;
+                    # preserve B1 separations and physical origin replays.
+                    if not (by_numbers or archive_join.get(pos) == fid):
+                        continue
+                    if not needs_serial(item, original, own_all):
+                        continue
+                    if other is None and src not in old and not original[4]:
+                        # M5: no retained original and no description columns.
+                        # A retained original which failed verification is not M5.
+                        continue
                 if _distinct(item, original, prior, other, legacy_citations=legacy_citations):
                     continue
                 # An equal row in a different export cannot stand in for
@@ -3896,6 +3949,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    for (region, column, literal), claims in member_groups.items():
+        if (not any(target in held for _, target, _, _ in claims)
+                and _group_bijection(region, column, literal, claims, {None: actual})):
+            for pos, _, _, _ in claims:
+                held.discard(pos)
     # Item 1 (coordinator ruling 2026-12-04): a row the originals did not prove
     # a copy of under the same numbers is not held in silence. It is a payment
     # of its own, pending beside that row (the same-side dot, ``unproved``).
