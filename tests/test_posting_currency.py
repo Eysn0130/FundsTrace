@@ -189,8 +189,6 @@ def test_expired_yuan_choice_is_not_reapplied_over_a_fen_rival(client, make_case
 
 @pytest.mark.parametrize("scenario", ["currency", "spare", "card", "clock", "unchanged"])
 def test_v7_ready_uses_its_saved_interpretation_before_rechecking(client, make_case, monkeypatch, scenario):
-    from app import table_amount_sign
-    from app.services import imports
     from test_amount_sign_preview_history import _preview_as
 
     case = make_case()
@@ -219,10 +217,6 @@ def test_v7_ready_uses_its_saved_interpretation_before_rechecking(client, make_c
 
     old = _preview_as(client, case, data, 7, monkeypatch)
     assert old["table_summary"]["currency_totals"] == old_totals
-    # The integration owner registers v8. Exercise its comparison gate in this isolated session.
-    if table_amount_sign.VERSION == 7:
-        monkeypatch.setattr(table_amount_sign, "VERSION", 8)
-        monkeypatch.setitem(imports._READING_GATES, "amount_sign", (8, table_amount_sign.REPREVIEW))
     job = complete(client, case, old, ready=True)
     if scenario != "unchanged":
         assert (job["stage"], job["error_code"]) == ("error", "amount_sign_repreview")

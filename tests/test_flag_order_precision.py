@@ -8,13 +8,6 @@ from test_flag_inverted_facts import HEADER, WAIT, _check, _payment
 from test_signed_amount_direction import _csv
 
 
-@pytest.fixture(autouse=True)
-def _v8_order(monkeypatch):
-    # Exercise the v8 decision path while the shared reading registry is staged separately.
-    if table_amount_sign.VERSION == 7:
-        monkeypatch.setattr(table_amount_sign, "VERSION", 8)
-
-
 def _book(count=21):
     """Each written flag is opposite to the signed change, starting at 1000.00."""
     balance = Decimal("1000.00")

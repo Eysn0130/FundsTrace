@@ -133,13 +133,15 @@ from .cases import ServiceError
 #      columns against each physical row, including ordinary workbooks.
 #  31  bank-endpoints-v2: check each ordinary region in current archive
 #      members and mixed layouts. Ordinary standalone tables keep v1.
-REREAD_GENERATION = 31
+#  32  amount-sign-reading-v8: compare posting and balance in the same currency
+#      and unit, respecting card ambiguity and the precision of each timestamp.
+REREAD_GENERATION = 32
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {31: "d4ec2e6b620466b3026f255a72e4c711"}
+READINGS_PINNED = {32: "5a4df20c36bade0fe1545474ea833528"}
 
 
 def readings_digest():

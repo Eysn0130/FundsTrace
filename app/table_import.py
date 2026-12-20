@@ -10446,7 +10446,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout")) and _structure_reading
-    if options.get("_amount_sign") == 8:
+    if options.get("_amount_sign") == table_amount_sign.VERSION:
         options["_amount_sign"] = True
     with (posting_units(options.get("_amount_sign") is True),
           table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),

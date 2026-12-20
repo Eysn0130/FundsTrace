@@ -57,17 +57,18 @@ SESSION_KEY = "_amount_sign_interpretation"
 # there. 5: keep barriers in their stream and never read across a gap.
 # 6: use posted money and comparable clocks.
 # 7: validate posting units and currency before inferring any directions.
-VERSION = 7
+# 8: separate book and transaction units and respect uncertain card and clock order.
+VERSION = 8
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v7"
+READING = "amount-sign-reading-v8"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
-                             "amount-sign-reading-v7"))
+                             "amount-sign-reading-v7", READING))
 
 
 def uses_posting_facts(reading):
@@ -687,7 +688,7 @@ def _ordered_steps(facts, gaps, precise):
         yield fact, tied, blocked
 
 
-def flag_inverted_segments(members, breaks=(), version=8):
+def flag_inverted_segments(members, breaks=(), version=VERSION):
     """Directions established against a flag-only column, by original row.
 
     Keep *every* row in time order within its own book. A held row, an
