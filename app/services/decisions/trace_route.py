@@ -211,8 +211,7 @@ def _confirmed_money(case_id, first, last, header, region, columns):
                 or proof.get("unit_factor") != str(column["factor"])
                 or proof.get("basis") != table_import._mapping_basis(column)):
             return
-    if balance_chain.eligible_heading(names[columns["balance"][0]["index"]]):
-        return fields
+    return fields
 
 
 def _own_only_layout(first, header, region, columns):
@@ -227,8 +226,7 @@ def _own_only_layout(first, header, region, columns):
     names = [cell["value"] for cell in header]
     expected = table_import._region_evidence(names, columns, table_import._columns(names, first["parser_version"]),
                                              first["member_path"], first["header_scope"])
-    return (balance_chain.eligible_heading(names[columns["balance"][0]["index"]])
-            and region == [{key: str(value) for key, value in item.items()} for item in expected])
+    return region == [{key: str(value) for key, value in item.items()} for item in expected]
 
 
 def _own_only_posting(row, locator, ledger, line, columns):
@@ -305,6 +303,10 @@ def _book(case_id, revision, rows, locators):
         confirmed = _confirmed_money(case_id, first, last, header, region, columns)
         if not confirmed:
             return
+    # Check the actual cell also for ordinary two-ended and counterparty layouts.
+    if (len(columns.get("balance", ())) != 1
+            or not balance_chain.proof_heading(header[columns["balance"][0]["index"]]["value"])):
+        return
     split = not columns.get("amount")
     money_fields = [("balance", table_import._balance_money)]
     if not split:
@@ -517,6 +519,19 @@ def _closed_blocks(case_id, rows):
             return False
         positions.add(loc["flow_id"])
     if not books or any(positions != span.keys() for positions in books.values()):
+        return False
+    # This older route can use several complete copies and coarser clocks,
+    # even when no single time reading was available. Check every copy for
+    # a competing print order, both through the debit and with its witness.
+    checked = 0
+    for _, stream, positions in balance_chain.trace_streams(case_id, span):
+        if positions.keys() != span.keys():
+            return False
+        sequence = [positions[row["id"]] for row in ordered]
+        if balance_chain.competing_order(stream, sequence[:-1]) or balance_chain.competing_order(stream, sequence):
+            return False
+        checked += 1
+    if checked != len(books):
         return False
     # W5 checks both neighbours, the actual movements, and competing books,
     # including missing times and statements about balance semantics.
