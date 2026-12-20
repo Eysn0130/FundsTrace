@@ -12,8 +12,8 @@ from test_candidate_recheck import (
     current_reports, icon_report, synthetic_baseline,
 )
 from test_release_evidence import (
-    SOURCE, RUN, candidate, sha, write_json, startup_candidate,
-    rebind_candidate, standard_contents, write_standard, bind_llama,
+    ASAR, ASAR_PATH, HOST_REPORT, SOURCE, RUN, candidate, packaged_host, sha, write_json, startup_candidate,
+    rebind_candidate, rehash, standard_contents, write_standard, bind_llama,
 )
 
 
@@ -72,6 +72,7 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
         reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest),
                                   run=run, commit=SOURCE, taskbar=True)
         write_json(base / "native-icon-resources.json", icon_report(installer["sha256"]))
+        write_json(base / HOST_REPORT, packaged_host())
         main = {name: (base / name).read_bytes() for name in reports if "/" not in name}
         main["native-backend-smoke.json"] = json.dumps(BACKEND_OK).encode()
         standard = standard_contents(base)
@@ -115,6 +116,7 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     standard_archive(folder, base / evidence.FRESH_ARCHIVE, fresh)
     value = json.loads((base / "windows-candidate.json").read_text())
     if baseline:
+        value["files"].append(dict(path=ASAR_PATH, bytes=len(ASAR), sha256=sha(ASAR)))
         value["files"].append(dict(path="build/desktop/electron/win-unpacked/FundsTrace.exe",
                                    bytes=len(APPLICATION_EXE), sha256=sha(APPLICATION_EXE)))
         value["checks"]["nativeBackendSmoke"] = "passed"
@@ -164,7 +166,66 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
         evidence.verify_evidence(output)
 
 
+@pytest.mark.parametrize("fault", ["other-asar", "missing-check", "failed", "checksum", "duplicate",
+                                   "main-png", "standard-png", "fresh-png"])
+def test_reopen_rejects_rebound_host_and_screenshot_evidence(candidate, tmp_path, fault):
+    base, installer, _ = fresh_candidate(candidate, version="0.2.1")
+    bind_llama(base)
+    output = tmp_path / "archive"
+    evidence.prepare_evidence(base, output, tag="v0.2.1", source_commit=SOURCE,
+                              source_run=RUN, source_attempt="1", installer=installer)
+    root = output / "evidence"
+    sums_path = root / "windows-candidate.sha256"
+    sums = {name: digest for digest, name in (line.split("  ", 1) for line in sums_path.read_text().splitlines())}
+    manifest = json.loads((root / "windows-candidate.json").read_bytes())
+    name = "native-installed-app.graph.png"
+    if fault in ("standard-png", "fresh-png"):
+        account = "standard-user" if fault == "standard-png" else "fresh-standard-user"
+        public = "standard-user-compatibility.zip" if fault == "standard-png" else evidence.FRESH_ARCHIVE
+        items = evidence._standard_contents(root / public)
+        items[name] = PNG[:9]
+        with zipfile.ZipFile(root / public, "w") as archive:
+            for member, raw in items.items():
+                archive.writestr(member, raw)
+        sums[f"build/desktop/{account}/{name}"] = sha(items[name])
+        summary = json.loads((root / "release-verification.json").read_bytes())
+        summary[fault.split("-")[0] + "UserArchiveSha256"] = sha((root / public).read_bytes())
+        write_json(root / "release-verification.json", summary)
+        rehash(output, public)
+        rehash(output, "release-verification.json")
+    elif fault == "main-png":
+        (root / name).write_bytes(PNG[:9])
+        sums["build/desktop/" + name] = sha(PNG[:9])
+        rehash(output, name)
+    elif fault == "checksum":
+        sums[ASAR_PATH] = sha(b"different archive")
+    elif fault == "duplicate":
+        manifest["files"].append(dict(path=ASAR_PATH.replace("app.asar", "APP.ASAR"),
+                                      bytes=len(ASAR), sha256=sha(ASAR)))
+        sums[manifest["files"][-1]["path"]] = sha(ASAR)
+    else:
+        host = json.loads((root / HOST_REPORT).read_bytes())
+        if fault == "other-asar":
+            host["appArchiveSha256"] = sha(b"different archive")
+        elif fault == "missing-check":
+            del host["checks"]["sourceHashes"]
+        else:
+            host["status"] = "failed"
+        write_json(root / HOST_REPORT, host)
+        manifest["hostResourcesReportSha256"] = sums["build/desktop/" + HOST_REPORT] = sha((root / HOST_REPORT).read_bytes())
+        rehash(output, HOST_REPORT)
+    write_json(root / "windows-candidate.json", manifest)
+    sums["build/desktop/windows-candidate.json"] = sha((root / "windows-candidate.json").read_bytes())
+    sums_path.write_text("".join(f"{digest}  {item}\n" for item, digest in sums.items()))
+    for file in ("windows-candidate.json", "windows-candidate.sha256"):
+        rehash(output, file)
+    with pytest.raises(ValueError, match="PNG" if fault.endswith("-png") else "host|asar"):
+        evidence.verify_evidence(output)
+
+
 @pytest.mark.parametrize("fault,reason", [
+    (("main", "native-installed-app-smoke.json", "startup.waiting.screenshots.0.width", 2), "PNG"),
+    (("fresh", "native-installed-app-smoke.json", "workspaceWindowIcons.taskbarCapture.height", 2), "PNG"),
     (("standard", "compatibility.json", "limits.networkIsolation", ONLINE), "network isolation"),
     (("main", "native-installed-app-smoke.json", "updateCycle.requests.manifest", 1), "manifest rechecks"),
     (("standard", "native-installed-app-smoke.json", "updateFixtureDiagnostics", {"lastPhase": "error"}), "Application error"),

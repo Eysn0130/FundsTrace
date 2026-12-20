@@ -458,6 +458,12 @@ jobs:
             源码 FundsTrace/build/desktop/native-installed-app-smoke.json
             源码 FundsTrace/build/desktop/native-installed-app.png
             源码 FundsTrace/build/desktop/native-installed-app.graph.png
+            源码 FundsTrace/build/desktop/native-installed-app.taskbar.png
+            源码 FundsTrace/build/desktop/native-installed-app.startup-normal.png
+            源码 FundsTrace/build/desktop/native-installed-app.startup-minimum.png
+            源码 FundsTrace/build/desktop/native-installed-app.startup-small.png
+            源码 FundsTrace/build/desktop/native-installed-app.startup-native-default.png
+            源码 FundsTrace/build/desktop/native-installed-app.startup-native-minimum.png
             源码 FundsTrace/build/desktop/native-import-recovery-smoke.json
             源码 FundsTrace/build/desktop/native-production-update.json
             源码 FundsTrace/build/desktop/native-prior-presentation-baseline.json

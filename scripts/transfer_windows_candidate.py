@@ -17,14 +17,16 @@ import zipfile
 
 if __package__:
     from . import candidate_recheck
-    from .release_evidence import llama_declaration, verify_llama_receipt
+    from .release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
+                                   validate_host_report, verify_llama_receipt)
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
     from .upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
                                    valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 else:
     import candidate_recheck
-    from release_evidence import llama_declaration, verify_llama_receipt
+    from release_evidence import (HOST_ICONS, HOST_REPORT, llama_declaration, required_host_files,
+                                  validate_host_report, verify_llama_receipt)
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
     from upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
@@ -364,21 +366,12 @@ def source_host_file(commit, name):
 
 def verify_host_report(host, version, package, source_file):
     """Bind the versioned host allowlist, updater and raw brand bytes to source."""
-    assert host["status"] == "passed" and host["version"] == version
-    assert all(value is True for value in host["checks"].values())
-    expected = {"main.cjs", "backend.cjs", "host-policy.cjs", "preferences.cjs", "preload.cjs"}
-    if package.get("dependencies", {}).get("electron-updater"):
-        expected.add("updates.cjs")
-    # v0.1.9 first declares both brand assets in electron-builder.files. Older
-    # releases retain their original host allowlist; current reports need both.
-    icons = {"assets/icon.png", "assets/icon.ico"}
-    release_version = tuple(map(int, version.split(".")))
-    if release_version >= (0, 1, 9):
-        expected.update(icons)
-    if release_version >= (0, 1, 10):
-        expected.update({"startup.cjs", "window-shell.cjs", "titlebar/index.html", "titlebar/style.css",
-                         "titlebar/renderer.js", "titlebar/preload.cjs", "startup/index.html", "startup/style.css",
-                         "startup/renderer.js", "startup/preload.cjs", "LICENSE"})
+    if dual_library(version):
+        validate_host_report(host, version)
+    else:
+        assert host["status"] == "passed" and host["version"] == version
+        assert all(value is True for value in host["checks"].values())
+    expected = required_host_files(version, updater=package.get("dependencies", {}).get("electron-updater"))
     # A release version can have multiple source revisions. Determine optional
     # modules from the reviewed Main imports and hash-check each one below.
     main_source = source_file("main.cjs")
@@ -399,7 +392,7 @@ def verify_host_report(host, version, package, source_file):
     assert set(host["hostFiles"]) == expected
     for name, sha in host["hostFiles"].items():
         content = main_source if name == "main.cjs" else source_file(name)
-        if name in icons:
+        if name in HOST_ICONS:
             assert sha == hashlib.sha256(content).hexdigest()
         else:
             assert sha in variants(content)
@@ -518,7 +511,7 @@ def main():
             packaged=candidate_recheck.records(candidate) if current else None)
         assert manifest["sourceEntrySha256"] in variants(subprocess.check_output(["git", "show", f"{source}:desktop_backend.py"]))
 
-        host_path = base / "packaged-host-resources.json"
+        host_path = base / HOST_REPORT
         host = data(host_path)
         package = json.loads(subprocess.check_output(["git", "show", f"{source}:desktop/package.json"]))
         verify_host_report(host, args.tag[1:], package,

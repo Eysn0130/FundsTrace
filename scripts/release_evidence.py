@@ -9,7 +9,9 @@ import json
 import re
 import shutil
 import stat
+import struct
 import zipfile
+import zlib
 
 if __package__:
     from . import upgrade_baseline
@@ -18,9 +20,13 @@ else:
 
 
 REPO = "Eysn0130/FundsTrace"
+HOST_REPORT = "packaged-host-resources.json"
+HOST_ARCHIVE = "build/desktop/electron/win-unpacked/resources/app.asar"
+HOST_CHECKS = {"exactHostAllowlist", "packageIdentity", "sourceHashes", "preferencesAndPreloadIncluded"}
+HOST_ICONS = {"assets/icon.png", "assets/icon.ico"}
 EVIDENCE_FILES = {
     "build-manifest.json": "backend/funds-trace-backend/build-manifest.json",
-    "packaged-host-resources.json": "packaged-host-resources.json",
+    HOST_REPORT: HOST_REPORT,
     "windows-candidate.json": "windows-candidate.json",
     "windows-candidate.sha256": "windows-candidate.sha256",
     "native-installed-app.png": "native-installed-app.png",
@@ -42,7 +48,7 @@ FRESH_ARCHIVE = "fresh-user-compatibility.zip"
 FRESH_REPORTS = {"fresh-startup-smoke.json", "installed-formats-smoke.json"}
 CANDIDATE_REPORTS = {
     "nativeManifestSha256": "build-manifest.json",
-    "hostResourcesReportSha256": "packaged-host-resources.json",
+    "hostResourcesReportSha256": HOST_REPORT,
     "smokeReportSha256": "native-backend-smoke.json",
     "installerReportSha256": "native-installer-smoke.json",
     "installedAppReportSha256": "native-installed-app-smoke.json",
@@ -162,6 +168,55 @@ def _checksums(path):
         sums[name] = sha
     _require(sums, "Empty candidate checksums")
     return sums
+
+
+def required_host_files(version, *, updater):
+    """Versioned minimum. Transfer also checks optional modules against the selected Main source."""
+    files = {"main.cjs", "backend.cjs", "host-policy.cjs", "preferences.cjs", "preload.cjs"}
+    if updater:
+        files.add("updates.cjs")
+    release = _version("v" + version)
+    if release >= (0, 1, 9):
+        files.update(HOST_ICONS)
+    if release >= (0, 1, 10):
+        files.update({"startup.cjs", "window-shell.cjs", "titlebar/index.html", "titlebar/style.css",
+                      "titlebar/renderer.js", "titlebar/preload.cjs", "startup/index.html", "startup/style.css",
+                      "startup/renderer.js", "startup/preload.cjs", "LICENSE"})
+    return files
+
+
+def validate_host_report(host, version):
+    """Check the verdict produced by desktop/tests/package-resources.cjs."""
+    _require(isinstance(host, dict) and type(host.get("schemaVersion")) is int and host["schemaVersion"] == 1
+             and host.get("version") == version and host.get("status") == "passed"
+             and host.get("failedCheck") is None and host.get("failureCode") is None
+             and _sha(host.get("appArchiveSha256")), "Invalid packaged host report")
+    checks = host.get("checks")
+    _require(isinstance(checks, dict) and HOST_CHECKS <= checks.keys()
+             and all(value is True for value in checks.values()), "Missing or failed packaged host checks")
+    files = host.get("hostFiles")
+    _require(isinstance(files, dict) and all(_sha(value) for value in files.values()),
+             "Invalid packaged host file list")
+    for name in files:
+        _relative(name)
+
+
+def verify_host_archive(root, candidate, version, sums=None):
+    """Tie the checked archive to the unique Windows payload path, even without win-unpacked."""
+    if sums is None:
+        sums = _checksums(_regular(root, "windows-candidate.sha256"))
+    raw = _regular(root, HOST_REPORT).read_bytes()
+    _require(hashlib.sha256(raw).hexdigest() == candidate.get("hostResourcesReportSha256")
+             == sums.get("build/desktop/" + HOST_REPORT), "Packaged host report checksum mismatch")
+    host = _json_value(raw)
+    validate_host_report(host, version)
+    _require(required_host_files(version, updater=True) <= host["hostFiles"].keys(),
+             "Incomplete packaged host file list")
+    records = [item for item in candidate["files"] if item["path"].casefold() == HOST_ARCHIVE]
+    _require(len(records) == 1 and records[0]["path"] == HOST_ARCHIVE and records[0]["bytes"] > 0
+             and [path for path in sums if path.casefold() == HOST_ARCHIVE] == [HOST_ARCHIVE]
+             and host["appArchiveSha256"] == records[0]["sha256"] == sums[HOST_ARCHIVE],
+             "Packaged host does not match resources/app.asar")
 
 
 def _standard_contents(path):
@@ -318,7 +373,7 @@ def _taskbar_capture(app, *, required, account):
              and type(capture.get("width")) is int and capture["width"] > 0
              and type(capture.get("height")) is int and capture["height"] > 0
              and _sha(capture.get("sha256")), f"Invalid taskbar capture report: {account}")
-    return capture["sha256"]
+    return capture
 
 
 def _startup_captures(app, tag, account):
@@ -332,17 +387,16 @@ def _startup_captures(app, tag, account):
     screenshots = waiting.get("screenshots") if isinstance(waiting, dict) else None
     _require(isinstance(screenshots, list) and len(screenshots) == len(STARTUP_RENDERER_SCREENSHOTS),
              f"Startup renderer capture declarations are missing: {account}")
-    labels = set()
+    files = {}
     for capture in screenshots:
         _require(isinstance(capture, dict) and isinstance(capture.get("label"), str),
                  f"Invalid startup renderer capture declaration: {account}")
         label = capture["label"]
-        _require(label in STARTUP_RENDERER_SCREENSHOTS and label not in labels
+        _require(label in STARTUP_RENDERER_SCREENSHOTS and STARTUP_RENDERER_SCREENSHOTS[label] not in files
                  and capture.get("path") == STARTUP_RENDERER_SCREENSHOTS[label]
                  and capture.get("rendererSurfaceOnly") is True,
                  f"Invalid startup renderer capture declaration: {account}")
-        labels.add(label)
-    files = {name: None for name in STARTUP_RENDERER_SCREENSHOTS.values()}
+        files[capture["path"]] = capture
     native = startup.get("nativeWindows")
     _require(isinstance(native, dict), f"Startup native capture declarations are missing: {account}")
     for key, name in STARTUP_NATIVE_SCREENSHOTS.items():
@@ -359,12 +413,12 @@ def _startup_captures(app, tag, account):
                      f"Contradictory native startup capture: {account}/{key}")
         if capture["captured"]:
             _require(_sha(capture.get("sha256")), f"Invalid startup native capture digest: {account}/{key}")
-            files[name] = capture["sha256"]
+            files[name] = capture
     return files
 
 
 def account_screenshots(app, tag, account, *, private_update, icons=True):
-    """Map required names to a digest where the producer records one."""
+    """Map required files to their capture metadata, if the producer records it."""
     files = dict.fromkeys(APP_SCREENSHOTS)
     files.update(_startup_captures(app, tag, account))
     if private_update:
@@ -375,8 +429,82 @@ def account_screenshots(app, tag, account, *, private_update, icons=True):
     return files
 
 
-def validate_png(header, name):
-    _require(header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) > 8, f"Invalid PNG evidence: {name}")
+def _png_rows(width, height, bits, interlace):
+    # Adam7 passes each start on a new byte and each scanline has one filter byte.
+    passes = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+              (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)) if interlace else ((0, 0, 1, 1),)
+    for x, y, dx, dy in passes:
+        columns = len(range(x, width, dx))
+        if columns:
+            for _ in range(y, height, dy):
+                yield 1 + (columns * bits + 7) // 8
+
+
+def validate_png(raw, name, capture=None):
+    """Decode the entire PNG scanline stream with the transfer job's standard library."""
+    error = f"Invalid PNG evidence: {name}"
+    _require(raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 33, error)
+    data = memoryview(raw)
+    offset = 8
+    palette = started = ended = False
+    decoder = zlib.decompressobj()
+    remaining = 0
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + length
+        _require(end + 4 <= len(data) and re.fullmatch(rb"[A-Za-z]{2}[A-Z][A-Za-z]", kind)
+                 and zlib.crc32(data[offset + 4:end]) == struct.unpack_from(">I", data, end)[0], error)
+        content = data[offset + 8:end]
+        if offset == 8:
+            _require(kind == b"IHDR" and length == 13, error)
+            w, h, depth, color, compression, filters, interlace = struct.unpack(">IIBBBBB", content)
+            depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+            _require(0 < w < 2**31 and 0 < h < 2**31 and depth in depths.get(color, ())
+                     and compression == filters == 0 and interlace in (0, 1), error)
+            if capture is not None:
+                _require(type(capture.get("width")) is int and type(capture.get("height")) is int
+                         and (w, h) == (capture["width"], capture["height"]), f"PNG dimensions differ: {name}")
+            rows = _png_rows(w, h, depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color], interlace)
+        elif kind == b"PLTE":
+            _require(not started and not palette and color not in (0, 4) and length % 3 == 0
+                     and 0 < length <= 3 * (2**depth if color == 3 else 256), error)
+            palette = True
+        elif kind == b"IDAT":
+            _require(not ended and (color != 3 or palette), error)
+            started = True
+            while content:
+                try:
+                    block = decoder.decompress(content, 65536)
+                except zlib.error as exc:
+                    raise ValueError(error) from exc
+                _require(not decoder.unused_data, error)
+                content = decoder.unconsumed_tail
+                # All five PNG filters are reversible for arbitrary sample bytes.
+                # Validate the filter and exact length of every decoded row.
+                pos = 0
+                while pos < len(block):
+                    if not remaining:
+                        remaining = next(rows, 0)
+                        _require(remaining and block[pos] <= 4, error)
+                    used = min(remaining, len(block) - pos)
+                    pos += used
+                    remaining -= used
+        elif kind == b"IEND":
+            _require(length == 0 and end + 4 == len(data) and started and decoder.eof
+                     and not remaining and next(rows, None) is None, error)
+            return
+        else:
+            _require(kind[:1].islower(), error)  # Unknown critical chunk.
+            ended = started
+        offset = end + 4
+    raise ValueError(error)
+
+
+def validate_screenshot(raw, name, capture, *, current):
+    if capture is not None and "sha256" in capture:
+        _require(hashlib.sha256(raw).hexdigest() == capture["sha256"], f"{name} capture checksum mismatch")
+    if current:
+        validate_png(raw, name, capture)
 
 
 def standard_evidence_files(candidate, tag, app):
@@ -549,12 +677,8 @@ def _required_files(candidate, tag, app, installer, standard, fresh, *, root, in
             validate_account_icons(installed_app, _json_value(contents["native-installer-smoke.json"]), account, application)
         images = account_screenshots(installed_app, tag, account, private_update=update, icons=icons)
         _require(set(contents) == required | set(images), f"Unexpected or missing {account} ZIP members")
-        for name, digest in images.items():
-            if current:
-                validate_png(contents[name], name)
-            if digest is not None:
-                _require(hashlib.sha256(contents[name]).hexdigest() == digest,
-                         f"{account} {name} capture checksum mismatch")
+        for name, capture in images.items():
+            validate_screenshot(contents[name], f"{account}/{name}", capture, current=current)
 
     check_account(standard, "standard-user", STANDARD_FILES, private)
     if fresh_declaration(candidate, tag):
@@ -700,9 +824,9 @@ def verify_evidence(directory: Path) -> dict:
             _passed_icon_report(report.get(name), f"{ICON_REPORT}/{name}")
         _require(candidate["iconResourcesReportSha256"] == files["evidence/" + ICON_REPORT]["sha256"],
                  "Candidate icon resource report checksum mismatch")
-    for name, digest in captures.items():
-        if digest is not None:
-            _require(files["evidence/" + name]["sha256"] == digest, f"Main-account {name} capture checksum mismatch")
+    for name, capture in captures.items():
+        validate_screenshot((evidence / name).read_bytes(), f"main/{name}", capture,
+                            current=upgrade_baseline.dual_library(manifest["tag"][1:]))
     expected_paths = set(files) | {"manifest.json", "README.md", "evidence"}
     actual_paths = set()
     for path in directory.rglob("*"):
@@ -744,6 +868,8 @@ def verify_evidence(directory: Path) -> dict:
     _require(len(installer_entries) == 1 and _installer(installer_entries[0], manifest["tag"]) == installer,
              "Candidate installer mismatch")
     sums = _checksums(evidence / "windows-candidate.sha256")
+    if upgrade_baseline.dual_library(manifest["tag"][1:]):
+        verify_host_archive(evidence, candidate, manifest["tag"][1:], sums)
     if LLAMA_RECEIPT in required:
         verify_llama_receipt(candidate, (evidence / LLAMA_RECEIPT).read_bytes(), sums)
     else:
@@ -753,9 +879,6 @@ def verify_evidence(directory: Path) -> dict:
     installer_path = f"build/desktop/electron/{installer['name']}"
     _require(sums.get(installer_path) == installer["sha256"], "Installer candidate checksum mismatch")
     for name, source_path in required.items():
-        if name.endswith(".png") and upgrade_baseline.dual_library(manifest["tag"][1:]):
-            with (evidence / name).open("rb") as image:
-                validate_png(image.read(9), name)
         if name not in {"windows-candidate.sha256", "standard-user-compatibility.zip", FRESH_ARCHIVE, "release-verification.json"}:
             _require(sums.get("build/desktop/" + source_path) == files["evidence/" + name]["sha256"],
                      f"Original artifact checksum mismatch: {name}")

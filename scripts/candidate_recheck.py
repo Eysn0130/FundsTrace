@@ -254,6 +254,7 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline, *, ori
               "nativeManifestSha256": native_sha256, "targetVersion": version,
               "targetSha256": target_sha256, "targetBytes": target_bytes, "upgradeBaseline": baseline}
     if dual_library(version):
+        release_evidence.verify_host_archive(base, candidate, version, sums)
         for key, name in (("smokeReportSha256", "native-backend-smoke.json"),
                           ("installerReportSha256", "native-installer-smoke.json"),
                           ("installedAppReportSha256", "native-installed-app-smoke.json"),
@@ -283,6 +284,8 @@ def verify_payload(source, payload_root):
             "Original manifests changed after download")
     candidate = read_json(base / "windows-candidate.json")
     expected = {name[len(PAYLOAD):]: value for name, value in records(candidate).items() if name.startswith(PAYLOAD)}
+    if dual_library(source["targetVersion"]):
+        release_evidence.verify_host_archive(base, candidate, source["targetVersion"])
     root = Path(payload_root)
     actual = {}
     for file in root.rglob("*"):
@@ -427,13 +430,10 @@ def verify_account_files(folder, installer, app, application_icon, *, private_up
     screenshots.update(dict.fromkeys(production_images))
     actual = {file.name for file in folder.iterdir() if file.suffix.lower() == ".png"}
     require(actual == screenshots.keys(), f"Missing or undeclared screenshots: {account}")
-    for name, expected in screenshots.items():
+    for name, capture in screenshots.items():
         path = folder / name
         require(path.is_file() and not path.is_symlink(), f"Invalid screenshot file: {account}/{name}")
-        with path.open("rb") as image:
-            release_evidence.validate_png(image.read(9), name)
-        if expected is not None:
-            require(digest(path) == expected, f"Screenshot checksum differs: {account}/{name}")
+        release_evidence.validate_screenshot(path.read_bytes(), f"{account}/{name}", capture, current=True)
 
 
 def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,

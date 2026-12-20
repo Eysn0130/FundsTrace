@@ -9,11 +9,12 @@ import sys
 import textwrap
 import types
 import zipfile
+import zlib
 
 import pytest
 
 from scripts import candidate_recheck as checks
-from test_release_evidence import bind_llama, startup_report
+from test_release_evidence import ASAR, ASAR_PATH, HOST_REPORT, bind_llama, packaged_host, startup_report
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
@@ -82,6 +83,7 @@ def make_artifact(tmp_path, version):
                "locales/zh-CN.pak": b"synthetic locale"}
     if version == "0.2.1":
         payload["resources/backend/funds-trace-backend.exe"] = BACKEND_EXE
+        payload["resources/app.asar"] = ASAR
     installer_name = f"electron/FundsTrace-{version}-windows-x64-unsigned.exe"
     files = {installer_name: installer, "backend/funds-trace-backend/build-manifest.json": native,
              "fresh-standard-user/compatibility.json": json_bytes({"status": "passed", "mode": "fresh",
@@ -98,6 +100,8 @@ def make_artifact(tmp_path, version):
                  "freshUserCompatibilitySha256": sha(files["fresh-standard-user/compatibility.json"])}
     if version == "0.2.1":
         files.update(current_reports(baseline, sha(installer), len(installer), sha(native)))
+        files[HOST_REPORT] = json_bytes(packaged_host())
+        candidate["hostResourcesReportSha256"] = sha(files[HOST_REPORT])
         files["native-backend-smoke.json"] = json_bytes(BACKEND_OK)
         files["native-icon-resources.json"] = json_bytes(icon_report(sha(installer)))
         candidate["checks"]["nativeIconResources"] = "passed"
@@ -288,6 +292,8 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
     taskbar_capture = (dict(status="captured", width=1, height=1, sha256=sha(PNG), reviewed=False)
                        if taskbar else dict(status="unavailable", reason="SHELL_TASKBAR_UNAVAILABLE"))
     startup = startup_report()
+    for capture in startup["waiting"]["screenshots"]:
+        capture.update(width=1, height=1, deviceScaleFactor=1)
     for capture in startup["nativeWindows"].values():
         capture.update(status="unavailable", failedCheck="nativeWindowCapture", processBound=True)
     startup["nativeWindows"]["step"] = "completed"
@@ -911,6 +917,111 @@ def test_recheck_requires_actual_account_screenshots_and_declared_capture_digest
     assert sum(name.endswith(".png") for name in receipt["reports"]) == 17
 
 
+@pytest.mark.parametrize("field,wrong", [
+    ("missing", None), ("status", "failed"), ("schemaVersion", True), ("version", "0.1.17"),
+    ("failedCheck", "packageIdentity"), ("checks", {}), ("checks.exactHostAllowlist", None),
+    ("checks.sourceHashes", 1), ("hostFiles", {}), ("hostFiles.backend.cjs", None),
+    ("digest", None), ("appArchiveSha256", sha(b"another archive")), ("no-asar", None), ("empty-asar", None),
+])
+def test_receipt_requires_original_host_proof_even_with_recomputed_hashes(receipt_command, field, wrong):
+    root, source, output = receipt_command
+    base = Path(source["evidenceRoot"])
+    candidate = checks.read_json(base / "windows-candidate.json")
+    path = base / HOST_REPORT
+    if field == "missing":
+        path.unlink()
+    elif field == "digest":
+        candidate["hostResourcesReportSha256"] = "c" * 64
+    elif field == "no-asar":
+        candidate["files"] = [entry for entry in candidate["files"] if entry["path"] != ASAR_PATH]
+    elif field == "empty-asar":
+        next(entry for entry in candidate["files"] if entry["path"] == ASAR_PATH)["bytes"] = 0
+    else:
+        host = checks.read_json(path)
+        if field == "hostFiles.backend.cjs":
+            del host["hostFiles"]["backend.cjs"]
+        else:
+            change_report(host, field, wrong)
+        path.write_bytes(json_bytes(host))
+        candidate["hostResourcesReportSha256"] = checks.digest(path)
+    rebind_original(base, candidate)
+    for record in (root / "preparation.json", root.parent / "source.json"):
+        value = checks.read_json(record)
+        value.update(originalManifestSha256=checks.digest(base / "windows-candidate.json"),
+                     originalChecksumsSha256=checks.digest(base / "windows-candidate.sha256"))
+        record.write_bytes(json_bytes(value))
+    with pytest.raises(ValueError, match="host|asar"):
+        checks.main()
+    assert not output.exists()
+
+
+def test_recheck_payload_binds_actual_asar_and_rechecks_original_report(tmp_path):
+    artifact = make_artifact(tmp_path, "0.2.1")
+    base = artifact["base"]
+    source = dict(evidenceRoot=str(base), targetVersion="0.2.1",
+                  nativeManifestSha256=artifact["candidate"]["nativeManifestSha256"],
+                  originalManifestSha256=checks.digest(base / "windows-candidate.json"),
+                  originalChecksumsSha256=checks.digest(base / "windows-candidate.sha256"))
+    payload = unpack(artifact, tmp_path)
+    assert checks.verify_payload(source, payload)["status"] == "passed"
+    path = payload / "resources/app.asar"
+    path.write_bytes(b"!" + ASAR[1:])
+    with pytest.raises(ValueError, match="app.asar"):
+        checks.verify_payload(source, payload)
+    path.write_bytes(ASAR)
+    (base / HOST_REPORT).write_bytes(b"{}")
+    with pytest.raises(ValueError, match="host"):
+        checks.verify_payload(source, payload)
+
+
+def png_with_data(data):
+    """Replace IDAT in the 1x1 grayscale/alpha fixture, keeping a valid chunk CRC."""
+    return (PNG[:33] + len(data).to_bytes(4, "big") + b"IDAT" + data +
+            zlib.crc32(b"IDAT" + data).to_bytes(4, "big") + PNG[-12:])
+
+
+@pytest.mark.parametrize("invalid", [
+    PNG[:9], PNG[:-1], PNG[:-12], PNG + b"suffix", PNG[:30] + b"bad" + PNG[33:],
+    png_with_data(b"not zlib"), png_with_data(zlib.compress(b"\x00\xff")),
+    png_with_data(zlib.compress(b"\x05\x00\xff")), png_with_data(zlib.compress(b"\x00\xff\xff")[:-1]),
+    png_with_data(zlib.compress(b"\x00\xff\xff\xff")),
+], ids=["header-only", "truncated", "missing-end", "after-end", "crc", "zlib", "short-row",
+        "filter", "short-stream", "long-row"])
+def test_receipt_requires_complete_decodable_png(receipt_command, invalid):
+    root, _, output = receipt_command
+    (root / "standard-user/native-installed-app.graph.png").write_bytes(invalid)
+    with pytest.raises(ValueError, match="PNG"):
+        checks.main()
+    assert not output.exists()
+
+
+def test_recheck_decodes_multiple_idat_chunks_and_matches_native_size(receipt_command):
+    from PIL import Image
+
+    root, _, output = receipt_command
+    folder = root / "fresh-standard-user"
+    path = folder / "native-installed-app.startup-native-minimum.png"
+    # A row spans decode blocks. Pillow independently encodes and reads the full raster.
+    size = (683, 284)
+    Image.new("RGBA", size, "white").save(path, compress_level=0)
+    assert path.read_bytes().count(b"IDAT") > 1
+    with Image.open(path) as image:
+        image.load()
+        assert image.size == size
+    app = folder / "native-installed-app-smoke.json"
+    report = checks.read_json(app)
+    capture = report["startup"]["nativeWindows"]["minimumCapture"]
+    capture.update(status="passed", failedCheck=None)
+    capture["screenshot"].update(captured=True, width=683, height=285, sha256=checks.digest(path))
+    app.write_bytes(json_bytes(report))
+    with pytest.raises(ValueError, match="PNG dimensions"):
+        checks.main()
+    capture["screenshot"]["height"] = 284
+    app.write_bytes(json_bytes(report))
+    checks.main()
+    assert checks.read_json(output)["reports"][f"fresh-standard-user/{path.name}"]["sha256"] == checks.digest(path)
+
+
 def test_receipt_rejects_replays_but_accepts_identical_results_from_the_new_attempt(receipt_command):
     root, source, output = receipt_command
     original = Path(source["evidenceRoot"])
@@ -1228,9 +1339,29 @@ def published_upgrade(current_lifecycle):
     return root, source["upgradeBaseline"], source["targetSha256"], source["targetBytes"]
 
 
-@pytest.mark.parametrize("in_app", [False, True])
-def test_published_command_verifies_the_bytes_and_both_account_journeys(
-        published_upgrade, tmp_path, monkeypatch, in_app):
+def published_artifact(root, target):
+    """Round-trip only the upload paths of the published-upgrade job."""
+    workflow = (ROOT / checks.WORKFLOW).read_text(encoding="utf-8")
+    upload = workflow.split("name: fundstrace-published-upgrade-", 1)[1].split("\n  candidate-recheck:", 1)[0]
+    paths = textwrap.dedent(upload.split("path: |", 1)[1]).strip().splitlines()
+    archive = target.with_suffix(".zip")
+    with zipfile.ZipFile(archive, "w") as output:
+        for pattern in paths:
+            assert pattern.startswith("源码 FundsTrace/build/desktop/")
+            for match in root.glob(pattern.removeprefix("源码 FundsTrace/build/desktop/")):
+                for path in match.rglob("*") if match.is_dir() else [match]:
+                    if path.is_file():
+                        output.write(path, path.relative_to(root).as_posix())
+    checks.extract_artifact(archive, target)
+    # The two executable inputs stay outside public evidence.
+    for relative in ("published-upgrade-inputs/FundsTrace-0.2.1-windows-x64-unsigned.exe",
+                     "electron/win-unpacked/FundsTrace.exe"):
+        assert not (target / relative).exists()
+        (target / relative).parent.mkdir(parents=True, exist_ok=True)
+        (target / relative).write_bytes((root / relative).read_bytes())
+
+
+def published_command(published_upgrade, tmp_path, in_app):
     root, baseline, digest, size = published_upgrade
     project = tmp_path / "project"
     desktop = project / "desktop"
@@ -1267,6 +1398,44 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
     args = ["candidate_recheck.py", "verify-published", "--project-root", str(project),
             "--report-root", str(root), "--commit", COMMIT, "--sha256", digest, "--bytes", str(size),
             "--test-run", "999", "--test-attempt", "2", "--mode", "in-app" if in_app else "overwrite"]
+    return args, exe, app, inputs, record
+
+
+@pytest.mark.parametrize("in_app", [False, True])
+@pytest.mark.parametrize("captured", [False, True])
+def test_published_command_reopens_workflow_artifact(published_upgrade, tmp_path, monkeypatch, in_app, captured):
+    root = published_upgrade[0]
+    args, *_ = published_command(published_upgrade, tmp_path, in_app)
+    if captured:
+        main_report = root / "native-installed-app-smoke.json"
+        report = checks.read_json(main_report)
+        report["workspaceWindowIcons"]["taskbarCapture"] = dict(
+            status="captured", width=1, height=1, sha256=sha(PNG), reviewed=False)
+        (root / "native-installed-app.taskbar.png").write_bytes(PNG)
+        for key, suffix in (("initialCapture", "default"), ("minimumCapture", "minimum")):
+            capture = report["startup"]["nativeWindows"][key]
+            capture.update(status="passed", failedCheck=None)
+            capture["screenshot"].update(captured=True, width=1, height=1, sha256=sha(PNG))
+            (root / f"native-installed-app.startup-native-{suffix}.png").write_bytes(PNG)
+        main_report.write_bytes(json_bytes(report))
+    monkeypatch.setattr(sys, "argv", args)
+    checks.main()
+    target = tmp_path / "downloaded"
+    published_artifact(root, target)
+    args[args.index("--report-root") + 1] = str(target)
+    checks.main()
+    image = target / ("native-production-update.update-ready.png" if in_app
+                      else "standard-user/native-installed-app.graph.png")
+    image.write_bytes(PNG[:9])
+    with pytest.raises(ValueError, match="PNG"):
+        checks.main()
+
+
+@pytest.mark.parametrize("in_app", [False, True])
+def test_published_command_verifies_the_bytes_and_both_account_journeys(
+        published_upgrade, tmp_path, monkeypatch, in_app):
+    root = published_upgrade[0]
+    args, exe, app, inputs, record = published_command(published_upgrade, tmp_path, in_app)
     monkeypatch.setattr(sys, "argv", args)
     checks.main()
     for folder in (root, root / "standard-user"):

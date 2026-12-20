@@ -12,7 +12,7 @@ import pytest
 from scripts import build_desktop_backend as builder
 from scripts import transfer_windows_candidate as transfer
 from test_candidate_recheck import (
-    CLOSE_FLAGS, FRESH_FAULTS, ONLINE, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
+    CLOSE_FLAGS, FRESH_FAULTS, ONLINE, PNG, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
 )
 from test_fresh_release_evidence import fresh_candidate
 from test_release_evidence import (
@@ -213,7 +213,10 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
         folder, name, *fields, wrong = fault
         path = base / folder / name
         if name.endswith(".png"):
-            path.unlink()
+            if wrong is None:
+                path.unlink()
+            else:
+                path.write_bytes(wrong)
         else:
             report = transfer.data(path)
             change_report(report, ".".join(fields), wrong)
@@ -267,6 +270,14 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
 @pytest.mark.parametrize("fault", [
     None, "historical", "wrong-payload", "missing-from-both", "failed-standard-user", "failed-fresh-standard-user",
     "replayed-attempt",
+    ("", "packaged-host-resources.json", "appArchiveSha256", sha(b"another archive")),
+    ("", "packaged-host-resources.json", "checks", "packageIdentity", None),
+    ("", "packaged-host-resources.json", "checks", "preferencesAndPreloadIncluded", False),
+    ("", "packaged-host-resources.json", "checks", {}),
+    ("", "native-installed-app.startup-small.png", PNG[:9]),
+    ("standard-user", "native-installed-app.graph.png", PNG[:9]),
+    ("fresh-standard-user", "native-installed-app.png", PNG[:-12]),
+    ("standard-user", "native-installed-app-smoke.json", "workspaceWindowIcons.taskbarCapture.width", 2),
     *UPGRADE_FAULTS, *FRESH_FAULTS,
     *[(account, "native-installed-app.update-" + phase + ".png", None)
       for account in ("", "standard-user") for phase in ("downloading", "ready")],
