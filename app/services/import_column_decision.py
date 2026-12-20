@@ -323,6 +323,10 @@ def investigated(session, revision, position, staged):
           and outcome='suggested' and gate_passed=true""",
         [session["case_id"], position, staged["material_sha256"], staged["runtime_revision"]])
     binding = staged["gate"].get("investigation_binding")
+    # Old low-confidence tickets did not distinguish Wiki lookups from
+    # deliveries of the target column. Never infer that fact on reopen.
+    if staged["field"] == "direction" and (not binding or counts.get("review_column_delivered") != staged["column"]):
+        return False
     return any((binding == r["binding_sha256"] if binding else len(attempts) == 1)
                and json.loads(r["counts_json"]) == expected for r in attempts)
 

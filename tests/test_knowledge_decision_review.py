@@ -380,3 +380,55 @@ def test_bound_tools_cannot_change_scope_launch_processes_or_cite_an_orphan(make
     for name, target in [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})]:
         with pytest.raises(investigate.ReviewToolFailure, match="knowledge_unavailable"):
             lent[name].run(target)
+
+
+@pytest.mark.parametrize("source", ["none", "missing", "page", "other", "wrong_digest", "column", "both"])
+def test_direction_hint_needs_delivery_of_its_own_column(client, make_case, runtime, published, source):
+    from test_decisions_import_queue import staged
+    from test_import_column_decision import repreview
+
+    case = make_case()
+    published(case)
+    p = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", .68)}, {})
+    reads = {
+        "none": [],
+        "missing": [("knowledge_search", {"query": "SYN-ZERO-HITS-123"})],
+        "page": [("knowledge_search", {"query": "预付款"}), ("wiki_page", {"ref": "投资收益"})],
+        "other": [("column_profile", {"column": 5})],
+        "wrong_digest": [("column_profile", {"column": 3})],
+        "column": [("column_profile", {"column": 3})],
+        "both": [("knowledge_search", {"query": "预付款"}), ("column_profile", {"column": 3})],
+    }[source]
+
+    def decide(prompt, *args, **kwargs):
+        if not kwargs.get("tools"):
+            return {"choice": "direction"}
+        requests = [calls(name, target, f"call_{i}") for i, (name, target) in enumerate(reads, 1)]
+        reply = agent_review(p, [*requests, gate.says({"answer": "direction"})], prompt, *args, **kwargs)
+        if source == "wrong_digest":
+            p.official_review_receipt["tool_calls"][0]["result_sha256"] = "0" * 64
+        return reply
+
+    p.review_counterparty = decide
+    runtime(p)
+    raw = NO_DIRECTION.replace("对方".encode(), "附注码".encode()) if source == "other" else NO_DIRECTION
+    view = preview(client, case, raw)
+    assert import_queue.settle(client.app, 20)
+    receipt = p.official_review_receipt
+    assert receipt["native_and_host_proposal_identical"]
+    assert [call["tool"] for call in receipt["tool_calls"]] == [name for name, _ in reads]
+    if source == "other":
+        assert receipt["tool_calls"][0]["summary"]["cited"]
+    eligible = source in ("column", "both")
+    assert direction_attempt(case) == (("suggested", None, True, 1) if eligible else
+                                       ("undecided", "review_vote_unmeasured", False, 1))
+    offers = staged(client, case, view).raise_for_status().json()["decisions"]
+    if eligible:
+        [offer] = offers
+        assert offer["status"] == "suggested" and offer["material_counts"]["review_column_delivered"] == 3
+        assert repreview(client, case, view, column_decisions=[
+            {"receipt_id": offer["position"], "confirmed_by_user": True}]).status_code == 200
+        assert len(db.q_raw("select 1 from import_column_memory")) == 1
+    else:
+        assert not offers and not db.q_raw("select 1 from import_column_memory")
+    assert not db.q_raw("select 1 from flows")

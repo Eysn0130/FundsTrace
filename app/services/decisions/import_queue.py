@@ -59,7 +59,7 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
 # This review can suggest a value only. A 4B result cannot qualify a 9B answer.
-DIRECTION_HINT_VERSION = "direction-confirm-v12-investigated-qwen35-9b"
+DIRECTION_HINT_VERSION = "direction-confirm-v13-investigated-qwen35-9b"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -663,7 +663,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
                            f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
                 result = investigate.agent(provider, decision, asked.text, asked.question,
-                                           asked.options, tools, schemas, target, active, supplement=context + procedure)
+                                           asked.options, tools, schemas, target, active, supplement=context + procedure,
+                                           witness=lambda finding: evidence_import.shows_column(
+                                               finding, target, target_column))
             except procedures.ProcedureMismatch:
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:
@@ -674,6 +676,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
+                elif result.answer == "direction" and not (result.terminal_matched and result.witness_delivered):
+                    reason = "review_vote_unmeasured"
                 elif (DIRECTION_HINT_VERSION and not narrowed
                       and decision.review_gate.reason == "review_vote_unmeasured"
                       and decision.gate.reason == "confidence_below_gate"
@@ -682,13 +686,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                       and all(first.choice == "direction" for first in decision.first.values())):
                     # A blind match is never a hand-in. Only the investigator's
                     # own return after evidence can support a confirmation hint.
-                    if not result.terminal_matched or not result.partial[1]:
-                        reason = "review_vote_unmeasured"
-                    else:
-                        region = _whole_region(case_id, import_id, scope)
-                        if region is None or not active():
-                            return "stale"
-                        reason = _direction_refusal(region, target_column, require_pair=True)
+                    region = _whole_region(case_id, import_id, scope)
+                    if region is None or not active():
+                        return "stale"
+                    reason = _direction_refusal(region, target_column, require_pair=True)
                 # Keep every unmeasured answer outside automatic admission.
                 elif not review_measured:
                     # A further look is not a newly grounded first answer.
@@ -696,7 +697,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                               and result.answer == decision.review else "review_vote_unmeasured")
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
-                               counts={**decision.counts, **result.counts})
+                               counts={**decision.counts, **result.counts,
+                                       **({"review_column_delivered": target_column}
+                                          if result.witness_delivered else {})})
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": decision.review_gate.choice, "column": asked.column})
         return decision

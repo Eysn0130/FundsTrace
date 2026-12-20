@@ -34,7 +34,7 @@ import zlib
 
 from ... import account_keys, balance_chain, table_amount_sign, table_structure_reading as structure, \
     table_tiered_headers
-from .evidence import Finding, Tool, Unavailable, render
+from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
 
 VERSION = "evidence-import-v9"
@@ -202,6 +202,23 @@ def _fit(head, parts, tail, limit):
         shown -= 1
 
 
+class _ColumnValues(Finding):
+    """The reader rendered a nonblank physical value, not just a count or position.
+
+    This is evidence for a column hint only. It does not change gateway
+    correction rights or substitute for the whole-column check.
+    """
+    __slots__ = ()
+
+
+def shows_column(finding, target, column):
+    if not isinstance(finding, (_ColumnValues, OriginalCells)) or finding.truncated:
+        return False
+    return any(member == target["member_path"] and col == column
+               and target["header_row"] < row <= target["region_last_row"]
+               for member, row, col in finding.cited)
+
+
 def column_profile(region, column):
     """How a column's whole content looks: written, digit-only, lengths, distinct, frequent values, check digits."""
     column = _column(region, column)
@@ -238,7 +255,8 @@ def column_profile(region, column):
     numbers.update({f"length_{length}": lengths[length] for length in common})
     cited = ((region.member_path, region.header_row, column),) + tuple(
         (region.member_path, first[value], column) for value in top[:shown])
-    return Finding(text, numbers, cited, cut)
+    result = _ColumnValues if any(len(value) <= _VALUE_CHARS for value in top[:shown]) else Finding
+    return result(text, numbers, cited, cut)
 
 
 def compare_columns(region, left, right):
@@ -441,7 +459,8 @@ def direction_balance(region, column):
     basis = sorted(other for other, field in region.decided.items() if field in _CHAIN_FIELDS and other != column)
     cited = tuple((region.member_path, region.header_row, item) for item in (column, *basis)) + tuple(
         (region.member_path, first[value], column) for value in values[:shown])
-    return Finding(text, numbers, cited, cut)
+    result = _ColumnValues if any(0 < len(value) <= _VALUE_CHARS for value in values[:shown]) else Finding
+    return result(text, numbers, cited, cut)
 
 
 def chain_steps(entries):

@@ -327,7 +327,7 @@ class ReviewToolFailure(Exception):
         return self.args[0]
 
 
-def as_review_tools(tools, schemas, binding, *, errors=None):
+def as_review_tools(tools, schemas, binding, *, errors=None, observe=None):
     """The domain's tools bound to one question, for the host to offer: the
     model chooses a tool and its target, never the case or the original.
     The receipt of a call keeps what the product-run steps keep."""
@@ -375,6 +375,8 @@ def as_review_tools(tools, schemas, binding, *, errors=None):
                 summary["cited_total"] = len(places)
             if len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES:
                 raise ReviewToolFailure("summary_too_large")
+            if observe is not None:
+                observe(finding, summary)
             return finding.text, summary
         return run
 
@@ -397,6 +399,7 @@ class AgentResult(NamedTuple):
     paths: dict | None = None
     # Where an incomplete exchange stopped: the gateway's stage code, kept as a count so a receipt names it.
     stage: str | None = None
+    witness_delivered: bool = False
 
     @property
     def counts(self):
@@ -438,7 +441,7 @@ def _handoff(provider, decision, options):
 
 
 def agent(provider, decision, text, question, options, tools, schemas, binding, active, *, require_confidence=False,
-          verdict=None, supplement=""):
+          verdict=None, supplement="", witness=None):
     """Let the official host choose reads or answer directly, under one grant.
 
     The gateway checks every call, original result and following model turn.
@@ -510,7 +513,15 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
 
             def active():
                 return task_active() and wiki.current()
-    lent = as_review_tools(tools, schemas, binding)
+    # A local read alone is insufficient. Match only results produced in
+    # this investigation to the completed host exchange below.
+    witnesses = set()
+
+    def observe(finding, summary):
+        if witness(finding) and not finding.numbers.get("refused") and finding.text.strip():
+            witnesses.add((_json(summary), len(finding.text)))
+
+    lent = as_review_tools(tools, schemas, binding, observe=observe if witness else None)
     if verdict is not None:
         from .. import official_review_wire as wire
 
@@ -568,7 +579,14 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     if reads is None:
         return incomplete("investigation_unserved", "receipt_mismatch")
     matched = AgentResult(None, "investigation_reply_invalid", receipt["tool_count"], partial=(reads, reads),
-                          terminal_matched=True, paths=_paths(receipt))
+                          terminal_matched=True, paths=_paths(receipt),
+                          witness_delivered=bool(witnesses) and any(
+                              type(call.get("result_chars")) is int
+                              and call.get("result_sha256") == call["summary"].get("finding_sha256")
+                              and call["tool"] == call["summary"].get("tool")
+                              and call.get("target") == call["summary"].get("target")
+                              and (_json(call["summary"]), call.get("result_chars")) in witnesses
+                              for call in receipt["tool_calls"]))
     if verdict is not None:
         # Only the final, tool-free turn may answer in text. Read it by the same rules as a hand-in.
         handed = receipt.get("terminal_tool") is True
