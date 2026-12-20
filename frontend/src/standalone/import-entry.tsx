@@ -6,6 +6,7 @@ import { createHttpFundsSession } from '../adapters/http';
 import { createBrowserFundsActions } from './browserActions';
 import { createFeedbackChannel, FeedbackProvider, type FundsFeedbackEvent } from '../feedback/Feedback';
 import { ImportDialog } from '../features/ImportDialog';
+import { ImportMenuInvalidation } from '../features/ImportFileMenu';
 
 interface CanvasImportOptions {
   caseId: string; name: string; generation: number; signal: AbortSignal; resume?: ImportSession;
@@ -33,17 +34,6 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
   const surface = options.resume?.surface ?? 'v1', source = surface === 'legacy' ? legacyApi(options.caseId) : api;
   const notified = new Set<string>();
   const transport: FundsApi = { ...source,
-    withdrawImportSource: async (caseId, sourceId, batchId, signal) => {
-      const result = await api.withdrawImportSource(caseId, sourceId, batchId, signal);
-      // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
-      if (!signal?.aborted && result.trace_withdrawn?.steps) options.feedback({ id: 'trace-withdrawn:' + sourceId, kind: 'toast',
-        operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
-      if (!signal?.aborted) {
-        try { await options.changed(); }
-        catch { if (!signal?.aborted) options.feedback({ id: 'withdraw-refresh:' + sourceId, kind: 'toast', operation: 'import', severity: 'warning', title: '已撤回导入，案件列表刷新未完成' }); }
-      }
-      return result;
-    },
     commit: async (caseId, importId, body, signal) => {
       await options.acquire(importId, surface);
       if (signal?.aborted || (options.canWrite && !options.canWrite())) {
@@ -75,16 +65,39 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
     },
   };
   const binding = createHttpFundsSession({ context: { caseId: options.caseId, name: options.name }, scopeKey: `canvas-import:${options.caseId}:${options.generation}`,
-    generation: options.generation, transport, canWrite: options.canWrite, actions: createBrowserFundsActions({ caseId: options.caseId, name: options.name }, api) });
+    generation: options.generation, transport, canWrite: options.canWrite, actions: createBrowserFundsActions({ caseId: options.caseId, name: options.name }, api),
+    onWithdrawn: async (result, signal) => {
+      if (result.trace_withdrawn?.steps) options.feedback({ id: 'trace-withdrawn:' + result.source_id, kind: 'toast',
+        operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
+      try { await options.changed(); }
+      catch { if (!signal.aborted) options.feedback({ id: 'withdraw-refresh:' + result.source_id, kind: 'toast', operation: 'import', severity: 'warning', title: '已撤回导入，案件列表刷新未完成' }); }
+    },
+  });
   const revoke = () => binding.revoke(); options.signal.addEventListener('abort', revoke, { once: true });
+  if (options.signal.aborted) revoke();
+  function watchMenu(dismiss: () => void, signal: AbortSignal) {
+    const { caseId, generation } = binding.session.client.binding;
+    // The canvas already turns peer notices and local revisions into this scoped event.
+    window.addEventListener('funds:case-data-changed', event => {
+      const change = (event as CustomEvent).detail;
+      if (change?.caseId === caseId && change.generation === generation) dismiss();
+    }, { signal });
+    // A canvas switch can keep the case session alive. Consult its original binding.
+    const checkAccess = () => { if (options.canWrite?.() === false) dismiss(); };
+    window.addEventListener('funds:feedback-binding', checkAccess, { signal });
+    window.addEventListener('funds-trace:workbench', event => {
+      if ((event as CustomEvent).detail === 'failed') checkAccess();
+    }, { signal });
+  }
   const channel = createFeedbackChannel({ scope: { caseId: options.caseId, generation: options.generation }, signal: binding.session.signal, publish: options.feedback });
   const root = createRoot(element); let settle: (id: string) => void = () => {};
   function View() {
     const [hint, setHint] = useState<{ importId: string; sequence: number }>();
     settle = importId => setHint(value => ({ importId, sequence: (value?.sequence ?? 0) + 1 }));
-    return <FeedbackProvider port={channel.port}><ImportDialog target={binding.session.context} client={binding.session.client} scopeSignal={binding.session.signal}
-      resume={options.resume} surface={surface} settlementHint={hint} actions={binding.session.actions} onClose={options.close} onOpenNewImport={options.openNewImport} onImported={() => {}}
-      /></FeedbackProvider>;
+    return <FeedbackProvider port={channel.port}><ImportMenuInvalidation.Provider value={watchMenu}>
+      <ImportDialog target={binding.session.context} client={binding.session.client} scopeSignal={binding.session.signal}
+        resume={options.resume} surface={surface} settlementHint={hint} actions={binding.session.actions} onClose={options.close} onOpenNewImport={options.openNewImport} onImported={() => {}} />
+    </ImportMenuInvalidation.Provider></FeedbackProvider>;
   }
   root.render(<View />);
   return { settled: (id: string) => { if (!options.signal.aborted) settle(id); }, dispose() { options.signal.removeEventListener('abort', revoke); binding.revoke(); channel.dispose(); root.unmount(); } };
