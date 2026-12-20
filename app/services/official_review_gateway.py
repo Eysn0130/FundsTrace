@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from hashlib import sha256
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 import hmac
 import json
@@ -365,8 +365,22 @@ class _ReviewExchange:
             entry["reasoning_budget_tokens"] = reasoning
             if reasoning:
                 entry["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
-        body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
-                                      sending=self._sending)
+        try:
+            body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
+                                          sending=self._sending)
+        except wire.TerminalFailure as exc:
+            self._refuse(exc.stage, "Review HTTP response rejected")
+        except (OSError, IncompleteRead) as exc:
+            # The deadline timer can cut a socket mid-chunk. Classify at the failed
+            # turn, before host teardown, and never parse or retry a partial reply.
+            expired = not self.provider.preempted and monotonic() >= self.provider.deadline
+            if isinstance(exc, TimeoutError) or expired:
+                self._refuse("native_http_timeout", "Review HTTP timeout")
+            if isinstance(exc, IncompleteRead):
+                self._refuse("native_http_incomplete", "Incomplete review HTTP response")
+            self._refuse("native_http_interrupted", "Review HTTP interrupted")
+        except HTTPException:
+            self._refuse("native_stream_unreadable", "Invalid review HTTP response")
         entry["response_sha256"] = _digest(body)
         try:
             if self.thinking or reasoning:
@@ -1043,6 +1057,28 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _native_headers(self):
         return {"Content-Type": "application/json"}
 
+    @staticmethod
+    def _stream_body(response, limit):
+        if response.status != 200:
+            raise models.ProviderError("official review response rejected")
+        mime = response.getheader("Content-Type", "").partition(";")[0].strip().lower()
+        length = response.getheader("Content-Length")
+        transfer = response.getheader("Transfer-Encoding")
+        # http.client can silently treat a malformed length as a close-delimited body.
+        if (mime != "text/event-stream" or transfer is not None and transfer.lower() != "chunked"
+                or length is not None and (response.length is None or not length.strip().isdecimal())):
+            raise wire.TerminalFailure("native_stream_unreadable")
+        if response.length is not None:
+            if response.length > limit:
+                raise wire.TerminalFailure("native_response_over_budget")
+            # Only the no-argument read enforces the declared length. A bounded
+            # read may return a short body even when its SSE ends with [DONE].
+            return response.read()
+        body = response.read(limit + 1)
+        if len(body) > limit:
+            raise wire.TerminalFailure("native_response_over_budget")
+        return body
+
     def _forward(self, path, raw, *, sending, thinking=False, reasoning=0):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
@@ -1065,11 +1101,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                     conn.request("POST", path, raw, headers)
                     sent()
                     with conn.getresponse() as response:
-                        body = response.read(limit + 1)
-                        if (len(body) > limit or response.status != 200
-                                or "text/event-stream" not in response.getheader("Content-Type", "")):
-                            raise models.ProviderError("official review response rejected")
-                        return body
+                        return self._stream_body(response, limit)
             finally:
                 timer.cancel()
                 self._landed(sock)

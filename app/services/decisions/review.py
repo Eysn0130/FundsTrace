@@ -65,7 +65,7 @@ UNSERVED = frozenset({UNAVAILABLE, "review_timeout", "review_interrupted", "inpu
 def failure_reason(provider, error):
     """A stopped host reports a stage, not a vote. Cancellation alone does not prove a timeout."""
     stage = getattr(provider, "last_review_stage", None)
-    if stage in {"prompt_over_budget", "witness_over_budget", "tool_budget_exceeded"}:
+    if stage in {"prompt_over_budget", "witness_over_budget", "tool_budget_exceeded", "native_response_over_budget"}:
         return "input_over_budget"
     # A named gateway refusal predates any time spent shutting down the
     # host. It is not an isolation failure and cannot count as a vote.
@@ -73,9 +73,10 @@ def failure_reason(provider, error):
                                             "native_stream_unreadable", "host_terminal_invalid",
                                             "host_terminal_mismatch"}:
         return "review_invalid"
-    if stage in {"native_stream_incomplete", "host_terminal_unavailable"}:
+    if stage in {"native_http_incomplete", "native_http_interrupted", "native_stream_incomplete",
+                 "host_terminal_unavailable"}:
         return "review_interrupted"
-    if isinstance(error, TimeoutError) or error.args == ("model deadline reached",):
+    if stage == "native_http_timeout" or isinstance(error, TimeoutError) or error.args == ("model deadline reached",):
         return "review_timeout"
     # Shutdown can finish after the deadline even when the host stopped
     # before it. Older providers only expose the deadline itself.
