@@ -1,0 +1,268 @@
+"""Read-only check of the single missing counterparty in a proved allocation.
+
+A YES can support a role in one original row only. It never supplies a route,
+changes an endpoint, or grants a write. Reopen the whole window even for YES.
+"""
+from decimal import Decimal
+from hashlib import sha256
+import re
+from typing import NamedTuple
+import unicodedata
+
+from ... import account_keys, counterparty, db, source_ledger, table_import, transaction_time
+from .. import trace_review
+from ..cases import ServiceError
+from . import claims, counterparty_numbers as numbers, evidence, evidence_pair, evidence_trace
+from . import investigate, registry, trace_route
+
+
+CLAIM = "TRACE-COUNTERPARTY"
+claims.register_kinds({"trace_closed_shares", "trace_external_number", "trace_written_role"})
+registry.register_reasons({"share_not_unique"}, kind="undecidable")
+registry.register_reasons({
+    "window_unavailable", "window_unproved", "role_not_unique", "role_unproved", "source_ambiguous",
+    "endpoint_missing", "endpoint_conflict", "original_conflict", "direction_conflict", "number_missing",
+    "number_not_unique", "number_ambiguous", "own_number_unproved", "third_party", "opposite_role",
+    "not_account", "counter_ledger_conflict", "counter_ledger_unproved", "competing_ledger",
+}, kind="improvable")
+registry.register_reasons({"binding_invalid", "source_unavailable", "original_invalid", "citation_invalid",
+                           "outside_limits", "rule_destination"})
+
+
+class Prepared(NamedTuple):
+    reason: str | None = None
+    row: evidence_trace.CounterpartyRow | None = None
+    dossier: evidence.Dossier | None = None
+    spec: investigate.VerdictSpec | None = None
+    scope: dict | None = None
+    digest: str | None = None
+    places: tuple = ()
+    role_places: tuple = ()
+    proposal_only: bool = True
+
+
+def _hash(value):
+    return sha256(evidence._dump(value).encode()).hexdigest()
+
+
+def _gap(case_id, window):
+    result = trace_route.rule_result(case_id, window)
+    if not result:
+        raise evidence.Unavailable("window_unproved")
+    if result["result"] == "destination":
+        raise evidence.Unavailable("rule_destination")
+    proof = result["proof"]
+    expected = [(str(r["id"]), str(r["amount"]), str(r["amount"])) for r in window.rows[1:]]
+    if (result["result"] != "range" or proof["basis"] != "balance_certain"
+            or proof["lower"] != proof["upper"] or proof["lower"] != proof["total"]
+            or [(p["flow_id"], p["lower"], p["upper"]) for p in proof["allocations"]] != expected):
+        raise evidence.Unavailable("share_not_unique")
+    gaps = []
+    for i, row in enumerate(window.rows):
+        verdict = window.verdicts[row["id"]]
+        if verdict["evidence_status"] == "supported":
+            peer = "payee_account" if i else "payer_account"
+            if not row[peer] or account_keys.unusable_identifier(row["raw_" + peer]):
+                raise evidence.Unavailable("endpoint_missing")
+        elif (verdict["evidence_status"] == "insufficient" and verdict["reason"] == "counterparty_role_unproven"
+              and verdict["record"]):
+            gaps.append(row)
+        else:
+            raise evidence.Unavailable("endpoint_conflict")
+    if len(gaps) != 1:
+        raise evidence.Unavailable("role_not_unique")
+    return gaps[0], proof
+
+
+def _original(case_id, record):
+    found = evidence_pair.originals(case_id, [record], allow_document_header=True)
+    if not found:
+        raise evidence.Unavailable("source_unavailable")
+    entry, cells, raw = found[int(record.id)]
+    # A second copy with the same posting can have different, unmapped text.
+    copies = trace_review._locators(case_id, [int(record.id)], include_ledger=True, every_source=True)
+    if any((e["member_sha256"], e["source_row"], e["header_scope"]) !=
+           (entry["member_sha256"], entry["source_row"], entry["header_scope"]) for e in copies):
+        raise evidence.Unavailable("source_ambiguous")
+    book = source_ledger.validate(entry["ledger_evidence"])
+    columns = table_import._candidates([h or "" for _, h, _ in raw], entry["parser_version"])
+    values = [v or "" for _, _, v in raw]
+    money = columns.get("amount") or columns.get("income_amt" if record.way == "in" else "expense_amt")
+    if not money or len(money) != 1:
+        raise evidence.Unavailable("original_conflict")
+    amount, error = table_import._money(values[money[0]["index"]], money[0])
+    if (book["kind"] != "financial" or book["reported_status"] not in {"unknown", "source_reported_success"}
+            or book["direction"] != record.way or book["row"]["amount"] != record.amount
+            or error or amount is None or amount.copy_abs() != Decimal(record.amount)
+            or transaction_time.clock(book["row"]) != record.time
+            or book["row"]["self_account"] != evidence_trace._own_number(record)
+            or not record.currency or book["source_currency"] != record.currency
+            or table_import._written_currency(values, columns) != record.currency
+            or table_import._written_direction(values, columns) != record.way
+            or not any(c["fields"] in (["self_account"], ["self_card"]) and c["present"]
+                       and table_import._text(c["value"]) == book["row"]["self_account"] for c in cells)):
+        raise evidence.Unavailable("original_conflict")
+    return entry, cells, raw
+
+
+def _compact(text):
+    return "".join(unicodedata.normalize("NFKC", text or "").split())
+
+
+_AGENT = re.compile("代付|代收|代发|代扣|代缴|委托|经办|垫付|代理|代办|代转|第三方|冲正|撤销|失败|代為|代为")
+_OTHER = re.compile("订单|单号|流水|凭证|批次|终端|参考|商户号|证件|身份证|手机|电话|编号|序号")
+_ROLE = {
+    "out": re.compile(r"(?:转账给|转给|转至|汇给|收款(?:方|人)(?:账号|账户|卡号)?|收款(?:账号|账户|卡号)):?"),
+    "in": re.compile(r"(?:转自|来自|付款(?:方|人)(?:账号|账户|卡号)?|付款(?:账号|账户|卡号)):?"),
+}
+
+
+def _role(row, cells):
+    """Require an affirmative statement in the direction of this posting, covering the entire cell."""
+    if any(_AGENT.search(_compact(text)) for _, heading, value in row.cells if value for text in (heading, value)):
+        raise evidence.Unavailable("third_party")
+    _, heading, value = row.cells[row.candidate - 1]
+    text = evidence_trace._asked_text(row)
+    key = account_keys.spelling_key(text)
+    if (_OTHER.search(_compact(heading) + _compact(value))
+            or any(_OTHER.search(_compact(h)) and evidence_trace._contains(v, key) for _, h, v in row.cells)):
+        raise evidence.Unavailable("not_account")
+    # Spaces/hyphens are legal inside a card. Two full runs, or a span longer than a single
+    # card with a possible break into complete numbers, must not be joined into one account.
+    if (sum(bool(account_keys.identifier_shape(part)) for part in re.split("[ －-]", text)) > 1
+            or len(key) > 19 and any(account_keys.ACCOUNT_DIGITS <= i <= len(key) - account_keys.ACCOUNT_DIGITS
+                                     for i in account_keys._splits(text))):
+        raise evidence.Unavailable("number_not_unique")
+    before, after = _compact(value[:row.start]), _compact(value[row.end:])
+    if _ROLE["in" if row.way == "out" else "out"].fullmatch(before):
+        raise evidence.Unavailable("opposite_role")
+    return (not after and _ROLE[row.way].fullmatch(before) is not None
+            and not re.fullmatch("1[3-9][0-9]{9}", key)
+            and cells[row.candidate - 1]["fields"] in (["summary"], ["remarks"]))
+
+
+def _competition(case_id, record, text, own):
+    """Check the tool's whole mirror horizon and competing books, never the tool's displayed prefix."""
+    try:
+        ledger = numbers.ledger_key(case_id, text)
+    except ValueError:
+        raise evidence.Unavailable("number_ambiguous") from None
+    mirrors, witness = (), None
+    if ledger:
+        _, mirrors = evidence_trace.mirrors(case_id, record._replace(counterpart=ledger))
+        if len(mirrors) != 1 or numbers.names_us(case_id, record, mirrors[0]) != "us":
+            raise evidence.Unavailable("counter_ledger_conflict")
+        mirror = mirrors[0]
+        entry, cells, _ = _original(case_id, mirror)
+        if (account_keys.spelling_key(text) not in numbers.own_numbers(case_id, mirror, originals_only=True)
+                or any(_AGENT.search(_compact(c["value"])) for c in cells)
+                or not any(c["fields"] in (["counter_account"], ["counter_card"])
+                           and account_keys.spelling_key(c["value"]) in own for c in cells)):
+            raise evidence.Unavailable("counter_ledger_unproved")
+        witness = (entry["sha256"], entry["member_sha256"], entry["source_row"], mirror.id)
+    # Other ledgers may name our card or another spelling outside the strict balance window.
+    days = max(span for _, span in evidence_trace._SPANS.values())
+    rivals = db.q_raw("""select id,raw_payer_account,raw_payee_account,payer_account,payee_account,self_account
+        from effective_flows where case_id=? and currency=? and amount=cast(? as decimal(18,2))
+          and id<>? and (trade_time is null or abs(datediff('day',trade_time,cast(? as date)))<=?)""",
+        [case_id, record.currency, record.amount, int(record.id), record.wall.date(), days])
+    peer = "payer_account" if record.way == "out" else "payee_account"
+    opposite = "payee_account" if record.way == "out" else "payer_account"
+    for rival in rivals:
+        if mirrors and str(rival["id"]) == mirrors[0].id:
+            continue
+        if rival["self_account"] == record.account:
+            continue
+        if (any(account_keys.spelling_key(rival[k]) in own for k in (peer, "raw_" + peer))
+                or rival["self_account"] == rival[opposite] and account_keys.unusable_identifier(rival[peer])):
+            raise evidence.Unavailable("competing_ledger")
+    return tuple(item.source for item in mirrors), witness
+
+
+def _prepare(case_id, anchor_id, revision):
+    if evidence_pair._revision(case_id) != revision:
+        return Prepared("stale")
+    window = trace_route._read(case_id, anchor_id, revision)
+    if not window:
+        return Prepared("window_unavailable")
+    gap, proof = _gap(case_id, window)
+    [record] = evidence_pair.load(case_id, [str(gap["id"])], neighbours=False).records
+    if record.way != ("in" if gap["id"] == anchor_id else "out"):
+        return Prepared("direction_conflict")
+    original = _original(case_id, record)
+    entry, cells, raw = original
+    own = numbers.own_numbers(case_id, record)
+    peer = "payee" if record.way == "out" else "payer"
+    listed = numbers._from_original(case_id, original, own, holder=gap[peer + "_name"])
+    if listed is None or len(listed) != 1:
+        return Prepared("number_not_unique" if listed else "number_missing")
+    [number] = listed
+    row = evidence_trace.CounterpartyRow(entry["member_path"], int(entry["header_scope"]), entry["source_row"],
+        record.source, raw, number.column, number.start, number.end, evidence_trace._own_number(record),
+        record.way, record.amount, record.currency, evidence_pair._when(record))
+    text = evidence_trace._asked_text(row)
+    key = account_keys.spelling_key(text)
+    if not key or not own or key in own or account_keys.unusable_identifier(row.own_number):
+        return Prepared("own_number_unproved")
+    if number.reused:
+        return Prepared("number_reused")
+    if numbers.disputed(case_id, own | {key}):
+        return Prepared("number_ambiguous")
+    if any(counterparty.given(value) and trace_review._identifier_match(value, text) != "same"
+           for value in (gap["raw_" + peer + "_account"], record.counterpart, gap[peer + "_card"])):
+        return Prepared("endpoint_conflict")
+    definite = _role(row, cells)
+    if evidence_trace.number_places(case_id, text).numbers["as_cells"]:
+        return Prepared("not_account")
+    mirrors, witness = _competition(case_id, record, text, own)
+    dossier = evidence_trace.counterparty_dossier(row)
+    if dossier.over:
+        return Prepared("input_over_budget")
+    scope = {"case_id": case_id, "analysis_revision": revision, "anchor_id": str(anchor_id),
+             "record_id": record.id, "candidate": [row.candidate, row.start, row.end]}
+    places = window.cited + mirrors
+    roles = tuple((*row.place, c["column"]) for c in cells if c["present"] and c["value"]
+                  and c["fields"] in (["self_account"], ["self_card"], ["direction"]))
+    digest = _hash([scope, window.digest, proof, places, roles, sorted(own), witness, dossier.digest, definite])
+    return Prepared(row=row, dossier=dossier, spec=evidence_trace.counterparty_spec(row, dossier),
+                    scope=scope, digest=digest, places=places, role_places=roles, proposal_only=not definite)
+
+
+def prepare(case_id, anchor_id, revision):
+    """Return a bound question or a refusal without any original material."""
+    if (type(case_id) is not int or not 0 < case_id < 2 ** 63 or type(anchor_id) not in (str, int)
+            or not evidence_pair._valid_id(str(anchor_id)) or not isinstance(revision, str)):
+        return Prepared("binding_invalid")
+    with db.read_lock():
+        try:
+            return _prepare(case_id, int(anchor_id), revision)
+        except evidence.Unavailable as exc:
+            return Prepared(exc.args[0])
+        except ServiceError as exc:
+            if exc.status not in (404, 409):
+                raise
+            return Prepared("source_unavailable")
+        except ValueError:
+            return Prepared("original_invalid")
+
+
+def verify(case_id, anchor_id, revision, digest, choice):
+    """Check the option against freshly read evidence, independent of any vote, comment or caller's cells."""
+    fresh = prepare(case_id, anchor_id, revision)
+    if fresh.reason:
+        return claims.Verified("insufficient", CLAIM, reason=fresh.reason)
+    if not isinstance(digest, str) or fresh.digest != digest:
+        return claims.Verified("insufficient", CLAIM, reason="evidence_changed")
+    if type(choice) is not str or choice != "YES" or fresh.proposal_only:
+        return claims.Verified("insufficient", CLAIM, reason="role_unproved", scope_digest=digest)
+    row = fresh.row
+    [code] = fresh.spec.requires["YES"]
+    place = (*row.place, row.candidate)
+    rivals = tuple(evidence_trace.counterparty_competition(row))
+    if fresh.dossier.refs.get(code) != place or fresh.spec.against["YES"] != rivals or rivals != ("own:self",):
+        return claims.Verified("insufficient", CLAIM, reason="citation_invalid")
+    scope = claims.Fact("trace_closed_shares", fresh.places, {"records": len(fresh.places)}, digest)
+    external = claims.Fact("trace_external_number", (place, *fresh.role_places), {"external": 1}, digest)
+    role = claims.Fact("trace_written_role", (place,), {"roles": 1}, fresh.dossier.digest)
+    return claims.Verified("supported", CLAIM, path="written_role", facts=(scope, external, role),
+                           exclusions=(claims.Exclusion("own:self", external),), scope_digest=digest)

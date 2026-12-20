@@ -1,0 +1,252 @@
+"""A closed allocation can leave exactly one original counterparty to check."""
+import json
+
+import pytest
+
+from app import analysis_snapshot, db
+from app.services.decisions import claims, counterparty_numbers as numbers, evidence_pair, evidence_trace, investigate
+from app.services.decisions import trace_counterparty as role
+from test_proven_destinations import A, B, C, D, E, imported, rows_by, statement, trace
+from test_trace_proof_grades import ledger
+from test_trace_review import review
+
+
+def _book(client, make_case, note="转账给 " + C, *, opening=-100, missing=C, extra_gap=False):
+    # The fixture books 1.00 before the anchor. -100 / 900 cents therefore give 0.00 / 10.00.
+    raw = ledger(opening, ("2026-05-01 09:00:00", B, "进", "100.03"),
+                 ("2026-05-01 10:00:00", C, "出", "20.01"),
+                 ("2026-05-01 11:00:00", D, "出", "30.02"))
+    lines = [line.split(",") for line in raw.decode().splitlines()]
+    for line in lines[2:]:
+        if line[3] == missing or extra_gap and line[3] == D:
+            line[3], line[-1] = "", note
+    cid = make_case(f"SYN original role {opening}")
+    raw = "".join(",".join(line) + "\n" for line in lines).encode()
+    job = imported(client, cid, raw, "book.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    return cid, ids["" if missing == B else B, A, "100.03"], job["result"]
+
+
+def test_an_answered_alias_can_veto_but_cannot_corroborate(client, make_case):
+    cid, anchor, _ = _book(client, make_case)
+    # A user answer connects C to A, without an original card-account binding.
+    imported(client, cid, statement(E, ("2026-05-02 10:00:00", C, "进", "20.01")), "peer.csv")
+    other = rows_by(client, cid)[C, E, "20.01"]
+    db.x("insert into mirror_card_aliases values (?,?,?,?)", [cid, C, A, "syn"])
+    own, mirror = evidence_pair.load(cid, [anchor, other], neighbours=False).records
+    assert C in numbers.own_numbers(cid, own)
+    assert numbers.names_us(cid, own, mirror) == "blank"
+
+
+def test_bound_chain_and_typed_aliases_cannot_be_asked_as_external(client, make_case):
+    cid, anchor, _ = _book(client, make_case)
+    [own] = evidence_pair.load(cid, [anchor], neighbours=False).records
+    db.x("insert into resolution_subject_aliases values (?,?,?)", [cid, C, A])
+    db.x("insert into mirror_card_aliases values (?,?,?,?)", [cid, D, C, "syn"])
+    assert {A, C, D} <= numbers.own_numbers(cid, own)
+
+
+def test_role_has_an_original_cell_and_exact_allocation_but_never_writes(client, make_case):
+    cid, anchor, result = _book(client, make_case)
+    assert trace(client, cid, anchor, x=1)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    proof = step["proof"]
+    assert proof["lower"] == proof["upper"] == "50.03"
+    assert [(p["lower"], p["upper"]) for p in proof["allocations"]] == [("20.01", "20.01"), ("30.02", "30.02")]
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason, prepared.reason
+    row = prepared.row
+    assert (row.header_row, row.line, row.candidate, row.start, row.end) == (1, 4, 10, 4, 20)
+    assert row.cells[9] == [10, "摘要", "转账给 " + C]
+    assert (row.own_number, row.way, row.amount, row.currency) == (A, "out", "20.01", "CNY")
+    assert prepared.scope["record_id"] == rows_by(client, cid)[A, "", "20.01"]
+    assert prepared.scope["candidate"] == [10, 4, 20]
+    assert prepared.spec.requires["YES"] == ("C10",)
+    assert prepared.dossier.refs["C10"] == (result["source_id"], row.place[1], 10)
+    assert json.loads(prepared.dossier.text)["标出的号码"] == C
+    spec = investigate.Submission(tuple(evidence_trace.COUNTERPARTY_OPTIONS), prepared.spec)
+    submission = {"answer": "YES", "confidence": 1, "basis": ["C10"],
+                  "excluded": [{"rival": "own:self", "why": "account_differs", "refs": ["C2", "C10"]}]}
+    assert investigate.read_submission(submission, spec)[1] is None
+    assert investigate.read_submission({**submission, "basis": ["C4"]}, spec)[1] == "contradiction"
+    assert evidence_trace.COUNTERPARTY_TOOLS["counterpart_cells"].run(prepared.scope, {}).cited == (
+        prepared.dossier.refs["C10"],)
+    checked = claims.checked(role.verify(cid, int(anchor), revision, prepared.digest, "YES"))
+    assert checked.supported and checked.claim == "TRACE-COUNTERPARTY"
+    assert checked.scope_digest == prepared.digest
+    assert [item.rival for item in checked.exclusions if item.excluded] == ["own:self"]
+    assert {prepared.dossier.refs[c] for c in ("C2", "C6", "C10")} <= set(checked.exclusions[0].fact.places)
+    assert prepared.dossier.refs["C10"] in {place for fact in checked.facts for place in fact.places}
+    assert C not in repr(checked) and C not in repr(prepared.scope)
+    for choice in ("NO", "DEFER", "ALL"):
+        rejected = claims.checked(role.verify(cid, anchor, revision, prepared.digest, choice))
+        assert not rejected.supported and not rejected.exclusions
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+    assert not db.q_raw("select 1 from model_attempts where case_id=?", [cid])
+    assert trace(client, cid, anchor)["picked_ids"] == []
+
+
+def test_mixed_opening_does_not_ask_and_known_endpoints_stay_with_rules(client, make_case):
+    cid, anchor, _ = _book(client, make_case, opening=900)
+    assert trace(client, cid, anchor)["picked_ids"] == []
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert (step["proof"]["lower"], step["proof"]["upper"]) == ("40.03", "50.03")
+    prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    assert prepared.reason == "share_not_unique" and prepared.row is None
+    cid, anchor, _ = _book(client, make_case, missing=None)
+    prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    assert prepared.reason == "rule_destination" and prepared.dossier is None
+    ids = rows_by(client, cid)
+    assert trace(client, cid, anchor)["picked_ids"] == [ids[A, C, "20.01"], ids[A, D, "30.02"]]
+
+
+@pytest.mark.parametrize("note,reason", [
+    ("转账给 " + A, "number_missing"),
+    ("转账给 " + C + " 或 " + E, "number_not_unique"),
+    ("转账给 " + C + " " + E, "number_not_unique"),
+    ("转账给 6222 0000 3000 0003 6222 0000 5000 0005", "number_not_unique"),
+    ("转账给 ****" + C[4:], "number_missing"),
+    ("转账给 " + C + " 经办甲", "third_party"),
+    ("代付 " + C, "third_party"),
+    ("付款方账号 " + C, "opposite_role"),
+    ("订单号 " + C, "not_account"),
+])
+def test_ineligible_numbers_are_not_questions(client, make_case, note, reason):
+    cid, anchor, _ = _book(client, make_case, note)
+    revision = analysis_snapshot.revision(cid)
+    refused = role.prepare(cid, anchor, revision)
+    assert refused.reason == reason and refused.dossier is None and refused.scope is None
+    assert not role.verify(cid, anchor, revision, "0" * 64, "YES").supported
+
+
+def test_two_gaps_are_not_one_question(client, make_case):
+    cid, anchor, _ = _book(client, make_case, extra_gap=True)
+    assert role.prepare(cid, anchor, analysis_snapshot.revision(cid)).reason == "role_not_unique"
+
+
+def test_one_number_without_a_role_is_only_a_proposal(client, make_case):
+    cid, anchor, _ = _book(client, make_case, C)
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason and prepared.proposal_only
+    checked = role.verify(cid, anchor, revision, prepared.digest, "YES")
+    assert checked.status == "insufficient" and not checked.path
+
+
+def test_a_single_grouped_card_keeps_its_exact_span_after_reopening(client, make_case):
+    from test_trace_route import _reopen
+
+    spelling = "6222 0000 3000 0003"
+    cid, anchor, _ = _book(client, make_case, "收款方账号：" + spelling)
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason and prepared.scope["candidate"] == [10, 6, 25]
+    assert json.loads(prepared.dossier.text)["标出的号码"] == spelling
+    _reopen()
+    assert role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+
+
+def test_a_missing_payer_uses_the_original_credit_and_its_own_direction(client, make_case):
+    cid, anchor, _ = _book(client, make_case, "付款方账号：" + B, missing=B)
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert not prepared.reason and prepared.scope["record_id"] == anchor
+    assert (prepared.row.way, prepared.row.line, prepared.row.amount) == ("in", 3, "100.03")
+    assert claims.checked(role.verify(cid, anchor, revision, prepared.digest, "YES")).supported
+
+
+def test_scope_is_reopened_even_after_a_success(client, make_case):
+    cid, anchor, result = _book(client, make_case)
+    revision = analysis_snapshot.revision(cid)
+    prepared = role.prepare(cid, anchor, revision)
+    assert prepared.digest
+    prepared.row.cells[9][2] = "经办 " + E
+    prepared.scope["candidate"] = [2, 0, 16]
+    assert role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+    assert role.verify(cid, anchor, revision, prepared.dossier.digest, "YES").reason == "evidence_changed"
+    other = make_case("SYN different case")
+    assert not role.verify(other, anchor, revision, prepared.digest, "YES").supported
+    assert not db.q_raw("select 1 from analysis_state where case_id=?", [other])
+    source = result["source_id"]
+    path = db.DATA_DIR / "uploads" / (source + ".csv")
+    data = path.read_bytes()
+    path.write_bytes(data.replace(b"30.02", b"30.01"))
+    assert not role.verify(cid, anchor, revision, prepared.digest, "YES").supported
+    path.write_bytes(data)
+    assert role.prepare(cid, anchor, revision).digest == prepared.digest
+    client.delete(f"/api/v1/cases/{cid}/sources/{source}/operation",
+                  params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+    assert role.verify(cid, anchor, revision, prepared.digest, "YES").reason == "stale"
+    assert not role.prepare(cid, anchor, analysis_snapshot.revision(cid)).digest
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("reused", "number_reused"), ("different", "counter_ledger_conflict"),
+    ("absent", "counter_ledger_conflict"), ("other", "competing_ledger"),
+    ("inside", "window_unavailable"), ("mirrors", "counter_ledger_conflict"), ("blank", "competing_ledger"),
+])
+def test_ledger_contradictions_and_competition(client, make_case, case, reason):
+    cid, anchor, _ = _book(client, make_case)
+    # Except "inside", the other statements predate the anchor. They can still contradict this role.
+    raw = statement(E if case in {"other", "inside", "blank"} else C,
+                    ("2026-05-01 10:00:00" if case == "inside" else "2026-04-30 13:00:00",
+                     B if case == "different" else A, "进", "2.01" if case == "absent" else "20.01"))
+    if case == "reused":
+        raw = raw.replace("丙".encode(), "合成异名".encode())
+    if case == "mirrors":
+        raw += raw.splitlines(keepends=True)[1].replace(b"13:00", b"14:00")
+    if case == "blank":
+        raw = raw.replace(A.encode(), b"")
+    imported(client, cid, raw, "another.csv")
+    prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    assert prepared.reason == reason and not prepared.digest
+
+
+def test_shadow_and_disputed_cards_never_prove_an_identity(client, make_case):
+    cid, anchor, _ = _book(client, make_case)
+    revision = analysis_snapshot.revision(cid)
+    before = role.prepare(cid, anchor, revision)
+    assert before.digest
+    [own] = evidence_pair.load(cid, [anchor], neighbours=False).records
+    db.x("insert into ledger_identities values (?,?,?,?)", [cid, C, A, "syn"])
+    assert C not in numbers.own_numbers(cid, own)
+    assert role.verify(cid, anchor, revision, before.digest, "YES").reason == "number_ambiguous"
+    db.x("delete from ledger_identities where case_id=?", [cid])
+    for account in (A, E):
+        db.x("insert into mirror_card_aliases values (?,?,?,?)", [cid, C, account, account])
+    assert role.prepare(cid, anchor, revision).reason == "number_ambiguous"
+
+
+@pytest.mark.parametrize("currency,reason", [(b"CNY", "window_unproved"), (b"USD", "number_missing")])
+def test_an_original_card_binding_on_another_row_and_its_withdrawal(client, make_case, currency, reason):
+    cid, anchor, _ = _book(client, make_case)
+    # CNY with no balance blocks the proof first. The same binding still applies in a separate USD book.
+    raw = statement(A, ("2026-03-01 10:00:00", B, "进", "3.00")).replace(b"CNY", currency)
+    raw = "".join(line + "," + (C if i else "本方卡号") + "\n" for i, line in enumerate(raw.decode().splitlines()))
+    result = imported(client, cid, raw.encode(), "alias.csv")["result"]
+    [own] = evidence_pair.load(cid, [anchor], neighbours=False).records
+    assert C in numbers.own_numbers(cid, own, originals_only=True)
+    revision = analysis_snapshot.revision(cid)
+    assert role.prepare(cid, anchor, revision).reason == reason
+    client.delete(f"/api/v1/cases/{cid}/sources/{result['source_id']}/operation",
+                  params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+    assert C not in numbers.own_numbers(cid, own)
+    assert role.prepare(cid, anchor, analysis_snapshot.revision(cid)).digest
+
+
+def test_mirror_is_checked_from_the_original_and_does_not_replace_it(client, make_case):
+    cid, anchor, _ = _book(client, make_case)
+    raw = statement(C, ("2026-04-30 13:00:00", A, "进", "20.01"))
+    result = imported(client, cid, raw, "peer.csv")["result"]
+    revision = analysis_snapshot.revision(cid)
+    with db.read_snapshot():
+        prepared = role.prepare(cid, anchor, revision)
+        assert not prepared.reason, prepared.reason
+        checked = role.verify(cid, anchor, revision, prepared.digest, "YES")
+    assert checked.supported
+    assert result["source_id"] in {place[0] for fact in checked.facts for place in fact.places}
+    path = db.DATA_DIR / "uploads" / (result["source_id"] + ".csv")
+    path.write_bytes(raw.replace(A.encode(), B.encode()))
+    assert not role.verify(cid, anchor, revision, prepared.digest, "YES").supported
