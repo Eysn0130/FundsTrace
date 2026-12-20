@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic_core import to_json
 
-from . import analysis_snapshot, db, evidence_resolution
+from . import analysis_snapshot, db, evidence_resolution, source_ledger
 
 STREAM_TYPE = "application/x-ndjson"
 _BATCH_SIZE = 2048
@@ -164,6 +164,8 @@ def encode(graph, case_id, canvas_id, token, *, delta=None, dependencies=False):
     if dependencies and len(graph["tracked_ids"]) <= _MAX_ROWS:
         if delta or (len(edge_rows) > 1
                      and not db.q_raw("select 1 from source_ledger_index where case_id=? limit 1", [case_id])
+                     # Tracking the last row of a member can expose other pairs.
+                     and not source_ledger.has_inverted_questions(case_id)
                      and not any(n.get("name_leaf") for n in graph["nodes"])
                      and not any(e.get("kind") == "source_ledger" or e.get("source_observation_notice")
                                  for e in graph["edges"])
