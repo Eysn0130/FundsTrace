@@ -193,6 +193,7 @@ async function run(options) {
   const report = { schemaVersion: 1, status: 'failed', mode: 'installed-frozen-public-imports',
     checks: Object.fromEntries(CHECKS.map(key => [key, false])), fixtureFiles: receipt.files,
     fixtureVersions: receipt.versions, developmentLockSha256: receipt.developmentLockSha256,
+    generatorSha256: receipt.generatorSha256,
     backendManifestSha256: digest(await fs.readFile(path.join(options.backend, 'build-manifest.json'))),
     backendExecutableSha256: digest(await fs.readFile(path.join(options.backend, 'funds-trace-backend.exe'))) };
   require('./installed-report.cjs').bindInstalledReport(report);

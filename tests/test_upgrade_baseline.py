@@ -183,8 +183,6 @@ def test_workflow_rejects_mixed_or_incomplete_manual_modes_before_windows_jobs(i
 
 def startup_evidence(app):
     """Complete the shared current_reports journey, leaving capture declarations intact."""
-    if "workspaceEntry" in app:
-        return
     app["checks"].update(installedReactWorkspaceOpened=True, installedEmbeddedAnalysisCaseLinked=True,
                          reactEmptyCaseImportEntry=True, installedMinimumWorkspaceToolsAndSingleTableScroll=True)
     app["workspaceEntry"] = dict(publicRedirectPreservedCase=True, embeddedCasesSurface=True, caseSelectionLinked=True)
@@ -265,27 +263,14 @@ def format_fixture_evidence(platform=None):
     """Use the actual 12 inputs without carrying local paths into the synthetic report."""
     receipt = deepcopy(_generated_receipt(platform))
     return dict(fixtureVersions=receipt["versions"], fixtureFiles=receipt["files"],
-                developmentLockSha256=receipt["developmentLockSha256"])
-
-
-def _observed_reports(*args, **kwargs):
-    from test_candidate_recheck import current_reports, json_bytes
-    reports = current_reports(*args, **kwargs)
-    for prefix in ("", "standard-user/", "fresh-standard-user/"):
-        key = prefix + "native-installed-app-smoke.json"
-        app = json.loads(reports[key])
-        startup_evidence(app)
-        reports[key] = json_bytes(app)
-    key = "fresh-standard-user/installed-formats-smoke.json"
-    reports[key] = json_bytes({**json.loads(reports[key]), **format_fixture_evidence()})
-    return reports
+                developmentLockSha256=receipt["developmentLockSha256"], generatorSha256=receipt["generatorSha256"])
 
 
 @pytest.fixture
 def installed_reports():
-    from test_candidate_recheck import synthetic_baseline
+    from test_candidate_recheck import current_reports, synthetic_baseline
     baseline = synthetic_baseline("0.2.1")
-    reports = _observed_reports(baseline, CURRENT_SHA256, 1234, "b" * 64)
+    reports = current_reports(baseline, CURRENT_SHA256, 1234, "b" * 64)
     values = {key: json.loads(data) for key, data in reports.items() if key.endswith(".json")}
     formats = values["fresh-standard-user/installed-formats-smoke.json"]
     backend = {name: formats[name] for name in ("backendExecutableSha256", "backendManifestSha256")}
@@ -308,8 +293,7 @@ def test_format_generator_receipts(installed_reports):
     lock = (ROOT / "requirements-dev.lock").read_bytes().replace(b"\r\n", b"\n")
     for platform, data in (("win32", lock.replace(b"\n", b"\r\n")), ("linux", lock)):
         receipt = format_fixture_evidence(platform)
-        report.update(receipt, generatorSha256=_generated_receipt(platform)["generatorSha256"],
-                      developmentLockSha256=hashlib.sha256(data).hexdigest())
+        report.update(receipt, developmentLockSha256=hashlib.sha256(data).hexdigest())
         report["fixtureFiles"].reverse()
         verify("fresh-standard-user/")
     def archive(files):
@@ -374,7 +358,7 @@ def test_startup_evidence_cannot_contradict_passed_checks(installed_reports, fie
     ("fixtureVersions.duckdb", "1.5.6"), ("fixtureVersions.openpyxl", None), ("fixtureVersions.xlwt", "1.2.0"),
     ("developmentLockSha256", "0" * 64), ("fixtureFiles", []), ("fixtureFiles.0.bytes", 0),
     ("fixtureFiles.1.bytes", 704), ("fixtureFiles.0.name", "chain.csv"), ("fixtureFiles.6.sha256", "a" * 64),
-    ("fixtureFiles.11.name", "../typed-controls.xls"), ("generatorSha256", "0" * 64),
+    ("fixtureFiles.11.name", "../typed-controls.xls"), ("generatorSha256", "0" * 64), ("generatorSha256", None),
 ])
 def test_fresh_requires_exact_generator_inputs(installed_reports, field, wrong):
     from test_candidate_recheck import change_report
@@ -454,7 +438,7 @@ def test_only_analysis_close_can_use_the_declared_fallback(installed_reports):
 @pytest.fixture
 def current_lifecycle(tmp_path):
     from scripts import candidate_recheck
-    from test_candidate_recheck import COMMIT, make_artifact, rebind_original, verify
+    from test_candidate_recheck import COMMIT, current_reports, make_artifact, rebind_original, verify
     from test_release_evidence import bind_llama
 
     artifact = make_artifact(tmp_path, "0.2.1")
@@ -462,7 +446,7 @@ def current_lifecycle(tmp_path):
     manifest, _, _ = bind_llama(root)
     app_name = "native-installed-app-smoke.json"
     for folder, run, attempt in ((root, "123", "1"), (out, "999", "2")):
-        reports = _observed_reports(artifact["baseline"], artifact["sha"], artifact["bytes"],
+        reports = current_reports(artifact["baseline"], artifact["sha"], artifact["bytes"],
                                     manifest["nativeManifestSha256"], run=run, attempt=attempt)
         for name, content in reports.items():
             target = folder / name
@@ -532,16 +516,12 @@ def test_published_upgrade_checks_workbench_after_update(published_upgrade):
     (("fresh", "installed-formats-smoke.json", "developmentLockSha256", "0" * 64), "development lock"),
     (("fresh", "installed-formats-smoke.json", "fixtureFiles", []), "fixtureFiles"),
 ])
-def test_private_update_and_fresh_archive_recheck_inputs(release_candidate, tmp_path, monkeypatch, fault, reason):
+def test_private_update_and_fresh_archive_recheck_inputs(release_candidate, tmp_path, fault, reason):
     import test_fresh_release_evidence as fixtures
     from scripts import release_evidence
     from test_release_evidence import RUN, SOURCE, bind_llama
 
-    # Supply complete synthetic measurements before the fixture injects a
-    # fault and recomputes its ZIP and candidate checksums.
-    with monkeypatch.context() as inputs:
-        inputs.setattr(fixtures, "current_reports", _observed_reports)
-        base, installer, _ = fixtures.fresh_candidate(release_candidate, version="0.2.1", update=True, fault=fault)
+    base, installer, _ = fixtures.fresh_candidate(release_candidate, version="0.2.1", update=True, fault=fault)
     bind_llama(base)
     output = tmp_path / "archive"
     args = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, source_attempt="1", installer=installer)

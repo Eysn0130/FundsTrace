@@ -890,10 +890,10 @@ def _validate_format_inputs(report):
         "048f252e56d8dea05e0efee5ff5772995a40e962bcd6f81d75359cf5e80fb894",  # requirements-dev.lock LF
         "3f411a3d8a9f7b69ce7be65796ac57057fc11a83f0b116980563ec4e3db703e4",  # CRLF
     ), "Installed formats development lock differs")
-    # The original JS helper checks the generator digest before import but
-    # forwards only versions and files. Bind these to the generator here too.
+    # The installed helper forwards the digest it verified before import.
+    # The same generator must account for the complete fixture list.
     source = "4b49a82d52c082d0bfff2b8f368f1a3223bc531024c77521400b2ceb9abcebe2"
-    require(report.get("generatorSha256", source) == source, "Installed formats generator differs")
+    require(report.get("generatorSha256") == source, "Installed formats generator differs")
     files = report.get("fixtureFiles")
     require(isinstance(files, list) and len(files) == 12
             and all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in files),

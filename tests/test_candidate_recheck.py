@@ -166,6 +166,7 @@ APP_OK = {"schemaVersion": 1, "status": "passed", "failedCheck": None,
 
 
 def installed_formats(manifest):
+    from test_upgrade_baseline import format_fixture_evidence
     # The four exported fixtures have 3, 8, 8 and 1 source rows. Only the two
     # unrelated rows in each cancellation fixture contribute to its effective total.
     def summary(label, flows, totals, replay, *, cancelled=0, pending=0):
@@ -178,6 +179,7 @@ def installed_formats(manifest):
                                   excluded_flows=3 if cancelled else 0, financial_interpretation_complete=not pending))
 
     return {"schemaVersion": 1, "mode": "installed-frozen-public-imports", "status": "passed",
+            **format_fixture_evidence(),
             "checks": dict.fromkeys(checks.FORMAT_CHECKS, True),
             "backendManifestSha256": manifest, "backendExecutableSha256": sha(BACKEND_EXE),
             "cases": [
@@ -321,6 +323,8 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         "normalClose", "backendReleasedAfterClose", "installedPresentationUserResize",
         "installedPresentationMaximizedBeforeClose", "installedPresentationMaximizedAfterRelaunch",
         "installedPresentationRestoredAfterRelaunch"), True)}
+    from test_upgrade_baseline import startup_evidence
+    startup_evidence(app)
     files = {"standard-user/compatibility.json": json_bytes(wrapper)}
     for prefix in ("", "standard-user/", "fresh-standard-user/"):
         files[prefix + "native-installed-app-smoke.json"] = json_bytes(app)
