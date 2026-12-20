@@ -29,8 +29,8 @@ from pathlib import Path
 
 import duckdb
 
-from .. import db, funds_projection, time_precision
-from . import case_database_check as check
+from .. import db, funds_projection, table_import, table_time_formats, time_precision
+from . import case_database_check as check, import_row_clock
 
 TABLES = ("ledger_rows", "accounts", "pairs_known", "source_records", "pending_members")
 
@@ -81,7 +81,9 @@ where f.case_id=$1"""
 # repeated delivery of a ledger is another support, not another observation.
 _RECORDS_SQL = """select r.source_id,r.record_no::varchar record_no,fs.flow_id::varchar flow_no,
     coalesce(mt.material_name,s.filename) file,r.member_path sheet,r.source_row::varchar src_row,
-    r.disposition,r.reason_code,
+    r.disposition,r.reason_code,s.parser_version,
+    coalesce(json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.row.trade_time'),
+             f.trade_time::varchar) registered_time,
     json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
     json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
     json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') header_scope
@@ -89,6 +91,7 @@ from import_records r join import_sources s using(case_id,source_id)
 left join import_materials mt using(case_id,source_id)
 left join import_source_operations op using(case_id,source_id)
 left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+left join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
 where r.case_id=? and op.active is distinct from false and r.disposition<>'removed'"""
 
 _PENDING_SQL = """select m.flow_id::varchar flow_no,'mirror' kind,m.group_key,m.side,
@@ -277,15 +280,63 @@ _BATCH = 8192
 
 def _documents(case_id):
     # Some two-ended records have no own-ledger header_scope. Keep only
-    # the registered header positions, not the documents or their headings.
+    # registered header positions and their physical clock bindings.
     docs = {}
-    with db.raw_rows("""select import_id,json_extract(result_json,'$.table_summary.documents') documents
+    with db.raw_rows("""select import_id,json_extract(result_json,'$.table_summary.documents') documents,
+                   json_extract(result_json,'$.table_summary.mapping_evidence') mappings
             from import_sessions where case_id=? and stage='done'""", [case_id]) as rows:
         for row in rows:
             for item in json.loads(row["documents"] or "[]") or ():
                 docs[row["import_id"], item["member_path"]] = {
-                    "header_row": item.get("header_row"), "header_rows": item.get("header_rows") or ()}
+                    "header_row": item.get("header_row"), "header_rows": item.get("header_rows") or (), "clocks": {}}
+            for item in json.loads(row["mappings"] or "[]") or ():
+                document = docs.get((row["import_id"], item.get("member_path")))
+                if document and item.get("field") in ("trade_time", "time_part"):
+                    key = str(item.get("header_row")), str(item.get("column_index"))
+                    document["clocks"].setdefault(key, []).append(item)
     return docs
+
+
+def _registered_clock(locator, document, header, stamp, profile):
+    """Check this support's own clock against its registered time. Never parse a loose cell as a date."""
+    raw = locator["time_evidence"]
+    if not table_time_formats.validate_source_time_evidence(raw):
+        return
+    proof = json.loads(raw)
+    role = proof["ordinary_time_role"]
+    if not role or not any(entry["role"] == role for entry in proof["values"]):
+        return
+    values, candidates, parts, issues = [], {"trade_time": [], "time_part": []}, {}, []
+    for entry in proof["values"]:
+        if entry["role"] not in ("transaction", "unspecified"):
+            continue
+        bindings = document["clocks"].get((header, str(entry["column_index"])), ())
+        if len(bindings) != 1 or entry["basis"] not in ("source_wall_clock", "explicit_offset"):
+            return
+        binding = bindings[0]
+        # The reader takes the registered date and clock roles, including
+        # manually confirmed split columns. Never infer them from the text.
+        candidates[binding["field"]].append({
+            "index": len(values), "source_name": entry["column"], "time_role": entry["role"],
+            "time_format": binding.get("time_format"), "precise_time": profile in table_import.PRECISE_PROFILES})
+        values.append(entry["wall_clock"])
+    times = table_import._financial_times(
+        values, candidates, issues, source_parts=parts,
+        compact_dated_clock=profile == table_import.COMPACT_DATED_CLOCK_PROFILE,
+        corroboration_notes={} if profile == table_import.TRADE_CLOCK_PRECISION_TRIAL_PROFILE else None)
+    if issues or set(times) != {stamp}:
+        return
+    precision, _ = time_precision.of(stamp, locator)
+    if precision != "time":
+        return precision
+    digits = []
+    for items in candidates.values():
+        for item in items:
+            index = item["index"]
+            if parts[index][0] != "date":
+                literal = table_time_formats.plain_time(values[index]) or values[index]
+                digits.append(import_row_clock._clock_digits(literal, item))
+    return import_row_clock._resolution(max(digits)) if digits else None
 
 
 def _source_record(row, documents):
@@ -299,22 +350,12 @@ def _source_record(row, documents):
     scope = row.pop("header_scope")
     header = scope if scope and scope.isdecimal() and 0 < int(scope) < int(row["src_row"]) else None
     row.update(header_row=header, source_time=None, time_precision=None)
-    if not locator["time_evidence"] or locator["time_evidence_limited"]:
+    registered, profile = row.pop("registered_time"), row.pop("parser_version")
+    if not registered or not document or not header or locator["time_evidence_limited"]:
         return
     try:
-        evidence = json.loads(locator["time_evidence"])
-        stamps = {v["wall_clock"] for v in evidence["values"] if v["role"] in ("transaction", "unspecified")}
-        if len(stamps) != 1:
-            return
-        stamp = dt.datetime.fromisoformat(stamps.pop())
-        precision, _ = time_precision.of(stamp, locator)
-        if precision == "time":
-            if stamp.microsecond:
-                precision = "fraction"
-            elif stamp.second or time_precision.writes_seconds(locator, stamp=stamp):
-                precision = "second"
-            else:
-                precision = "minute"
+        stamp = dt.datetime.fromisoformat(registered)
+        precision = _registered_clock(locator, document, header, stamp, profile)
         if precision:
             row.update(source_time=str(stamp), time_precision=precision)
     except (ValueError, KeyError, TypeError):

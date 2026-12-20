@@ -12,7 +12,8 @@ from .decisions import evidence, import_identity
 # Always keep currencies apart. SQL identifiers below come only from this list.
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
           "currency,own_account,way", "currency,own_account,way,amount")
-_FIELDS = frozenset({"trade_time", "trade_date", *table_financial.MONEY_FIELDS, "currency"})
+_FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
+                     *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
 
 @dataclass(frozen=True)
@@ -128,12 +129,17 @@ def _original(snap, place, limit):
     head, cells = rows.get(int(header)), rows.get(place.row)
     if not head or not cells:
         raise database.QueryError("cells", "本条原件物理行无法回读，未查完。")
+    required = {(str(item["column_index"]), item["field"]) for item in roles
+                if str(item.get("header_row")) == header and item.get("column_index") and item.get("field") in _FIELDS}
     shown = []
     for label, cell in zip(head, cells):
         if (len(cell["fields"]) == 1 and cell["fields"][0] in _FIELDS
                 and cell.get("header_row") == int(header) and label["present"]
                 and not import_identity.private(label["value"], cell["fields"])):
+            required.discard((str(cell["column"]), cell["fields"][0]))
             shown.append([cell["column"], label["value"], cell["value"] if cell["present"] else None])
+    if required:
+        raise database.QueryError("incomplete", "登记的时钟、金额、余额、单位或币种原格未能全部核回，未查完。")
     if not shown:
         raise database.QueryError("fields", "未核定可回送的交易时间、金额或币种列，未查完。")
     payload = {"flow_no": str(place.flow), "source_id": place.source, "record_no": str(place.record),
