@@ -16,10 +16,24 @@ from scripts.transfer_windows_candidate import standard_archive
 TAG = "v0.1.6"
 SOURCE = "a" * 40
 RUN = "39295484779"
+ASAR = b"synthetic packaged host archive"
+ASAR_PATH = "build/desktop/electron/win-unpacked/resources/app.asar"
+HOST_REPORT = "packaged-host-resources.json"
 
 
 def sha(value):
     return hashlib.sha256(value).hexdigest()
+
+
+def packaged_host():
+    return dict(schemaVersion=1, status="passed", version="0.2.1", appArchiveSha256=sha(ASAR),
+                checks=dict(exactHostAllowlist=True, packageIdentity=True, sourceHashes=True,
+                            preferencesAndPreloadIncluded=True),
+                hostFiles={name: sha(name.encode()) for name in (
+                    "main.cjs", "backend.cjs", "host-policy.cjs", "preferences.cjs", "preload.cjs", "updates.cjs",
+                    "assets/icon.ico", "assets/icon.png", "startup.cjs", "window-shell.cjs", "LICENSE",
+                    "titlebar/index.html", "titlebar/style.css", "titlebar/renderer.js", "titlebar/preload.cjs",
+                    "startup/index.html", "startup/style.css", "startup/renderer.js", "startup/preload.cjs")})
 
 
 def write_json(path, value):
@@ -424,8 +438,8 @@ def startup_report(native_captures=()):
     }
 
 
-def startup_candidate(candidate, *, main_native=(), standard_native=()):
-    base, old_installer = modern_candidate(candidate)
+def startup_candidate(candidate, *, main_native=(), standard_native=(), update=True):
+    base, old_installer = modern_candidate(candidate, update=update)
     installer = {**old_installer, "path": "build/desktop/electron/FundsTrace-0.1.10-windows-x64-unsigned.exe"}
     standard = standard_contents(base)
     for account, native in (("main", main_native), ("standard", standard_native)):
