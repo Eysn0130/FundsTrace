@@ -872,6 +872,17 @@
   }
 
   const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
+    observeMembershipChange(digest) {
+      const write = [...trackedWrites].find(record => record.current());
+      if (!write) return;
+      // A complete page digest already disqualifies the old outputs, even
+      // though only the command receipt can settle this write.
+      if (/^[0-9a-f]{64}$/.test(digest)) {
+        supersededMembers.add(state.tracked);
+        revokeCanvasOutputs();
+      }
+      return write.promise;
+    },
     get awaitingGraph() { return supersededMembers.has(state.tracked); },
     withdraw() { invalidateMembership(); invalidateResolution(); },
     subscribe(listener) {

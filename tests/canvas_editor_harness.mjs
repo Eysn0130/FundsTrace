@@ -2038,15 +2038,24 @@ test('receipt contradiction: ' + rejection, async () => {
   assert.deepEqual([...state.tracked], ids); assert.deepEqual(rows(), ids);
 });
 
-for (const timing of ['reversal', 'undo', 'old page']) test('sidebar search during membership readback: ' + timing, async () => {
-  const undo = timing === 'undo', early = timing === 'old page';
+for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committed', 'layout page']) test('sidebar search during membership readback: ' + timing, async () => {
+  const undo = timing.startsWith('undo'), early = timing === 'old page';
+  const committed = timing.endsWith('committed'), layout = timing === 'layout page';
   const f = editor(), { h, env, state } = f, revision = 'a'.repeat(32);
+  const fileBody = deferred();
   const sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
   const painted = deferred(), render = env.renderGraph;
-  env.renderGraph = () => { render(); if (state.tracked.size === 2) painted.resolve(); };
-  let hold = false, change, mount;
+  let hold = false, change, mount, scroll;
+  env.renderGraph = () => {
+    render();
+    if (layout && hold && state.tracked.size === 1) h.run("layoutJob = { phase:'computing' }");
+    if (state.tracked.size === (layout ? 1 : 2)) painted.resolve();
+  };
+  const viewport = h.element('#flowTableScroll');
+  viewport.addEventListener = (type, fn) => { if (type === 'scroll') scroll = fn; };
   const writes = [], searches = [];
   const amounts = ['15.00', '10.00'];
+  if (layout) { amounts.push(...Array(49).fill('1.00')); f.tracked.set('1:0', []); }
   const table = h.element('#flowTbody');
   table.addEventListener = (name, fn) => { if (name === 'change') change = fn; };
   h.element('#flowTable').querySelector('.flow-amount-value').closest = () => null;
@@ -2063,15 +2072,19 @@ for (const timing of ['reversal', 'undo', 'old page']) test('sidebar search duri
   mount();
   state.stats = { analysis_revision: revision };
   f.intercept((path, options) => {
-    const ids = f.tracked.get('1:0'), digest = ids.join('-');
+    if (path.startsWith('/api/export/tracked.xlsx')) return { ...response({}), blob: () => fileBody.promise };
+    const ids = f.tracked.get('1:0');
+    const digest = committed || layout ? (ids.join('') || '0').padStart(64, '0') : ids.join('-');
     const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: digest };
     if (path === '/api/track/state') {
       const body = JSON.parse(options.body);
       writes.push([body.expected_ids, body.desired_ids]);
-      if (hold && !undo && writes.length === 1) {
+      if (hold && writes.length === (undo ? 2 : 1)) {
+        assert.deepEqual(body.expected_ids, ids);
+        if (committed) f.tracked.set('1:0', body.desired_ids);
         sent.resolve();
         return receipt.promise.then(() => {
-          f.tracked.set('1:0', body.desired_ids);
+          if (!committed) f.tracked.set('1:0', body.desired_ids);
           return response({ ok: true, tracked_ids: body.desired_ids });
         });
       }
@@ -2082,34 +2095,49 @@ for (const timing of ['reversal', 'undo', 'old page']) test('sidebar search duri
       return reply;
     }
     if (path.startsWith('/api/flows?')) {
-      searches.push(new URL(path, 'http://synthetic.local').searchParams.get('kw'));
+      const params = new URL(path, 'http://synthetic.local').searchParams;
+      const number = Number(params.get('page'));
+      searches.push(layout ? number : params.get('kw'));
       const rows = amounts.map((amount, index) => ({ id: index + 1, amount }));
-      const page = response({ ...scope, rows, total: 2, size: 50, page: 1 });
+      const page = response({ ...scope, rows: rows.slice((number - 1) * 50, number * 50), total: rows.length, size: 50, page: number });
       return early && hold ? painted.promise.then(() => page) : page;
     }
   });
   await h.run('loadGraph(false)');
   await h.element('#btnSearch').onclick();
   if (undo) await h.run('trackFlows([2])');
+  const excel = committed && await hideExcel(f);
   hold = true;
   let command;
-  if (undo) command = h.element('#btnUndo').onclick();
+  if (undo) { command = h.element('#btnUndo').onclick(); await sent.promise; }
   else {
     h.element('#btnFlowOverview').onclick();
     const toggle = checked => change({ target: { dataset:{ id:'2' }, checked, matches: () => true }, stopImmediatePropagation() {} });
     toggle(true); await sent.promise; toggle(false);
-    if (!early) receipt.resolve();
   }
-  if (!early) await reading.promise;
-  if (!undo) h.element('#btnCloseFlowOverview').onclick();
+  if (!early && !committed) { receipt.resolve(); await reading.promise; }
+  if (!undo && !layout) h.element('#btnCloseFlowOverview').onclick();
   searches.length = 0;
-  h.element('#fKw').value = 'SYN';
-  const search = h.element('#btnSearch').onclick();
-  h.element('#fKw').value = 'draft';
-  if (early) { assert.equal(searches.length, 1); receipt.resolve(); await reading.promise; }
-  assert.equal(f.membership.awaitingGraph, true);
-  await flush();
-  assert.equal(searches.length, early ? 1 : 0);
+  let search;
+  if (layout) {
+    graph.resolve(); await painted.promise; await flush();
+    assert.ok(h.run('layoutJob'));
+    Object.assign(viewport, { clientHeight:200, scrollHeight:2000, scrollTop:1800 });
+    scroll(); await flush();
+    h.run('layoutJob = null'); f.event('funds:graph-metric');
+  } else {
+    h.element('#fKw').value = 'SYN';
+    search = h.element('#btnSearch').onclick();
+    h.element('#fKw').value = 'draft';
+    if (early) { assert.equal(searches.length, 1); receipt.resolve(); await reading.promise; }
+    if (!committed) assert.equal(f.membership.awaitingGraph, true);
+    await flush();
+    if (committed) {
+      fileBody.resolve(new Blob(['old'])); await excel.file;
+      assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0, '']);
+      receipt.resolve();
+    } else assert.equal(searches.length, early ? 1 : 0);
+  }
   hold = false; graph.resolve();
   await Promise.all([command, search]); await flush();
   if (f.membership.snapshot().busy) {
@@ -2117,9 +2145,23 @@ for (const timing of ['reversal', 'undo', 'old page']) test('sidebar search duri
     const unsubscribe = f.membership.subscribe(status => { if (!status.busy) settled.resolve(); });
     await settled.promise; unsubscribe();
   }
+  if (layout) {
+    assert.deepEqual({ writes, ids:f.tracked.get('1:0'), displayed:[...state.tracked], history:f.history.status().count, searches },
+      { writes:[[[],[2]],[[2],[]]], ids:[], displayed:[], history:2, searches:[1,1] });
+    viewport.scrollTop = 1799; scroll(); await flush();
+    assert.deepEqual(searches, [1,1,2]);
+    assert.equal(writes.length, 2);
+    assert.equal(f.history.status().count, 2);
+    h.element('#btnCloseFlowOverview').onclick();
+    assert.equal(await h.element('#btnUndo').onclick(), true);
+    assert.deepEqual([...state.tracked], [2]);
+    assert.equal(await h.element('#btnRedo').onclick(), true);
+    assert.deepEqual([...state.tracked], []);
+    return;
+  }
   assert.deepEqual({ writes, ids:f.tracked.get('1:0'), displayed:[...state.tracked], history:f.history.status().count },
     { writes:[[[1],[1,2]],[[1,2],[1]]], ids:[1], displayed:[1], history:undo ? 1 : 2 });
-  assert.deepEqual(searches, Array(undo ? 1 : early ? 3 : 2).fill('SYN'));
+  assert.deepEqual(searches, Array((undo ? 1 : 2) + (early || committed ? 1 : 0)).fill('SYN'));
   assert.equal(h.element('#fKw').value, 'draft');
   const travel = async (button, ids) => {
     assert.equal(await h.element(button).onclick(), true);

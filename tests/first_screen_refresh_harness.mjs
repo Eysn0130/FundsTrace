@@ -1242,17 +1242,27 @@ for (const swap of [true, false]) test('delete confirmation across a late window
 // Use real edge tickets, subsequent 409s, path results, graph and table
 // responses. Only file delivery is held behind the second read.
 for (const action of ['date', 'detail', 'failed refresh', 'missing canvas', 'path addition', 'path swap',
+  'date cleared', 'detail back', 'single date', 'single detail', 'single opening',
+  'date deleted', 'detail deleted', 'path deleted', 'date cleared success', 'detail back success', 'late load', 'late binding',
   'path unchanged', 'ticket expired', 'row missing', 'date offline', 'late ticket'])
 test('hidden Excel before ' + action, async () => {
   const data = action === 'path addition' ? wire.added : wire.swap;
   const { old, fresh, opened, errors, path, edge } = data;
-  const changed = ['date', 'detail', 'failed refresh', 'missing canvas', 'path addition', 'path swap'].includes(action);
+  const deleted = action.endsWith(' deleted'), single = action.startsWith('single');
+  const changed = deleted || single || ['date', 'detail', 'date cleared', 'detail back',
+    'failed refresh', 'missing canvas', 'path addition', 'path swap'].includes(action);
   let epoch = action === 'path unchanged' ? fresh : old;
   const read = key => epoch[key];
   const h = data === wire.added ? workbench(read, 'saved') : savedWorkbench(read);
   const c = h.context, reply = deferred(), files = [], late = deferred(), calls = [];
   c.window.location.search = '?case_id=' + data.cid + '&canvas_id=' + (data.canvas || 0);
   await h.start();
+  const mutations = [];
+  if (deleted) {
+    c.document.getElementById = h.element;
+    vm.runInContext(source('canvas-workspace'), c);
+    c.caseRequest = async (url, opts) => { mutations.push(opts?.method); return {}; };
+  }
   h.installCanvases();
   c.document.getElementById = h.element;
   const fetch = c.fetch;
@@ -1260,6 +1270,7 @@ test('hidden Excel before ' + action, async () => {
     if (url.startsWith('/api/context/review?')) return { ok:true };
     if (url === '/api/canvas/investigation/paths') {
       calls.push(JSON.parse(options.body));
+      if (deleted) return { ok:false, status:404, json:async () => ({ detail:data.deleted.path }) };
       return { ok:true, json:async () => plain(path) };
     }
     return fetch(url, options);
@@ -1285,6 +1296,9 @@ test('hidden Excel before ' + action, async () => {
       + section(app, 'let contextTableScroll = null;', 'async function loadBatches()') + '\nbindContextUI();', c);
     h.element('ctxAnchor .context-links').isConnected = true;
     const api = c.api;
+    const id = edge.forward_ids[0], detail = action.includes('detail') || action === 'row missing';
+    const fromEdge = action === 'single detail';
+    const method = detail ? 'detail' : 'date';
     c.api = async (url, options) => {
       if (action === 'failed refresh' && epoch === fresh && url.startsWith('/api/stats?')) {
         throw Object.assign(new Error('temporary'), { status:503 });
@@ -1294,8 +1308,21 @@ test('hidden Excel before ' + action, async () => {
         return plain(opened);
       }
       if (!url.startsWith('/api/context/')) return api(url, options);
-      calls.push({ url, token:options.headers['X-FundsTrace-Review'] });
-      if (action === 'late ticket') await late.promise;
+      if (url.startsWith('/api/context/' + id + '?')) {
+        assert.equal(new URL(url, 'http://synthetic.local').searchParams.get('canvas_id'), String(data.canvas));
+        return plain(epoch === fresh ? data.updated : data.single);
+      }
+      const token = options.headers['X-FundsTrace-Review'];
+      if (fromEdge && token === opened.review.token) return plain(data.original);
+      calls.push({ url, token, body:options.body && JSON.parse(options.body) });
+      if (action.includes('cleared') || action.includes('back') || action.startsWith('late ')) await late.promise;
+      if (action.endsWith('success')) return detail ? plain(data.original) : { stale:true };
+      if (deleted) throw Object.assign(new Error(data.deleted[method]), { status:404 });
+      if (single) {
+        const { status, body } = data.replies[method];
+        if (status === 200) return plain(body);
+        throw Object.assign(new Error(body.detail), { status });
+      }
       const [status, message] = ({
         'ticket expired':[409, '核对窗口已失效，请重新打开核对'], 'date offline':[503, 'offline'], 'row missing':[404, '流水不存在'],
         'missing canvas':[409, '核对画布已失效，请重新打开核对'],
@@ -1303,25 +1330,61 @@ test('hidden Excel before ' + action, async () => {
       throw Object.assign(new Error(message), { status });
     };
     const open = () => c.openContext(null, { ...edge, view:h.state.graphView, revision:h.state.graphView.revision });
-    await open();
-    if (changed) epoch = fresh;
-    const id = edge.forward_ids[0], detail = action === 'detail' || action === 'row missing';
-    if (detail) {
-      const button = { dataset:{ id } };
+    const inspect = () => {
+      const button = { dataset:{ id }, focus() {} };
       h.element('ctxTbody').dispatchEvent({ type:'click', target:{ closest:() => button } });
-    } else {
-      h.element('ctxStart').value = '2026-03-01';
-      h.element('ctxStart').onchange();
+    };
+    const date = value => { h.element('ctxStart').value = value; h.element('ctxStart').onchange(); };
+    if (action === 'single opening') epoch = fresh;
+    if (!single || fromEdge) await open();
+    else await c.openContext(id);
+    if (fromEdge) {
+      inspect(); await flush();
+      await h.element('ctxTraceThis').onclick();
+      assert.equal(h.state.ctx.data.review.token, data.single.review.token);
     }
-    if (action === 'late ticket') { c.closeContext(); await open(); late.resolve(); }
-    await flush();
-    assert.equal(calls[0]?.url.split('?')[0], detail ? '/api/context/0/record/' + id : '/api/context/summary');
-    assert.equal(calls[0].token, opened.review.token);
+    if (changed) epoch = fresh;
+    if (action !== 'single opening') {
+      if (detail) inspect(); else date('2026-03-01T09:59');
+      if (action.includes('cleared')) date('');
+      if (action.includes('back')) h.element('ctxDetailBack').onclick();
+      if (action === 'late ticket') { c.closeContext(); await open(); }
+      if (action === 'late load') await c.loadContext();
+      if (action === 'late binding') {
+        const generation = h.state.canvasGeneration;
+        c.activateCanvas(data.canvas);
+        assert.notEqual(h.state.canvasGeneration, generation);
+        await c.loadGraph(false);
+        await open();
+      }
+      late.resolve(); await flush();
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url.split('?')[0], detail ? '/api/context/' + (single ? id : '0') + '/record/' + id : '/api/context/summary');
+      assert.equal(calls[0].token, (single ? data.single : opened).review.token);
+      if (!detail) assert.deepEqual(calls[0].body.flow_ids, data.date_ids);
+      if (action === 'date cleared success') assert.equal(h.state.ctx.lineFunds.stale, undefined);
+      if (action === 'detail back success') assert.equal(h.element('ctxDetailContent').innerHTML, '');
+    }
   }
   reply.resolve('file'); await writing; await flush();
   const published = action.startsWith('path') ? h.element('pathResults').innerHTML.includes('pathDownload') : !h.state.ctx.closed;
+  if (action === 'late binding') {
+    assert.deepEqual([files.length, h.element('exportFeedback').textContent, published], [0, '', true]);
+    assert.equal(h.state.ctx.phase, 'ready');
+    assert.deepEqual([...h.state.tracked], old.graph.tracked_ids);
+    output.open(); await output.submit('xlsx');
+    assert.equal(files.length, 1);
+    assert.equal(h.element('exportFeedback').textContent, '已开始下载');
+    return;
+  }
   assert.deepEqual([files.length, h.element('exportFeedback').textContent, published], changed ? [0, '', false] : [1, '已开始下载', true]);
-  if (action === 'failed refresh' || action === 'missing canvas') {
+  if (deleted || action === 'failed refresh' || action === 'missing canvas') {
+    if (deleted) {
+      assert.equal(h.state.screenFailed, true);
+      assert.equal(h.element('btnCanvasSave').disabled, true);
+      assert.equal(await h.element('btnCanvasRemove').onclick(), false);
+      assert.deepEqual(mutations, []);
+    }
     assert.deepEqual(h.rows(), []);
     assert.equal(h.state.tracked.size, 0);
     assert.equal(h.state.lastGraph.edges.length, 0);

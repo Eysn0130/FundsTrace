@@ -660,9 +660,16 @@
     if (screen && isCurrentCase(screen.context)) { screen.dirty = true; return false; }
     return refreshChangedScreen({ retry: true });
   }
-  // The editor has a successful write receipt but is still checking its
-  // graph. Its refresh owns the next query, including after compensation.
-  // Never compare that receipt's new membership against the old drawing.
+  // A page can observe our commit before the PUT receipt arrives. Let that
+  // command mark its old pages before comparing membership. A new analysis
+  // revision cannot be explained by the local membership write.
+  function pendingPageWrite(result) {
+    if (id(result.case_id) === id(state.caseId) && id(result.canvas_id) === id(state.canvasId || 0)
+        && result.analysis_revision === state.lastGraph?.analysis_revision
+        && result.membership_digest !== state.lastGraph?.membership_digest) {
+      return window.FundsCanvasEditor?.membership?.observeMembershipChange?.(result.membership_digest);
+    }
+  }
   function supersededPage(flight, result) {
     return flight.membershipChanged && result.analysis_revision === state.lastGraph.analysis_revision;
   }
@@ -733,6 +740,8 @@
       let result, clampedReads = 0;
       for (;;) {
         result = checkedResult(await api('/api/flows?' + parameters), page);
+        const write = live() && pendingPageWrite(result);
+        if (write) await Promise.allSettled([write]);
         if (!live() || supersededPage(flight, result)) return false;
         if (!screenMatches(result, filters)) return screenChanged();
         // Deleting a batch may shrink a restored or refreshed deep position.
@@ -799,6 +808,9 @@
   async function loadNeighbor(direction, force = false) {
     const value = query;
     if (!currentQuery(value) || window.FundsCanvasEditor?.membership?.awaitingGraph) return false;
+    // Publication replaces the tracked Set before layout finishes. The
+    // command still owns the table refresh; don't extend its old page.
+    if (value.membership !== state.lastGraph?.membership_digest && window.FundsCanvasEditor?.history?.status().busy) return false;
     const pages = pageNumbers(value), page = direction < 0 ? pages[0] - 1 : pages.at(-1) + 1;
     if (page < 1 || page > Math.ceil(value.total / value.size)) return false;
     if (value.loading) return value.loading.page === page ? value.loading.promise : false;
@@ -812,6 +824,8 @@
     flight.promise = (async () => {
       try {
         const result = checkedResult(await api('/api/flows?' + parameters), page);
+        const write = currentQuery(value) && pendingPageWrite(result);
+        if (write) await Promise.allSettled([write]);
         if (!currentQuery(value) || supersededPage(flight, result)) return false;
         if (!screenMatches(result, value.filters) || result.analysis_revision !== value.revision
             || result.membership_digest !== value.membership) return screenChanged();

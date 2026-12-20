@@ -48,10 +48,47 @@ def named_swap(client, make_case):
                 analysis_revision=old["graph"]["analysis_revision"], membership_digest=old["graph"]["membership_digest"])
     opened = client.post("/api/context/edge", json=edge).raise_for_status().json()
     headers = {"X-FundsTrace-Review": opened["review"]["token"]}
+
+    def row_card(flow_id):
+        return client.get(f"/api/context/{flow_id}", params=dict(binding, review=True, x=5)).raise_for_status().json()
+
+    def record(anchor, flow_id, ticket):
+        return client.get(f"/api/context/{anchor}/record/{flow_id}", params=binding, headers=ticket)
+
+    single = row_card(b)
+    single_headers = {"X-FundsTrace-Review": single["review"]["token"]}
+    original = record(0, b, headers).raise_for_status().json()
+    assert original["originals"][0]["source_row"] == 2
+    untracked = row_card(d)
+    assert d not in old["graph"]["tracked_ids"]
+    original_d = record(d, d, {"X-FundsTrace-Review": untracked["review"]["token"]}).raise_for_status().json()
+    assert original_d["originals"][0]["source_row"] == 4
+    other = create_canvas(client, cid, "Independent")
+    client.put("/api/track/state", json=dict(case_id=cid, canvas_id=other, expected_ids=[], desired_ids=[d])).raise_for_status()
+    assert record(b, b, single_headers).raise_for_status().json()["originals"]
     fresh = read([b, c], [b, d])
+    date_ids = list(map(str, (b, c, d)))
+    # Retain the single-ID check as well as the datetime-local control's full selection.
+    for ticket in (headers, single_headers):
+        stale = client.post("/api/context/summary", json=dict(binding, flow_ids=[str(b)]), headers=ticket)
+        assert stale.status_code == 409 and stale.json()["detail"] == "图谱上的关系成员已更新，请重新打开核对"
+    replies = {}
+    for key, response in [
+        ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=date_ids), headers=single_headers)),
+        ("detail", record(b, b, single_headers)),
+    ]:
+        replies[key] = dict(status=response.status_code, body=response.json())
+    updated = row_card(b)
+    for flow_id, card, source_row in [(b, updated, 2), (c, row_card(c), 3)]:
+        original_row = record(flow_id, flow_id, {"X-FundsTrace-Review": card["review"]["token"]}).raise_for_status().json()
+        assert original_row["originals"][0]["source_row"] == source_row and card["anchor"]["id"] == str(flow_id)
+    assert single["membership_digest"] == old["graph"]["membership_digest"]
+    assert updated["membership_digest"] == fresh["graph"]["membership_digest"]
+    assert all(reply["status"] == 409 and reply["body"]["detail"] == "图谱上的关系成员已更新，请重新打开核对"
+               for reply in replies.values())
     errors = {}
     for key, response in [
-        ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=[str(b)]), headers=headers)),
+        ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=date_ids), headers=headers)),
         ("detail", client.get(f"/api/context/0/record/{b}", params=binding, headers=headers)),
     ]:
         assert response.status_code == 409
@@ -107,6 +144,7 @@ def named_swap(client, make_case):
         assert missing.status_code == 404 and missing.headers["X-FundsTrace-Canvas-Error"] == "missing"
     assert client.get("/api/flows", params={"case_id": cid}).json() == default
     return dict(cid=cid, canvas=canvas, old=old, fresh=fresh, edge=edge, opened=opened, errors=errors, path=path,
+                date_ids=date_ids, single=single, updated=updated, original=original, replies=replies,
                 stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
                 canvases=client.get(f"/api/canvases?case_id={cid}").raise_for_status().json(),
                 saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
@@ -232,6 +270,21 @@ def test_opening_joins_current_graph_table_and_projections(
     added = path_addition(client, make_case)
     data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, added=added, before=before, after=after,
                 reverted=reverted, edited=edited)
+    binding = dict(case_id=swap["cid"], canvas_id=swap["canvas"])
+    headers = {"X-FundsTrace-Review": swap["opened"]["review"]["token"]}
+    client.delete(f"/api/cases/{swap['cid']}").raise_for_status()
+    deleted = {}
+    for key, response in [
+        ("date", client.post("/api/context/summary", json=dict(binding, flow_ids=swap["date_ids"]), headers=headers)),
+        ("detail", client.get(f"/api/context/0/record/{swap['edge']['forward_ids'][0]}", params=binding, headers=headers)),
+        ("path", client.post("/api/canvas/investigation/paths", json=dict(
+            binding, start_account="SYN-A", end_account="SYN-B", end="2026-03-01T10:30:00", max_paths=30))),
+    ]:
+        assert response.status_code == 404 and response.json()["detail"] == "案件不存在"
+        deleted[key] = response.json()["detail"]
+    swap["deleted"] = deleted
+    surviving = client.get("/api/graph", params={"case_id": added["cid"]}).raise_for_status().json()
+    assert sorted(surviving["tracked_ids"]) == sorted(added["fresh"]["graph"]["tracked_ids"])
     program = harness[:harness.index("const data = (ids")] + "const wire = " + json.dumps(data) + ";\n" + driver
     result = subprocess.run(["node", "--input-type=module"], cwd=here, input=program, capture_output=True,
                             encoding="utf-8", timeout=25)

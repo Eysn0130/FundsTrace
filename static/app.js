@@ -3821,7 +3821,9 @@ function retireMissingCanvas(context) {
 // screen. A missing flow or rejected optional command does not.
 async function reconcileCanvasError(error, context) {
   if (!isCurrentCase(context)) return;
-  if ((error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在'))
+  if (error.status === 404 && error.message === '案件不存在') {
+    retireScreen(new Error('案件不存在，请重新选择案件'), context, { missing: true });
+  } else if ((error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在'))
       || (error.status === 409 && error.message === '核对画布已失效，请重新打开核对')) {
     retireMissingCanvas(context);
   } else if (error.status === 409 && (['membership', 'revision'].includes(error.canvasError) || [
@@ -7653,6 +7655,21 @@ function renderContextLines(selection) {
   }
 }
 
+// Clearing a filter or going back to the list retires the local result,
+// not evidence that the current ticket's entire canvas has changed.
+async function contextTicketRead(selection, url, options) {
+  const { context, load } = selection, token = selection.data.review.token;
+  try {
+    return await api(url, { ...options, headers: { ...options.headers, 'X-FundsTrace-Review': token } });
+  } catch (error) {
+    if ([404, 409].includes(error.status) && contextIsCurrent(selection, context)
+        && selection.load === load && selection.data?.review?.token === token) {
+      await reconcileCanvasError(error, context);
+    }
+    throw error;
+  }
+}
+
 async function refreshContextFunds(selection) {
   const links = $('#ctxAnchor .context-links');
   if (!links) return;
@@ -7672,14 +7689,13 @@ async function refreshContextFunds(selection) {
   }
   try {
     const { caseId, canvasId } = context;
-    const result = await api('/api/context/summary', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': token },
+    const result = await contextTicketRead(selection, '/api/context/summary', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0,
         flow_ids: visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)) }),
     });
     if (current()) { selection.lineFunds = result; renderContextLines(selection); }
-  } catch (error) {
-    if (current() && [404, 409].includes(error.status)) await reconcileCanvasError(error, context);
+  } catch (_) {
     if (current()) $('#ctxTrackStatus').textContent = '连线范围暂无法核证，请重新打开核对。';
   }
 }
@@ -8373,8 +8389,8 @@ function watchContextCheck(selection, check, detail = null) {
 
 function readContextRecord(selection, id, signal, { open = false } = {}) {
   const anchor = encodeURIComponent(selection.flowId ?? 0);
-  return api(`/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}${open ? '' : '&check_only=true'}`,
-    { signal, headers: { 'X-FundsTrace-Review': selection.data.review.token } });
+  return contextTicketRead(selection,
+    `/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}${open ? '' : '&check_only=true'}`, { signal });
 }
 
 function contextOriginalMarkup(original) {
@@ -8879,7 +8895,6 @@ async function openContextRecord(id, button) {
       peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
     });
   } catch (error) {
-    if (current() && [404, 409].includes(error.status)) await reconcileCanvasError(error, context);
     if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
   }
 }
