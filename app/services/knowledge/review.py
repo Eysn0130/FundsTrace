@@ -5,7 +5,7 @@ import json
 import re
 
 from .amount_binding import claims
-from .evidence import (CODE, FILE, Records, asserts_paid, check_citations, citation_risk, record_risk,
+from .evidence import (CODE, FILE, Records, SourceNames, asserts_paid, check_citations, citation_risk, record_risk,
                        statements, unsupported_result)
 from .materials import reread
 from .wiki_links import rewrite
@@ -186,6 +186,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             docs[part["id"]] = (d, spans[number-1], number)
 
     by_id = {d["id"]:d for d in visible}
+    names = SourceNames(visible)
 
     def anchors(p):
         result = {}
@@ -227,10 +228,9 @@ def project(view, folder, *, allow_helper=True, workspace=False):
 
     @cache
     def evidence_for(cited_parts, chunks):
-        evidence, complete = [], []
+        evidence, complete = {}, []
         for doc_id in {docs[key][0]["id"] for key in cited_parts}:
             doc = by_id[doc_id]
-            selected = []
             for part in doc.get("parts") or [doc]:
                 key = part["id"]
                 physical = records(key)
@@ -238,17 +238,18 @@ def project(view, folder, *, allow_helper=True, workspace=False):
                 if key not in cited_parts:
                     continue
                 if chunks:
-                    used = Records.read(c["content"] for c in doc["chunks"]
-                                        if c["id"] in chunks and c.get("knowledge_id", doc_id) == key)
-                    physical = physical.common(used)
-                selected.append(physical)
-            evidence.append((doc["name"], Records.combine(selected)))
+                    used = [c["content"] for c in doc["chunks"]
+                            if c["id"] in chunks and c.get("knowledge_id", doc_id) == key]
+                    if not used:
+                        continue
+                    physical = physical.common(Records.read(used))
+                evidence[key] = physical
         return evidence, Records.combine(complete)
 
     def page_risk(text, original, proof):
         selected, complete = proof
-        plain = FILE.sub(" ", text)
-        return (citation_risk(text, selected) or record_risk(plain, complete)
+        plain = names.pattern.sub(" ", text)
+        return (citation_risk(text, selected, names) or record_risk(plain, complete)
                 or _language_risk(plain, original))
 
     # An assertion in a generated title or slug can reappear in the graph,
@@ -358,10 +359,14 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         slices = {key:entries for key, entries in spans.items() if any(
             start or end != len(by_id[key]["locations"][i]["text"]) for i,start,end in entries)}
         p = {**p, "source_refs": list(where), "anchors": where, "slices":slices}
-        if p["page_type"] == "summary" and len(sources) == 1:
-            doc, _, number = docs[safe_by_id[p.get("id")]["source_refs"][0].partition("|")[0]]
-            if len(doc.get("parts", [])) > 1:
-                p["part"] = number
+        if p["page_type"] == "summary":
+            # The first document reference need not own the selected chunk.
+            p.pop("part", None)
+            selected, _ = proof
+            if len(selected) == 1:
+                doc, _, number = docs[next(iter(selected))]
+                if len(doc.get("parts", [])) > 1:
+                    p["part"] = number
         ocr = any(by_id[key].get("scans") for key in where)
         reason = ("scan" if ocr else "title" if p.get("masked") else page_risk(plain, origin, proof))
         if reason:
