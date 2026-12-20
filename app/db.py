@@ -908,7 +908,7 @@ create table if not exists account_partial_matches (
     primary key (case_id, flow_id, raw, account)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v3). Each member is read as the ledger key of its class and
+-- ledger-identity-v4). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1565,6 +1565,16 @@ def con():
                     from source_effective_flows f
                     {endpoint_joins}
                     {key_joins}""")
+                # During a policy transition look up just the endpoints that
+                # carry a fold. Use the same keys as ledger_key_flows without
+                # replaying the case's source journals on the first screen.
+                candidate.execute(f"""create or replace temp macro retiring_ledger_keys(cid) as table
+                    with aliases as materialized (select * from card_account_aliases where case_id=cid)
+                    select f.id,{account_keys_sql}
+                    from (select * from flows where case_id=cid and id in (
+                        select flow_id from mirror_pairs where case_id=cid)) f
+                    {endpoint_joins}
+                    {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 # One case's effective flows, computed from that case's rows alone: a reader of one case
                 # passes it here instead of filtering effective_flows, whose lookups run over every case.
@@ -1655,6 +1665,7 @@ def con():
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
                 from . import evidence_resolution, event_resolution
+                account_identity.retire_obsolete()
                 evidence_resolution.ensure_card_projection()
                 event_resolution.ensure_bank_projection()
                 from . import mirror_pairs, same_side_pairs

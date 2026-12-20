@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v3``).
+"""Which identifiers name one ledger (``ledger-identity-v4``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -42,7 +42,8 @@ from . import balance_chain, counterparty
 # v2: the identities are read by effective_flows and the repeated legs counted once in
 # same_side_folds; a case read under v1 (stored only) is read again.
 # v3: retain separate judgments, original serial roles, competing postings and independent holder evidence.
-POLICY = "ledger-identity-v3"
+# v4: recheck previously stored v3 comparisons, including formerly folded legs.
+POLICY = "ledger-identity-v4"
 
 
 class Bar(NamedTuple):
@@ -1528,6 +1529,9 @@ _cancel = threading.Event()
 _UNREAD = "unread:"
 # After the policy of a case whose identities are stored and wait to be taken up by its readers.
 _TAKING_UP = "+taking-up"
+# A former reading has lost its authority. Its marked numbers are still needed
+# to derive the affected sources again, even if the new reading finds nothing.
+_RETIRING = "+retiring"
 # After "memory" once a start has tried the case again and run short again: only a write tries it next.
 _AGAIN = "+again"
 
@@ -1549,6 +1553,72 @@ def _reading():
     """The policy a case read now is stored under: only ``POLICY`` itself stands for readers
     (``standing_ledger_identities`` in ``db``)."""
     return POLICY if mode() == "on" else f"{POLICY}+{mode()}"
+
+
+def _expire_traces(case_id, *, startup=False):
+    """Retire what the old decisions drew and keep their requests for tracing.refresh.
+
+    A user's additions have no owner in drawn_ids (tracing.affirmed).
+    A user anchor or an active judgment on the same canvas can also keep
+    a record another step drew. Do not turn a retirement into a user removal.
+    """
+    from . import db
+    from .services import tracing
+    if not db.q_raw("""select 1 from trace_requests where case_id=?
+            union all select 1 from trace_pending where case_id=? limit 1""", [case_id, case_id]):
+        return
+    tracing.mark_stale(case_id)
+    db.x("""delete from tracked_flows t where t.case_id=? and (t.canvas_id,t.flow_id) in (
+            select canvas_id,unnest(drawn_ids::bigint[]) from trace_requests where case_id=?)
+        and not exists (select 1 from trace_requests r where r.case_id=t.case_id
+            and r.canvas_id=t.canvas_id and r.origin='user' and r.anchor_id=t.flow_id)
+        and not exists (select 1 from trace_requests r join trace_judgments j using(case_id,anchor_id,direction)
+            where r.case_id=t.case_id and r.canvas_id=t.canvas_id and j.state='active'
+              and j.chosen_id=t.flow_id)""", [case_id, case_id])
+    if not startup:
+        # At startup the lifespan already runs refresh_all. A later change,
+        # including the worker taking up a new reading, needs its own pass.
+        tracing.refresh_later(case_id)
+
+
+def retire_obsolete():
+    """Disconnect the previous reading before the first reader. No original,
+    comparison or trace decision is read under the startup lock. The worker
+    derives the affected sources again, even after an interrupted start.
+    """
+    from . import analysis_snapshot, db, event_resolution
+    reading = _reading()
+    rows = db.q_raw("""select case_id,policy from ledger_identity_state
+        where starts_with(policy,'ledger-identity-') and policy not in (?,?)""",
+        [reading, reading + _RETIRING])
+    if not rows:
+        return
+    # The new checks concern existing comparisons and repeated legs. An
+    # empty completed reading has no evidence to apply or to withdraw.
+    empty = db.q_raw("""update ledger_identity_state s set policy=?
+        where policy<>? and policy in (?,?,?,?) and recheck is null and print='0:None'
+        and not exists(select 1 from ledger_identity_pairs p where p.case_id=s.case_id)
+        and not exists(select 1 from ledger_identities i where i.case_id=s.case_id)
+        and not exists(select 1 from ledger_leg_folds l where l.case_id=s.case_id)
+        and (policy<>? or not exists(select 1 from trace_requests t where t.case_id=s.case_id))
+        returning case_id""", [reading, reading, "ledger-identity-v3", POLICY, POLICY + "+off", POLICY + "+shadow",
+                               "ledger-identity-v3"])
+    unchanged = {row["case_id"] for row in empty}
+    for row in rows:
+        case_id, previous = row["case_id"], row["policy"]
+        if case_id in unchanged:
+            continue
+        with db.transaction():
+            # Old shadow builds could still have live folds. An inactive
+            # reading of this build, in contrast, never went into the counts.
+            if previous in (POLICY + "+off", POLICY + "+shadow", POLICY + _TAKING_UP):
+                db.x("delete from ledger_identity_state where case_id=?", [case_id])
+            else:
+                db.x("update ledger_identity_state set policy=?,recheck=null where case_id=?",
+                     [reading + _RETIRING, case_id])
+                event_resolution.retire_ledger_folds(case_id)
+                _expire_traces(case_id, startup=True)
+            analysis_snapshot.invalidate(case_id, refresh_source_index=False)
 
 
 def _step():
@@ -1577,14 +1647,33 @@ def _read(case_id):
     with budget:
         with db.transaction():
             _step()
-            if not db.q_raw("""select 1 from cases c left join ledger_identity_state s on s.case_id=c.id
-                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()]):
+            waiting = db.q_raw("""select s.policy from cases c left join ledger_identity_state s on s.case_id=c.id
+                    where c.id=? and (coalesce(s.policy,'')<>? or s.recheck is not null)""", [case_id, _reading()])
+            if not waiting:
+                return
+            retiring = waiting[0]["policy"] == _reading() + _RETIRING
+            if not retiring and not enabled() and threading.current_thread() is _worker:
+                # A write superseded an off-mode retirement while it was queued.
                 return
             with _guard:
                 if case_id in _tried:
                     return
                 _tried.add(case_id)
             begun = _written(case_id)
+        if retiring:
+            with db.import_transaction(single_thread=True):
+                _step()
+                if _superseded(case_id, begun):
+                    return
+                # Finish the unjoined projection before comparing. If the
+                # comparison fails, the old projection cannot come back.
+                if former := _marked(case_id):
+                    _take_up(case_id, former)
+                db.x("update ledger_identity_state set policy=?,recheck=null where case_id=?",
+                     [POLICY + "+off", case_id])
+                if not enabled():
+                    return
+                begun = _written(case_id)
         # The comparison reads the whole case one statement at a time, each in a short transaction of
         # its own: writers and readers go between two. What it read is stored only where no write came
         # between (the analysis revision and the state the case was read from are as they were).
@@ -1592,11 +1681,7 @@ def _read(case_id):
         _step()
         with db.import_transaction(single_thread=True):
             _step()
-            if _written(case_id) != begun:
-                # Compared across a write: the case is read again from the start.
-                with _guard:
-                    _tried.discard(case_id)
-                _queue([case_id])
+            if _superseded(case_id, begun):
                 return
             # Identities that stood through the write (it touched none of their numbers) stand on until
             # those read now are taken up: both in this one transaction, so that a failure leaves the
@@ -1615,6 +1700,16 @@ def _read(case_id):
             _step()
             if _taking_up(case_id):
                 _take_up(case_id)
+
+
+def _superseded(case_id, begun):
+    """A writer changed the case between transactions. Restart from the new state."""
+    if _written(case_id) == begun:
+        return False
+    with _guard:
+        _tried.discard(case_id)
+    _queue([case_id])
+    return True
 
 
 def _written(case_id):
@@ -1675,6 +1770,7 @@ def _take_up(case_id, former=frozenset()):
         # until this read): the events of their sources are derived again, the rest stay. A delta the
         # event cache cannot take derives every event, as before.
         event_resolution.rebuild(case_id, ledgers_read=True, changed_sources=_sources(case_id, numbers))
+        _expire_traces(case_id)
     elif not db.q_raw("select 1 from ledger_identity_pairs where case_id=? limit 1", [case_id]):
         return
     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
@@ -1692,8 +1788,10 @@ def _failed(case_id, error):
     try:
         with db.transaction():
             reason = ("memory" + (_AGAIN if again else "")) if short else "failed"
-            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
-                # Identities that stood through the write stand on; the records since are not joined.
+            if db.q_raw("select 1 from ledger_identity_state where case_id=? and policy in (?,?)",
+                        [case_id, POLICY, _reading() + _RETIRING]):
+                # Standing identities remain standing. A retirement must also survive
+                # a failure so the next start can finish it, even in off mode.
                 db.x("update ledger_identity_state set recheck=? where case_id=?", [reason, case_id])
             elif db.q_raw("select 1 from cases where id=?", [case_id]):
                 db.x("insert into ledger_identity_state(case_id,policy,recheck) values (?,?,null) "
@@ -1713,7 +1811,7 @@ def unread(case_id):
         return None
     rows = db.q_raw("select policy,recheck from ledger_identity_state where case_id=?", [case_id])
     policy = rows[0]["policy"] if rows else None
-    if policy == POLICY:
+    if policy == POLICY or (policy == _reading() + _RETIRING and rows[0]["recheck"]):
         return rows[0]["recheck"] and rows[0]["recheck"].removesuffix(_AGAIN)
     if policy is not None and policy.startswith(_UNREAD):
         return policy[len(_UNREAD):].removesuffix(_AGAIN)
@@ -1778,6 +1876,8 @@ def read_later(case_id):
         db.x("update ledger_identity_state set recheck='pending' where case_id=?", [case_id])
     else:
         db.x("delete from ledger_identity_state where case_id=?", [case_id])
+        if rows:
+            _expire_traces(case_id)
     with _guard:
         _tried.discard(case_id)
     if enabled():
@@ -1793,6 +1893,8 @@ def readings_changed(case_id):
     if not db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY]):
         return False
     db.x("delete from ledger_identity_state where case_id=?", [case_id])
+    if _marked(case_id):
+        _expire_traces(case_id)
     with _guard:
         _tried.discard(case_id)
     if enabled():
@@ -1809,7 +1911,10 @@ def ensure_all():
     free); short again, only its next write tries it, so that a machine short
     of memory does not spend each start on a read that fails again."""
     from . import db
-    if enabled():
+    if not enabled():
+        rows = db.q_raw("""select case_id id, recheck='memory' short from ledger_identity_state
+            where policy=? and coalesce(recheck,'')<>?""", [_reading() + _RETIRING, "memory" + _AGAIN])
+    else:
         rows = db.q_raw(
             """select c.id, s.policy=? or s.recheck='memory' short
                from cases c left join ledger_identity_state s on s.case_id=c.id
@@ -1817,10 +1922,16 @@ def ensure_all():
                  and coalesce(s.policy,'')<>? and coalesce(s.recheck,'')<>?
                  and exists(select 1 from flows f where f.case_id=c.id) order by c.id""",
             [_UNREAD + "memory", _reading(), _UNREAD + "memory" + _AGAIN, "memory" + _AGAIN])
-        with _guard:
-            _retried.update(row["id"] for row in rows if row["short"])
-            _tried.difference_update(row["id"] for row in rows)
-        _queue([row["id"] for row in rows])
+    if not rows:
+        return
+    # This is the lifespan's background pass. Let the desktop finish its
+    # first reads before a retirement takes the write lock for a rebuild.
+    from .services import imports
+    imports._await_first_screen()
+    with _guard:
+        _retried.update(row["id"] for row in rows if row["short"])
+        _tried.difference_update(row["id"] for row in rows)
+    _queue([row["id"] for row in rows])
 
 
 PAGE = 200
