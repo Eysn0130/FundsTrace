@@ -133,6 +133,7 @@ def _opposite_book_order(stream, positions):
     between them. Stop at every missing balance or unproved movement.
     Clocks are precisely what this independent reading is checking.
     """
+    from . import balance_chain
     rank = {pos: n for n, pos in enumerate(positions)}
     for indices in (range(len(stream)), reversed(range(len(stream)))):
         previous, size, last, inverted = None, 0, -1, False
@@ -141,9 +142,9 @@ def _opposite_book_order(stream, positions):
             if not row or entry.balance is None or len(entry.movements) != 1:
                 previous = None
                 continue
-            if previous is None or entry.balance - previous != entry.movements[0]:
+            if previous is None or not balance_chain.printed_link(stream, previous, i):
                 size, last, inverted = 0, -1, False
-            previous = entry.balance
+            previous = i
             size += 1
             if i in rank:
                 inverted |= rank[i] < last
@@ -182,7 +183,34 @@ def _competing_postings(stream, positions):
     return False
 
 
+def _posting_reading(case_id, rows):
+    """Resolve overlapping clocks before testing the proposed order against the printout."""
+    from . import balance_chain, event_resolution
+
+    if len(rows) < 2:
+        return rows
+    ids = [row["id"] for row in rows]
+    spans = clock_spans(case_id, rows)
+    # A proved chain can order an exact tie for the principal solver, but
+    # its inferred ranks cannot refute a second closing print order.
+    if len({low for low, _ in spans.values()}) < len(rows):
+        metadata = event_resolution.ledger_metadata(case_id, ids)
+        declared = {key: note for key, note in metadata.items() if not note.get("order_basis")}
+    else:
+        declared = metadata = event_resolution._explicit_metadata(case_id, ids)
+    rows = order_by_spans(rows, declared, spans, tie_metadata=metadata)
+    if rows is None or not balance_chain.declared_order_allows(case_id, rows, declared=declared):
+        return None
+    if _competing_reading(case_id, rows, declared):
+        return None
+    return rows
+
+
 def disputed_order(case_id, rows):
+    return _posting_reading(case_id, [{**row, "id": str(row["id"])} for row in rows]) is None
+
+
+def _competing_reading(case_id, rows, declared):
     """A second closing order vetoes a time-based allocation, even outside the visible slice.
 
     Use the physical stream directly. Calling closed_rows_read here would ask
@@ -195,7 +223,7 @@ def disputed_order(case_id, rows):
     ids = [int(row["id"]) for row in rows]
     if len(ids) < 2 or sum(row.get("balance") is not None for row in rows) < 2:
         return False
-    for _, stream, positions in balance_chain.trace_streams(case_id, ids):
+    for _, stream, positions in balance_chain.trace_streams(case_id, ids, declared=declared):
         ordered = [positions[key] for key in ids if key in positions]
         if _opposite_book_order(stream, ordered):
             return True
@@ -205,7 +233,7 @@ def disputed_order(case_id, rows):
         if entries[0].clock:
             basis, first, _ = entries[0].clock
             prior = [(e.clock[1], i) for i, (row, e) in enumerate(stream)
-                     if row and e.clock and e.clock[0] == basis and e.clock[1] < first]
+                     if row and row["flow_id"] not in positions and e.clock and e.clock[0] == basis and e.clock[1] < first]
             if prior:
                 stamp, i = max(prior)
                 if sum(t == stamp for t, _ in prior) == 1:
@@ -215,8 +243,11 @@ def disputed_order(case_id, rows):
         for end in range(1, len(entries) + 1):
             if end < len(entries):
                 a, b = entries[end - 1], entries[end]
-                if (a.clock[0] == b.clock[0] and a.clock[1] < b.clock[1]
-                        and balance_chain._closes(a, b) is not None):
+                i, j = ordered[end - 1], ordered[end]
+                # A coarse clock may have a smaller lower bound even when
+                # the original sequence puts it after the precise posting.
+                if (a.clock[0] == b.clock[0] and balance_chain.printed_link(stream, i, j)
+                        and (a.clock[1] < b.clock[1] or balance_chain.declared_before(stream[i][0], stream[j][0]))):
                     continue
             if _competing_postings(stream, ordered[start:end]):
                 return True
@@ -365,8 +396,12 @@ def read(case_id, account, currency, start, end, *, local_proof=False):
             row["amount"] = units(row["amount"])
         except (TypeError, ValueError):
             reasons.append("amount_evidence_unknown")
-    if not local_proof and not reasons and disputed_order(case_id, rows):
-        reasons.append("posting_order_unknown")
+    if not local_proof and not reasons:
+        reading = _posting_reading(case_id, rows)
+        if reading is None:
+            reasons.append("posting_order_unknown")
+        else:
+            rows = reading
     return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows}
 
 
@@ -381,6 +416,46 @@ def source_order(group, metadata):
     if common and all(seq) and len(set(seq)) == len(seq):
         return sorted(group, key=lambda row: int(metadata[row["id"]]["posting_order"]))
     return None
+
+
+def clock_spans(case_id, rows):
+    from . import ledger_navigation
+
+    timed = [row for row in rows if transaction_time.clock(row) is not None]
+    dated = {int(row["id"]) for row in timed if row.get("day_only")}
+    minutes = ledger_navigation._minutes(case_id, timed)
+    return {row["id"]: ledger_navigation._clock_span(row, dated, minutes) for row in timed}
+
+
+def order_by_spans(rows, metadata, spans, *, tie_metadata=None):
+    """Order intersecting written intervals together, even at a window boundary."""
+    rows = sorted(rows, key=lambda row: spans[row["id"]][0])
+    ordered = []
+    index = 0
+    while index < len(rows):
+        end = index + 1
+        high = spans[rows[index]["id"]][1]
+        while end < len(rows) and spans[rows[end]["id"]][0] <= high:
+            high = max(high, spans[rows[end]["id"]][1])
+            end += 1
+        same_stamp = spans[rows[index]["id"]][0] == spans[rows[end - 1]["id"]][0]
+        proven = source_order(rows[index:end], tie_metadata if same_stamp and tie_metadata is not None else metadata)
+        if proven is None:
+            # The principal solver already rejects ambiguous days and
+            # resolves identical timestamps. Different sub-day lower bounds
+            # would otherwise silently acquire an order from the SQL sort.
+            if tie_metadata is None or not (same_stamp or rows[index].get("day_only")):
+                return None
+            proven = rows[index:end]
+        latest = None
+        for row in proven:
+            low, high = spans[row["id"]]
+            if latest is not None and high < latest:
+                return None
+            latest = max(latest, low) if latest is not None else low
+        ordered.extend(proven)
+        index = end
+    return ordered
 
 
 def has_day_only_order_conflict(rows):

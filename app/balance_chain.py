@@ -551,13 +551,13 @@ def unregistered(case_id, ids):
             limit 1""", [case_id, list(ids)])
 
 
-def trace_streams(case_id, ids, *, complete=False):
+def trace_streams(case_id, ids, *, complete=False, declared=None):
     """Locate trace witnesses together in their own physical book, never across members or table areas.
 
     Only read a layout when a trace needs to check a new balance link. Reuse the chain's exclusions
     for non-book headings, pending rows, reversals and liability books, including at physical seams.
     """
-    from . import db
+    from . import db, event_resolution
     areas = defaultdict(set)
     for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,
                 json_extract_string(json_extract_string(r.details_json,'$.source_ledger_evidence'),'$.header_scope') area
@@ -578,6 +578,15 @@ def trace_streams(case_id, ids, *, complete=False):
                     positions[fid] = index if fid not in positions else None
             positions = {fid: pos for fid, pos in positions.items() if pos is not None}
             if len(positions) >= 2:
+                # Never use a rank inferred from this very balance chain to
+                # reject a competing reading of it. Only retained, independent
+                # declarations can exclude a link in the opposite direction.
+                if declared is None:
+                    declared = event_resolution._explicit_metadata(case_id, list(ids))
+                for fid, pos in positions.items():
+                    note = declared.get(str(fid))
+                    if note and note.get("posting_order"):
+                        stream[pos][0]["declared_order"] = (int(note["posting_order"]), set(note["order_scopes"]))
                 yield key, stream, positions
 
 
@@ -786,10 +795,11 @@ def _time_reading(case_id, account, currency, start, end, *, after):
     return None, None
 
 
-def declared_order_allows(case_id, rows):
+def declared_order_allows(case_id, rows, *, declared=None):
     """Do not compare ranks from different segments. Respect explicit source scopes."""
     from . import event_resolution
-    declared = event_resolution._explicit_metadata(case_id, [row["id"] for row in rows])
+    if declared is None:
+        declared = event_resolution._explicit_metadata(case_id, [row["id"] for row in rows])
     previous = {}
     for row in rows:
         note = declared.get(str(row["id"]))
@@ -806,6 +816,21 @@ def declared_order_allows(case_id, rows):
     return True
 
 
+def declared_before(earlier, later):
+    """Compare explicit posting numbers only within a shared source scope."""
+    left = earlier and earlier.get("declared_order")
+    right = later and later.get("declared_order")
+    return bool(left and right and left[0] < right[0] and not left[1].isdisjoint(right[1]))
+
+
+def printed_link(stream, i, j):
+    """Check a balance link independently of clocks, respecting explicit order."""
+    left, a = stream[i]
+    right, b = stream[j]
+    return (a.balance is not None and b.balance is not None and b.balance - a.balance in b.movements
+            and not declared_before(right, left))
+
+
 def competing_order(stream, ordered):
     """Do the selected rows, or their entire printed span, close in another order?"""
     # A statement may be printed newest first. Try both directions, with
@@ -817,9 +842,7 @@ def competing_order(stream, ordered):
         for alternative in (sequence, sequence[::-1]):
             if len(alternative) == len(ordered) and all(a == b for a, b in zip(alternative, ordered)):
                 continue
-            if all(stream[i][1].balance is not None and stream[j][1].balance is not None
-                   and stream[j][1].balance - stream[i][1].balance in stream[j][1].movements
-                   for i, j in zip(alternative, alternative[1:])):
+            if all(printed_link(stream, i, j) for i, j in zip(alternative, alternative[1:])):
                 return True
     return False
 

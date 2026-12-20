@@ -38,37 +38,13 @@ def _direction(row, account, *, proved_direction=None):
 
 
 def _clock_spans(case_id, rows):
-    timed = [row for row in rows if row["trade_time"] is not None]
-    dated = {int(row["id"]) for row in timed if row.get("day_only")}
-    minutes = ledger_navigation._minutes(case_id, timed)
-    return {row["id"]: ledger_navigation._clock_span(row, dated, minutes) for row in timed}
+    return principal_ledger.clock_spans(case_id, rows)
 
 
 def _ordered(rows, metadata, spans):
     if any(row["trade_time"] is None for row in rows):
         return None
-    ordered = []
-    # A minute is an interval, not its first second. Intersecting
-    # intervals need a common posting order, including at the boundaries.
-    index = 0
-    while index < len(rows):
-        end = index + 1
-        high = spans[rows[index]["id"]][1]
-        while end < len(rows) and spans[rows[end]["id"]][0] <= high:
-            high = max(high, spans[rows[end]["id"]][1])
-            end += 1
-        proven = principal_ledger.source_order(rows[index:end], metadata)
-        if proven is None:
-            return None
-        latest = None
-        for row in proven:
-            low, high = spans[row["id"]]
-            if latest is not None and high < latest:
-                return None
-            latest = max(latest, low) if latest is not None else low
-        ordered.extend(proven)
-        index = end
-    return ordered
+    return principal_ledger.order_by_spans(rows, metadata, spans)
 
 
 def _other_ledger_balances(case_id, rows):
@@ -359,6 +335,12 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
     last_credit_has_debit = located and max(positions[key] for key in source_ids) < max(positions[key] for key in target_ids)
     checks["order"] = bool(earliest_debit_has_credit and last_credit_has_debit)
     future_inputs = located and min(positions[key] for key in source_ids) >= max(positions[key] for key in target_ids)
+    # Preserve a strict clock refutation of an explicitly numbered sequence.
+    # When two unnumbered readings compete, neither can exclude the other.
+    if (disputed and comparable and not date_order_unknown and selected_ids <= recorded.keys()
+            and max(recorded[key][1] for key in target_ids) < min(recorded[key][0] for key in source_ids)):
+        numbered = {key: metadata[key] for key in selected_ids if key in metadata and not metadata[key].get("order_basis")}
+        future_inputs = principal_ledger.source_order([{"id": key} for key in selected_ids], numbered) is not None
     if located:
         rows = ordered[min(positions[key] for key in selected_ids):max(positions[key] for key in selected_ids) + 1]
     competitors, unknown = _competing(rows, selected_ids, unproved_ids) if rows else (None, 0)
