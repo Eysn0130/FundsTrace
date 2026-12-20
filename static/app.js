@@ -261,11 +261,14 @@ window.addEventListener('DOMContentLoaded', async () => {
     await refreshStats();
     checkOpening();
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
-    const namedLink = !(scopedCanvas > 0) && pendingCanvasId > 0;
-    if (scopedCanvas > 0) startupContext = await loadCanvas(scopedCanvas, { tableQuery: 'caller', openingCase: true });
-    else if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
+    // The scoped book takes precedence over a link. Resolve its selector
+    // before the snapshot too, so a retry never shows the default label.
+    if (scopedCanvas > 0) pendingCanvasId = scopedCanvas;
+    const namedLink = pendingCanvasId > 0;
+    if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
     checkOpening();
-    if (!(scopedCanvas > 0) && !(namedLink && state.canvasId)) {
+    if (scopedCanvas > 0 && state.canvasId !== scopedCanvas) throw new Error('指定画布不存在');
+    if (!state.canvasId) {
       await loadGraph(true, startupContext, { tableQuery: 'caller' });
     }
     checkOpening(true);
@@ -327,7 +330,7 @@ function withdrawFirstScreen(error) {
   updateHeader();
 }
 
-async function reconcileReread(context, watching) {
+async function reconcileReread(context, watching, speculative = false) {
   // Status and cross-window messages are hints only. Compare the service's
   // revision with this window's own binding before replacing its screen.
   const binding = caseContext();
@@ -336,8 +339,12 @@ async function reconcileReread(context, watching) {
   catch { /* Without proof the workbench must take a complete new read. */ }
   if (!isCurrentCase(binding) || !watching() || (state.screenFailed && state.graphLoading)) return;
   const revision = stats?.analysis_revision;
+  // An unavailable optional status check alone cannot disprove the
+  // readable committed screen, or block its initial publication.
+  if (speculative && !revision) return;
   if (revision && revision === state.stats?.analysis_revision
       && (state.graphLoading || revision === state.lastGraph.analysis_revision)) return;
+  resetBatchView({ refresh: true });
   window.FundsAppNavigation?.invalidateCaseData?.();
   await refreshChangedScreen({ retry: true, verifiedStats: revision ? stats : null });
 }
@@ -403,7 +410,9 @@ async function settleFirstScreen(opening, page) {
       if (!isCurrentCase(context) || current?.task !== task) return false;
       const saved = state.pendingCanvasRestore;
       if (saved && isCurrentCase(saved.context)) {
-        await loadOpeningGraph(context, saved.snapshot, { tableQuery: 'caller' });
+        const snapshot = saved.snapshot ?? await readCanvasSnapshot(context);
+        if (!isCurrentCase(context) || current?.task !== task) return false;
+        await loadOpeningGraph(context, snapshot, { tableQuery: 'caller' });
         if (!isCurrentCase(context) || current?.task !== task || state.graphLoading) return false;
         window.FundsWorkspaceSession?.restore();
         page = state.search.page || 1;
@@ -3671,9 +3680,14 @@ async function openBoundCanvas(context, prepare, restore = true) {
 
 async function readCanvasSnapshot(context) {
   if (!context.canvasId) return null;
+  // Register the target before the GET. A failure leaves only the binding
+  // for a read-only retry. A switch or a newer retry retires this request.
+  const pending = state.pendingCanvasRestore = { context };
   const saved = await caseRequest(`/api/canvases/${context.canvasId}?case_id=${context.caseId}`);
-  if (!isCurrentCase(context)) return null;
+  if (!isCurrentCase(context) || state.pendingCanvasRestore !== pending) return null;
   if (String(saved.id) !== String(context.canvasId)) throw new Error('返回的画布与请求不一致');
+  if (!saved.snapshot || typeof saved.snapshot !== 'object' || Array.isArray(saved.snapshot)) throw new Error('画布快照无效');
+  state.canvasName = saved.name ?? state.canvasName;
   return saved.snapshot;
 }
 
@@ -3681,25 +3695,32 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
   const context = caseContext();
   if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
   if (!isCurrentCase(context)) return;
-  const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
-  if (!isCurrentCase(context)) return;
-  if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
-  activateCanvas(r.id, { openingCase });
-  const activated = caseContext();
-  if (openingCase && state.firstScreen && !state.firstScreen.refresh) state.firstScreen.context = activated;
-  const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
+  let activated;
   if (tableQuery === 'caller') {
+    // Startup already resolved the case's requested or scoped canvas.
+    // Bind it now, before any failure can leave the default canvas active.
+    activateCanvas(id, { openingCase });
+    activated = caseContext();
+    if (openingCase && state.firstScreen) state.firstScreen.context = activated;
+    const snapshot = await readCanvasSnapshot(activated);
+    if (!isCurrentCase(activated)) return;
     await loadOpeningGraph(activated, snapshot, { tableQuery: 'caller' });
     if (!isCurrentCase(activated)) return;
     window.FundsWorkspaceSession?.restore();
   } else {
-    // An embedded jump has already read its snapshot. It still owns the
-    // same opening, query, projection and failure state as a menu switch.
+    // An embedded jump must verify its destination before leaving the
+    // current canvas. Its caller updates the selector only after success.
+    const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
+    if (!isCurrentCase(context)) return;
+    if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
+    activateCanvas(r.id, { openingCase });
+    activated = caseContext();
+    state.canvasName = r.name;
+    const snapshot = Array.isArray(r.snapshot?.nodes) && Array.isArray(r.snapshot.edges) ? r.snapshot : null;
     await openBoundCanvas(activated, () => snapshot);
   }
   if (!isCurrentCase(activated)) return;
-  state.canvasName = r.name;
-  toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
+  toast(`已调阅画布「${state.canvasName}」（如需继续编辑，记得点「保存」）`);
   return activated;
 }
 
@@ -4132,6 +4153,7 @@ function graphResolutionRebind(previous, next, view, selectedIds, presentation) 
 
 async function loadGraph(retry = true, context = caseContext()) {
   if ((state.screenFailed || state.screenRefreshRequired) && !state.firstScreen) return;
+  if (state.pendingCanvasRestore && !state.pendingCanvasRestore.snapshot) return;
   let read;
   do { read = await readGraphData(retry, context); }
   while (read && isCurrentCase(context) && read.sequence !== graphRequestSequence);
@@ -9002,14 +9024,19 @@ function setBatchBusy() {
   batchView.scroll?.sync();
 }
 
-function resetBatchView() {
+function resetBatchView({ refresh = false } = {}) {
   closeBatchMenu(false);
-  batchView.request += 1; batchView.context = null; batchView.rows = [];
-  batchView.phase = 'empty'; batchView.deleting = null;
+  // Retire the confirmation with the list, but a DELETE already sent
+  // still owns its settlement in this case.
+  if (batchView.deleting && !batchView.deleting.sent) window.FundsFeedbackDialogs?.revoke();
+  if (!refresh || !batchView.deleting?.sent) batchView.deleting = null;
+  batchView.request += 1; batchView.context = batchView.deleting?.context ?? null; batchView.rows = [];
+  batchView.phase = 'empty';
   $('#batchList').innerHTML = ''; $('#batchCount').textContent = '';
   $('#batchListScroll').hidden = true; $('#batchHorizontalScroll').hidden = true;
   $('#batchListScroll').scrollLeft = 0; $('#batchListScroll').scrollTop = 0;
   showBatchFeedback(''); setBatchBusy();
+  if (refresh && $('#tab-batches').style.display === 'flex') void loadBatches();
 }
 
 function renderBatchRows(context) {
@@ -9055,7 +9082,7 @@ function openBatchMenu(trigger, batch, context) {
 async function deleteBatch(batch, context) {
   if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) return;
   if (window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
-  if (!batchCurrent(context) || batchView.deleting || !batchView.rows.some(row => String(row.id) === String(batch.id))) return;
+  if (!batchCurrent(context) || batchView.deleting || !batchView.rows.includes(batch)) return;
   const trigger = batchView.menu?.trigger;
   closeBatchMenu(true);
   const task = batchView.deleting = { context, id: batch.id };
@@ -9067,6 +9094,7 @@ async function deleteBatch(batch, context) {
     if (!current() || !accepted || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
     showBatchFeedback('正在删除批次…');
     if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
+    task.sent = true;
     const answer = await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
     if (!current()) return;
     deleted = true;
