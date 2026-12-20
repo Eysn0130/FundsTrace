@@ -13,7 +13,7 @@ runtime could not serve costs no model call and is asked on its next trigger.
 """
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 import logging
@@ -45,6 +45,7 @@ OVER_BUDGET = "input_over_budget"
 SUGGESTION_ONLY = "suggestion_only"
 # The check completed. Its calibration permits a suggestion, pending a qualified write rule.
 registry.register_reasons({SUGGESTION_ONLY}, kind="improvable")
+registry.register_reasons({"review_evidence_missing"})
 # Runtime reasons that mean "models cannot answer on this machine now"; the
 # item costs no model call and is asked again on its next trigger.
 _NOT_ENABLED = frozenset({"runtime_absent", "models_missing", "insufficient_memory"})
@@ -77,10 +78,11 @@ class Decision:
     counts: Mapping[str, int]
     material_sha256: str
     payload: Any = None
-    # The first round of review, when it was asked: its option code (None for
-    # an invalid reply) and the two-of-three gate.
+    # On cards, keep the blind option separate from the investigated conclusion.
+    # Import suggestions use review for the option shown for confirmation.
     review: str | None = None
     review_gate: Gate | None = None
+    investigation: Choice | None = None
 
 
 @dataclass(eq=False)
@@ -517,6 +519,13 @@ class DecisionQueue:
         if not isinstance(decision, Decision) or set(decision.first) != set(FIRST):
             raise ValueError("decision answer must be a Decision with both first answers")
         gate = decision.review_gate or decision.gate
+        # A historical blind tally is never a publication grant. Import staging
+        # has its own confirmation-only path and cannot publish card decisions.
+        if (decision.review_gate is not None and gate.passed and not item.suggestion_only
+                and (not isinstance(gate, Gate) or decision.investigation is None
+                     or decision.investigation.choice != gate.choice or item.authorize is None)):
+            gate = Gate(False, None, "review_evidence_missing")
+            decision = replace(decision, review_gate=gate)
         if not gate.passed:
             if self._gave_way(runtime, item, gate.reason):
                 return

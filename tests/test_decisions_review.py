@@ -35,15 +35,16 @@ def test_review_is_asked_on_a_split_or_weak_agreement(answers, asked):
 
 
 @pytest.mark.parametrize("named, expected", [
-    ("C3", gates.Gate(True, "C3", None)),
-    ("C5", gates.Gate(False, None, "review_disagree")),  # C5's first answer is below the gate
-    ("C7", gates.Gate(False, None, "review_disagree")),
-    ("NONE", gates.Gate(False, None, "review_abstained")),
-    (None, gates.Gate(False, None, "review_invalid")),
+    ("C3", gates.BlindTally(True, "C3", None)),
+    ("C5", gates.BlindTally(False, None, "review_disagree")),  # C5's first answer is below the gate
+    ("C7", gates.BlindTally(False, None, "review_disagree")),
+    ("NONE", gates.BlindTally(False, None, "review_abstained")),
+    (None, gates.BlindTally(False, None, "review_invalid")),
 ])
-def test_two_votes_need_a_first_choice_grounded_on_its_own(named, expected):
+def test_historical_two_vote_tally_keeps_the_first_score_cutoff(named, expected):
     answers = first(("C3", 0.9), ("C5", 0.6))
-    assert gates.review_vote(answers, named, threshold=0.75, abstain={"NONE"}) == expected
+    tally = gates.review_vote(answers, named, threshold=0.75, abstain={"NONE"})
+    assert tally == expected and not isinstance(tally, gates.Gate)
 
 
 class Host:
@@ -92,7 +93,7 @@ def test_the_reviewer_reasons_with_the_configured_allowances_and_is_named_after_
 
     # As shipped until a tier is measured: no reasoning on any turn.
     assert (review.BLIND_REASONING, review.TOOL_TURN_REASONING, review.FINAL_REASONING) == (0, 0, 0)
-    assert review.REVIEW_VERSION == "review-agent-v8-qwen35-9b-reasoning-0-0-0-staged-time"
+    assert review.REVIEW_VERSION == "review-agent-v9-qwen35-9b-reasoning-0-0-0-cited-review"
     provider = Provider({}, {"choice": "C3"})
     assert review.choice(provider, "材料", "问", {"C3": "a", "NONE": "b"}) == "C3"
     assert provider.reasoning == [wire.Reasoning(0, 0)] and wire.check_reasoning(provider.reasoning[0]) is None
@@ -248,7 +249,7 @@ def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_cas
     assert direction_attempt(case)[:2] == ("failed", "review_isolation_unavailable") and provider.prompts == []
 
 
-def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, runtime, monkeypatch):
+def test_a_measured_import_review_can_only_stage_a_proposal_after_investigation(client, make_case, runtime, monkeypatch):
     monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
     provider = Answers({"d1-2b": ("direction", 0.9), "d3-nano": ("NEW", 0.9)}, {"choice": "direction"})
     runtime(provider)
@@ -256,10 +257,12 @@ def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, r
     view = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 10)
     assert direction_attempt(case)[:2] == ("suggested", None)
+    assert len(provider.prompts) == 2 and "首判候选" in provider.prompts[-1][0]
     [decision] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
                             params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
     assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-9b", "choice": "direction"}
     assert decision["admission"] == "confirm_required"
+    assert not db.q_raw("select 1 from flows where case_id=?", [case])
 
 
 def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, monkeypatch):
@@ -466,15 +469,19 @@ def test_failed_gateway_exchange_keeps_the_original_mapping_cell_retryable(
         assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
 
 
-def test_a_previous_4b_review_cannot_settle_the_same_question_after_the_upgrade(
-        client, make_case, runtime, monkeypatch):
+@pytest.mark.parametrize("version,model", [
+    ("review-agent-v5-no-thinking", "qwen35-4b"),
+    ("review-agent-v8-qwen35-9b-reasoning-0-0-0-staged-time", "qwen35-9b"),
+])
+def test_a_previous_review_cannot_settle_the_same_question_after_the_upgrade(
+        client, make_case, runtime, monkeypatch, version, model):
     provider = Answers({"d1-2b": ("direction", 0.91), "d3-nano": ("direction", 0.46)}, {"choice": "NONE"})
     runtime(provider)
     case = make_case()
     with monkeypatch.context() as previous:
         # Keep identical model-runtime facts to test the reviewer binding itself.
-        previous.setattr(review, "REVIEW_VERSION", "review-agent-v5-no-thinking")
-        previous.setattr(review, "RECHECK", "qwen35-4b")
+        previous.setattr(review, "REVIEW_VERSION", version)
+        previous.setattr(review, "RECHECK", model)
         view = preview(client, case, NO_DIRECTION)
         assert import_queue.settle(client.app, 10)
         assert len(provider.prompts) == 2  # Blind abstention followed by an original-cell investigation.

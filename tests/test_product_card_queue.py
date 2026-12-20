@@ -1,5 +1,6 @@
 """Product card → background queue → original-bound fact. No external models."""
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import threading
 from types import SimpleNamespace
@@ -305,39 +306,65 @@ def test_pair_citation_requires_independent_scope(client, make_case, monkeypatch
     assert (current["review"]["pair"]["status"] == "confirmed") is valid
 
 
-@pytest.mark.parametrize("blind", ["C7", "DEFER"])
-def test_disagreement_uses_blind_vote_then_only_missing_proof(client, make_case, local, blind):
-    cid, anchor, target = _trace(client, make_case)
-    runtime = local()
+def _script_trace_review(runtime, first, blind, final, *, confidence=.96, tools=("window_outflows",)):
+    """Script the answers only. The application's bound ledger tools run through the MCP gateway."""
     runtime.host = runtime
     runtime.available = lambda: None
     runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
-    runtime.single_choice = lambda tag, *_: Choice("C7" if tag == "d1-2b" else "C1", .98)
+    runtime.single_choice = lambda tag, *_: first[tag]
     calls = []
 
     def answer(text, *args, **kwargs):
         calls.append(text)
-        if len(calls) == 1:
-            assert "首判候选" not in text
+        if not kwargs.get("tools"):
+            assert set(kwargs["answer_schema"]["required"]) == {"choice"}
             return {"choice": blind}
-        replies = [tool_call("window_outflows", {"window": "day"}),
-                   tool_call("balance_recount", {"window": "day"}, "call_2"), gateway.says({"confidence": .96, "answer": "C7"})]
+        assert set(kwargs["answer_schema"]["required"]) == {"answer", "confidence"}
+        replies = [tool_call(name, {"window": "day"}, f"call_{i}") for i, name in enumerate(tools, 1)]
+        replies.append(gateway.says({"confidence": confidence, "answer": final}))
         return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = answer
+    return calls
+
+
+def _assert_trace_reads(runtime, calls, counts, tools):
+    assert len(calls) == 2 and "首判候选" not in calls[0] and "首判候选" in calls[1]
+    assert counts["review_asked"] == counts["review_terminal_matched"] == 1
+    assert counts["review_tool_calls"] == counts["review_tools_executed"] == len(tools)
+    assert counts["review_tools_forwarded"] == len(tools) and counts["review_cited"] == int(bool(tools))
+    proof = runtime.official_review_receipt
+    assert [call["tool"] for call in proof["tool_calls"]] == list(tools)
+    assert len(runtime.turns) == len(tools) + 1
+    for call, turn in zip(proof["tool_calls"], runtime.turns[1:], strict=True):
+        message = turn["messages"][-1]
+        assert message["role"] == "tool" and message["content"]
+        assert sha256(message["content"].encode()).hexdigest() == call["result_sha256"]
+        # The arrival and both competing outflows from _trace, in registered record order.
+        assert [p[1] for p in call["summary"]["cited"]] == [1, 2, 3]
+        if call["tool"] == "window_outflows":
+            assert call["summary"]["numbers"]["outflows"] == 2
+            assert all(text in message["content"] for text in ("100.00CNY", C, D))
+
+
+@pytest.mark.parametrize("blind,read,confidence,reason", [
+    ("C7", True, .96, None), ("DEFER", True, .96, None),
+    ("C7", True, .89, "confidence_below_gate"), ("C7", False, .96, "review_evidence_missing"),
+])
+def test_disagreement_always_needs_investigation_before_publication(
+        client, make_case, local, blind, read, confidence, reason):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    tools = ("window_outflows", "balance_recount") if read else ()
+    first = {"d1-2b": Choice("C7", .98), "d3-nano": Choice("C1", .98)}
+    calls = _script_trace_review(runtime, first, blind, "C7", confidence=confidence, tools=tools)
     _, token, revision = _test_card(client, cid, anchor, target)
-    assert _settled(client, cid, "trace")["outcome"] == "adopted"
-    assert runtime.published == [(cid, target, token, revision, "C7")]
-    if blind == "C7":
-        assert len(calls) == 1
-    else:
-        assert len(calls) == 2 and "首判候选" in calls[-1]
-        assert len(runtime.turns) == 3
-        proof = runtime.official_review_receipt
-        assert [call["tool"] for call in proof["tool_calls"]] == ["window_outflows", "balance_recount"]
-        assert json.loads(_settled(client, cid, "trace")["counts_json"])["review_tool_calls"] == 2
-        for turn in runtime.turns[1:]:
-            assert turn["messages"][-1]["role"] == "tool" and turn["messages"][-1]["content"]
+    row = _settled(client, cid, "trace")
+    assert (row["outcome"], row["reason"]) == ("adopted" if reason is None else "undecided", reason)
+    assert runtime.published == ([(cid, target, token, revision, "C7")] if reason is None else [])
+    counts = json.loads(row["counts_json"])
+    assert counts["blind_vote_matched"] == int(blind == "C7")
+    _assert_trace_reads(runtime, calls, counts, tools)
     assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
@@ -367,27 +394,21 @@ def test_revocation_before_split_prevents_all_further_calls(client, make_case, l
     assert not runtime.published
 
 
-@pytest.mark.parametrize("final,adopted", [("C7", True), ("C8", False), ("DEFER", False)])
-def test_final_review_may_find_another_column_only_if_proved(client, make_case, local, final, adopted):
+@pytest.mark.parametrize("final,read,reason", [
+    ("C7", True, None), ("C7", False, "review_evidence_missing"),
+    ("C8", True, "proof_failed"), ("DEFER", True, "review_abstained"),
+])
+def test_final_review_may_find_another_column_only_if_proved(client, make_case, local, final, read, reason):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
-    runtime.host = runtime
-    runtime.available = lambda: None
-    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
-    runtime.single_choice = lambda tag, *_: Choice("C1" if tag == "d1-2b" else "C6", .99)
-    calls = []
-
-    def judge(text, *_, **kwargs):
-        calls.append(text)
-        if len(calls) == 1:
-            return {"choice": "C7"}
-        return agent_review(runtime, [gateway.says({"confidence": .96, "answer": final})], text, *_, **kwargs)
-
-    runtime.review_counterparty = judge
+    first = {"d1-2b": Choice("C1", .99), "d3-nano": Choice("C6", .99)}
+    tools = ("window_outflows",) if read else ()
+    calls = _script_trace_review(runtime, first, "C7", final, tools=tools)
     _, token, revision = _test_card(client, cid, anchor, target)
     outcome = _settled(client, cid, "trace")
-    assert outcome["outcome"] == ("adopted" if adopted else "undecided")
-    assert len(calls) == 2 and "首判候选" not in calls[0] and "首判候选" in calls[1]
+    adopted = reason is None
+    assert (outcome["outcome"], outcome["reason"]) == ("adopted" if adopted else "undecided", reason)
+    _assert_trace_reads(runtime, calls, json.loads(outcome["counts_json"]), tools)
     refreshed = client.get(f"/api/context/{anchor}/record/{target}", params={"case_id": cid},
                            headers={"X-FundsTrace-Review": token}).json()
     assert not refreshed["verification"] and "model_check" not in refreshed
@@ -719,31 +740,29 @@ def test_pair_timeout_keeps_completed_reads_separate_from_forwarding_and_termina
         assert not result["review"].get("pair_check_receipt")
 
 
-@pytest.mark.parametrize("split,proof,expected", [
-    (False, "supported", "first_vote_unmeasured"),
-    (False, "insufficient", "proof_failed"),
-    (True, "supported", "review_vote_unmeasured"),
+@pytest.mark.parametrize("split,read,proof,expected", [
+    (False, False, "supported", "first_vote_unmeasured"),
+    (False, False, "insufficient", "proof_failed"),
+    (True, True, "supported", "review_vote_unmeasured"),
+    (True, False, "supported", "review_vote_unmeasured"),
 ])
 def test_unmeasured_votes_cannot_publish_even_with_evidence(client, make_case, local, monkeypatch,
-                                                           split, proof, expected):
+                                                           split, read, proof, expected):
     cid, anchor, target = _trace(client, make_case)
     runtime = local()
     monkeypatch.setattr(calibration, "ENTRIES", ())
-    runtime.host = runtime
-    runtime.available = lambda: None
-    runtime.status = lambda: {"state": "ready", "review": {"state": "ready"}}
-    calls = []
-
-    def review_answer(*args, **kwargs):
-        calls.append("review")
-        return {"choice": "C7"}
-
-    runtime.review_counterparty = review_answer
-    runtime.single_choice = lambda tag, *_: Choice("C1" if split and tag == "d3-nano" else "C7", .99)
+    first = {"d1-2b": Choice("C7", .99), "d3-nano": Choice("C1" if split else "C7", .99)}
+    tools = ("window_outflows",) if read else ()
+    calls = _script_trace_review(runtime, first, "C7", "C7", tools=tools)
     _test_card(client, cid, anchor, target, proof=proof)
     row = _settled(client, cid, "trace")
     assert (row["outcome"], row["reason"]) == ("undecided", expected)
-    assert len(calls) == json.loads(row["counts_json"]).get("review_asked", 0) == int(split)
+    counts = json.loads(row["counts_json"])
+    assert counts.get("review_asked", 0) == int(split)
+    if split:
+        _assert_trace_reads(runtime, calls, counts, tools)
+    else:
+        assert not calls
     assert not runtime.published
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 

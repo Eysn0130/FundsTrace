@@ -6,7 +6,7 @@ import pytest
 from app import db
 from app.services.decisions import calibration
 from app.services.desktop_model_trial import Choice
-from test_official_review_tools import agent_review, gate
+from test_official_review_tools import agent_review, calls, gate
 from test_pair_group import _books, _refresh, _runtime, _settled, local, model_path, review, state  # noqa: F401
 
 
@@ -27,14 +27,16 @@ def test_checked_pair_suggestion_keeps_both_ledgers_open(client, make_case, loca
     def answer(text, *args, **kwargs):
         if not kwargs.get("tools"):
             return {"choice": blind}
-        return agent_review(runtime, [gate.says({"confidence": .96, "answer": "R2"})], text, *args, **kwargs)
+        return agent_review(runtime, [calls("group_list", {}), gate.says({"confidence": .96, "answer": "R2"})],
+                            text, *args, **kwargs)
 
     runtime.review_counterparty = answer
     opened = review(client, cid, anchor)
     row = _settled(client, cid, "pair")
     assert (row["outcome"], row["reason"]) == ("undecided", "suggestion_only")
-    assert json.loads(row["counts_json"])["review_asked"] == 1
-    assert hasattr(runtime, "turns") == (blind == "DEFER")
+    counts = json.loads(row["counts_json"])
+    assert counts["review_asked"] == counts["review_tools_forwarded"] == 1
+    assert len(runtime.turns) == 2 and runtime.turns[-1]["messages"][-1]["role"] == "tool"
     card = _refresh(client, cid, anchor, opened).raise_for_status().json()
     assert card["analysis_revision"] == opened["analysis_revision"]
     assert card["review"]["model_check"]["state"] == "unresolved"

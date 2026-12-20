@@ -218,10 +218,18 @@ def test_no_partial_originals_go_to_a_model(client, make_case, local, monkeypatc
     assert state(client, cid) == (6, "90.00", 1)
 
 
-def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case, local, monkeypatch):
+@pytest.mark.parametrize("read,confidence,reason", [
+    (True, .90, None),
+    (True, .89, "confidence_below_gate"),
+    (False, .99, "review_evidence_missing"),
+])
+def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case, local, monkeypatch,
+                                                             read, confidence, reason):
     from app.services.desktop_model_trial import Choice
+    from test_official_review_tools import agent_review, calls, gate
 
     cid, anchor, _, _ = _books(client, make_case, "forced")
+    assert state(client, cid) == (8, "176.00", 1)
     runtime = _runtime(local, monkeypatch, reviewed=.90)
     runtime.host = runtime
     runtime.available = lambda: None
@@ -231,14 +239,25 @@ def test_disagreement_enters_review_of_the_same_physical_rows(client, make_case,
 
     def review_originals(text, *args, **kwargs):
         asked.append(text)
-        assert "首判候选" not in text and not kwargs.get("tools")
         assert all(number in text for number in ("SN-P008", "SN-P010", "SN-R009", "SN-R011"))
-        return {"choice": "R2"}
+        if not kwargs.get("tools"):
+            assert "首判候选" not in text
+            return {"choice": "R2"}
+        assert "首判候选" in text
+        replies = [calls("group_list", {})] if read else []
+        replies.append(gate.says({"answer": "R2", "confidence": confidence}))
+        return agent_review(runtime, replies, text, *args, **kwargs)
 
     runtime.review_counterparty = review_originals
     review(client, cid, anchor)
-    assert _settled(client, cid, "pair")["outcome"] == "adopted"
-    assert len(asked) == 1 and state(client, cid) == (6, "90.00", 0)
+    row = _settled(client, cid, "pair")
+    assert state(client, cid) == ((6, "90.00", 0) if reason is None else (8, "176.00", 1))
+    assert (row["outcome"], row["reason"]) == ("adopted" if reason is None else "undecided", reason)
+    assert len(asked) == 2
+    counts = json.loads(row["counts_json"])
+    assert counts["review_asked"] == 1 and counts["review_tools_forwarded"] == int(read)
+    assert bool(db.q_raw("select 1 from mirror_decisions where case_id=?", [cid])) is (reason is None)
+
 
 def test_clock_unique_silent_group_is_already_settled_by_rule(client, make_case, local):
     cid, anchor, _, _ = _books(client, make_case, "rule")

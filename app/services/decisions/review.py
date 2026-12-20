@@ -3,9 +3,8 @@
 Asked only where the two first answers differ or agree below the confidence gate.
 The review model reads the same question and the same material as the
 first answers, without their answers and without tools, and names one option.
-Its choice forms two votes of three only with a first choice that is grounded
-on its own (gates.review_vote). For supported card questions, card_queue follows a split with a scoped
-investigation and only the domain verifier can accept a claim.
+The blind choice is recorded separately from the subsequent investigation.
+Only that investigation can supply the reviewer's confidence and evidence.
 
 The review runs in the official host. Until that host is available on this
 machine nothing is asked, and the item's binding says so (`binding`), so that
@@ -30,8 +29,8 @@ FINAL_REASONING = 0
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
 # The three allowances are part of the name: an answer reasoned with another allowance is another reviewer's.
-REVIEW_VERSION = ("review-agent-v8-qwen35-9b-reasoning-"
-                  f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-staged-time")
+REVIEW_VERSION = ("review-agent-v9-qwen35-9b-reasoning-"
+                  f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-cited-review")
 RECHECK = "qwen35-9b"
 
 
@@ -46,7 +45,7 @@ def ready(provider):
 
 def binding(runtime, *, measured=False, agree=None):
     """The binding key for the review round: "none" while the host is not ready,
-    else its version, whether votes may be adopted and, where agreeing answers
+    else its version, whether reviews are measured and, where agreeing answers
     are reviewed too (`agree`, the domain's opened fields), which fields. A
     settled answer under one key does not stop the question under another."""
     try:
@@ -55,7 +54,7 @@ def binding(runtime, *, measured=False, agree=None):
         review = {}
     if review.get("state") != "ready":
         return "none"
-    key = f"{REVIEW_VERSION}:{'adopt' if measured else 'record'}"
+    key = f"{REVIEW_VERSION}:{'measured' if measured else 'record'}"
     return key if agree is None else f"{key}:agree={agree}"
 
 
@@ -144,9 +143,9 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
                 agree=False, active=None):
     """The decision with the first round of review added where it applies.
 
-    `measured` is False until the domain has measured review votes on held-out
-    material: a two-of-three result is then recorded (`review_vote_unmeasured`)
-    and never adopted.
+    `measured` is retained for import callers. Even a measured investigation
+    cannot confer its threshold on a blind answer. Keep the matching category
+    for existing confirmation-only hints and for comparison with old receipts.
 
     `agree`: the two first answers already passed the gate together and the
     domain may adopt three votes of three; the review answers the same question
@@ -162,8 +161,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         except (_Unserved, Unavailable):
             return decision
         return replace(decision, review=named, counts={**decision.counts, "review_asked": 1})
-    if not gates.reviewable(decision.first, decision.gate, threshold=threshold,
-                                                    abstain=abstain):
+    if not gates.reviewable(decision.first, decision.gate, threshold=threshold, abstain=abstain):
         return decision
     # The binding expected a review: a host that cannot serve now leaves the
     # item open (failed), never settled on the first answers alone.
@@ -175,7 +173,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     except _Unserved as failure:
         # The blind vote keeps review_invalid for every refusal: an import column stays askable by the user.
         return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
-    vote = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
-    if vote.passed and not measured:
-        vote = gates.Gate(False, None, "review_vote_unmeasured")
-    return replace(decision, review=named, review_gate=vote)
+    tally = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
+    pending = gates.Gate(False, None, tally.reason or "review_vote_unmeasured")
+    return replace(decision, review=named, review_gate=pending,
+                   counts={**decision.counts, "blind_vote_matched": int(tally.passed)})

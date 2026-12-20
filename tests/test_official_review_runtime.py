@@ -340,6 +340,47 @@ def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset
 
 
 @installed
+@pytest.mark.parametrize("final", ["ALL", "R1"])
+def test_real_harness_investigation_can_correct_both_first_answers_only_with_proof(
+        subset, client, make_case, import_models, monkeypatch, final):
+    """The complete synthetic window has two proven outflows. Neither alone is the answer."""
+    from app.services.decisions import queue, trace_route
+    from test_official_review_tools import calls
+    from test_trace_route import _case, _ended, _measured, graph, trace
+
+    case, anchor, out, _ = _case(client, make_case)
+    first, rule = import_models
+    assert not first
+    rule["answer"] = lambda role, _: [("R1", .99), ("R2", .97)][role]
+    monkeypatch.setattr(trace_route, "MODEL_PATH", True)
+    monkeypatch.setattr(trace_route, "rule_result", lambda *_: None)
+    stub = _measured(monkeypatch, lambda: client.app.state.model_runtime)
+    stub._host = host.ReviewHost(subset, NODE, PROFILE)
+    replies = [gate.says({"choice": "R1"}), calls("route_bounds", {}),
+               gate.says({"answer": final, "confidence": .94})]
+    with gate._model(replies) as (port, seen):
+        stub._endpoints[gate.MODEL] = ("127.0.0.1", port)
+        assert trace(client, case, anchor)["picked_ids"] == []
+        assert queue.for_app(client.app).wait_idle(120)
+    assert len(first) == len({port for port, _ in first}) == 2 and first[0][1] == first[1][1]
+    blind, lookup, verdict = seen
+    prompt = blind["messages"][0]["content"]
+    assert prompt.startswith(json.loads(first[0][1])["state"]) and "tools" not in blind
+    assert "首判候选" not in prompt and "d1-2b" not in prompt and "d3-nano" not in prompt
+    handoff = lookup["messages"][0]["content"]
+    assert all(word in handoff for word in ("d1-2b", "d3-nano", "0.99", "0.97", "first_disagree"))
+    reading = verdict["messages"][-1]
+    assert reading["role"] == "tool" and "原第5行 30.02至30.02" in reading["content"]
+    row = _ended(client, case, anchor)
+    counts = json.loads(row["counts_json"])
+    assert counts["review_asked"] == counts["review_tools_forwarded"] == counts["review_cited"] == 1
+    assert (row["outcome"], row["reason"]) == (("adopted", None) if final == "ALL" else ("undecided", "proof_failed"))
+    live = graph(client, case)
+    assert set(live["tracked_ids"]) == set(map(int, [anchor, *out] if final == "ALL" else [anchor]))
+    assert bool(live["trace_pending"]) is (final != "ALL")
+
+
+@installed
 def test_real_harness_read_beyond_the_budget_closes_the_review(subset):
     done = _review(subset, [gate.asks("P1"), gate.asks("P1", "call_2"), gate.says(gate.ANSWER)], tool_budget=1)
 

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from ... import db, mirror_pairs
 from .. import model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
-from ..desktop_model_trial import first_answers
+from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_pair, gates, investigate, queue, registry, review
 from .evidence import Unavailable
 
@@ -30,6 +30,38 @@ def _offer(text, options):
     """The actual card options and the input check, including the abstention."""
     choices = {**options, _ABSTAIN: "证据不足，保留待核"}
     return choices, len(text) + len(_json(choices)) > MAX_CARD_CHARS
+
+
+def _investigate(provider, decision, text, question, options, tools, schemas, scope, active):
+    """Bind the host's matched transcript to cited reads made for this card, on this turn."""
+    reads = []
+
+    def tracked(name, tool):
+        def run(binding, target):
+            finding = tool.run(binding, target)
+            reads.append((name, sha256(finding.text.encode()).hexdigest(), bool(finding.cited)))
+            return finding
+        return tool._replace(run=run)
+
+    # Only now may the reviewer see either first answer. These scores describe
+    # the proposals, never the score to use for the investigation.
+    first = {tag: {"选项": answer.choice, "把握度": answer.confidence}
+             for tag, answer in decision.first.items() if answer.choice in options}
+    handoff = (question + "\n两路首判分别给出 " + _json(first) + "。\n本次复审由 " + decision.gate.reason
+               + " 触发。两路都可能有误。请用只读工具回查原件，核对全部竞争解释，独立给出结论和把握度。"
+               "未取得原件依据时选待核。")
+    result = investigate.agent(provider, decision, text, handoff, options,
+                               {name: tracked(name, tool) for name, tool in tools.items()},
+                               schemas, scope, active, require_confidence=True)
+    # A refusal, hand-in or earlier receipt is not a read. The protocol has
+    # already checked the call sequence and executed/forwarded totals.
+    cited = False
+    if reads and result.terminal_matched and result.partial == (len(reads), len(reads)):
+        calls = [call for call in provider.official_review_receipt["tool_calls"]
+                 if not call["summary"].get("refused")]
+        cited = ([(c["tool"], c.get("result_sha256")) for c in calls] == [(n, d) for n, d, _ in reads]
+                 and any(has_places for _, _, has_places in reads))
+    return result, cited
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None):
@@ -81,42 +113,33 @@ def _answer(provider, text, question, options, digest, tools, schemas, scope, ac
             return receipt(decision, found)
         # Below this unit's threshold the agreement is weak: it is reviewed like any other.
         decision = replace(decision, gate=calibrated)
-    # Votes are counted here, once the check names the unit; the review itself never adopts.
     decision = review.with_review(provider, decision, text, question, options, threshold=_THRESHOLD,
-                                  abstain=(_ABSTAIN,), measured=True, active=active)
+                                  abstain=(_ABSTAIN,), active=active)
     if not active():
         return "stale"
     vote = decision.review_gate
     if vote is None or vote.reason in review.UNSERVED or vote.reason == "review_invalid":
         return decision
-    if vote.passed and vote.choice in options and supported(vote.choice):
-        found = entry(vote.choice)
-        if found is None or found.review_threshold is None:
-            # Two votes of three with evidence, in a unit whose review votes are unmeasured: recorded only.
-            return receipt(replace(decision, review_gate=gates.Gate(False, None, "review_vote_unmeasured")))
-        if gates.review_vote(first, vote.choice, threshold=max(_THRESHOLD, found.review_threshold),
-                             abstain=(_ABSTAIN,)).passed:
-            return receipt(decision, found)
-    result = investigate.agent(provider, decision, text, question, options, tools, schemas, scope, active,
-                               require_confidence=True)
+    result, cited = _investigate(provider, decision, text, question, options, tools, schemas, scope, active)
     if not active():
         return "stale"
     # After seeing the competing claims the reviewer may identify a
     # different original. A third option needs the same independent proof.
+    # Keep the proposal in memory even when refuted. Only a passed gate carries a grant.
+    answer = None if result.reason or result.answer not in options else Choice(result.answer, result.confidence)
     if result.reason:
         checked = gates.Gate(False, None, result.reason)
     elif result.answer == _ABSTAIN:
         checked = gates.Gate(False, None, "review_abstained")
-    elif result.answer not in options or not supported(result.answer):
+    elif answer is None or not supported(result.answer):
         checked = gates.Gate(False, None, "proof_failed")
     elif (found := entry(result.answer)) is None or found.review_threshold is None:
         checked = gates.Gate(False, None, "review_vote_unmeasured")
-    elif result.confidence is None or result.confidence < max(_THRESHOLD, found.review_threshold):
-        checked = gates.Gate(False, None, "confidence_below_gate")
     else:
-        checked = gates.Gate(True, result.answer, None)
-    return receipt(replace(decision, review=result.answer, review_gate=checked,
-                           counts={**decision.counts, **result.counts}), found if checked.passed else None)
+        checked = gates.investigation_gate(answer, threshold=max(_THRESHOLD, found.review_threshold), cited=cited)
+    return receipt(replace(decision, investigation=answer, review_gate=checked,
+                           counts={**decision.counts, **result.counts, "review_cited": int(cited)}),
+                   found if checked.passed else None)
 
 
 # A question whose domain check accepts nothing the rule could not prove itself: a model's answer could
