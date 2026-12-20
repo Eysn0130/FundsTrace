@@ -21,10 +21,10 @@ EXPANDED_COLUMN_VERSION = "import-column-use-v4"
 PROGRESS_COLUMN_VERSION = "import-column-use-v5"
 IDENTITY_COLUMN_VERSION = "import-column-use-v6"
 QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
-COLUMN_VERSION = "import-column-use-v11"
+COLUMN_VERSION = "import-column-use-v12"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v9"
+SCOPED_QUESTION_VERSION = "import-column-roles-v10"
 # Historical question digests remain checkable without granting a current measurement.
 _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
@@ -33,7 +33,8 @@ _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               QUALIFIED_COLUMN_VERSION: "import-column-roles-v5",
               "import-column-use-v8": "import-column-roles-v6",
               "import-column-use-v9": "import-column-roles-v7",
-              "import-column-use-v10": "import-column-roles-v8"}
+              "import-column-use-v10": "import-column-roles-v8",
+              "import-column-use-v11": "import-column-roles-v9"}
 PRIOR_COLUMN_VERSIONS = frozenset(_OLD_ROLES)
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half

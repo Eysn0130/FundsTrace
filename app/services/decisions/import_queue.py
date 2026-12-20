@@ -563,7 +563,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
                       region_fields=scope["region_fields"] if narrowed else None)
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
-               "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v8",
+               "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
                "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
 
