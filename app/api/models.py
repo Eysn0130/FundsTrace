@@ -2170,6 +2170,8 @@ class ColumnUseDecisions(ContractModel):
     A settled read can contain no questions. Polling never schedules a retry."""
     revision: str
     decisions: list[ColumnUseDecision]
+    read_only: bool = Field(default=False, exclude_if=lambda value: not value,
+                            description="Historical locations and answers only. Repreview before any new confirmation.")
     source_issue: Literal["source_changed", "source_missing"] | None = Field(
         default=None, exclude_if=lambda issue: issue is None,
         description="Only historical receipts remain available. No current field location or operation is authorized.")

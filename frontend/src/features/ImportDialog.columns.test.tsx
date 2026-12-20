@@ -33,9 +33,11 @@ function clientFor(answers: Partial<ColumnSuggestions>[]): FundsCaseClientV1 {
     job: vi.fn(), imports: vi.fn(), sources: vi.fn(), cleanup: vi.fn() } as unknown as FundsCaseClientV1;
 }
 function show(client: FundsCaseClientV1) {
+  const imported = vi.fn();
   render(<ImportDialog target={{ caseId: '1', name: '合成列用途案件' }} client={client}
-    scopeSignal={new AbortController().signal} onClose={vi.fn()} onImported={vi.fn()} />);
+    scopeSignal={new AbortController().signal} onClose={vi.fn()} onImported={imported} />);
   fireEvent.change(screen.getByLabelText('选择流水文件'), { target: { files: [new File(['synthetic'], preview.filename)] } });
+  return imported;
 }
 const row = (heading: string) => within(screen.getByLabelText('字段映射，可上下左右滚动')).getByText(heading).closest('tr')!;
 
@@ -539,8 +541,80 @@ it.each(['source_changed', 'source_missing'] as const)('retires a ready history 
   render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
     client={client} onClose={vi.fn()} onOpen={open} />);
   fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
-  expect(await screen.findByText(/原件已变化或无法读取/)).toBeTruthy();
+  expect(await screen.findByText(reason === 'source_changed' ? /原件已变化/ : /原件缺失/)).toBeTruthy();
   expect(screen.queryByText(/没有待确认或待核/)).toBeNull();
   expect(screen.queryByRole('button', { name: /继续导入/ })).toBeNull();
   expect(open).not.toHaveBeenCalled();
+});
+
+it.each(['conflict-first', 'receipt-first'] as const)('keeps the receipt but retires the replacement action: %s', async order => {
+  const client = clientFor([]);
+  let returnReceipt!: () => void, returnConflict!: () => void;
+  client.preview = vi.fn(async () => ({ ...preview, automatic: true }));
+  client.job = vi.fn(() => new Promise(resolve => {
+    returnReceipt = () => resolve({ case_id: '1', import_id: preview.import_id, stage: 'done', source_available: true,
+      result: { ok: 2, batch_id: '45', source_id: preview.import_id, table_summary: preview.table_summary } });
+  })) as FundsCaseClientV1['job'];
+  client.columnDecisions = vi.fn(() => new Promise(resolve => {
+    returnConflict = () => resolve({ revision, source_issue: 'source_changed', planned: true, decisions: [], questions: [] });
+  })) as FundsCaseClientV1['columnDecisions'];
+  client.previewLateColumns = vi.fn();
+  const imported = show(client);
+  await waitFor(() => expect(client.columnDecisions).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: '开始导入' }));
+  await waitFor(() => expect(client.job).toHaveBeenCalledTimes(1));
+  if (order === 'receipt-first') {
+    returnReceipt();
+    await screen.findByRole('button', { name: '重新核对字段' });
+    returnConflict();
+  } else {
+    returnConflict();
+    await waitFor(() => expect(screen.queryByText(/正在识别 1 个字段/)).toBeNull());
+    returnReceipt();
+  }
+  await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));
+  await screen.findByText(/原件已变化/);
+  expect(screen.queryByRole('button', { name: '重新核对字段' })).toBeNull();
+  expect(client.previewLateColumns).not.toHaveBeenCalled();
+  expect(client.commit).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['source_changed', /原件已变化/, false],
+  ['source_missing', /原件缺失/, false],
+  ['reread_source_changed', /原批次或预览已变化/, false],
+  ['ready_evidence_stale', /原批次或预览已变化/, false],
+  ['ready_evidence_expired', /预览已到期/, true],
+  ['source_unreadable', /暂时无法核对/, true],
+] as const)('distinguishes %s when inspecting a replacement from history', async (code, message, renewable) => {
+  const client = clientFor([]);
+  const ready = { ...preview, surface: 'v1', stage: 'ready', replaces_source_id: 'O',
+    source_available: true, request: { ready_revision: revision } };
+  client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
+  client.columnDecisions = vi.fn().mockRejectedValue({ code, status: code === 'source_unreadable' ? 503 : 409 });
+  const open = vi.fn();
+  render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
+    client={client} onClose={vi.fn()} onOpen={open} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
+  await screen.findByText(message);
+  const resume = screen.queryByRole('button', { name: /继续导入/ });
+  if (resume) fireEvent.click(resume);
+  expect(open).toHaveBeenCalledTimes(renewable ? 1 : 0);
+  expect(client.commit).not.toHaveBeenCalled();
+});
+
+it('shows restored locations without using the old withdrawal or confirmation', async () => {
+  const frozen = { ...decision('model_header_choice'), position: 'old', field: 'summary' as const,
+    status: 'frozen' as const, agreement: { withdrawable: true }, proof: { kind: 'summary_column_agreement' } };
+  const client = clientFor([{ planned: true, read_only: true, decisions: [frozen, decision('model_header_choice')] }]);
+  const ready = { ...preview, surface: 'v1', stage: 'ready', source_available: true, request: { ready_revision: revision } };
+  client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
+  render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
+    client={client} onClose={vi.fn()} onOpen={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
+  await screen.findByText(/以下记录仅供查看/);
+  expect(screen.getByText(/第 2 列 · 本方账号 · 原建议/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /撤回.*摘要/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /继续导入/ })).toBeTruthy();
+  expect(client.repreview).not.toHaveBeenCalled();
 });

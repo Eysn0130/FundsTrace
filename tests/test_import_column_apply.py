@@ -774,6 +774,7 @@ def test_replacement_requires_both_actual_files(client, make_case, models, datab
     else:
         change()
         read = staged(client, case, fresh)
+        assert read.json()["error"]["code"] == ("source_missing" if fault == "missing" else "source_changed")
         ask = client.post(url + "/column-decisions", json={"revision": revision, "member_path": cell["member_path"],
                                                             "header_row": cell["header_row"], "field": cell["field"]})
         commit = client.post(url + "/commit", json=body)
@@ -782,3 +783,214 @@ def test_replacement_requires_both_actual_files(client, make_case, models, datab
     assert import_queue.settle(client.app, 10) and len(models[0]) == before
     assert active_sources(case) == [old["import_id"]]
     assert client.get(original).raise_for_status().json()["result"]["source_id"] == old["import_id"]
+
+
+@pytest.mark.parametrize("target", ["original", "replacement"])
+@pytest.mark.parametrize("first", ["poll", "commit"])
+def test_observed_change_retires_the_held_confirmation(client, make_case, database, models, monkeypatch, target, first):
+    from test_cross_source_support import cold_reopen
+    from test_import_column_decision import ready
+
+    case = make_case()
+    old, offer = ready(client, case, models[1])
+    assert complete(client, case, old, ready=True)["result"]["ok"] == 0
+    base = f"/api/v1/cases/{case}/imports"
+    new = client.post(f"{base}/{old['import_id']}/column-decisions/apply", json={
+        "column_decisions": [{"receipt_id": offer["position"], "confirmed_by_user": True}],
+        "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]
+    }).raise_for_status().json()["preview"]
+    assert import_queue.settle(client.app, 10)
+    url = f"{base}/{new['import_id']}"
+    body = {"mode": new["mode"], "mapping": new["mapping"], "ready_revision": new["ready_evidence"]["revision"]}
+    held = client.build_request("POST", url + "/commit", json=body)
+    file = database.DATA_DIR / "uploads" / ((old if target == "original" else new)["import_id"] + ".csv")
+    copy = file.with_suffix(".new")
+    copy.write_bytes(OPEN_DIRECTION.replace(b"SYN-D", b"SYN-X"))
+    copy.replace(file)
+    conflict = staged(client, case, new) if first == "poll" else client.post(url + "/commit", json=body)
+    assert conflict.status_code == 409
+    file.write_bytes(OPEN_DIRECTION)
+    monkeypatch.setattr(import_queue, "_plans", {})
+    cold_reopen(database)
+    reply = client.send(held)
+    if reply.status_code == 200:
+        assert finished(client, case, new["import_id"])["stage"] == "done"
+    assert (reply.status_code, active_sources(case), client.get(f"/api/v1/cases/{case}/flows").json()["total"]) == (
+        409, [old["import_id"]], 0)
+    assert client.post(url + "/commit", json={"mode": new["mode"], "mapping": new["mapping"]}).status_code == 409
+    memory = client.get("/api/v1/import-column-memory").raise_for_status().json()
+    assert repreview(client, case, new, mapping={}).status_code == 409
+    assert client.get("/api/v1/import-column-memory").raise_for_status().json() == memory
+    fresh = repreview(client, case, new).raise_for_status().json()
+    assert fresh["ready_evidence"]["revision"] != body["ready_revision"]
+    assert fresh["automatic"] is False
+    assert active_sources(case) == [old["import_id"]]
+    assert client.post(url + "/commit", json=body).status_code == 409
+    confirmed = {**body, "ready_revision": fresh["ready_evidence"]["revision"]}
+    assert client.post(url + "/commit", json=confirmed).raise_for_status().json()["started"]
+    assert finished(client, case, new["import_id"])["result"]["ok"] == 3
+    assert not client.post(url + "/commit", json=confirmed).raise_for_status().json()["started"]
+    assert active_sources(case) == [new["import_id"]]
+    assert database.q_raw("select currency,cast(amount as varchar) amount from flows where case_id=? order by flows.amount",
+                          [case]) == [{"currency": "CNY", "amount": n} for n in ("3.00", "22.50", "100.25")]
+
+
+@pytest.mark.parametrize("target", ["original", "replacement"])
+def test_unrelated_preview_preserves_read_only_offer(client, make_case, database, models, monkeypatch, target):
+    from test_cross_source_support import cold_reopen
+    from test_decisions_import_queue import COMPLETE
+
+    case = make_case()
+    old, _ = imported_with_a_late_answer(client, case, models[1])
+    base = f"/api/v1/cases/{case}/imports"
+    new = client.post(f"{base}/{old['import_id']}/column-decisions/apply", json={
+        "manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]
+    }).raise_for_status().json()["preview"]
+    assert import_queue.settle(client.app, 10)
+    [offer] = staged(client, case, new).raise_for_status().json()["decisions"]
+    layout = f"{base}/{new['import_id']}/layout-review"
+    lookup = {"revision": new["ready_evidence"]["revision"], "member_path": offer["scope"]["member_path"]}
+    assert client.post(layout, json=lookup).status_code == 200
+    # The column profile is desktop-only. Establish both the normal 404
+    # and the enabled synthetic fixture's 200 before testing revocation.
+    profile = {**lookup, "header_row": 1}
+    assert client.post(layout + "/column-evidence", json=profile).json()["error"]["code"] == "model_trial_disabled"
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    assert client.post(layout + "/column-evidence", json=profile).status_code == 200
+    before = len(models[0])
+    file = database.DATA_DIR / "uploads" / ((old if target == "original" else new)["import_id"] + ".csv")
+    file.unlink()
+    preview(client, case, COMPLETE, "independent.csv")
+    assert import_queue.settle(client.app, 10)
+    changed = staged(client, case, new)
+    assert changed.status_code == 409 and changed.json()["error"]["code"] == "source_missing"
+    file.write_bytes(OPEN_DIRECTION)
+    monkeypatch.setattr(import_queue, "_plans", {})
+    cold_reopen(database)
+    result = staged(client, case, new).raise_for_status().json()
+    assert [(r["position"], r["scope"], r["field"]) for r in result["decisions"]] == [
+        (offer["position"], offer["scope"], "direction")]
+    assert result["read_only"] and result["decisions"][0]["status"] == "suggested"
+    assert result["pending"] == 0
+    assert result["questions"][0]["state"] == "decided"
+    assert client.post(layout, json=lookup).status_code == 409
+    assert client.post(layout + "/column-evidence", json=profile).status_code == 409
+    assert client.post(f"{base}/{new['import_id']}/column-decisions", json={
+        "revision": new["ready_evidence"]["revision"], "member_path": offer["scope"]["member_path"],
+        "header_row": 1, "field": "C3"}).status_code == 409
+    assert repreview(client, case, new, column_decisions=[
+        {"receipt_id": offer["position"], "confirmed_by_user": True}]).status_code == 409
+    assert len(models[0]) == before
+    assert active_sources(case) == [old["import_id"]]
+
+
+@pytest.mark.parametrize("action", ["edit", "commit"])
+def test_expired_manifest_cannot_be_omitted(client, make_case, database, action):
+    from test_decisions_import_queue import COMPLETE
+    from test_import_tasks import expire
+
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION if action == "edit" else COMPLETE)
+    base = f"/api/v1/cases/{case}/imports"
+    iid = view["import_id"]
+    expire(database, iid)
+    body = {"mode": view["mode"], "mapping": view["mapping"]}
+    if action == "edit":
+        body["mapping"] = {**body["mapping"], "direction": "标记"}
+    result = client.post(f"{base}/{iid}/" + ("preview" if action == "edit" else "commit"), json=body)
+    if result.status_code == 200 and action == "commit":
+        assert finished(client, case, iid)["stage"] == "done"
+    assert (result.status_code, client.get(f"/api/v1/cases/{case}/flows").json()["total"]) == (409, 0)
+    [saved] = client.get(base).raise_for_status().json()["items"]
+    assert saved["request"]["ready_revision"] == view["ready_evidence"]["revision"]
+    assert saved["request"]["mapping"] == view["mapping"]
+    echo = {key: saved["request"][key] for key in ("ready_revision", "mode", "mapping")}
+    assert client.post(f"{base}/{iid}/preview", json={**echo, "reference_policy": None}).status_code == 409
+    renewed = client.post(f"{base}/{iid}/preview", json=echo).raise_for_status().json()
+    assert renewed["automatic"] is False
+    assert client.post(f"{base}/{iid}/commit", json=body).status_code == 409
+    assert client.post(f"{base}/{iid}/commit", json=echo).status_code == 409
+    if action == "commit":
+        assert complete(client, case, renewed, ready=True)["result"]["ok"] == 2
+        assert active_sources(case) == [iid]
+
+
+@pytest.mark.parametrize("target", ["original", "replacement"])
+def test_temporary_file_failure_does_not_retire_the_revision(client, make_case, database, models, monkeypatch, target):
+    from app.services import imports
+
+    case = make_case()
+    old, _ = imported_with_a_late_answer(client, case, models[1])
+    base = f"/api/v1/cases/{case}/imports"
+    new = client.post(f"{base}/{old['import_id']}/column-decisions/apply", json={
+        "manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]
+    }).raise_for_status().json()["preview"]
+    assert import_queue.settle(client.app, 10)
+    before = staged(client, case, new).raise_for_status().json()
+    file = database.DATA_DIR / "uploads" / ((old if target == "original" else new)["import_id"] + ".csv")
+    real_open = imports.os.open
+
+    def busy(path, *args, **kwargs):
+        nonlocal skip
+        if path == file:
+            if not skip:
+                raise PermissionError("Synthetic sharing violation")
+            skip -= 1
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as stub:
+        stub.setattr(imports.os, "open", busy)
+        for skip in (0, 1):
+            failed = staged(client, case, new)
+            assert (failed.status_code, failed.json()["error"]["code"]) == (503, "source_unreadable")
+    assert staged(client, case, new).raise_for_status().json() == before
+    [offer] = before["decisions"]
+    assert repreview(client, case, new, column_decisions=[
+        {"receipt_id": offer["position"], "confirmed_by_user": True}]).status_code == 200
+    assert active_sources(case) == [old["import_id"]]
+
+
+def test_unversioned_old_form_can_still_renew_without_a_manifest(client, make_case, database):
+    from app.services import import_ready_evidence
+    from test_import_tasks import expire
+
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION)
+    iid = view["import_id"]
+    [row] = database.q_raw("select request_json from import_sessions where import_id=?", [iid])
+    request = json.loads(row["request_json"])
+    request.pop(import_ready_evidence._KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), iid])
+    expire(database, iid)
+    url = f"/api/v1/cases/{case}/imports/{iid}"
+    renewed = client.post(url + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
+    assert renewed.raise_for_status().json()["ready_evidence"]["revision"] != view["ready_evidence"]["revision"]
+    assert not active_sources(case)
+
+
+def test_registered_source_recovers_only_through_manual_review(client, make_case, database, models):
+    from test_cross_source_support import cold_reopen
+
+    case = make_case()
+    old, offer = imported_with_a_late_answer(client, case, models[1])
+    iid = old["import_id"]
+    # Existing sessions predate the revocation column.
+    database.x("alter table import_sessions drop column revoked_revision")
+    cold_reopen(database)
+    path = database.DATA_DIR / "uploads" / (iid + ".csv")
+    path.unlink()
+    url = f"/api/v1/cases/{case}/imports/{iid}"
+    job = client.get(url).raise_for_status().json()
+    assert job["stage"] == "done" and not job["source_available"]
+    path.write_bytes(OPEN_DIRECTION)
+    cold_reopen(database)
+    assert client.get(url).raise_for_status().json()["result"] == job["result"]
+    history = staged(client, case, old).raise_for_status().json()
+    assert history["read_only"] and history["decisions"] == [offer]
+    assert apply(client, case, old, {"receipt_id": offer["position"], "confirmed_by_user": True}).status_code == 409
+    reviewed = client.post(url + "/column-decisions/apply", json={
+        "manual_review": True, "preview_only": True, "ready_revision": history["revision"]
+    }).raise_for_status().json()
+    assert not reviewed["committed"] and reviewed["preview"]["ready_evidence"]["revision"] != history["revision"]
+    assert active_sources(case) == [iid]
+    assert import_queue.settle(client.app, 10)

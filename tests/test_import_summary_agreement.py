@@ -498,3 +498,40 @@ def test_unfrozen_summary_is_not_a_frozen_withdrawal(client, make_case, measured
     [row] = _offers(client, case, manual)
     assert row["status"] == "frozen" and not row["agreement"].get("withdrawable")
     assert _submit(client, case, manual, offer, rejected_by_user=True).status_code == 422
+
+
+def test_restored_replacement_keeps_the_original_summary_for_inspection_only(
+        client, make_case, measured, models, database, monkeypatch):
+    from test_cross_source_support import cold_reopen
+    from test_decisions_import_queue import COMPLETE
+
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [d] = _offers(client, case, view)
+    old = _submit(client, case, view, d).raise_for_status().json()
+    assert complete(client, case, old, ready=True)["stage"] == "done"
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]}
+    new = client.post(url, json=body).raise_for_status().json()["preview"]
+    [offer] = _offers(client, case, new)
+    assert (offer["field"], offer["column"]) == ("summary", 9)
+    calls = len(models[0])
+    path = imports._path(old["import_id"], ".csv")
+    copy = path.with_suffix(".new")
+    copy.write_bytes(_ledger().replace("货款".encode(), "贷款".encode()))
+    copy.replace(path)
+    assert imports._path(new["import_id"], ".csv").read_bytes() == _ledger()
+    # Observe the conflict through O alone. All N relying on O lose authority.
+    assert staged(client, case, old).status_code == 409
+    preview(client, case, COMPLETE, "independent.csv")
+    assert import_queue.settle(client.app, 10)
+    path.write_bytes(_ledger())
+    monkeypatch.setattr(import_queue, "_plans", {})
+    cold_reopen(database)
+    restored = staged(client, case, new).raise_for_status().json()
+    assert restored["read_only"] and restored["decisions"] == [offer]
+    assert restored["pending"] == 0 and len(models[0]) == calls
+    assert _submit(client, case, new, offer, confirmed_by_user=True).status_code == 409
+    assert active_sources(case) == [old["import_id"]]
+    assert db.q_raw("select currency,count(*) n,sum(amount) total from flows where case_id=? group by currency",
+                    [case]) == [{"currency": "USD", "n": 4, "total": Decimal("11.00")}]

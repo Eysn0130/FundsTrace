@@ -165,17 +165,18 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
       {!!canReopen && <button type="button" className="ft-text-button" disabled={disabled || !!checked.length}
         onClick={() => void flow?.reviewMapping(item.id)}>重新核对字段</button>}
       {!!item.columnsPending && <span className="ft-column-thinking" role="status"><i aria-hidden="true" />正在识别 {item.columnsPending} 个字段</span>}
-      {batch && (!complete || canApply) && <button type="button" className="ft-text-button"
+      {batch && !item.columnHistory && (!complete || canApply) && <button type="button" className="ft-text-button"
         disabled={!allowConfirm} onClick={() => void flow?.confirmColumns(item.id, suggestions.map(row => row.position))}>
         全部确认并预览（{suggestions.length}）</button>}
-      {!!suggestions.length && (!complete || canApply) && <button type="button" className="ft-text-button"
+      {!!suggestions.length && !item.columnHistory && (!complete || canApply) && <button type="button" className="ft-text-button"
         disabled={!allowConfirm || !selected.length} onClick={() => void flow?.confirmColumns(item.id, selected)}>
         {complete ? '确认并预览替换' : '确认所选'}（{selected.length}）</button>}
     </div>
     {!complete && !!checked.length && <p role="status">{selected.length === checked.length
       ? '请先确认所选建议，或取消勾选后按原映射导入。' : '其他工作表有已勾选的建议，请分别确认或取消勾选。'}</p>}
     {item.columnError && <p role="alert">{item.columnError}</p>}
-    {complete && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply
+    {item.columnHistory && <p role="status">原件曾变化或缺失，原字段记录仅供查看。请重新核对字段后再确认。</p>}
+    {complete && !item.columnHistory && !!suggestions.length && <p role="status">本批次尚未采用以下建议。{canApply
       ? '可先预览替换结果，确认导入后才会替换原批次。' : '请在导入记录中核对原件。'}</p>}
     <ImportTable fillToSlot resizable={false} className="ft-mapping-scroll" label="字段映射，可上下左右滚动"
       headings={['原始表头','识别字段','状态']} widths={[234,234,228]}><tbody>
@@ -196,6 +197,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
           <td><ImportCellValue>{column}</ImportCellValue>
             {(regions.length > documents.length || !!suggestions.length || !!query || !!cell) && <small>{location}</small>}</td>
           <td>{suggestions.length ? suggestions.map(row => {
+            if (item.columnHistory) return <span key={row.position}>{fieldNames[row.field]}</span>;
             const id = prefix + row.position;
             return <div className="ft-column-choice" key={id}>
               <input id={id} type="checkbox" aria-describedby={deciding ? undefined : id + '-status'}
@@ -211,7 +213,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               {choose ? <><span className="ft-column-pending">本方户名待核</span><button type="button" className="ft-text-button"
                 aria-label={`改选本方户名，${location}`} onClick={() => onEdit('self_name')}>改选</button></> : '未作本方户名'}
             </span> : suggestions.length ? suggestions.map(row => <div key={row.position} id={prefix + row.position + '-status'} className="ft-column-choice">
-              {row.basis === 'remembered_confirmation' ? '上次确认' : '建议'} · 待确认
+              {item.columnHistory ? '原建议 · 仅供查看' : row.basis === 'remembered_confirmation' ? '上次确认 · 待确认' : '建议 · 待确认'}
             </div>) : cell ? questionStatus(cell) : <span className="ft-status-cell ft-column-choice">
               <ImportIcon name={entries.length ? 'import-circle-check' : 'import-circle'} />
               <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别' : '未映射'}</span>
