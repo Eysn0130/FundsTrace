@@ -207,3 +207,43 @@ def test_joined_amount_veto_covers_both_written_roles_but_not_a_stated_balance()
     for prefix in ("转 账 给 ", "转至：", "汇给", "来自 ", "转自", "付款人", "收款方卡号："):
         assert numbers.ambiguous_amount(prefix + value, account_column=False)
     assert not numbers.ambiguous_amount("余额 " + value, account_column=False)
+
+
+def test_the_last_group_is_not_a_separate_amount_or_a_complete_number_prefix():
+    from app.services.decisions import evidence_trace
+
+    for value in ("6222 0000 1000 000120.01元", "06222 0000 1000 000120元01分",
+                  "６２２２　００００　１０００　１２３４２０．０１元", "6222-0000-1000-12342001分",
+                  "6222 00001000000120.01元"):
+        assert numbers.ambiguous_amount(value, account_column=True)
+        assert numbers.ambiguous_amount("汇给：" + value, account_column=False)
+        assert not numbers.runs(value)
+        assert not evidence_trace._contains(value, "622200001000")
+    separate = "余额 20.01元，汇给：6222 0000 1000 0001 20.01元"
+    assert not numbers.ambiguous_amount(separate, account_column=False)
+    [(left, right, _, key)] = numbers.runs(separate)
+    assert separate[left:right] == "6222 0000 1000 0001" and key == "6222000010000001"
+    assert evidence_trace._contains(separate, key)
+
+
+def test_a_possible_alias_inside_an_amount_cannot_be_refuted_even_with_irregular_groups(monkeypatch):
+    own = {"9999000011112222", "6222000010000001", "6222000030000003123"}
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: own)
+    for alias in own:
+        for start in range(1, len(alias)):
+            for pad in ("", "0"):
+                for separator in (" ", " -", "　－"):
+                    written = pad + alias[:start] + separator + alias[start:] + "20.01元"
+                    assert not numbers.excludes_own(written, own)
+                    assert numbers.names_us(1, None, SimpleNamespace(counterpart=written)) == "blank"
+    assert numbers.excludes_own("6222 0000 2000 0002 20.01元", own)
+
+
+def test_the_projection_alone_cannot_refute_the_original_grouped_payer(monkeypatch):
+    from app.services.decisions import evidence_pair
+
+    payer = "6222 0000 1000 000120.01元"
+    ends = tuple(payer if field == "raw_payer_account" else "" for field in evidence_pair._ENDS)
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: {"6222000010000001"})
+    mirror = SimpleNamespace(counterpart="6222000020000002", way="in", ends=ends)
+    assert numbers.names_us(1, None, mirror) == "blank"

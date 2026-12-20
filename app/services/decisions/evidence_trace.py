@@ -599,7 +599,7 @@ def number_places(case_id, number, name="标出的号码"):
 
 # --- the counterparty question's tools (bound to one row and the place of the number asked about) -----------
 
-_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空"}
+_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空或无法核定"}
 
 
 def _asked_number(case_id, own, place):
@@ -660,7 +660,7 @@ def counterparty_cells(case_id, own, place):
 _COUNTERPARTY_TARGETS = {"counterpart_cells": (), "same_amount_rivals": ("window",), "number_places": ()}
 COUNTERPARTY_DESCRIPTIONS = {
     "counterpart_cells": f"查标出的号码在本案有没有自己的账本；有则列出前后{COUNTER_HORIZON}天内同币种同金额反向的记录，"
-                         "并说明各笔写的对方是本方、别人还是空。",
+                         "并说明各笔写的对方是本方、别人还是无法核定。",
     "same_amount_rivals": "列出本行所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
                           "分本账本、对方账本、其它账本；列表至多12笔可能不全，以计数为准。",
     "number_places": "查标出的号码在本案登记字段和已登记编号格里以什么身份出现、在哪些位置；只给位置和计数。",

@@ -29,14 +29,17 @@ _LABELS = frozenset(table_import._norm(label) for label in (
     *(name for field in ROLES for name in table_import._ALIASES.get(field, ())),
 ))
 
-# A party can be qualified by the kind of holder and the language of
-# the name. Keep those qualifications between the role and its attribute.
+# Retain the owner and the attribute on either side of qualifications.
+# Punctuation may separate alternatives just as a conjunction can. Only
+# holder/language qualifiers may intervene (a party's channel has its own name).
+_EN_PARTY = r"(?:payer|payee|customer|counterparty|cpty|sender|recipient|beneficiary|(?:account|card)?holder)"
+_EN_QUALIFIERS = r"(?:(?:or|and)?(?:individual|company|corporate|legal|english|chinese|full))*"
 _PARTY_NAME = re.compile(
     r"(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
     r"|^单位|[收付]单位|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])"
-    r"(?:个人|单位|机构|中文|英文|中英文)*(?:名称|全称|全名|名字|名)"
-    r"|(?:payer|payee|customer|counterparty|cpty|sender|recipient|beneficiary|holder)s?"
-    r"(?:individual|company|corporate|legal|english|chinese|full)*name")
+    r"(?:(?:或|及|和)?(?:个人|单位|机构|企业|公司|法人|自然人|中文|英文|中英文))*(?:名称|全称|全名|名字|名)"
+    rf"|{_EN_PARTY}s?{_EN_QUALIFIERS}name"
+    rf"|nameof(?:the)?{_EN_QUALIFIERS}{_EN_PARTY}")
 
 # Compound, annotated and split labels need not be valid mapping candidates.
 # Match an identity attribute, not just a side or the word 名称 (渠道名称,

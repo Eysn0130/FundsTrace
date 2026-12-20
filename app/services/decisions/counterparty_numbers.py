@@ -41,7 +41,7 @@ _RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
 # A unit may end a token or introduce another component (20元01分).
 # A word such as 分红 after an account is not a currency unit.
-_AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?[0-9０-９]+"
+_AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?(?P<whole>[0-9０-９]+)"
                      r"(?:[.．][0-9０-９]+|(?=\s*(?:[元圆角分](?!\w)|[元圆角]\s*[0-9０-９]+\s*[角分])))")
 _ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号):?$")
 # The same role statement that can support a number must also veto
@@ -107,27 +107,71 @@ def _valid_day(text):
     return True
 
 
-def ambiguous_amount(text, *, account_column):
-    """An amount occupying an explicit account slot can hide a joined
-    number. With no boundary, neither invent a split nor certify absence."""
-    for match in _AMOUNT.finditer(text or ""):
-        whole = re.split(r"[.．]", match[0])[0].lstrip("+＋－-")
-        if len(whole) < account_keys.ACCOUNT_DIGITS:
-            continue
-        prefix = "".join(account_keys._unwrapped(text[:match.start()]).split())
-        if account_column or _ACCOUNT_LABEL.search(prefix) or any(pattern.search(prefix) for pattern in ROLE.values()):
+def _possible_join(key, tail, own):
+    """Can the boundary at or inside the last group change the party?
+
+    Even an irregular grouping can complete a known alias. For an unknown
+    party, also keep the possibility of a card cut short by the split.
+    Shape can veto a boundary, never prove an identity.
+    """
+    digits = key.lstrip("0")
+    before = len(digits) - tail
+    for item in own:
+        alias = item.lstrip("0")
+        # The short reading itself may be our alias. Dropping it as "own"
+        # would erase the alternative in which more digits belong to it.
+        if alias and before <= len(alias) < len(digits) and digits.startswith(alias):
             return True
-    return False
+    return (not account_keys._CARD_DIGITS.match(digits[:before])
+            and bool(account_keys._CARD_DIGITS.match(digits[:-1])))
+
+
+def _amount_spans(text, *, account_column=False, own=()):
+    """Yield the physical span to withhold and whether a number is unresolved.
+    Never borrow fractional digits from the preceding amount."""
+    previous = 0
+    for match in _AMOUNT.finditer(text):
+        start = last = match.start()
+        # A minus can also separate groups, including after whitespace.
+        if text[last] not in "+＋":
+            while start > previous and (text[start - 1].isdigit() or SEPARATORS.fullmatch(text[start - 1])):
+                start -= 1
+            while start < last and not text[start].isdigit():
+                start += 1
+        previous = match.end()
+        whole = match["whole"]
+        head = text[start:last].rstrip()
+        key = _key(head + whole)
+        # Only an already complete number followed by a distinct amount
+        # can be retained. A terminal group may itself hide a second number.
+        if not key or len(key) < account_keys.ACCOUNT_DIGITS:
+            yield last, match.end(), False
+        elif start == last:
+            prefix = "".join(account_keys._unwrapped(text[:start]).split())
+            explicit = _ACCOUNT_LABEL.search(prefix) or any(pattern.search(prefix) for pattern in ROLE.values())
+            yield start, match.end(), account_column or bool(explicit)
+        elif (not text[last - 1].isspace() or not head[-1].isdigit() or not account_keys.identifier_shape(head)
+              or len(whole) >= account_keys.ACCOUNT_DIGITS or _possible_join(key, len(whole), own)):
+            yield start, match.end(), True
+        else:
+            yield last, match.end(), False
+
+
+def ambiguous_amount(text, *, account_column, own=()):
+    """A grouped span or an explicit account slot can hide a joined number."""
+    return any(uncertain for _, _, uncertain in _amount_spans(text or "", account_column=account_column, own=own))
 
 
 def runs(text, identity_cards=True):
     """The complete numbers written in one cell's text: ``[(start, end, kind, key)]``. ``identity_cards``
     False keeps runs shaped as identity card numbers (an account or card column's own value)."""
     found = []
-    # A decimal or unit-bearing amount is a separate token, even when
-    # separated only by spaces used also inside a grouped card.
-    # Keep every original character offset for the dossier and citations.
-    text = _AMOUNT.sub(lambda m: "，" * len(m[0]), text or "")
+    # Neither an amount nor a possible fragment of its adjoining account
+    # is a complete number. Preserve the offsets of independent spans.
+    masked = list(text or "")
+    for start, end, _ in _amount_spans(text or ""):
+        masked[start:end] = "，" * (end - start)
+    text = "".join(masked)
     for match in _RUN.finditer(text):
         # A visible tail of a masked account (or a piece of a longer serial) is not a complete number.
         left, right = match.span()
@@ -304,7 +348,7 @@ def _from_original(case_id, original, own, *, holder=""):
     if read is None:
         return None
     cells = [(column, value) for column, _heading, value in raw]
-    if any(ambiguous_amount(text, account_column=role == NUMBER_COLUMN)
+    if any(ambiguous_amount(text, account_column=role == NUMBER_COLUMN, own=own)
            for column, text in cells if (role := read(column)) and isinstance(text, str)):
         return None
     return numbers_in(cells, read, own, lambda key: reused(case_id, key, holder=holder))
@@ -327,20 +371,37 @@ def ledger_key(case_id, number):
     return next(iter(named), None)
 
 
+def excludes_own(value, own):
+    """Refuting an alias requires both the whole cell and every complete span."""
+    from .. import trace_review
+
+    if not own or account_keys.unusable_identifier(value) or ambiguous_amount(value, account_column=True, own=own):
+        return False
+    candidates = {value}
+    for start, end, _, _ in runs(value, identity_cards=False):
+        span = value[start:end]
+        if multiple_accounts(span):
+            return False
+        candidates.add(span)
+    return all(trace_review._identifier_match(candidate, alias) == "other" for candidate in candidates for alias in own)
+
+
 def names_us(case_id, record, mirror):
     """What the other ledger's matching row writes as its other end: "us" (the record's own account or one
     of its spellings or cards), "blank" (nothing usable) or "other". "other" contradicts the claim."""
     written = getattr(mirror, "counterpart", "") or ""
     if account_keys.unusable_identifier(written):
         return "blank"
-    key = _key(written)
-    if not key or key not in own_numbers(case_id, record):
-        return "other"
-    if getattr(mirror, "ends", ()):
+    own = own_numbers(case_id, record)
+    raw = written
+    has_original = bool(getattr(mirror, "ends", ()))
+    if has_original:
         from . import evidence_trace
 
-        # The projection can say "us" solely because of a user's same-payment answer.
         raw = evidence_trace._raw(mirror, "raw_payer_account" if mirror.way == "in" else "raw_payee_account")
-        if _key(raw or "") not in own_numbers(case_id, record, originals_only=True):
-            return "blank"
+    if _key(written) not in own:
+        return "other" if all(excludes_own(value, own) for value in {written, raw}) else "blank"
+    # The projection can say "us" solely because of a user's same-payment answer.
+    if has_original and _key(raw) not in own_numbers(case_id, record, originals_only=True):
+        return "blank"
     return "us"
