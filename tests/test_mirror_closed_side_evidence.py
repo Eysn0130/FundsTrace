@@ -78,7 +78,7 @@ def test_cold_open_rechecks_an_old_fold_carried_by_an_available_balance(client, 
     assert counted(client, cid) == (12, [{"currency": "CNY", "amount": "1208.00"}], 0)
     _check_pairs(peers(client, cid), cell, False)
     assert database.q("select policy from mirror_state where case_id=?", [cid]) == [
-        {"policy": "ledger-mirror-pairs-v40"}]
+        {"policy": "ledger-mirror-pairs-v41"}]
 
 
 def test_net_zero_gap_in_open_book_needs_every_intervening_movement(client, database, make_case):
