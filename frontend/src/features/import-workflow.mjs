@@ -40,7 +40,7 @@ export function hasFixedPdfLayout(preview) {
 // the bound source and verifies the decision before it changes the mapping.
 function verifiedSummary(row) {
   return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
-    && row.gate?.material_version === 'import-column-use-v10' && row.agreement?.admitted === true
+    && row.gate?.material_version === 'import-column-use-v11' && row.agreement?.admitted === true
     && row.gate.threshold_basis === 'summary_column_holdout' && /^[0-9a-f]{64}$/.test(row.gate.measurement_sha256)
     && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
 }
