@@ -39,7 +39,8 @@ from .evidence import Unavailable as EvidenceUnavailable
 # early text answer are asked under the answer schema without tools, and the seen records may be named by handle.
 # v3: only evidence spends a read, no call survives withdrawal, and a host failure stays retryable.
 # v4: show the checked first answers, trigger and blind vote only during investigation.
-VERSION = "investigate-v4"
+# v5: discard mixed submissions after evidence and require a fresh constrained final answer.
+VERSION = "investigate-v5"
 # Codes for an investigation that ends without an answer; all mean the item was
 # not investigated to its end (未查完) unless the tool said the question is stale.
 REASONS = frozenset({"investigation_reply_invalid", "investigation_mixed_turn", "investigation_unserved", "investigation_timeout",

@@ -115,6 +115,10 @@ class TerminalFailure(ValueError):
         self.stage = stage
 
 
+class MixedSubmission(TerminalFailure):
+    """A complete stream attempted a final call with text. Neither part is a proposal."""
+
+
 def proposal(text):
     text = text.strip()
     fence = _FENCE.fullmatch(text)
@@ -703,6 +707,11 @@ def _chat_terminal(raw):
         return proposal("".join(parts))
     if finish == "tool_calls" and names:
         if "".join(parts).strip():
+            if "".join(names) == _PRODUCT_PREFIX + SUBMIT:
+                # Retain strict framing, ID and single-call validation. Never
+                # return the arguments or the text to the caller as an answer.
+                _witness_call("".join(names), call_id, "".join(arguments))
+                raise MixedSubmission("native_stream_rejected")
             raise TerminalFailure("native_stream_rejected")
         return _witness_call("".join(names), call_id, "".join(arguments))
     raise ValueError("Unexpected chat terminal state")

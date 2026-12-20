@@ -351,6 +351,8 @@ class _ReviewExchange:
             entry.update(tools_withdrawn=True, withdrawn_because=withdrawn)
         if withdrawn == "early_answer":
             entry["early_answer"] = {key: self.requests[-1][key] for key in ("forwarded_sha256", "response_sha256")}
+            if self.requests[-1].get("mixed_submission"):
+                entry["early_answer"]["rejected"] = "mixed_submission"
             self.requests[-1] = entry
         else:
             self.requests.append(entry)
@@ -392,6 +394,13 @@ class _ReviewExchange:
         except wire.TerminalFailure as exc:
             if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"
                     and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
+                return body, None
+            if (isinstance(exc, wire.MixedSubmission) and self.submit is not None and self.tools_forwarded
+                    and approved.get("tools") and self.answer_schema is not None
+                    and self.provider.answer_format == "json_schema"):
+                # A rejected hand-in gets the existing one tool-free final turn.
+                # No evidence tool is replayed and no rejected content is forwarded.
+                entry["mixed_submission"] = True
                 return body, None
             self.terminal_failure = exc.stage
             raise
