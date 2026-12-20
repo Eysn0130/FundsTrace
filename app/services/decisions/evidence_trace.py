@@ -525,10 +525,11 @@ def _contains(text, key):
 
     if not isinstance(text, str):
         return False
-    # A space before an amount can also be a grouping character in a
-    # card. Check the same spans as the role question before folding it.
-    if key.isdigit() and any(run[3] == key for run in counterparty_numbers.runs(text, identity_cards=False)):
-        return True
+    # For numeric accounts the original spans decide both matches and
+    # misses. Folding spaces again could attach an amount to a number.
+    if key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS:
+        return any(found == key and not counterparty_numbers.multiple_accounts(text[start:end])
+                   for start, end, _, found in counterparty_numbers.runs(text, identity_cards=False))
     plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
     start = plain.find(key)
     while start >= 0:
@@ -543,10 +544,18 @@ def _contains(text, key):
 def number_occurrences(case_id, number):
     """All registered places and their roles, before the tool's display limit."""
     from ... import account_keys, db
+    from . import counterparty_numbers
 
     key = account_keys.spelling_key(number)
     if key is None:
         raise Unavailable("binding_invalid")
+
+    def account_cell(value):
+        if account_keys.spelling_key(value) == key:
+            return not (key.isdigit() and counterparty_numbers.multiple_accounts(value))
+        # A complete span in a composite cell is a lookup location only.
+        return key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS and _contains(value, key)
+
     columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
     where = " or ".join([_SIEVE_ACCOUNT.format("f." + column) for column, _label, _group in _PLACES_ACCOUNTS]
                         + [_SIEVE_TEXT.format("f." + column) for column, _label in _PLACES_TEXT])
@@ -555,12 +564,13 @@ def number_occurrences(case_id, number):
     places = []
     for row in rows:
         here = (row["source_id"], int(row["record_no"]))
-        own = account_keys.spelling_key(row["raw_self_account"]) == key
+        own = account_cell(row["raw_self_account"])
         for column, label, group in _PLACES_ACCOUNTS:
-            if account_keys.spelling_key(row[column]) != key or group == "end" and own:
+            if group == "end" and own:
                 # A payer or payee side that is the own account is counted once, as the own side.
                 continue
-            places.append(((*here, label), group))
+            if account_cell(row[column]):
+                places.append(((*here, label), group))
         places += [((*here, label), "text") for column, label in _PLACES_TEXT if _contains(row[column], key)]
     places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
                for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])

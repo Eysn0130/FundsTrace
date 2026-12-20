@@ -12,8 +12,12 @@ from test_formula_results import _workbook
 from test_official_review_tools import agent_review, calls, gate
 
 
+_COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
+                   pytest.param("Beneficiary Name", id="beneficiary")]
+
+
 @pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人",
-                                     "汇款人全称", "收款人英文全称"])
+                                     "汇款人全称", "收款人英文全称", *_COMPOUND_NAMES])
 def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(client, make_case, models, heading):
     seen, rule = models
     rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
@@ -81,7 +85,9 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
               "交易方证件号码", "商户代码", "From-Name（备选）", "Recipient Name", "ＣＰＴＹ＿ＡＣＣＴ",
               "Self Account Holder Name", "Counterparty Card No.", "Payer Bank Account Number",
               "Sender Identity Document Number", "Account Identifier", "收 款 人／全称（备选）",
-              "对方帐户／持有人", "付款方全称", "Payee Full Name"]
+              "对方帐户／持有人", "付款方全称", "Payee Full Name",
+              "付款人（个人）中文全名", "收款方（个人/单位）英文名称", "汇款人（单位）名称",
+              "Beneficiary’s Full Name", "Beneficiary (Company) Name"]
     columns = [import_columns.Column(1, "标记", ("J",), None)]
     columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
     packet = import_queue._question(1, columns, ("direction",), 1, [2])
@@ -102,7 +108,7 @@ def _wide(private="对手单位名称"):
 
 
 @pytest.mark.parametrize("heading", ["对手单位名称", "收款人全称", "对方账户持有人",
-                                     "汇款人全称", "收款人英文全称"])
+                                     "汇款人全称", "收款人英文全称", *_COMPOUND_NAMES])
 def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, make_case, runtime, heading):
     class Inspector(Answers):
         def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
@@ -284,7 +290,7 @@ def test_optional_note_waits_for_an_unreadable_status_only_if_every_row_is_block
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").raise_for_status().content == raw
 
 
-@pytest.mark.parametrize("heading", ["对方名称", "汇款人全称", "收款人英文全称"])
+@pytest.mark.parametrize("heading", ["对方名称", "汇款人全称", "收款人英文全称", *_COMPOUND_NAMES])
 def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_neighbours(
         client, make_case, runtime, heading):
     class Inspector(Answers):
@@ -359,3 +365,27 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
     assert not staged(client, case, view).raise_for_status().json()["decisions"]
     assert db.q_raw("select reason from model_attempts where case_id=? and position like '%:c3'", [case]) == [
         {"reason": "investigation_tool_failed"}]
+
+
+def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime):
+    from test_official_review_transport import _model, _reply
+
+    def vote(choice):
+        body = {"usage": {"input_tokens": 100, "output_tokens": 0},
+                "answers": {"choice": {"choice": choice, "confidence": .98}}}
+        return _reply(json.dumps(body).encode(), mime="application/json")
+
+    data = "交易时间,交易金额,标记,账号,收款人（单位）全称,Beneficiary Name\n" + "".join(
+        f"2026-01-01 10:0{i}:00,{i}.00,J,SYN-A,SYN-CN-{i},SYN-EN-{i}\n" for i in range(1, 9))
+    replies = [gate.says({"choice": "NONE"}), calls("column_profile", {"column": 3}), gate.says({"answer": "NONE"})]
+    with (gate._model([vote("direction")]) as (one, first), gate._model([vote("NEW")]) as (two, second),
+          _model(replies, {"d1-2b": ("127.0.0.1", one), "d3-nano": ("127.0.0.1", two)}) as (provider, seen)):
+        runtime(provider)
+        preview(client, make_case(), data.encode())
+        assert import_queue.settle(client.app, 15)
+        assert len(first.raw) == 1 and first.raw == second.raw
+        assert len(seen) == 3 and provider.official_review_receipt
+        assert 'R2C3="J"' in first[0]["state"]
+        for packet in [*first.raw, *second.raw, *seen.raw]:
+            body = json.dumps(json.loads(packet), ensure_ascii=False)
+            assert all(word not in body for word in ("收款人（单位）全称", "Beneficiary Name", "SYN-CN-", "SYN-EN-"))
