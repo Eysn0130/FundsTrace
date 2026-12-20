@@ -2,7 +2,7 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { RereadStatus } from '../../../contracts/api-v1';
+import type { RereadRevertRequest, RereadStatus } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status?: number, public failureKind?: string) { super(message); }
@@ -121,8 +121,16 @@ export const api = {
     request<ImportJob>(`${casePath(id)}/imports/${encodeURIComponent(importId)}`, { signal }),
   importSourceMetadata: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<ImportSourceMetadata>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/metadata`, { signal }),
-  withdrawImportSource: (id: string, sourceId: string, batchId: string, signal?: AbortSignal) =>
-    request<WithdrawnImport>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/operation?${new URLSearchParams({ expected_batch_id: batchId })}`, { method: 'DELETE', signal }),
+  withdrawImportSource: (id: string, sourceId: string, batchId: string, signal?: AbortSignal, operationId?: string) =>
+    request<WithdrawnImport>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/operation?${new URLSearchParams({ expected_batch_id: batchId })}`,
+      { method: 'DELETE', signal, headers: operationId ? { 'X-FundsTrace-Withdrawal': operationId } : undefined }),
+  withdrawalStatus: async (caseId: string, batchId: string, operationId: string, sourceId: string | undefined, signal: AbortSignal) => {
+    const query = new URLSearchParams({ case_id: caseId, operation_id: operationId, ...(sourceId ? { source_id: sourceId } : {}) });
+    const response = await fetch(`/api/batches/${encodeURIComponent(batchId)}/withdrawal?${query}`, { signal });
+    if (!response.ok) throw new Error('撤回结果暂时无法核对。');
+    return await response.json() as { state: string; case_id?: string; batch_id?: string; source_id?: string | null;
+      operation_id?: string; batch_active?: boolean; analysis_revision?: string };
+  },
   imports: (id: string, signal?: AbortSignal, importId?: string) =>
     request<ImportSessionList>(`${casePath(id)}/imports?${importId === undefined ? 'limit=100' : 'import_id=' + encodeURIComponent(importId)}`, { signal }),
   importRecords: (id: string, sourceId: string, page = 1, signal?: AbortSignal, memberPath?: string, sourceRow?: number, pdfPage?: number) =>
@@ -161,12 +169,15 @@ export const api = {
     download(`${reportPath(id, source.sourceId)}/document?${reportQuery(source, 20)}`, source.filename, signal),
   cleanup: (id: string, dryRun = true, signal?: AbortSignal) => request<CleanupResult>(`${casePath(id)}/imports/cleanup`, { ...json({ dry_run: dryRun }), signal }),
   reread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread`, { signal }),
-  revertReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/revert`, { method: 'POST', signal }),
+  revertReread: (id: string, expectedRevision: string, signal?: AbortSignal) =>
+    request<RereadStatus>(`${casePath(id)}/reread/revert`, {
+      ...json({ expected_revision: expectedRevision } satisfies RereadRevertRequest), signal,
+    }),
   applyReread: (id: string, signal?: AbortSignal, options?: { forceLarge?: boolean }) =>
     request<RereadStatus>(`${casePath(id)}/reread/apply`, { ...json({ force_large: options?.forceLarge === true }), signal }),
   reviewRereadSource: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

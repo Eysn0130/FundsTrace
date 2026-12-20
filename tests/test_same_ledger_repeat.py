@@ -12,6 +12,7 @@ import json
 import pytest
 
 from app import db, same_ledger_repeat as repeat
+from test_upgrade_reread import revert_current
 from test_folder_evidence import accepted
 from test_identity_dedup_p0 import _commit, _flows, _send, _table
 from test_mirror_pending_groups import export_import
@@ -1001,7 +1002,7 @@ def test_an_upgrade_restores_the_second_movement_and_keeps_the_former_receipt(cl
     assert len(successors) == 2
     assert referenced() == [str(row["id"]) for row in successors]
     assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00", "1000.00", "50.00"]
-    reverted = client.post(f"/api/v1/cases/{case_id}/reread/revert")
+    reverted = revert_current(client, case_id)
     assert reverted.status_code == 200, reverted.text
     assert referenced() == [old_id]
     assert _paid(client, case_id) == (3, "1150.00", [])
@@ -1157,7 +1158,7 @@ def test_v1_minute_repeat_keeps_its_receipt_through_package_reread_and_revert(cl
     assert _paid(client, cid) == (4, "1250.00", [])
     assert _paid(client, restored) == (3, "1150.00", [])
     assert saved_receipt(client, cid, view["import_id"]) == receipt
-    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    reverted = revert_current(client, cid)
     assert reverted.status_code == 200, reverted.text
     assert _paid(client, cid) == (3, "1150.00", [])
     assert _records(cid, view["import_id"]) == prior
@@ -1274,7 +1275,7 @@ def test_revert_does_not_add_another_canvases_copy_of_a_folded_flow(client, make
     }).raise_for_status()
     expected[unsaved] = ([str(b)], [b])
     cold_reopen(db)
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     cold_reopen(db)
     assert {c: contents(c) for c in expected} == expected
 

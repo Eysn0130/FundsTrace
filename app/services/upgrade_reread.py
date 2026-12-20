@@ -1757,11 +1757,13 @@ def status(case_id):
         if state == "review" and not review:
             message = REVIEWED  # the user went through every original the write held
             rereadable = len(_eligible(case_id))  # what "完成重读" reads again
+        can_revert = state == "current" and blocked is None
         return {"case_id": str(case_id), "generation": REREAD_GENERATION, "state": state,
                 "progress": {"done": row.get("progress_done", 0), "total": row.get("progress_total", 0)}
                 if state in ("running", "pending") else None,
                 "summary": summary, "message": message,
-                "revert_available": state == "current" and blocked is None, "revert_blocked": blocked,
+                "revert_available": can_revert, "revert_blocked": blocked,
+                "revert_revision": row["write_revision"] if can_revert else None,
                 "needs_review": review, "large": _large(case_id), "rereadable": rereadable,
                 "restoring": bool(row.get("restore_due"))}
 
@@ -1849,7 +1851,7 @@ def _summary_text(summary):
     return text
 
 
-def revert(case_id):
+def revert(case_id, *, expected_revision):
     """Restore the previous revision exactly, atomically, while the case has not been written since."""
     from . import imports
     with db.memory_headroom("upgrade_reread_revert", relieve=True), _rolled_back_cleanly(), db.import_transaction():
@@ -1857,6 +1859,10 @@ def revert(case_id):
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
+        # Reapplying the same generation and appending a restored original
+        # both issue a fresh write revision, even with the same snapshot.
+        if not expected_revision or expected_revision != row.get("write_revision"):
+            raise ServiceError(409, "reread_revision_changed", "重读修订已变化，请刷新导入记录并重新确认。")
         if reason := _blocked(case_id, row):
             raise ServiceError(409, "reread_revert_blocked", reason)
         directory = Path(row["snapshot_dir"])

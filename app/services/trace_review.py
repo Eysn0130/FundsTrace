@@ -28,7 +28,7 @@ class Review:
     anchor_id: int
     revision: str
     flow_ids: frozenset[int]
-    canvas_membership: str | None
+    canvas_membership: str
     directions: tuple[frozenset[int], frozenset[int]]
     trace_cards: dict = field(default_factory=dict)
     limited_principal_targets: frozenset[int] = frozenset()
@@ -50,7 +50,7 @@ def canvas_membership(case_id, canvas_id):
         [case_id, canvas_id])[0]["membership_digest"]
 
 
-def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, membership=None, trace_cards=None,
+def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, membership, trace_cards=None,
            limited_principal_targets=()):
     while len(_reviews) >= _MAX_OPEN:
         del _reviews[next(iter(_reviews))]
@@ -72,7 +72,7 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
         raise HTTPException(409, "流水来源或关联已更新，请重新打开核对")
     if canvas_id and not db.q_raw("select 1 from canvases where case_id=? and id=?", [case_id, canvas_id]):
         raise HTTPException(409, "核对画布已失效，请重新打开核对")
-    if review.canvas_membership is not None and canvas_membership(case_id, canvas_id) != review.canvas_membership:
+    if canvas_membership(case_id, canvas_id) != review.canvas_membership:
         raise HTTPException(409, "图谱上的关系成员已更新，请重新打开核对")
     # No time limit (F30): while the case, its sources and the canvas are as
     # the review read them, the review stays usable, however long it was open.
@@ -98,7 +98,7 @@ def pair_receipt(token, case_id, canvas_id, anchor_id, card):
     pair = card["review"]["pair"]
     if (not receipt or receipt["analysis_revision"] != card["analysis_revision"]
             or receipt["prior_revision"] != previous.revision
-            or previous.canvas_membership is not None and previous.canvas_membership != canvas_membership(case_id, canvas_id)):
+            or previous.canvas_membership != canvas_membership(case_id, canvas_id)):
         return None
     if receipt.get("kind") == "mirror_pair":
         # A two-ledger fold is not a confirmed economic event. Bridge the
@@ -1361,9 +1361,13 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
     directional_funds = _lines(case_id, forward, reverse)
 
     cards = _cards(rows, payer, payee)
+    # Bind the card to the whole canvas under the opening read lock. The
+    # anchor itself may be a ledger row that has never been on this canvas.
+    membership = canvas_membership(case_id, canvas_id)
     token = _issue(case_id, canvas_id, anchor_id, first["analysis_revision"], rows, forward, reverse,
-                   trace_cards=suggestions, limited_principal_targets=limited_principal_targets)
+                   membership=membership, trace_cards=suggestions, limited_principal_targets=limited_principal_targets)
     return {**{key: value for key, value in first.items() if key != "_own_entry"},
+            "membership_digest": membership,
             "anchor": {**anchor, "id": str(anchor_id)},
             "rows": _wire_rows(rows),
             "ordering": {"status": "partial" if reasons else "ok", "reasons": sorted(reasons)},

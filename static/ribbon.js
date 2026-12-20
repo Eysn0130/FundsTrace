@@ -66,6 +66,7 @@
       }
       dismiss();
     }, true);
+    return dismiss;
   }
 
   function mount(doc = root.document) {
@@ -83,8 +84,8 @@
     const panelContainer = doc.getElementById('ribbonPanels');
     const tabbar = doc.getElementById('ribbonTabs')?.parentElement;
     const toolbarHost = toolbar.parentElement;
-    mountHints(doc);
-    const status = { tab: 'common', collapsed: false, selectionCount: 0, edgeSelectionCount: 0, busy: false, cameraReady:false };
+    const dismissHint = mountHints(doc);
+    const status = { tab: 'common', collapsed: false, selectionCount: 0, edgeSelectionCount: 0, busy: false, cameraReady:false, retryReason: '' };
     const commandOverrides = new Map();
     const mixedOptions = new WeakMap(), mixedTitles = new WeakMap();
     let toolbarWidth = null;
@@ -319,28 +320,39 @@
           allowed=allowed&&(singleNode||singleEdge);
           const label=singleNode?'查看账户详情':singleEdge?'查看资金流向':'查看详情';
           node.setAttribute('aria-label',label);
-          node.title=status.busy?'画布更新中，稍后查看详情':singleNode||singleEdge
-            ?`${label}；聚焦画布后按 Enter`:'先选择一个节点或一条关系';
+          node.title = status.retryReason || (status.busy ? '画布更新中，稍后查看详情' :
+            singleNode || singleEdge ? `${label}；聚焦画布后按 Enter` : '先选择一个节点或一条关系');
         }
-        const busy = status.busy && command !== 'toggleSidebar' && command !== 'focusCanvas' &&
-          !(status.cameraReady && cameraCommands.has(command));
-        const disabled = busy || !allowed;
+        const blocked = command !== 'toggleSidebar' && command !== 'focusCanvas' &&
+          (!!status.retryReason || (status.busy && !(status.cameraReady && cameraCommands.has(command))));
+        const disabled = blocked || !allowed;
         // Menu items remain arrow-reachable so the precondition can be read.
         if (node.getAttribute('role') === 'menuitem') node.setAttribute('aria-disabled', String(disabled));
         else node.disabled = disabled;
         const requirement = command === 'addToGroup' && status.selectionCount ? '请先新建分组' : requirements[command];
-        if (requirement) node.setAttribute('aria-description', disabled ? (busy ? '画布正在更新' : requirement) : '');
+        if (requirement || cameraCommands.has(command)) {
+          node.setAttribute('aria-description', blocked ? status.retryReason || '画布正在更新' : !allowed ? requirement || '' : '');
+        }
       }
       const output = doc.getElementById('ribbonSelectionStatus');
       if (output) {
-        const message = status.busy ? '正在更新画布…' : status.selectionCount ? `已选 ${status.selectionCount} 个节点` :
-          status.edgeSelectionCount ? `已选 ${status.edgeSelectionCount} 条关系` : '';
-        if (output.textContent !== message) output.textContent = output.title = message;
+        const message = status.retryReason ? '等待重试' : status.busy ? '正在更新画布…' :
+          status.selectionCount ? `已选 ${status.selectionCount} 个节点` : status.edgeSelectionCount ? `已选 ${status.edgeSelectionCount} 条关系` : '';
+        if (output.textContent !== message) output.textContent = message;
+        const title = status.retryReason || message;
+        if (output.title !== title) output.title = title;
       }
     }
     function setStatus(values = {}) {
       if ('selectionCount' in values) status.selectionCount = Math.max(0, Number(values.selectionCount) || 0);
       if ('edgeSelectionCount' in values) status.edgeSelectionCount = Math.max(0, Number(values.edgeSelectionCount) || 0);
+      if ('retryReason' in values && status.retryReason !== values.retryReason) {
+        dismissHint?.();
+        status.retryReason = values.retryReason;
+        for (const id of ['btnCanvasSave', 'btnUndo', 'btnRedo']) {
+          doc.getElementById(id)?.setAttribute('aria-description', status.retryReason);
+        }
+      }
       if ('busy' in values) status.busy = Boolean(values.busy);
       if ('cameraReady' in values) status.cameraReady=Boolean(values.cameraReady);
       refreshAvailability();

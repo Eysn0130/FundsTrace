@@ -20,12 +20,14 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `POST /cases/{case_id}/imports/{import_id}/preview` | `RepreviewRequest`，`mode/mapping` | `ImportPreview` |
 | `POST /cases/{case_id}/imports/{import_id}/commit` | `CommitRequest` | `CommitStarted`，`started` |
 | `GET /cases/{case_id}/imports/{import_id}` | 无 | `ImportJob`，进度、结果或安全错误提示 |
-| `GET /cases/{case_id}/reread` | 无 | `RereadStatus`：升级后重读（P5）的状态、进度、按原行与币种的变化摘要、需要重新预览的原件、能否退回 |
-| `POST /cases/{case_id}/reread/revert` | 无 | `RereadStatus`；恢复上一修订，案件重读后又被写入或程序已再次更新时 409 `reread_revert_blocked` |
+| `GET /cases/{case_id}/reread` | 无 | `RereadStatus` 提供重读状态、进度、按原行与币种的变化摘要、待预览原件，以及可退回时本次写入的 `revert_revision` |
+| `POST /cases/{case_id}/reread/revert` | `RereadRevertRequest` 必填 `expected_revision` | 返回 `RereadStatus`。同一代重读的修订已变化时返回 409 `reread_revision_changed`。其他写入、画布成员变化或程序更新仍按 `reread_revert_blocked` 处理 |
 | `POST /cases/{case_id}/reread/apply` | 可选 `RereadApplyRequest`（`force_large`） | `RereadStatus`；按当前版本重新重读，只能从退回、排队、失败、需要核对、大案件等待、等待导入状态发起，含用户退回过的代次；后台忙时 `queued=true`，后台这一轮会接着读它；有导入进行中时 409；超过案件包成员上限的大案件不带 `force_large=true` 时 409 `reread_deferred` |
 | `POST /cases/{case_id}/reread/sources/{source_id}/preview` | 无 | `ImportPreview`；重读留下待核对的原件按“没有旧登记的全新上传”预览，得到用户自己的普通导入会话（出现在导入记录、按主账号勾选、走历史复核、中断后按 F45 重做）；确认提交时在同一写入事务里撤回旧登记，画布引用和认定按原行迁到新登记 |
 
 表中路径均追加在 `/api/v1` 后。契约完整字段见 [OpenAPI](../contracts/openapi-v1.json) 和由同一 schema 生成的 [TypeScript](../contracts/api-v1.d.ts)。
+
+从 0.2.1 起，退回必须使用确认时所见的案件和 `revert_revision`。该标识只在本次重读可退回时提供。确认请求的 `expected_revision` 为该标识原值，须由 32 位小写十六进制字符组成。无请求体、缺少标识或格式错误时返回 422 `invalid_request`，不改动案件。旧客户端需先升级，再读取重读状态，请用户重新确认。遇到 409 后不能用下一次读取的标识自动重试。退回后重新应用、恢复原件后追加重读都会产生新修订，同代次或金额相同也要重新确认。
 
 ## 无损数据与分页
 

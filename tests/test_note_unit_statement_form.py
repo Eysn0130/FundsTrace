@@ -577,7 +577,7 @@ def test_the_unit_reading_rereads_once_or_waits_for_in_place_confirmation(client
     cold_reopen(database)
     assert amounts() == after
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    restored = client.post(base + "/reread/revert")
+    restored = client.post(base + "/reread/revert", json={"expected_revision": state["revert_revision"]})
     assert restored.status_code == 200, restored.text
     assert amounts() == before
 

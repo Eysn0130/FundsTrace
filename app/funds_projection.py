@@ -646,7 +646,7 @@ def from_rows(case_id, rows):
         if flow_id is not None and (row.get("case_id") is None or _selected_id(row["case_id"]) == case_id):
             selected.setdefault(flow_id, row)
     grouped = {}
-    with db._lock:
+    with db.read_lock():
         ids = sorted(selected)
         for start in range(0, len(ids), CHUNK):
             query = cte("select * from flows where case_id=? and id in (select unnest(?::bigint[]))")
