@@ -985,7 +985,7 @@ def untimed_records(rows):
             yield details["row"]
 
 
-def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None):
+def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, same_side=None, pending=None):
     """For each (account, currency, start, end) of ``spans``: whether the account's own ledger in that
     currency chains by its balances, record by record, in the order of the records' own times, from the
     nearest record before ``start`` to the nearest after ``end`` (P0-M v21, ruling of 2026-12-11: W5, closed
@@ -995,29 +995,72 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
     left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
     one another ledger exposes despite the balances closing."""
-    from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
+    closes, _ = _window_checks(case_id, by_ledger, account_claims=account_claims, same_side=same_side,
+                               pending=pending)
+    # Only the three-day rule has separately identified the two original
+    # postings. Reserve both slots for this span without removing either.
+    return [closes(span, reserved=named_pairs[i // 2] if named_pairs else ()) for i, span in enumerate(spans)]
+
+
+def _window_checks(case_id, by_ledger, *, account_claims=None, same_side=None, pending=None):
+    """Index once for W5 and for the interior run of an otherwise open ledger."""
+    from bisect import bisect_left, bisect_right
+    from . import mirror_pairs
+
     timelines, intervals, undated, withheld, reach = _movement_index(
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
-    answers = []
-    for index, (account, currency, start, end) in enumerate(spans):
+    if pending is None:
+        pending = mirror_pairs._unresolved_movements(case_id)
+    if str(pending.case_id) != str(case_id):
+        raise ValueError("Pending movements belong to another case")
+
+    # A different offset can place an in-window posting beyond even the
+    # nearest wall-clock neighbour. Count the complete written intervals
+    # on the comparison clock, independently of the wall slice.
+    periods = defaultdict(list)
+    for (account, unit), (_, ledger) in timelines.items():
+        digest = account_key(account)
+        for row in ledger:
+            low, high = reach(row)
+            start = mirror_pairs._clock(row)
+            periods[digest, unit, row["trade_time_utc"] is not None].append(
+                (start, mirror_pairs._clamped(start, high - low)))
+    posted = mirror_pairs._movement_counts(periods)
+
+    def closes(span, *, members=None, reserved=(), peer=None):
+        account, currency, start, end = span
         key = account, currency
         clocks, ordered = timelines.get(key, ([], []))
         first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if key in undated or first == 0 or last == len(clocks):
-            answers.append(False)
-            continue
-        before = bisect_left(clocks, clocks[first - 1])
-        beyond = bisect_right(clocks, clocks[last])
-        rows = ordered[before:beyond]
-        # The three-day rule has separately verified the two original IDs by
-        # number. Reserve both slots for this span only: neither can cover
-        # another movement. Both remain in the balance chain.
-        reserved = named_pairs[index // 2] if named_pairs else ()
-        answers.append(not any(row["id"] in withheld for row in rows)
-                       and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
-                       and not _missing_movements(key, start, end, rows, intervals, reserved))
-    return answers
+        if key in undated or first == last:
+            return False
+        sample = ordered[first]
+        offset = sample["trade_time"] - mirror_pairs._clock(sample)
+        window = (currency, sample["trade_time_utc"] is not None,
+                  mirror_pairs._clamped(start, -offset), mirror_pairs._clamped(end, -offset))
+        # _missing_movements also requires one offset throughout the slice,
+        # so every row in it must contribute to this count.
+        if posted(account, *window) != last - first:
+            return False
+        if members is None:
+            if first == 0 or last == len(clocks):
+                return False
+            first, last = bisect_left(clocks, clocks[first - 1]), bisect_right(clocks, clocks[last])
+        rows = ordered[first:last]
+        if members is not None and not members.issubset(row["id"] for row in rows):
+            return False
+        # Several cards or original numbers can feed a single effective
+        # ledger. No one anchor or representative card covers all of them.
+        if pending.rivals:
+            numbers = {account, *(row["raw_self_account"] for row in rows)}
+            if any(pending(number, *window, peer=peer) for number in numbers if number):
+                return False
+        return (not any(row["id"] in withheld for row in rows)
+                and _chains_by_time(rows, [reach(row) for row in rows], TIE_ORDERS)
+                and not _missing_movements(key, start, end, rows, intervals, reserved))
+
+    return closes, reach
 
 
 # Keep one batch read for every proof window. Group by source so each
@@ -1057,13 +1100,23 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
             from {db.case_flows(case_id)} where case_id=?
-        ), numbers as (select distinct raw_self_account from ledger where self_account in (select account from wanted))
+        ), possible as (
+            select raw,account from account_spelling_matches where case_id=? and account in (select account from wanted)
+        ), numbers as (
+            select distinct raw_self_account from ledger where self_account in (select account from wanted)
+            union select raw from possible
+        )
         select * from ledger where self_account in (select account from wanted)
              or payer_account in (select account from wanted) or payee_account in (select account from wanted)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
+        union all by name (select raw possible_number, account possible_book from possible)
         union all by name {_OTHER_BALANCES}
         union all by name {UNTIMED_SQL}
-        union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id])
+        union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id, case_id])
+    possible = defaultdict(set)
+    for row in records:
+        if row["possible_book"]:
+            possible[row["possible_number"]].add(row["possible_book"])
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     nonbook = set(_nonbook_rows(case_id, records))
@@ -1090,13 +1143,20 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             for side in ("payer_account", "payee_account"):
                 row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
+        ends = {row["payer_account"], row["payee_account"]}
+        # F15 alternatives never enter an own chain or change a transfer's
+        # endpoints. Their original movement can only expose a gap.
+        distinct = len(ends) == 2
+        if possible:
+            for side in ("raw_payer_account", "raw_payee_account"):
+                ends.update(possible.get(row[side], ()))
         if row["trade_time"] is None:
-            undated.update((account, currency) for account in (own, row["payer_account"], row["payee_account"]))
+            undated.update((account, currency) for account in ends | {own})
             continue
         if (own, currency) in by_ledger:
             books[(own, currency), "own"].append(row)
-        if row["payer_account"] != row["payee_account"]:
-            for account in (row["payer_account"], row["payee_account"]):
+        if distinct:
+            for account in ends:
                 if account != own and (account, currency) in by_ledger:
                     basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
                     books[(account, currency), basis].append(row)

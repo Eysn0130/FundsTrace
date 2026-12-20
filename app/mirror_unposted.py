@@ -6,8 +6,13 @@ from decimal import Decimal
 import json
 from zipfile import BadZipFile
 
-from . import (balance_chain, db, table_contracts, table_import, table_movement_units,
+from . import (account_keys, balance_chain, db, table_contracts, table_import, table_movement_units,
                time_precision, transaction_time, unit_statement_reading)
+
+
+def competition_key(account):
+    """Recall possible rivals only. A spelling never establishes a ledger identity."""
+    return account_keys.spelling_key(account) or account
 
 
 def journal_clock(raw, issues, record):
@@ -97,6 +102,11 @@ def _read_sheet(sheet, profile, headers, wanted, single):
         if any(table_import._norm(table_import._text(cell)) in table_import.BOOKED_AMOUNT_HEADINGS
                for cell in rows[header - 1]):
             continue
+        # A missing identity may have suppressed the typed posting. Only
+        # use a single explicit flag in its verified original role, never
+        # infer the direction from a sign, a split column or a name.
+        if len(columns.get("direction", ())) == 1:
+            record["written_direction"] = table_import._written_direction(row, columns)
         yield record, _money(row, columns, claims, header, number)
 
 
@@ -162,7 +172,10 @@ def journal_movements(case_id, *, batch_id=None):
             json_extract_string(r.details_json,'$.contract_sha256') contract,
             json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
             json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,
-            a.account_value own,a.account_column own_column,b.account_value peer
+            json_extract_string(r.details_json,'$.validation_issues') validation_issues,
+            a.account_value own,a.account_column own_column,a.card_value own_card,a.joined_value own_joined,
+            a.others_json own_others,b.account_value peer,b.card_value peer_card,b.joined_value peer_joined,
+            b.others_json peer_others
         from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
         left join import_identity_cells a on a.case_id=r.case_id and a.source_id=r.source_id
             and a.record_no=r.record_no and a.side='self'
@@ -183,10 +196,18 @@ def journal_movements(case_id, *, batch_id=None):
                 yield _movement(record)
 
 
+def _numbers(record, side):
+    """All original cells on one side, including alternate account/card columns."""
+    return {record[side], record[side + "_card"], record[side + "_joined"],
+            *(item["value"] for item in json.loads(record[side + "_others"] or "[]"))} - {"", None}
+
+
 def _movement(record):
     data = json.loads(record["evidence"] or "{}")
     raw = data.get("row") or {}
     issues = {record["reason_code"], *data.get("issues", ())}
+    if record["validation_issues"]:
+        issues.update(record["validation_issues"].split(","))
     key, entry = balance_chain.pending_entry(record["facts"])
     value = raw.get("amount")
     if raw.get("self_account"):
@@ -196,18 +217,35 @@ def _movement(record):
         key = balance_chain.account_key(record["own"]), unit
     if value is None and entry.movements:
         value = entry.movements[0]
-    if key and "invalid_currency" in issues:
+    if key and issues.intersection({"invalid_currency", "currency_unit_conflict", "conflicting_currency"}):
         key = key[0], ""
-    endpoints = {raw.get("payer_account"), raw.get("payee_account"), record["own"], record["peer"],
-                 (data.get("counterparty") or {}).get("account")} - {"", None}
     direction = data.get("direction")
-    peer = "payee" if direction == "out" else "payer"
+    if not raw and issues <= {"missing_identity", "unknown_status"}:
+        direction = record.get("written_direction")
+    if issues.intersection({"conflicting_direction", "balance_direction_conflict", "sign_direction_conflict"}):
+        direction = None
     other = data.get("counterparty") or {}
-    account = raw.get(peer + "_account") or other.get("account") if raw else record["peer"]
-    if account and table_import._same_account(account, (raw.get("self_account"), record["own"])):
-        account = None
-    record["rival"] = direction, account, raw.get(peer + "_name") or other.get("name") or record.get("peer_name")
+    peer = "payee" if data.get("direction") == "out" else "payer"
+    owners = _numbers(record, "own") | ({raw.get("self_account"), data.get("own_card")} - {"", None})
+    peers = _numbers(record, "peer") | ({raw.get(peer + "_account"), other.get("account")} - {"", None})
+    record["owners"], record["peers"] = owners, peers
+    record["direction"] = direction
+    record["peer_name"] = raw.get(peer + "_name") or other.get("name") or record.get("peer_name")
+    endpoints = owners | peers | ({raw.get("payer_account"), raw.get("payee_account")} - {"", None})
     return key, endpoints, raw, issues, value, record
+
+
+def _aliases(case_id):
+    """One-hop possibilities, including every claim on a disputed card, never a transitive merge."""
+    links = defaultdict(set)
+    for row in db.q_raw("""select own_card card,own_account account from flow_source_cards where case_id=?
+            union select card,account from mirror_card_aliases where case_id=?
+            union select raw,account from account_partial_matches where case_id=?""", [case_id] * 3):
+        card, account = competition_key(row["card"]), competition_key(row["account"])
+        if card and account and card != account:
+            links[card].add(account)
+            links[account].add(card)
+    return links
 
 
 class Index:
@@ -219,16 +257,55 @@ class Index:
         self.case_id = case_id
         self.rivals = defaultdict(list)
         spans = defaultdict(list)
-        for index, (key, _, raw, issues, value, record) in enumerate(journal_movements(case_id)):
-            if key is None:
+        for index, (key, endpoints, raw, issues, value, record) in enumerate(journal_movements(case_id)):
+            if not key and not endpoints:
                 continue
-            own, currency = key
+            currency = key[1] if key else ""
             zoned, low, high = reach(raw, issues, record)
-            spans[own, currency, zoned].append((low, high))
             amount = None if value is None or "conflicting_amount" in issues else Decimal(value).copy_abs()
-            rival = (("journal", index), "utc" if zoned else "unqualified", low, high, *record["rival"])
-            self.rivals[own].append((currency, amount, rival))
-        self._count = _movement_counts(spans)
+            entry = (("journal", index), "utc" if zoned else "unqualified", low, high)
+            owners = {competition_key(a) for a in record["owners"]}
+            peers = {competition_key(a) for a in record["peers"]}
+            direction = record["direction"]
+            reverse = {"in": "out", "out": "in"}.get(direction)
+            own_keys = {balance_chain.account_key(a) for a in owners}
+            if key and key[0] not in {balance_chain.account_key(a) for a in record["owners"]}:
+                own_keys.add(key[0])  # a legacy digest may be the only surviving book coordinate
+            for digest in own_keys:
+                spans[digest, currency, zoned].append((low, high))
+                rival = (*entry, direction, peers - owners, record["peer_name"])
+                self.rivals[digest].append((currency, amount, rival))
+            for account in peers - owners:
+                digest = balance_chain.account_key(account)
+                spans[digest, currency, zoned].append((low, high))
+                # A pending row from the opposite ledger is tested there
+                # for compatible direction and amount. It is not also an
+                # independent third book witnessing a gap on this side.
+                # Only an exact original can justify that exclusion.
+                if len(record["owners"]) == 1:
+                    original, = record["owners"]
+                    spans[(digest, original), currency, zoned].append((low, high))
+                rival = (*entry, reverse, owners, raw.get("self_name"))
+                self.rivals[digest].append((currency, amount, rival))
+        self._count = _movement_counts(spans, key=lambda digest: digest)
+        self._links = _aliases(case_id) if spans else {}
 
-    def __call__(self, account, currency, zoned, low, high):
-        return self._count(account, currency, zoned, low, high)
+    def _keys(self, account):
+        name = competition_key(account)
+        return {balance_chain.account_key(a) for a in (account, name, *self._links.get(name, ()))}
+
+    def rivals_for(self, account):
+        for digest in self._keys(account):
+            for unit, amount, rival in self.rivals.get(digest, ()):
+                *entry, peers, name = rival
+                for peer in peers or (None,):
+                    yield unit, amount, (*entry, peer, name)
+                    for alias in self._links.get(peer, ()):
+                        yield unit, amount, (*entry, alias, name)
+
+    def __call__(self, account, currency, zoned, low, high, *, peer=None):
+        if not self.rivals:
+            return 0
+        window = currency, zoned, low, high
+        return sum(self._count(digest, *window) - (self._count((digest, peer), *window) if peer else 0)
+                   for digest in self._keys(account))

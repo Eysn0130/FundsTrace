@@ -2824,17 +2824,18 @@ def _unresolved_movements(case_id):
     return Index(case_id)
 
 
-def _movement_counts(spans):
+def _movement_counts(spans, *, key=None):
     """Count intervals meeting a window without assigning a zone to a bare clock."""
     from . import balance_chain
-    index = {key: (sorted(a for a, _ in periods), sorted(b for _, b in periods))
-             for key, periods in spans.items()}
+    identify = key or balance_chain.account_key
+    index = {scope: (sorted(a for a, _ in periods), sorted(b for _, b in periods))
+             for scope, periods in spans.items()}
 
     def count(account, currency, zoned, low, high):
         if not index:
             return 0
-        own, hits = balance_chain.account_key(account), 0
-        for unit in (currency, ""):
+        own, hits = identify(account), 0
+        for unit in (currency, "") if currency else ("",):
             for basis in (zoned, not zoned):
                 if (period := index.get((own, unit, basis))) is None:
                     continue
@@ -2859,14 +2860,8 @@ def _closed_between(case_id, pairs, dated, *, account_claims=None, named=False, 
     if classes is not None:
         account_claims = classes.ledger_claims[1]
     closed = balance_chain.closed_by_time(case_id, spans, account_claims=account_claims, named_pairs=identified,
-                                          same_side=same_side_representatives(case_id)) if spans else []
-    if any(closed):
-        overlaps = classes.unresolved if classes is not None else _unresolved_movements(case_id)
-        for index, (row, (low, high)) in enumerate(windows):
-            offset = row["trade_time"] - _clock(row)
-            if closed[index] and overlaps(row["raw_self_account"], row["currency"], row["trade_time_utc"] is not None,
-                                          _clamped(low, -offset), _clamped(high, -offset)):
-                closed[index] = False
+                                          same_side=same_side_representatives(case_id),
+                                          pending=classes.unresolved if classes is not None else None) if spans else []
     return [pair for index, pair in enumerate(pairs) if closed[2 * index] and closed[2 * index + 1]]
 
 
