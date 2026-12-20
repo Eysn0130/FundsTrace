@@ -2961,9 +2961,27 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 source_sql="select f.* from effective_flows f join tracked_flows tf on tf.flow_id=f.id where tf.case_id=? and tf.canvas_id=? and f.case_id=?",
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
-    snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
+            _add_tracked_ledger_numbers(case_id, registry)
+        snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
+
+
+def _add_tracked_ledger_numbers(case_id, registry):
+    """Capture the other numbers of the selected ledgers under the export lock.
+
+    A pending recheck may finish without changing the revision. Check it here,
+    alongside the rows and endpoint metadata, never while encoding the workbook.
+    """
+    from . import account_identity
+    if not registry or account_identity.unread(case_id) is not None:
+        return
+    for row in db.q_raw("""select i.ledger,i.member,
+            (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
+               and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
+            from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger
+              and i.ledger in (select unnest(?::varchar[]))""", [case_id, list(registry)]):
+        registry[row["ledger"]].setdefault("joined_numbers", set()).add(row["written"] or row["member"])
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3077,18 +3095,10 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         pending.to_excel(w, index=False, sheet_name="待调取账号")
         # 账户卡号：画布标签用最近交易的卡号，其余卡号只在悬停和节点详情里看得到；这里逐账户列出，不改口径。
         # 认定合并的其他号码：同一本账另一份导出所写的号码（account_identity），只在认定已生效、不在核对中时列出。
-        from . import account_identity
-        joined = {}
-        if account_identity.unread(case_id) is None:
-            for row in db.q_raw("""select i.ledger,i.member,
-                    (select min(f.raw_self_account) from ledger_key_flows f where f.case_id=i.case_id
-                       and f.self_account=i.member and coalesce(f.raw_self_account,'')<>'') written
-                    from standing_ledger_identities i where i.case_id=? and i.member<>i.ledger""", [case_id]):
-                joined.setdefault(row["ledger"], set()).add(row["written"] or row["member"])
         cards = []
         for item in sorted(registry.values(), key=lambda item: str(item.get("account_number") or item.get("account"))):
             listed = [str(card) for card in item.get("cards") or [] if card]
-            others = joined.get(item.get("account"), set())
+            others = item.get("joined_numbers", ())
             if not listed and not others:
                 continue
             shown = str(item.get("display_account") or item.get("account_number") or item.get("account") or "")
