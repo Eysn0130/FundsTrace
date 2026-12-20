@@ -148,3 +148,92 @@ def test_compat_hidden_totals_follow_removed_canvas_member(client, make_case, sa
         changed = deepcopy(current)
         changed["view"][key] = old["view"][key]
         assert publish(client, changed).status_code == 409
+
+
+def test_compat_exports_cannot_lose_a_new_match_at_constant_count_and_amount(client, make_case):
+    cid, ids = tracked(client, make_case, [
+        [f"2026-03-04 08:1{i}:00", f"SYN-{amt}", "SYN-A", f"SYN-{peer}", f"{amt}.00", "CNY"]
+        for i, (amt, peer) in enumerate([(100, "B"), (45, "C"), (40, "D"), (65, "C"), (20, "D")])])
+
+    def select(method, values):
+        client.request(method, "/api/track", json={"case_id": cid, "canvas_id": 0,
+                       "flow_ids": [ids[f"SYN-{v}"] for v in values]}).raise_for_status()
+
+    select("DELETE", (65, 20))
+    full = graph(client, cid)
+    selected = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
+        "visible_accounts": ["SYN-A", "SYN-B"], "visible_edges": [{"source": "SYN-A", "target": "SYN-B"}]}).json()
+    html = raw_graph_snapshot(cid, selected)
+    html["view"].update(scope="visible", mode="filtered", relation_filter={"currency": "CNY", "min": "50.00"},
+                        total_nodes=4, total_edges=3, transaction_count=3, source_funds=full["funds"])
+    img = dict(case_id=cid, canvas_id=0, image=image_url(synthetic_image()), flow_ids=[ids["SYN-100"]],
+               expected_revision=full["analysis_revision"],
+               description="关系筛选：CNY · 50.00 — 不限上界；金额范围相交的关系保留待核；追踪数据未删除")
+    for ext, body in (("html", html), ("png", img), ("pdf", img)):
+        assert publish(client, body, ext).status_code == 200
+    select("DELETE", (45, 40))
+    select("POST", (65, 20))
+    current = graph(client, cid)
+    assert full["funds"] == current["funds"] and current["analysis_revision"] == full["analysis_revision"]
+    for ext, body in (("html", html), ("png", img), ("pdf", img)):
+        assert publish(client, body, ext).status_code == 409
+    # A current binding still permits hiding a matching account in the live view.
+    assert publish(client, dict(html, membership_digest=current["membership_digest"])).status_code == 200
+    assert publish(client, raw_graph_snapshot(cid, current)).status_code == 200
+    select("POST", (40,))
+    assert publish(client, raw_graph_snapshot(cid, current)).status_code == 409
+
+
+def test_width_legend_depends_on_undrawn_confirmed_members(client, make_case, database):
+    from test_event_import import accepted, csv_rows, transaction
+    from decimal import Decimal
+
+    cid = make_case()
+    entries = []
+    for side in ("payer", "payee"):
+        balances = {"SYN-A": 500, "SYN-B": 0, "SYN-C": 0, "SYN-D": 0}
+        rows = []
+        for n, (dest, amount) in enumerate([("B", 100), ("C", 25), ("D", 40), ("C", 20), ("D", 45)], 1):
+            payee = "SYN-" + dest
+            own = "SYN-A" if side == "payer" else payee
+            balances[own] += -amount if side == "payer" else amount
+            rows.append(transaction(own, 收款账号=payee, 交易时间=f"2026-01-01 10:0{n}:00",
+                                    交易金额=f"{amount}.00", 交易流水号=f"SYN-{side}-{n}",
+                                    跨账簿事件参考号=f"SYN-E{n}", 记账顺序号=str(n),
+                                    本笔交易后账面余额=f"{balances[own]}.00"))
+        entries.append((side + ".csv", csv_rows(rows)))
+    _, result = accepted(client, cid, entries, scope_bank=None)
+    assert result["ok"] == 10
+
+    def select(method, amounts):
+        ids = [item["id"] for item in database.q_raw("select id,amount from flows where case_id=?", [cid])
+               if Decimal(str(item["amount"])) in amounts]
+        client.request(method, "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": ids}).raise_for_status()
+
+    def capture(low):
+        full = graph(client, cid)
+        # The projection uses resolved entity IDs, not the two raw book spellings.
+        [edge] = [e for e in full["edges"] if e["funds"]["totals"][0].get("amount") == "100.00"]
+        pair = {key: edge[key] for key in ("source", "target")}
+        view = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
+            "visible_accounts": list(pair.values()), "visible_edges": [pair]}).raise_for_status().json()
+        html = raw_graph_snapshot(cid, view)
+        html["view"].update(scope="visible", mode="filtered", total_nodes=4, total_edges=3,
+            relation_filter={"currency": "CNY", "min": "50.00"},
+            amount_width={"currency": "CNY", "min_amount": low, "max_amount": "100.00",
+                          "min_width": 1.5, "max_width": 7, "scale": "full-graph", "transform": "sqrt",
+                          "missing_edges": 0, "invalid_edges": 0})
+        img = dict(case_id=cid, canvas_id=0, image=image_url(synthetic_image()), flow_ids=view["edges"][0]["ids"],
+                   expected_revision=full["analysis_revision"],
+                   description=f"金额→线宽：CNY {low} — 100.00 · sqrt · 全追踪图统一比例 1.5–7；未确定金额不映射线宽")
+        return {"html": html, "png": img, "pdf": img}
+
+    select("POST", {100, 25, 40})
+    old = capture("25.00")
+    for ext, body in old.items():
+        publish(client, body, ext).raise_for_status()
+    select("DELETE", {25, 40})
+    select("POST", {20, 45})
+    for ext, body in capture("20.00").items():
+        assert publish(client, old[ext], ext).status_code == 409
+        publish(client, body, ext).raise_for_status()
