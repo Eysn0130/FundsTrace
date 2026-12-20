@@ -963,6 +963,27 @@ def ledger_metadata(case_id, flow_ids):
     return result
 
 
+def _single_record_members(case_id, sources):
+    """A validated package retains a member journal even without its old preview.
+
+    Use all registered records, never the selection, live flow links or a
+    filtered view. One original record cannot order a pair in that member.
+    Missing registration, inconsistent counts and unresolved siblings do
+    not establish this exception. No order value is reconstructed here.
+    """
+    if not sources:
+        return set()
+    return {(r["source_id"], r["member_path"]) for r in db.q_raw("""
+        select m.source_id,m.member_path from import_members m
+        join import_sources s using(case_id,source_id)
+        join import_records r using(case_id,source_id,member_path)
+        where m.case_id=? and s.origin='package' and s.row_kind='table_record'
+          and m.source_id in (select unnest(?::varchar[]))
+          and m.role='table' and m.row_count=1 and length(m.sha256)=64
+          and length(s.sha256)=64 and s.size_bytes>0
+        group by m.source_id,m.member_path having count(*)=1""", [case_id, list(sources)])}
+
+
 def _unread_order_regions(case_id, sources):
     """Old receipts can disprove the absence of an order column, never supply its values.
 
@@ -1030,6 +1051,7 @@ def _explicit_metadata(case_id, flow_ids):
     for link in db.q_raw(query, [case_id, *flow_ids] * 3 + profiles):
         sources[link["source_id"]][link["source_row"]] = link
     unread = _unread_order_regions(case_id, sources)
+    singletons = _single_record_members(case_id, unread)
     waiting = set()
     for source, links in sources.items():
         # A flow can have several registrations. source_row here is the
@@ -1045,7 +1067,7 @@ def _explicit_metadata(case_id, flow_ids):
             for record in records:
                 row = links[record["record_no"]]
                 evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
-                if source in unread:
+                if source in unread and (source, record["member_path"]) not in singletons:
                     regions = unread[source].get(record["member_path"], {})
                     header = max((h for h in regions if h < record["source_row"]), default=None)
                     # A single already registered number remains evidence.

@@ -620,3 +620,32 @@ def test_package_with_undrawn_step_uses_the_restored_clock(client, database, mak
         view = graph(client, case)
         assert not view["trace_stale"] and not view["trace_pending"]
         _workbook(client, case, view, 2, "200.00", 2)
+
+
+@pytest.mark.parametrize("size,registered", [(1, 1), (2, 2), (2, 1), (1, 2)])
+def test_unread_order_requires_the_complete_package_member_not_one_selected_row(
+        client, database, make_case, size, registered):
+    from app import event_resolution
+    from test_proven_destinations import statement
+
+    case = make_case()
+    entries = [("2026-03-02 10:00:00", B, "进", "100.00"), ("2026-03-02 10:00:20", C, "出", "100.00")]
+    register(client, case, ("test.csv", statement(A, *entries[:size])))
+    assert account_identity.wait_idle(30)
+    archive = client.get(f"/api/cases/{case}/export").raise_for_status().content
+    restored = client.post("/api/cases/import", files={"file": ("test.fundcase", archive)}).raise_for_status().json()["case_id"]
+    assert account_identity.wait_idle(30)
+    [source] = database.q_raw("select source_id,origin from import_sources where case_id=?", [restored])
+    assert source["origin"] == "package"
+    assert not database.q_raw("select 1 from import_sessions where case_id=?", [restored])
+    # Before v2 the package included a complete journal but no order
+    # marker. Disturb its member count independently of the rows as a control.
+    database.x("update import_sources set readings_json=json_merge_patch(readings_json,?) where case_id=?",
+               ['{"posting_order":null}', restored])
+    database.x("update import_members set row_count=? where case_id=?", [registered, restored])
+    selected = database.q_raw("select id from flows where case_id=? order by id", [restored])
+    assert len(selected) == size
+    key = selected[0]["id"]
+    meta = event_resolution._explicit_metadata(restored, [key])[str(key)]
+    assert not meta["posting_order"]
+    assert bool(meta.get("conflict")) == (size != 1 or registered != 1)
