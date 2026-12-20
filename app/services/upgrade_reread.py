@@ -161,13 +161,14 @@ from .cases import ServiceError
 #      posting-identity-v11: verify number cells across all archive carriers.
 #  44  amount-sign-reading-v18 preserves linked account qualifiers.
 #      posting-identity-v12 rechecks reused numbers against competing sources.
-REREAD_GENERATION = 44
+#  45  posting-identity-v13: verify identifier citations on both original regions.
+REREAD_GENERATION = 45
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {44: "f93f1c4ba36e5890a74f2114fdc1f45d"}
+READINGS_PINNED = {45: "4027c8718492faf81fa33da026d7df3e"}
 
 
 def readings_digest():

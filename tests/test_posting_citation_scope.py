@@ -203,3 +203,52 @@ def test_padding_only_exempts_the_identifier_itself_in_the_posting_reading():
         "reference_in_note", "exclusive", "reference_in_note", "short_reference", "reference_in_note"]
     assert statuses() == statuses(legacy_citations=True) == [
         "reference_in_note", "reference_in_note", "reference_in_note", "short_reference", "reference_in_note"]
+
+
+@pytest.mark.parametrize("separate", [False, True], ids=["one-container", "two-uploads"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("padding", [("", ""), (" ", ""), ("\t", " \t")])
+def test_opposite_books_keep_their_own_number_balance_and_source(
+        client, make_case, database, separate, reverse, padding):
+    from test_cross_source_support import posting
+    from test_source_ledger import add_source
+
+    cid = make_case()
+    sides = [("one.csv", "000810", "000820", "001-Aa/81", "支", "43.44"),
+             ("two.csv", "000820", "000810", "001-Bb/19", "收", "19.01")]
+    members = []
+    for (name, own, peer, ref, direction, balance), pad in zip(sides, padding):
+        row = posting(ref + pad, "2032-06-07 09:00:00", "13.44", direction, counter=peer,
+                      本方账号=own, 本方卡号="", 交易余额=balance)
+        members.append((name, csv_carrier([row])[1]))
+    if reverse:
+        members.reverse()
+    for i, bundle in enumerate([[m] for m in members] if separate else [members]):
+        add_source(client, cid, archive(bundle), f"part-{i}.zip")
+    # These are observations. The separate mirror decision may still be open.
+    actual = database.q_raw("""select r.member_path,r.disposition,f.trade_no,f.self_account,f.payer_account,
+            f.payee_account,f.amount,f.balance,f.currency
+        from import_records r left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+            and s.source_row=r.record_no
+        left join flows f on f.id=s.flow_id and f.case_id=s.case_id where r.case_id=? order by r.member_path""",[cid])
+    assert [(r["member_path"], r["disposition"], r["trade_no"], r["self_account"], r["payer_account"],
+             r["payee_account"], str(r["amount"]), str(r["balance"]), r["currency"]) for r in actual] == [
+        (name, "imported", ref, own, "000810", "000820", "13.44", balance, "CNY")
+        for name, own, _, ref, _, balance in sides]
+
+
+def test_only_the_recorded_number_can_explain_padding():
+    def apart(a, b, *, left="交易流水号", right="交易流水号", recorded=None, status="exclusive"):
+        def cell(h, v):
+            return (1, False, (), (h, v), None, None, None, 1, status, (None, 1, v.strip()))
+        return overlap._distinct({"trade_no": a.strip() if recorded is None else recorded}, cell(left, a),
+                                 {"trade_no": b.strip()}, cell(right, b))
+
+    assert apart(" 0001-A a", "0001-Aa\t")
+    assert apart(" 0001-Aa", "0001-aa")
+    assert not apart(" 0001-Aa", "0001-Aa\t")
+    assert not apart(" 0001-Aa", "0001-Bb", recorded="1-Aa")
+    assert not apart(" 0001-Aa", "0001-Bb", right="凭证号")
+    assert not apart(" 0001-Aa", "0001-Bb", status="reference_in_note")
+    for invalid in ("", "\t", "N/A", "P2", "----"):
+        assert not apart(invalid, "0001-Aa\t")

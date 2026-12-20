@@ -587,15 +587,26 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     return found
 
 
-def _distinct(row, original, prior, other):
+def _distinct(row, original, prior, other, *, legacy_citations=False):
     if original is None or other is None:
         return False
     left, right = original[3], other[3]
     # Two stated numbers only (F77): a placeholder on either side states none,
     # so it never proves two rows apart.
-    return bool(left and right and left[0] == right[0] and left[1] != right[1]
-                and not is_placeholder(left[1]) and not is_placeholder(right[1])
-                and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
+    if not left or not right or left[0] != right[0]:
+        return False
+    a, b = left[1], right[1]
+    if not legacy_citations:
+        # Compare the exact spelling the receipt could have taken from each
+        # physical cell. Padding is not another number. Keep internal text,
+        # case, separators and zeroes intact, and never infer a role.
+        a, b = a.strip(" \t"), b.strip(" \t")
+        if (a, b) != (left[1], right[1]) and (
+                min(len(a), len(b)) < 4 or
+                any(citation_status(r) not in ("exclusive", "column_repeat") for r in (original, other))):
+            return False
+    return (a != b and not is_placeholder(a) and not is_placeholder(b)
+            and a == row.get("trade_no") and b == prior.get("trade_no"))
 
 
 def _alternate(left, right):
@@ -637,7 +648,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v10: a cell that is "nan" alone (any case, outer spaces) is a placeholder.
 # v11: register physical number cells for RAR and 7z as for ZIP members.
 # v12: a reused number cannot disambiguate incomplete competing registrations.
-POSTING_IDENTITY_VERSION = 12
+# v13: the local identifier is not its own note. Check citations in both regions.
+POSTING_IDENTITY_VERSION = 13
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -3353,7 +3365,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         and pos in aligned_here and peer["_source_row"] in aligned_here
                         or (relation is None and not compare_originals and not unreadable_member
                             and not _alternate(original, other))
-                        or _distinct(item, original, peer, other)):
+                        or _distinct(item, original, peer, other, legacy_citations=legacy_citations)):
                     continue
                 # Two complete rows in one actual table may have separate
                 # description values. Reusing the normalized summary may not
@@ -3674,7 +3686,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
                     continue
-                if _distinct(item,original,prior,other):
+                if _distinct(item, original, prior, other, legacy_citations=legacy_citations):
                     continue
                 # An equal row in a different export cannot stand in for
                 # its whole region when proving a numbered support. A true
