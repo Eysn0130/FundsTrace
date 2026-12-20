@@ -401,6 +401,22 @@
     const binding = scope();
     panelOf(current)?.bind(binding, options(cases), options(canvases));
   }
+  // A fold changes presentation only. A new graph generation, revision or
+  // Session ends the old grant synchronously, even if this panel is reused.
+  let lastQuery = null, queryGeneration = null;
+  function syncQuery() {
+    if (!live || !window.FundsAgentWorkbench.bindCanvas) return;
+    const {caseId, canvasId} = scope();
+    const {generation, canvasGeneration} = caseContext();
+    const session = current?.dataset.caseId === caseId && current.dataset.canvasId === canvasId
+      && current.contentDocument?.defaultView?.FundsLiveQuery?.();
+    const revision = state.lastGraph?.analysis_revision;
+    const next = session && revision && caseStamp(caseId) === session.created
+      ? {path:session.path, sessionId:session.id, caseId, canvasId, generation, canvasGeneration, revision} : null;
+    if (JSON.stringify(next) === JSON.stringify(lastQuery)) return;
+    queryGeneration = window.FundsAgentWorkbench.bindCanvas(next || {path:lastQuery.path});
+    lastQuery = next;
+  }
   function bind() {
     const {caseId, canvasId} = scope();
     const key = frameKey({caseId,canvasId});
@@ -440,6 +456,7 @@
       current.hidden = !!featureFrame && !featureFrame.hidden;
       panelOf(current)?.setPresented(!dock.hidden && !current.hidden);
     }
+    syncQuery();
     // bindFeedback fires before the graph has updated both native selectors.
     queueMicrotask(publish);
   }
@@ -451,6 +468,12 @@
       return harnessFor(frameFor(sender).dataset.caseId);
     }) : undefined,
     canvasOf(sender){return frameFor(sender).dataset.canvasId},
+    queryGeneration(sender, id) {
+      if (current?.contentWindow !== sender) return null;
+      syncQuery();
+      return lastQuery?.sessionId === id ? queryGeneration : null;
+    },
+    queryChanged(sender) { if (current?.contentWindow === sender) syncQuery(); },
     // Files and diffs from the conversation open in the left main area's 成果 page.
     preview(sender, target) {
       if (!live || !current || sender.frameElement?.ownerDocument?.defaultView !== current.contentWindow) return;
@@ -760,6 +783,9 @@
   window.addEventListener('funds-conversation-settings-change',syncConversationPreferences);
   syncConversationPreferences();
   window.addEventListener('funds:feedback-binding', bind);
+  window.addEventListener('funds:graph-metric', event => {
+    if (event.detail?.phase === 'paint' || event.detail?.phase === 'reset') syncQuery();
+  });
   const lists = new MutationObserver(publish);
   for (const select of [cases, canvases]) lists.observe(select, {childList:true, subtree:true, characterData:true});
   window.FundsAgentPanel = {
