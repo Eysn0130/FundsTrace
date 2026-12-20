@@ -152,13 +152,15 @@ from .cases import ServiceError
 #      multiple declarations per cell and qualified closing balances.
 #  40  amount-sign-reading-v14, bank-endpoints-v9: preserve final currency
 #      clauses and the monetary role of balance headings with assigned units.
-REREAD_GENERATION = 40
+#  41  amount-sign-reading-v15: retain independent declarations before
+#      and after a title in the same physical cell.
+REREAD_GENERATION = 41
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {40: "ffe0835d585a4273d35d0246e135361a"}
+READINGS_PINNED = {41: "f3ddf983e493dd3b7da2d55fbbb00404"}
 
 
 def readings_digest():

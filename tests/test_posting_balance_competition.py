@@ -329,7 +329,7 @@ def test_frozen_generation_32_reopens_once_with_the_original_flags(
         assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
         current = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
         if interrupted:
-            assert current["ok"] == 21 and current["readings"]["amount_sign"] == "amount-sign-reading-v14"
+            assert current["ok"] == 21 and current["readings"]["amount_sign"] == "amount-sign-reading-v15"
             assert imports.recover_interrupted()["resumed"] == 0
         else:
             assert current == receipt
