@@ -478,7 +478,7 @@ def _unassigned_cards(keys):
             and (not key[2] or not table_import._literal_identity(key[2]) or counterparty.is_placeholder(key[2]))}
 
 
-def posting_streams(rows):
+def posting_streams(rows, *, fact_for=None):
     """Physical streams for one region, keyed by (own, currency, card) or None.
 
     An account without card evidence is still a ledger. An unassigned card
@@ -489,8 +489,6 @@ def posting_streams(rows):
     if not isinstance(rows, (list, tuple)):
         rows = list(rows)
     missing = _unassigned_cards(key for key, _, _ in rows)
-    if not missing:
-        return balance_chain.streams(rows)
 
     def scoped():
         gaps = Counter()
@@ -501,7 +499,46 @@ def posting_streams(rows):
             # Preserve a global break (unknown account or currency).
             yield (*key, gaps[key[:2]]) if key else None, item, entry
 
-    return balance_chain.streams(scoped())
+    streams = balance_chain.streams(scoped() if missing else rows)
+    if fact_for is not None:
+        for stream in streams.values():
+            _break_overlaps(stream, fact_for)
+    return streams
+
+
+def _break_overlaps(stream, fact_for):
+    """Cut ambiguous posting intervals without changing physical order.
+
+    D4 permits an exact, one-way physical closure at an identical native
+    ledger timestamp. That is not a clock witness for converted money or
+    a sub-cent repair, or for timestamps of different source precision.
+    """
+    from . import balance_chain
+
+    if len(stream) < 2:
+        return
+    times = []
+    for index, (item, _) in enumerate(stream):
+        fact = fact_for(item) if item is not None else None
+        if not fact or not fact.get("time"):
+            continue
+        start, end = _interval(fact, True)
+        strict = bool(fact.get("transaction_money") or fact.get("reason") == "amount_precision")
+        times.append((bool(fact.get("utc")), start, end, index, strict))
+    times.sort()
+    i = 0
+    while i < len(times):
+        utc, start, end, _, strict = times[i]
+        j = i + 1
+        while j < len(times) and times[j][0] == utc and times[j][1] <= end:
+            _, next_start, next_end, _, other_strict = times[j]
+            strict = strict or other_strict or start != next_start or end != next_end
+            end = max(end, next_end)
+            j += 1
+        if strict and j > i + 1:
+            for _, _, _, index, _ in times[i:j]:
+                stream[index] = (None, balance_chain.Entry(None))
+        i = j
 
 
 def _chain_movements(facts, unlocated, breaks, ranks=None, *, precise=False):
@@ -547,7 +584,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None, *, precise=False):
                 entry = balance_chain.Entry(Decimal(fact["balance"]), options,
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
-        streams = posting_streams(rows) if precise else balance_chain.streams(rows)
+        streams = posting_streams(rows, fact_for=lambda fact: fact) if precise else balance_chain.streams(rows)
         for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
@@ -621,6 +658,8 @@ def chain_breaks(facts, paired=()):
 def _interval(fact, precise):
     """Inclusive range on the already normalized posting clock (same_ledger_repeat.latest)."""
     stamp = _clock(fact)
+    if precise and fact.get("midnight"):
+        return stamp, stamp.replace(hour=23, minute=59, second=59, microsecond=999_999)
     if fact.get("minute_only"):
         return stamp, stamp.replace(second=59, microsecond=999_999)
     if precise and not stamp.microsecond:
@@ -1064,7 +1103,7 @@ def decide(facts, unlocated, *, reading=True):
     pairing leaves unpaired.
     """
     final, status_final, fallback = {}, {}, {}
-    precise = reading is True and VERSION >= 8
+    precise = reading is True
     majorities = _column_majorities(facts)
     # A registered strict-pairing format pairs the rows it reads (held or
     # coded rows) itself; D6 never pairs those again, so a pair it refuses is
@@ -1139,8 +1178,8 @@ def decide(facts, unlocated, *, reading=True):
             if fact["sign_read"] and direction and direction != fact["direction"]:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
-        if reading is True:
-            inverted = {} if region in unlocated else flag_inverted_segments(members, breaks, VERSION)
+        if precise:
+            inverted = {} if region in unlocated else flag_inverted_segments(members, breaks)
         else:
             from . import amount_sign_history
             inverted = amount_sign_history.inverted(reading, members, breaks, unlocated=region in unlocated)

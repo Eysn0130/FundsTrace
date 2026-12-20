@@ -128,6 +128,7 @@ def _rows(region, reading, grid, opened, profile):
     columns.pop("direction", None)
     posting = table_import._posting_columns(headers, candidates) if reading.amount else None
     declared = table_import._declared_account_currency(grid[:first], strict=True) if posting else None
+    balance_currencies = table_import._balance_currency_columns(headers)
     rows = []
     has_card = {}
     for number in region.rows:
@@ -143,6 +144,8 @@ def _rows(region, reading, grid, opened, profile):
             amount, currency, problem = table_import._posting_money(cells, posting, declared, balances=current)
             if problem:
                 return None
+        if table_import._balance_currency_conflict(cells, balance_currencies, current, currency):
+            return None
         times = table_import._financial_times(cells, current, issues)
         zoned, zone_error = table_import._zoned_fields(cells, current, True)
         if (issues or zone_error or not times or not (account or card) or original not in table_import._ISO_CURRENCIES

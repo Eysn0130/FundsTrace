@@ -5617,9 +5617,7 @@ class _KeptCells:
 
 def _chain_balance(row, items, headers):
     """The written balance the chain may read, or None (an available balance never)."""
-    from . import balance_chain
-    if not items or not all(balance_chain.eligible_heading(item.get("source_name") or _text(headers[item["index"]]))
-                            for item in items if "index" in item and item["index"] < len(headers)):
+    if not _chain_columns({"balance": items}, headers):
         return None
     return _balance_field(row, {"balance": list(items)}, "balance", {})
 
@@ -5684,10 +5682,18 @@ def _kept_reading(reading, recheck):
 
 def _chain_columns(candidates, headers):
     """Whether this region has a balance column the chain may read."""
-    from . import balance_chain
     items = candidates.get("balance", ())
-    return bool(items) and all(balance_chain.eligible_heading(item.get("source_name") or _text(headers[item["index"]]))
-                               for item in items if "index" in item and item["index"] < len(headers))
+    for item in items:
+        if "index" not in item or item["index"] >= len(headers):
+            continue
+        heading = item.get("source_name") or _text(headers[item["index"]])
+        if _POSTING_UNITS.get() and "/" in heading:
+            base, factor, unit = _proof_money_parts(heading, UNIT_DECLARATION_PROFILE)
+            if factor is not None and unit != "元/默认基础单位":
+                heading = base
+        if not balance_chain.eligible_heading(heading):
+            return False
+    return bool(items)
 
 
 def _pending_row_facts(row, candidates, headers, candidate, *, booked=None):
@@ -5911,7 +5917,7 @@ def _ledger_sign(result):
     return 0
 
 
-def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
+def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset(), *, posting_facts=None):
     """Read each member's own-account streams for the movements the chain proves.
 
     Every data row keeps its physical place (balance_chain.streams): a
@@ -5928,6 +5934,8 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
     from . import balance_chain
 
     by_record = {result["_source_row"]: result for result in plan["rows"]}
+    # Keep even a row which failed before interpretation in its physical region.
+    regions = {doc["member_path"]: doc["header_rows"] for doc in plan["documents"]} if posting_facts is not None else {}
     members = defaultdict(list)
     for record in plan["records"]:
         # The amount-sign reading's reversal class (S0, F69) breaks in place.
@@ -5943,7 +5951,7 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
         if stashed is None:
             stream, entry = None, balance_chain.Entry(None, ())
         elif result is not None and result.get("self_account") and result.get("currency"):
-            row, items, headers, _ = stashed
+            row, items, headers, _, _ = stashed
             sign = _ledger_sign(result)
             movements = candidate["movements"] if candidate else (sign * result["amount"],) if sign else ()
             stamp = result.get("trade_time_utc") or result["trade_time"]
@@ -5956,10 +5964,23 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
             # A reversal, the row it reverses, a possibly reversed row or a row
             # of a pair breaks its stream in place and is never settled.
             entry = balance_chain.Entry(None, ())
-        members[record["member_path"]].append((stream, key, entry))
+        member = record["member_path"]
+        if posting_facts is not None:
+            fact = posting_facts.get(key)
+            if stream is None and fact and fact["own"] and fact["currency"]:
+                # A failed posting with a known book breaks only that book.
+                stream = (balance_chain.account_key(fact["own"]), fact["currency"])
+            if stream is not None:
+                # A paired reversal returns before sign facts are created. Keep
+                # its typed card and one common empty key for a cardless ledger.
+                stream = (*stream, (fact.get("card") if fact else stashed[4]) or "")
+            member = (member, bisect_left(regions[member], record["source_row"]))
+        members[member].append((stream, key, entry))
     proved = {}
     for rows in members.values():
-        for stream in balance_chain.streams(rows).values():
+        streams = (table_amount_sign.posting_streams(rows, fact_for=posting_facts.get)
+                   if posting_facts is not None else balance_chain.streams(rows))
+        for stream in streams.values():
             chain = balance_chain.analyse(entry for _, entry in stream)
             for (key, _), movement in zip(stream, chain.movement):
                 candidate = candidates.get(key)
@@ -7313,7 +7334,7 @@ def _posting_columns(headers, candidates=None):
             if unit in MINOR_UNITS:
                 currency, factor = MINOR_UNITS[unit]
             amounts.append({"index": index, "factor": factor, "unit": unit, "unit_currency": currency})
-        elif candidates is not None and name not in {"入账金额单位", "记账金额单位"}:
+        elif candidates is not None and name not in {"入账金额单位", "记账金额单位"} and not _currency_heading(name):
             # An unrecognised scale on an explicit posting is not a licence to use the original.
             amounts.append({"index": index, "factor": None, "unit": name, "unit_currency": ""})
     if not amounts:
@@ -7325,15 +7346,33 @@ def _posting_columns(headers, candidates=None):
     if candidates is not None:
         def currencies(prefixes):
             return [{"index": i} for i, name in enumerate(names)
-                    if name.startswith(prefixes) and _currency_heading(name)]
+                    if name.startswith(prefixes) and "余额" not in name and _currency_heading(name)]
 
         return {"amount": amounts, "amount_unit": columns({"入账单位", "记账单位", "入账金额单位", "记账金额单位"}),
-                "currency": currencies(("入账", "记账")) or currencies(("账户", "帐户")),
-                "balance_currency": currencies(("余额", "交易余额", "交易前余额", "交易后余额",
-                                                "交易前账面余额", "交易后账面余额"))}
+                "currency": currencies(("入账", "记账")) or currencies(("账户", "帐户"))}
     return {"amount": amounts, "amount_unit": columns({"入账金额单位", "记账金额单位"}),
             "currency": columns(BOOKED_CURRENCY_HEADINGS | {"入账币别", "记账币别"})
                         or columns(ACCOUNT_CURRENCY_HEADINGS)}
+
+
+def _balance_currency_columns(headers):
+    """A separate currency label for the book, with or without a second amount column."""
+    columns = []
+    for i, heading in enumerate(headers):
+        name = _simplified(_norm(_text(heading)))
+        if "余额" not in name or not (tail := _CURRENCY_HEADING_TAIL.search(name)):
+            continue
+        role = name[:tail.start()]
+        if role in _CONTRACT_ALIASES["balance_before"]:
+            columns.append(("balance_before", i))
+        elif role.isalpha() and (balance_chain.eligible_heading(role) or role == "本笔余额"):
+            columns.append(("balance", i))
+    return columns
+
+
+def _balance_currency_conflict(row, columns, candidates, currency):
+    return any(any(_text(_value(row, item)) for item in candidates.get(field, ()))
+               and (i >= len(row) or _source_currency(_text(row[i])) != currency) for field, i in columns)
 
 
 def _posting_money(row, columns, declared, *, balances=None):
@@ -7345,9 +7384,6 @@ def _posting_money(row, columns, declared, *, balances=None):
         return None, None, "invalid_currency"
     currency = currencies.pop()
     if balances is not None:
-        for item in columns["balance_currency"]:
-            if _source_currency(_text(_value(row, item))) != currency:
-                return None, currency, "currency_unit_conflict"
         for field in ("balance", "balance_before"):
             for item in balances.get(field, ()):
                 cell = _value(row, item)
@@ -7369,6 +7405,13 @@ def _posting_money(row, columns, declared, *, balances=None):
 def _cell_currency_matches(cell, item, currency):
     return (not item.get("unit_currency") or item["unit_currency"] == currency) and (
         currency == "CNY" or not _written_cny(cell))
+
+
+def _posting_barrier(fact, currency):
+    """Retain only the location of a posting whose money cannot be used as evidence."""
+    fact.update(currency=currency, status="other", amount=None, balance=None,
+                sign="0", basis=None, witness=None, sign_read=False, contradiction=False,
+                positive_candidate=False, code=None, column=None, held=False, coded=False)
 
 
 def _status_columns(headers, _cache={}):
@@ -11260,8 +11303,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     # v7 scaled the posting but still compared all balance units to the original currency.
     current_posting = sign_reading and amount_sign is True
-    check_posting = current_posting or sign_reading and amount_sign == 7
-    posting_facts = check_posting or sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
+    check_posting = sign_reading and (amount_sign is True or amount_sign == 7)
+    posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
@@ -11747,10 +11790,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 booked = blocked_currency = None
-                if check_posting and row_money_candidates.get("amount"):
+                if check_posting:
                     if posting_headers is not headers:
                         posting_headers = headers
-                        posting_columns = _posting_columns(headers, row_money_candidates if current_posting else None)
+                        posting_columns = (_posting_columns(headers, row_money_candidates if current_posting else None)
+                                           if row_money_candidates.get("amount") else None)
+                        balance_currencies = _balance_currency_columns(headers) if current_posting else ()
                     if posting_columns:
                         balances = _financial_candidates(row, row_money_candidates)[0] if current_posting else None
                         value, currency, problem = _posting_money(
@@ -11763,6 +11808,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             money_problem = problem
                             unit_origin = ("缺少入账金额，未计入资金统计" if problem == "missing_amount"
                                            else "入账金额或入账币种待核。" + REASONS[problem])
+                    if balance_currencies and not money_problem:
+                        currency = booked[1] if booked else _written_currency(row, row_money_candidates) or "CNY"
+                        if currency in _ISO_CURRENCIES and _balance_currency_conflict(
+                                row, balance_currencies, row_money_candidates, currency):
+                            blocked_currency, money_problem = currency, "currency_unit_conflict"
+                            unit_origin = "余额币种与入账账簿不一致，未计入资金统计"
                 elif amount_sign == 6 and sign_reading:
                     booked = _booked_amount(row, headers, row_money_candidates, declared_account_currency)
                 sign_options = ({"off": sign_off, "card": sign_card,
@@ -11814,13 +11865,24 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The source states no direction: its ledger observation is not one.
                     from . import source_ledger as ledger
                     parsed_details.pop(ledger.FIELD, None)
+                # Chain candidates and pending anchors need the same row-local scales
+                # as the interpreter, including the unit beside a balance column.
+                chain_candidates = row_candidates
+                if current_posting and any(row_candidates.get(f + "_unit") for f in table_financial.MONEY_FIELDS):
+                    chain_candidates, _ = _financial_candidates(row, row_candidates)
+                # A failed cell-unit check inside the interpreter must also
+                # bar both chain passes, including the saved pending facts.
+                bad_units = current_posting and disposition == "unresolved" and {
+                    "unknown_unit", "conflicting_unit", "currency_unit_conflict", "invalid_currency"
+                }.intersection(parsed_details.get("validation_issues", "").split(","))
                 if adopted and result is not None:
                     parsed_details["balance_chain_basis"] = adopted["basis"]
                     if adopted["original"] is not None:
                         parsed_details["balance_chain_original"] = adopted["original"]
-                elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction"}
+                elif (chain_amounts is None and not money_problem and not bad_units
+                      and reason in {"amount_precision", "missing_direction"}
                       and balance_reading_on()):
-                    candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details,
+                    candidate = _chain_candidate(row, chain_candidates, actual_mode, read_row, reason, parsed_details,
                                                  booked=booked if check_posting else None)
                     if candidate is not None:
                         precision_candidates[(sheet["path"], index)] = candidate
@@ -11852,18 +11914,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if barrier and barrier["own"] and barrier["time"] and not barrier["reason"]:
                         # Keep the physical gap on this book only. No sign, balance or
                         # transaction amount may serve as evidence for a missing posting.
-                        barrier.update(currency=blocked_currency, status="other", amount=None, balance=None,
-                                       sign="0", basis=None, witness=None, sign_read=False, contradiction=False,
-                                       positive_candidate=False, code=None, column=None, held=False, coded=False)
+                        _posting_barrier(barrier, blocked_currency)
                         parsed_details[table_amount_sign.FACT] = barrier
+                elif bad_units and (barrier := parsed_details.get(table_amount_sign.FACT)):
+                    if "invalid_currency" in bad_units and not booked:
+                        parsed_details.pop(table_amount_sign.FACT)
+                    else:
+                        _posting_barrier(barrier, barrier["currency"])
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
                 # A row of the amount-sign reading's reversal class keeps its
                 # account key, so it breaks only its own stream.
                 reversal = result is None and balance_chain.reversal_break(parsed_details)
-                if (disposition in {"unresolved", "non_monetary"} or reversal) and not money_problem and balance_reading_on() and (
+                if (disposition in {"unresolved", "non_monetary"} or reversal) and not (
+                        money_problem or bad_units) and balance_reading_on() and (
                         facts := _carried(carry["pending"], (sheet["path"], index), lambda: _pending_row_facts(
-                            row, row_candidates, headers, precision_candidates.get((sheet["path"], index)),
+                            row, chain_candidates, headers, precision_candidates.get((sheet["path"], index)),
                             booked=booked if check_posting else None))):
                     # What a pending row shows the chain, shared by import and analysis
                     # and the same in both passes.
@@ -11872,9 +11938,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         own_fill_directions[(sheet["path"], index)] = _written_direction(row, row_candidates)
                 if chain_amounts is None and (disposition in {"accepted", "unresolved", "non_monetary"} or reversal):
                     # References only: balances are read if some row needs the chain.
-                    balance_items = row_candidates.get("balance", ())
+                    balance_items = chain_candidates.get("balance", ())
+                    other_card = ""
+                    if current_posting and table_amount_sign.FACT not in parsed_details:
+                        _, other_card = _identity_pair(row, chain_candidates, "self_account", [])
                     chain_rows[(sheet["path"], index)] = (_KeptCells(row, balance_items), balance_items, headers,
-                                                          parsed_details.get(balance_chain.PENDING_FIELD))
+                                                          parsed_details.get(balance_chain.PENDING_FIELD), other_card)
                 # An Excel amount format showing another currency (€, US$, $)
                 # contradicts a CNY reading no cell writes out: the default, a
                 # blank or a ¥ currency cell.
@@ -12385,7 +12454,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "chain_readings": None, "chain_carry": None})
     if precision_candidates and (proved := _chain_amounts(
             plan, precision_candidates, chain_rows,
-            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset())):
+            table_amount_sign.chain_breaks(sign_facts) if sign_reading else frozenset(),
+            posting_facts={(f["path"], f["row"]): f for f in sign_facts} if current_posting else None)):
         # The balance chain reads the records the amount-sign reading left
         # (its reversal marks included) and keeps its decisions as they are.
         sign_fallback = plan.get(table_amount_sign.FALLBACK)
