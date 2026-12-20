@@ -20,7 +20,7 @@ import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
+from . import gates, import_agreement, import_columns, import_identity, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
@@ -32,19 +32,10 @@ MAX_ITEMS = 256
 # Side attribution failed on original headings, too. Keep these roles in
 # the deterministic mapper and offer unresolved positions to the user.
 RULE_ONLY_FIELDS = import_agreement.SHAPED
-_IDENTITY_HEADING = re.compile(
-    r"[账帐](?:户|卡)?号|[账帐]户(?:名称|中文名|名|$)|卡号|户名|姓名|户主|持卡人"
-    r"|(?:查询对象|企业|客户|对方客户|对手方客户|对手)(?:名称|名字|名)"
-    r"|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
-    r"|商户(?:编号|号|名称)|merchant(?:id|no|number|name)$"
-    r"|account(?:no|number|name)?$|card(?:no|number|holder)?$|(?:payer|payee|customer)name$")
-_IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_account", "payee_account",
-                                    "payer_name", "payee_name"}
 
 
-def _private_identity(heading):
-    return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED)
-                and _IDENTITY_HEADING.search(re.sub(r"[()/／]", "", table_import._norm(heading))))
+def _private_identity(heading, roles=()):
+    return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED) and import_identity.private(heading, roles))
 
 
 RULE_ONLY = "field_rule_only"
@@ -167,9 +158,10 @@ def _present_fields(summary):
     return present
 
 
-def _columns(cells, header, unique):
+def _columns(cells, header, reserved):
     """Every physical column of the heading row with the first non-blank data rows' original values."""
-    headings = {cell["column"]: cell["value"] for cell in cells.get(header, ())}
+    headings = {cell["column"]: None if cell.get("present") is False else cell["value"]
+                for cell in cells.get(header, ())}
     sample, rows = [], []
     for row in sorted(number for number in cells if number > header):
         # The text the preview reads, as str; None only where the row has no such cell.
@@ -180,10 +172,12 @@ def _columns(cells, header, unique):
             rows.append(values)
         if len(rows) == 3:
             break
-    columns = [import_columns.Column(column, "" if heading is None else str(heading),
-                                     tuple(row.get(column) for row in rows),
-                                     (unique.get(column) or [None])[0])
-               for column, heading in sorted(headings.items())]
+    columns = []
+    for column, heading in sorted(headings.items()):
+        roles = reserved.get(column, ())
+        decided = next((role for role in roles if role in import_identity.ROLES), roles[0] if roles else None)
+        columns.append(import_columns.Column(column, None if heading is None else str(heading),
+                                             tuple(row.get(column) for row in rows), decided))
     return columns, sample
 
 
@@ -300,6 +294,7 @@ def _layout(case_id, import_id, preview):
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
+        targets = [n for n in targets if not _private_identity(labels[n - 1])]
         hints = {n: table_import._model_confirm_headings(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
                  for n in targets}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
@@ -307,7 +302,6 @@ def _layout(case_id, import_id, preview):
         if not fields:
             continue
         askable = set(fields) - RULE_ONLY_FIELDS
-        targets = [n for n in targets if not _private_identity(labels[n - 1].removesuffix(f" [列{n}]"))]
         if not askable.intersection(import_columns.FIELDS):
             targets = [n for n in targets if askable.intersection(hints[n])]
         open_cells.append((key, fields, targets))
@@ -370,7 +364,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}
-        headings = {column.column: column.heading for column in columns}
+        headings = {column.column: column.heading or "" for column in columns}
         # Only a complete physical read can prove an optional column empty.
         # Reuse the bounded scan, including rows beyond the three sent as examples.
         complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
@@ -402,6 +396,9 @@ def plan(case_id, import_id, preview, *, layout=None):
             if n not in headings:
                 skipped.append((position, key, "no_open_columns"))
                 continue
+            if _private_identity(headings[n], reserved.get((member, header), {}).get(n, ())):
+                skipped.append((position, key, RULE_ONLY))
+                continue
             if n in empty_columns:
                 skipped.append((position, key, SHAPE_UNTOLD))
                 continue
@@ -424,10 +421,55 @@ def plan(case_id, import_id, preview, *, layout=None):
 def _question(target_column, columns, fields, header, sample, *, region_fields=None):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
-    if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
-        columns = [item for item in columns if item.decided not in _IDENTITY_ROLES and not _private_identity(item.heading)]
+    columns = [item for item in columns if not _private_identity(item.heading, (item.decided,))]
+    if not any(item.column == target_column for item in columns):
+        return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
-                                          region_fields=region_fields)
+                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields)
+
+
+def _sample_tool(target, omitted, sample_rows, active):
+    """Read only the missing reference lines of this question, at the same physical rows."""
+    from .. import import_ready_evidence, imports
+    from . import evidence, evidence_import
+
+    schema = evidence_import.schema("column_profile", omitted)
+    expected = {**target, "columns": list(target["columns"])}
+    sample_rows = tuple(sample_rows)
+
+    def read(binding, arguments):
+        column = evidence_import.check("column_profile", arguments, omitted)["column"]
+        if binding != expected or column not in expected["columns"] or not active():
+            raise evidence.Unavailable("stale")
+        case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
+        member, header = expected["member_path"], expected["header_row"]
+        current = _current(case, source, revision)
+        if not current:
+            raise evidence.Unavailable("stale")
+        session, manifest = current
+        if (session["sha256"] != expected["source_sha256"]
+                or _region_ends(manifest).get((member, header)) != expected["region_last_row"]):
+            raise evidence.Unavailable("stale")
+        entry = next(item for item in manifest["layout_members"] if item["scope"]["member_path"] == member)
+        try:
+            with imports._source(session, snapshot=True) as snapshot:
+                cells = import_ready_evidence._cells(snapshot, session, entry, {header, *sample_rows},
+                                                    imports._table_profile(session), physical_presence=True)
+        except ServiceError:
+            raise evidence.Unavailable("source_unreadable") from None
+        columns, rows = _columns(cells, header, {})
+        item = next((item for item in columns if item.column == column), None)
+        if (not item or _private_identity(item.heading) or tuple(rows) != sample_rows
+                or not active() or not _current(case, source, revision)):
+            raise evidence.Unavailable("stale")
+        text = import_columns.column_line(item, "参照", header, rows)
+        if len(text) > import_columns.MAX_MATERIAL_CHARS:
+            raise evidence.Unavailable("outside_limits")
+        places = tuple((member, row, column) for row in (header, *rows))
+        return evidence.Finding(text, {"sample_rows": len(rows)}, places, False)
+
+    return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read,
+                         "按列号补查首包因篇幅省略的参照列原表头和同一组样格。", schema)
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
@@ -518,10 +560,13 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if type(scope.get("region_last_row")) is not int:
                 return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
             target = _region_binding(case_id, import_id, scope)
-            target["columns"] = sorted(asked.open_columns)
+            target["columns"] = sorted(asked.review_columns)
             # Cross-table identity declarations are not part of a column-use question.
             tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
+            if omitted := asked.review_columns - asked.shown_columns:
+                tools["column_samples"] = _sample_tool(target, omitted, scope["sample_rows"], active)
+                schemas["column_samples"] = tools["column_samples"].target_schema
             result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
                                        tools, schemas, target, active)
             if not active():

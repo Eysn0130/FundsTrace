@@ -1,0 +1,181 @@
+"""Synthetic physical columns at the two loopback judges and the review boundary."""
+import json
+
+import pytest
+
+from app import db
+from app.services.decisions import import_columns, import_identity, import_queue, investigate, registry
+from test_automatic_table_import import preview
+from test_decisions_import_queue import DIRECTION, asked_column, by_field, models, staged  # noqa: F401
+from test_decisions_review import Answers, runtime  # noqa: F401
+from test_formula_results import _workbook
+from test_official_review_tools import agent_review, calls, gate
+
+
+@pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称"])
+def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(client, make_case, models, heading):
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
+    case = make_case()
+    data = f"交易时间,交易金额,标记,账号,{heading}\n" + "".join(
+        f"2026-01-01 10:{i:02d}:00,{i}.00,J,SYN-A,SYN-NAME-{i}\n" for i in range(1, 9))
+    view = preview(client, case, data.encode())
+    assert import_queue.settle(client.app, 10)
+    assert len({port for port, _ in seen}) == 2
+    received = [(asked_column(text), heading in text, "SYN-NAME-" in text) for _, text in seen]
+    assert received == [("C3", False, False)] * 2
+    for _, text in seen:
+        state = json.loads(text)["state"]
+        assert 'R2C2="1.00"' in state and 'R2C3="J"' in state and "SYN-A" not in state
+    result = staged(client, case, view).raise_for_status().json()
+    assert [(d["column"], d["field"]) for d in result["decisions"]] == [(3, "direction")]
+    assert not any(q.get("column") == 5 for q in result["questions"])
+
+
+def test_physical_gaps_and_blanks_survive_filtering_before_both_requests(client, make_case, models):
+    seen, rule = models
+    rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
+    headers = ["交易时间", "交易金额（分）", "标记", "账号", " 对 手／单位_名 称（查询条件）", "对端名称", "摘要", None, "附项"]
+    rows = [[f"2026-01-01 10:0{i}:00", "00125", flag, "SYN-A", "SYN-X", "SYN-Y", "普通摘要", value, "尾格"]
+            for i, (flag, value) in enumerate((("J", None), ("D", ""), ("J", " 00017 ")))]
+    case = make_case()
+    view = preview(client, case, _workbook([headers, rows[0], [], *rows[1:]]), "SYN-gaps.xlsx")
+    assert import_queue.settle(client.app, 10)
+    assert {asked_column(text) for _, text in seen} == {"C3", "C8", "C9"}
+    assert len({port for port, _ in seen}) == 2
+    for _, text in seen:
+        state = json.loads(text)["state"]
+        assert all(token not in state for token in ("SYN-", "R1C4", "R1C5", "R1C6", "未命名列"))
+        assert 'R1C2表头="交易金额（分）" 样值 R2C2="00125"' in state
+        assert 'R1C7表头="摘要" 样值 R2C7="普通摘要"' in state
+        assert 'R1C8表头=null 样值 R2C8=null R4C8="" R5C8=" 00017 "' in state
+    result = staged(client, case, view).raise_for_status().json()
+    assert [(d["field"], d["column"]) for d in result["decisions"]] == [("direction", 3)]
+
+
+def test_declared_roles_and_mixed_candidates_veto_even_opaque_labels():
+    cells = {1: [{"column": i, "value": label} for i, label in enumerate(
+        ("标记", "代号", "本方交易金额", "客户附言", "收支方向", "账户余额", "渠道名称", "币种名称"), 1)],
+        2: [{"column": i, "value": f"value-{i}"} for i in range(1, 9)]}
+    columns, sample = import_queue._columns(cells, 1, {2: ["summary", "reported_account_or_card"], 3: ["amount"]})
+    packet = import_queue._question(1, columns, ("direction",), 1, sample)
+    assert "代号" not in packet.text and "value-2" not in packet.text
+    assert packet.shown_columns == {1, 3, 4, 5, 6, 7, 8}
+    assert packet.review_columns == packet.open_columns == {1, 4, 5, 6, 7, 8}
+    assert import_queue._question(2, columns, ("direction",), 1, sample) == import_queue.RULE_ONLY
+
+
+def test_identity_variants_stay_out_of_the_packet_and_review_grant():
+    labels = ["对端名称.1", "对手单位名称 [列3]", "对方客户名备注", "收／付 方 名称", "交易对手信息",
+              "调单帐号", "本人账户名称", "对方历史银行账号", "企业名称/姓名(查询条件)", "查询账（卡）号",
+              "交易方证件号码", "商户代码", "From-Name（备选）", "Recipient Name", "ＣＰＴＹ＿ＡＣＣＴ",
+              "Self Account Holder Name", "Counterparty Card No.", "Payer Bank Account Number",
+              "Sender Identity Document Number", "Account Identifier"]
+    columns = [import_columns.Column(1, "标记", ("J",), None)]
+    columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
+    packet = import_queue._question(1, columns, ("direction",), 1, [2])
+    assert packet.shown_columns == packet.review_columns == {1}, packet.text
+    assert "SYN-private" not in packet.text and packet.counts["columns_omitted"] == 0
+
+
+def _wide():
+    # The middle columns have three distinct non-flag values, so only C3 is
+    # a direction question. C42 is a reference, beyond the real first budget.
+    headers = ["交易时间", "交易金额", "标记", "账号", "对端名称", "摘要",
+               *(f"附项{n}" for n in range(7, 42)), " 原参照 ", "对手单位名称"]
+    lines = [",".join(headers)]
+    for i, flag in enumerate(("J", "D", "J"), 1):
+        lines.append(",".join([f"2026-01-01 10:0{i}:00", f"{i}.00", flag, "SYN-A", "SYN-X", "普通摘要",
+                               *[str(i) * 80] * 35, f" 000{i}-" + "参" * 90 + " ", "SYN-Y"]))
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, make_case, runtime):
+    class Inspector(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
+            if not kwargs.get("tools"):
+                self.blind = prompt
+                return {"choice": "NONE"}
+            self.bound = binding
+            self.tools = {tool.name: tool for tool in kwargs["tools"]}
+            return agent_review(self, [calls("column_samples", {"column": 42}), gate.says({"answer": "NONE"})],
+                                prompt, offers, read, fresh, binding, **kwargs)
+
+    provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, _wide())
+    assert import_queue.settle(client.app, 15)
+    assert set(provider.bound["columns"]) == {3, *range(7, 43)}
+    assert "declarations" not in provider.tools
+    for name in ("column_profile", "compare_columns", "direction_balance"):
+        for rule in provider.tools[name].input_schema["properties"].values():
+            assert rule["enum"] == provider.bound["columns"]
+    sample = provider.tools["column_samples"]
+    allowed = sample.input_schema["properties"]["column"]["enum"]
+    assert 42 in allowed and set(allowed) <= set(range(7, 43))
+    assert "原参照" not in provider.blind and "原参照" not in repr(provider.turns[0])
+    assert all(value not in provider.blind + repr(provider.turns) for value in ("SYN-A", "SYN-X", "SYN-Y"))
+    [reply] = [message for message in provider.turns[1]["messages"] if message["role"] == "tool"]
+    assert reply["content"] == '参照 R1C42表头=" 原参照 " 样值 ' + " ".join(
+        f'R{i+1}C42=" 000{i}-' + "参" * 90 + ' "' for i in range(1, 4))
+    [receipt] = provider.official_review_receipt["tool_calls"]
+    assert receipt["target"] == {"column": 42} and receipt["mcp_method"] == "tools/call"
+    assert [place[1:] for place in receipt["summary"]["cited"]] == [[i, 42] for i in range(1, 5)]
+    assert "原参照" not in repr(receipt) and "0001-" not in repr(receipt)
+    for denied in (3, 4, 5, 6, 7, 43, 44, True, "42"):
+        with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
+            sample.run({"column": denied})
+    with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
+        provider.tools["compare_columns"].run({"column": 42, "other": 43})
+    with pytest.raises(investigate.ReviewToolFailure, match="target_invalid"):
+        sample.run({"column": 42, "row": 5})
+    provider.bound["columns"].append(43)
+    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+        sample.run({"column": 42})
+    provider.bound["columns"].pop()
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                json={"mode": view["mode"], "mapping": {**view["mapping"], "direction": "标记"}}).raise_for_status()
+    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+        sample.run({"column": 42})
+
+
+def test_same_visible_question_retries_after_a_grant_or_version_change(client, make_case, models, monkeypatch):
+    seen, _ = models
+    case = make_case()
+    view = preview(client, case, _wide())
+    assert import_queue.settle(client.app, 10)
+    position = next(q["position"] for q in staged(client, case, view).json()["questions"] if q.get("column") == 3)
+    assert len(seen) == 2 and "原参照" not in seen[0][1]
+    original = import_identity.private
+    monkeypatch.setattr(import_identity, "private",
+                        lambda label, roles=(): label.strip() == "原参照" or original(label, roles))
+    assert import_queue.enqueue(client.app, case, view["import_id"], view) == 1
+    assert import_queue.settle(client.app, 10)
+    assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
+    monkeypatch.setattr(import_columns, "COLUMN_VERSION", "synthetic-next")
+    assert import_queue.enqueue(client.app, case, view["import_id"], view) == 1
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == 6 and len({text for _, text in seen}) == 1
+    rows = db.q_raw("select binding_sha256,material_sha256 from model_attempts where case_id=? and position=?",
+                    [case, position])
+    assert len(rows) == len({row["material_sha256"] for row in rows}) == 3
+    for row in rows:
+        assert registry.terminal(case, "import", position, row["binding_sha256"])["reason"] == "first_abstained"
+
+
+def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(client, make_case, models):
+    seen, _ = models
+    data = ("交易时间,交易金额,标记,账号,对端名称\n"
+            ",,,,SYN-FIRST\n"
+            "2026-01-01 10:00:00,1.00,J,SYN-A,SYN-X\n"
+            "2026-01-01 10:01:00,2.00,J,SYN-A,SYN-X\n"
+            "2026-01-01 10:02:00,3.00,D,SYN-A,SYN-X\n").encode()
+    preview(client, make_case(), data)
+    assert import_queue.settle(client.app, 10)
+    assert len(seen) == 2
+    for _, text in seen:
+        state = json.loads(text)["state"]
+        assert "SYN-" not in state and "对端名称" not in state
+        assert 'R2C3="" R3C3="J" R4C3="J"' in state and "R5C3" not in state

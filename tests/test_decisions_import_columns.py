@@ -1,4 +1,5 @@
 """First answers on which original column carries a field the rules left open."""
+from dataclasses import replace
 import json
 
 import pytest
@@ -206,6 +207,8 @@ def test_column_question_keeps_original_values_positions_and_the_single_target()
     provider = Models({"d1-2b": Choice("counter_account", 0.81), "d3-nano": Choice("counter_account", 0.98)})
     decision = import_columns.answer(provider, packet)
     assert decision.payload == {"field": "counter_account", "column": 2}
+    other = replace(decision, payload={"field": "counter_account", "column": 3})
+    assert import_columns.refusal(packet, other) == "column_already_decided"
     assert [call[0] for call in provider.calls] == ["d1-2b", "d3-nano"]
     assert all(call[1:] == (packet.text, packet.question, packet.options) for call in provider.calls)
     assert decision.first["d1-2b"].confidence == 0.81 and decision.first["d3-nano"].confidence == 0.98
@@ -221,6 +224,8 @@ def test_a_wide_source_can_drop_context_but_never_a_target_or_part_of_a_value():
         asked = ask(n)
         assert 1 <= asked.counts["columns_sent"] < asked.counts["columns_total"] == 55
         assert asked.counts["columns_omitted"] == 55 - asked.counts["columns_sent"]
+        assert asked.open_columns == asked.shown_columns < asked.review_columns == set(range(1, 56))
+        assert asked.counts["review_columns_omitted"] == 55 - len(asked.shown_columns)
         assert f'待判 R4C{n}表头="原列{n}" 样值 R5C{n}="' + "合成" * 70 + '"' in asked.text
         assert f'R6C{n}="原文{n}"' in asked.text
         assert len(asked.text + asked.question) + sum(len(k + v) for k, v in asked.options.items()) <= 6700
