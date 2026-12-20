@@ -6289,6 +6289,29 @@ function directionOriginal(page, record, workspace) {
   for (const side of ['self', 'counter']) {
     const account = side === 'self' ? evidence.row.self_account
       : evidence.direction === 'in' ? workspace.source : workspace.target;
+    // A joined card keeps its mapped field. Only the verified, row-specific
+    // physical citation can distinguish it from a second account.
+    if (side === 'self' && row.details.direction_self_cells != null) {
+      const claims = JSON.parse(row.details.direction_self_cells);
+      const excerpts = JSON.parse(row.details.source_field_evidence ?? '[]');
+      const own = row.original.filter(c => c.value.trim() && c.fields.some(f => f === 'self_account' || f === 'self_card'));
+      if ('identity_conflict' in row.details || !Array.isArray(claims) || claims.length !== own.length
+        || !claims.some(c => c.role === 'account') || !/(?:^|\/)worksheets\/\d{4}$/.test(record.member_path)
+        || (evidence.own_card && !claims.some(c => c.role === 'card' && c.value === evidence.own_card))) throw new Error();
+      for (const [i, c] of claims.entries()) {
+        const cell = own[i];
+        if (!['account', 'card', 'joined_account', 'joined_card'].includes(c.role)
+          || cell.column !== c.column || cell.header !== c.header || cell.header_row !== record.header_row
+          || cell.present !== true || cell.value !== c.raw || cell.kind !== c.kind
+          || cell.fields.length !== 1 || cell.fields[0] !== (c.role === 'card' ? 'self_card' : 'self_account')) throw new Error();
+        if (c.role === 'card' || c.role === 'joined_card') {
+          if (cell.account_reading != null) throw new Error();
+          if (c.role === 'joined_card' && excerpts.some(e => e.column_index === c.column
+            && (e.field !== 'self_account' || e.column !== c.header || e.raw.trim() !== c.raw.trim()))) throw new Error();
+        } else if ((cell.account_reading?.value ?? cell.value.trim()) !== account) throw new Error();
+      }
+      continue;
+    }
     const cells = row.original.filter(c => c.fields.includes(side + '_account') && c.value.trim());
     // Every populated column on a formatted side must independently agree.
     // A card or an identical number in another column cannot supply its mask.

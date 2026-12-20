@@ -5131,6 +5131,29 @@ def _direction_workbook(source, member, receipt, request, items):
                     for entry in summary.get("members", ())))
 
 
+def _direction_identifier(cell, original, field, mask):
+    """Check the registered scalar before replaying this cell's own format."""
+    raw = cell["value"].strip()
+    if not mask or cell["kind"] != "number":
+        return (raw, None) if raw == original and cell["kind"] in ("text", "number") else (None, None)
+    # Match the exact XML integer, even when a float reader would
+    # have rounded a neighbouring decimal to that same integer.
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", raw):
+        return None, None
+    number = Decimal(raw)
+    if not 0 < number < 10**15 or number != number.to_integral_value():
+        return None, None
+    integer = int(number)
+    if original != (str(integer) if raw.isdigit() else f"{integer}.0"):
+        return None, None
+    issues = []
+    value = table_import._field([table_import._WorkbookValue(integer, mask)],
+                                {field: [{"index": 0}]}, field, issues)
+    if issues:
+        return None, None
+    return value, mask if len(mask) > len(str(integer)) else None
+
+
 def _attach_direction_accounts(item, identities, formats, member, bindings):
     """A format is evidence for its own physical account cell only, never an alias."""
     from .. import source_ledger
@@ -5154,41 +5177,60 @@ def _attach_direction_accounts(item, identities, formats, member, bindings):
         if not proof or not proof["account_column"] or not endpoint:
             continue
         field = side + "_account"
-        recorded = {proof["account_column"]: proof["account_value"]}
-        recorded.update((entry["column"], entry["value"]) for entry in json.loads(proof["others_json"] or "[]")
-                        if entry["kind"] == "account")
-        candidates = [cell for cell in item["original"] if field in cell["fields"] and cell["value"].strip()]
-        if {cell["column"] for cell in candidates} != {col for col, value in recorded.items() if value}:
+        kinds = ("account", "card", "joined") if side == "self" else ("account",)
+        positions = [(proof[k + "_column"], k, proof[k + "_value"]) for k in kinds
+                     if proof[k + "_column"] and proof[k + "_value"]]
+        positions.extend((e["column"], e["kind"], e["value"]) for e in json.loads(proof["others_json"] or "[]")
+                         if e["kind"] in kinds and e["value"])
+        recorded = {col: (kind, value) for col, kind, value in positions}
+        fields = {field, "self_card"} if side == "self" else {field}
+        candidates = [cell for cell in item["original"] if fields.intersection(cell["fields"]) and cell["value"].strip()]
+        if (len(recorded) != len(positions) or len(candidates) != len(recorded)
+                or {cell["column"] for cell in candidates} != recorded.keys()):
             continue
-        updates = []
+        updates, own_cells = [], []
         for cell in candidates:
-            column, raw = cell["column"], cell["value"].strip()
-            if (cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [field]
-                    or not cell.get("present") or (field, str(cell["header_row"]), str(column), cell["header"]) not in bindings):
+            column = cell["column"]
+            role, original = recorded[column]
+            mapped = "self_card" if role == "card" else field
+            if (cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [mapped]
+                    or not cell.get("present") or (mapped, str(cell["header_row"]), str(column), cell["header"]) not in bindings):
                 break
-            mask = formats.get((item["source_row"], column))
-            if not mask or cell["kind"] != "number":
-                if raw != endpoint or raw != recorded[column]:
+            value, mask = _direction_identifier(cell, original, mapped, formats.get((item["source_row"], column)))
+            if not value:
+                break
+            if side == "self":
+                # A joined heading is mapped to self_account, but only its
+                # registered physical column may carry a non-account value.
+                joined = table_import._OWN_IDENTITY_FIELDS.get(table_import._norm(cell["header"])) == "self_mixed"
+                if joined != (role == "joined"):
                     break
-                continue
-            # Match the exact XML integer, even when a float reader would
-            # have rounded a neighbouring decimal to that same integer.
-            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", raw):
+                if joined:
+                    shape = table_import._identifier_shape(original)
+                    if ((column == proof["joined_column"] and shape != proof["joined_shape"])
+                            or (mask and (shape == "card") != (table_import._identifier_shape(value) == "card"))):
+                        break
+                    role = "joined_card" if shape == "card" else "joined_account"
+                claim = dict(column=column, header=cell["header"], role=role, raw=cell["value"], kind=cell["kind"])
+                if role == "card":
+                    claim["value"] = value
+                own_cells.append(claim)
+                if role in ("card", "joined_card"):
+                    continue
+            if value != endpoint:
                 break
-            number = Decimal(raw)
-            if not 0 < number < 10**15 or number != number.to_integral_value():
-                break
-            integer = int(number)
-            if recorded[column] != (str(integer) if raw.isdigit() else f"{integer}.0"):
-                break
-            issues = []
-            value = table_import._field([table_import._WorkbookValue(integer, mask)],
-                                        {field: [{"index": 0}]}, field, issues)
-            if issues or value != endpoint:
-                break
-            if len(mask) > len(str(integer)):
+            if mask:
                 updates.append((cell, {"field": field, "number_format": mask, "value": value}))
         else:
+            if any(c["role"] != "account" for c in own_cells):
+                if not any(c["role"] == "account" for c in own_cells):
+                    continue
+                if ledger["own_card"] and not any(c["role"] == "card" and c["value"] == ledger["own_card"]
+                                                  for c in own_cells):
+                    continue
+                # Review-only citations. Do not change the mapping, ledger or
+                # card ownership on the strength of a joined value's shape.
+                details["direction_self_cells"] = json.dumps(own_cells, ensure_ascii=False, separators=(",", ":"))
             for cell, reading in updates:
                 cell["account_reading"] = reading
 
@@ -5229,6 +5271,8 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
         numbers = [row['record_no'] for row in db.q_raw(f'select record_no from import_records where {where} order by record_no limit ? offset ?', [*filtered, page_size, (page - 1) * page_size])]
         items = _record_items(cid, source_id, record_nos=numbers, limit=page_size, include_preview=True)
         for item in items:
+            # Only the current original read can supply these physical roles.
+            item["details"].pop("direction_self_cells", None)
             item['original'] = (pdf_text_observations.original_cells(item['details'])
                                 if item['reason_code'] in pdf_text_observations.DISPOSITIONS else None)
             if source['parser_version'] == table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE:
@@ -5421,17 +5465,18 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'
-        if not original_error and account_formats:
+        if not original_error and account_formats is not None:
             with db._lock:
                 active = _registered_original(cid, source_id)
                 if (active["source_state"] == "retained" and active["sha256"] == source["sha256"]
-                        and active["active_batch_id"] is not None and str(active["active_batch_id"]) == receipt["batch_id"]):
+                        and active["active_batch_id"] is not None and str(active["active_batch_id"]) == receipt.get("batch_id")):
                     identities = {(r["record_no"], r["side"]): r for r in db.q_raw("""
-                        select record_no,side,account_column,account_value,others_json from import_identity_cells
+                        select record_no,side,account_column,account_value,card_column,card_value,
+                               joined_column,joined_value,joined_shape,others_json from import_identity_cells
                         where case_id=? and source_id=? and record_no in (select unnest(?::bigint[]))""",
                         [cid, source_id, numbers])}
                     bindings = {(e["field"], str(e.get("header_row")), str(e.get("column_index")), e.get("column"))
-                                for e in evidence if e.get("field") in ("self_account", "counter_account")}
+                                for e in evidence if e.get("field") in ("self_account", "self_card", "counter_account")}
                     for item in items:
                         _attach_direction_accounts(item, identities, account_formats, members[0], bindings)
         if not original_error and current_book_rows and len(current_book_rows) == document["source_rows"]:
