@@ -15,6 +15,10 @@ TERMS = ("法律效力", "法律责任", "必须", "须前往", "犯罪", "违�
          "唯一标识", "一律", "均需", "均须", "不得", "强制")
 
 
+class StoredRevision(dict):
+    """A revision loaded from an edition. New edits and restores are always fresh dicts."""
+
+
 # A hand-off or signature at a room does not establish where an item is
 # kept. Compare affirmative storage predicates and any explicit location.
 _CUSTODY = re.compile(r"(存放|保管|寄存|封存)(?:(?:在|于|地点[为是:：])\s*(.+))?")
@@ -167,7 +171,7 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     if workspace:
         view["pages"] = [p for p in view["pages"] if p.get("status") == "published"]
         raw = {p["id"]: p for p in view["pages"]}
-        visible_slugs = {p["slug"] for p in view["pages"]}
+        visible_slugs = {p["slug"]: p["id"] for p in view["pages"]}
         if (len(raw) != len(view["pages"]) or len(visible_slugs) != len(raw)
                 or not isinstance(edits, dict) or edits.keys() - raw.keys()):
             raise ValueError("无法确认修订所属的页面。")
@@ -307,12 +311,14 @@ def project(view, folder, *, allow_helper=True, workspace=False):
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
 
-    def apply_revision(page, edit, proof, origin):
+    def apply_revision(page, edit, proof, origin, *, excerpt_only):
         if not isinstance(edit, dict):
             raise ValueError("无法读取页面修订。")
         if (edit["base"] != page_base(raw[page["id"]], view)
                 or type(edit["version"]) is not int or edit["version"] <= page["version"]):
             raise ValueError("提炼原稿或来源已变化。")
+        if excerpt_only and not isinstance(edit, StoredRevision):
+            raise ValueError("无法在待核页或摘录上应用修订。")
         page.update(version=edit["version"], updated_at=edit["updated_at"])
         if edit["content"] is None:
             return
@@ -320,24 +326,36 @@ def project(view, folder, *, allow_helper=True, workspace=False):
 
         def label(match):
             key, _, alias = match[1].partition("|")
-            if key == page["slug"] or key not in by_slug or not alias or "|" in alias:
+            # Check the stored destination before masking a newly unsafe title.
+            if key not in visible_slugs or visible_slugs[key] == page["id"] or not alias or "|" in alias:
                 raise ValueError("修订中的双链目标无效。")
-            targets[key] = by_slug[key]["id"]
+            targets[key] = visible_slugs[key]
             return alias
 
         text = rewrite(edit["content"], label, allow_helper=allow_helper)
         if targets != edit["targets"]:
             raise ValueError("修订中的双链目标已改变。")
-        if page_risk(text, origin, proof):
-            raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
-        outgoing[page["slug"]] = list(targets)
-        page.update(content=edit["content"], summary="", edited=True)
+        if excerpt_only or page_risk(text, origin, proof):
+            if not isinstance(edit, StoredRevision):
+                raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
+            # A stricter reader can withhold the stored overlay without losing
+            # its version or exposing its text, aliases or links to other pages.
+            page["revision_held"] = True
+            return
+        content = edit["content"]
+        if targets.keys() & neutral.keys():
+            content = rewrite(content, manual_link, allow_helper=allow_helper)
+        outgoing[page["slug"]] = [neutral.get(key, key) for key in targets]
+        page.update(content=content, summary="", edited=True)
 
     for p in safe:
         if workspace:
             p.pop("editable", None)
             p.pop("edited", None)
+            p.pop("revision_held", None)
         sources = cited(p)
+        if workspace and p["id"] in edits and (not sources or p["page_type"] in ("index", "overview")):
+            raise ValueError("无法在笔记或导航页上应用修订。")
         if p.get("id") in notes:
             pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link, allow_helper=allow_helper)})
             continue
@@ -378,17 +396,17 @@ def project(view, folder, *, allow_helper=True, workspace=False):
             if p.get("id"):
                 decisions[p["id"]] = token
             resolved = bool(p.get("id") and view.get("resolutions", {}).get(p["id"]) == token)
-            pages.append({**p, "content": excerpt, "draft": p["content"], "summary": "", "risk": reason, "riskText":risk_text(reason,plain,origin),
-                          "pending": not resolved, "excerpt": True, "reviewed": resolved})
+            p.update(content=excerpt, draft=p["content"], summary="", risk=reason,
+                     riskText=risk_text(reason, plain, origin), pending=not resolved, excerpt=True, reviewed=resolved)
         else:
             p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
             if p.get("summary") and page_risk(p["summary"], origin, proof):
                 p["summary"] = ""
             if workspace:
                 p["editable"] = True
-                if p["id"] in edits:
-                    apply_revision(p, edits[p["id"]], proof, origin)
-            pages.append(p)
+        if workspace and p["id"] in edits:
+            apply_revision(p, edits[p["id"]], proof, origin, excerpt_only=bool(reason))
+        pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
         nodes = [replace_keys(n) for n in graph["nodes"]]
@@ -398,9 +416,8 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         if page.get("navigation"):
             page["source_refs"] = list(anchors(page))
     if workspace and edits:
-        if edits.keys() - {p["id"] for p in pages if p.get("editable")}:
-            raise ValueError("无法在待核页、摘录或导航页上应用修订。")
         graph = _edited_links(pages, graph, outgoing)
+        view["desk_edges"] = len(graph["edges"])
     return {**view, "pages": pages, "graph": graph, "documents": visible, "source_projection": True, "_decision_keys": decisions}
 
 

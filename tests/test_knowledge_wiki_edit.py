@@ -8,11 +8,13 @@ import subprocess
 import sys
 
 import pytest
-from knowledge_fixtures import DRAFT, edition, page
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from knowledge_fixtures import DRAFT, document, edition, page
 from test_knowledge_service import P, Models, bind, kb, opened, wait
 
 from app import paths as app_paths
-from app.services.knowledge import engine, library, lookup, paths, service
+from app.services.knowledge import engine, library, lookup, paths, review, routes, service
 
 HEAD = "edition-aaaaaaaaaaaa"
 EDIT = "补充整理顺序，参见 [[关联页]]。"
@@ -233,15 +235,19 @@ def test_undo_fork_reopen_and_failed_cold_check(desk):
     assert row(bind(kb, window, request=3).json()) == row(restored)
 
 
-def test_offline_reader_and_markdown_use_revised_page_and_original_provenance(desk):
-    kb, _, initial, raw = desk
-    edited = publish(kb, initial, **change(initial))
-    root = paths.case_root("7")
+def reader_assets():
     assets = paths.web_assets()
     for name in ("marked.umd.js", "MARKED-LICENSE"):
         (assets / name).write_bytes((app_paths.ROOT / "static/knowledge" / name).read_bytes())
     for name in ("reader.js", "reader.css", "inter.woff2", "THIRD_PARTY_NOTICES.txt"):
         (assets / name).write_bytes(b"synthetic")
+
+
+def test_offline_reader_and_markdown_use_revised_page_and_original_provenance(desk):
+    kb, _, initial, raw = desk
+    edited = publish(kb, initial, **change(initial))
+    root = paths.case_root("7")
+    reader_assets()
     assert post(kb, edited, "draft", draft=change(edited, "未发布草稿"), request=2, stamp=1).status_code == 200
     markdown = root / post(kb, edited, "export").json()["folder"]
     manifest = engine.read(markdown / "manifest.json")
@@ -308,3 +314,152 @@ def test_isolated_node_and_shared_source_survive_body_link_change(desk):
     assert graph["edges"] == [{"source": "guide", "target": "Topic"}, {"source": "guide", "target": "index"}]
     restored = publish(kb, edited, wiki=True, id="p-guide", version=2, restore=1)
     assert restored["view"]["graph"] == raw["graph"] and row(restored, "other")["in_links"] == ["guide"]
+
+
+ORIGINAL = "合同001金额100元。"
+OLD_EDIT = "合同001金额*900*元。旧修订专词 [[Topic|关联页]]"
+
+
+def old_edition(desk, original=ORIGINAL, content=OLD_EDIT):
+    """The stored revision format predates checks on amounts inside Markdown emphasis."""
+    _, _, _, raw = desk
+    root = paths.case_root("7")
+    source = "合同001金额100元。合同002金额900元。"
+    raw["documents"][0] = document(root / HEAD, 1, "清单.txt", source.encode())
+    guide = raw["pages"][0]
+    guide.update(title="清单摘要", content=original)
+    for name in ("view.json", "data/native.json"):
+        engine.write(root / HEAD / name, raw)
+    before = library.state(root)
+    head, folder = library.stage(root, HEAD)
+    edit = dict(base=review.page_base(guide, raw), version=2, content=content, targets={"Topic": "other"},
+                updated_at="2026-12-18T00:00:00+00:00")
+    change = dict(kind="wiki_edit", id=guide["id"], title=guide["title"], version=2, restored=None)
+    engine.write(folder / "view.json", dict(raw, page_edits={guide["id"]: edit}, desk_edges=2, change=change))
+    library.activate(root, before, head)
+    return folder
+
+
+def test_cold_reopen_after_stricter_amount_check_and_restore_from_page_history(desk):
+    client, _, _, raw = desk
+    folder = old_edition(desk)
+    saved = (folder / "view.json").read_bytes()
+    client.service.close()
+    fresh = service.KnowledgeService(client.service.engine, Models(), client.service.case_lookup)
+    try:
+        app = FastAPI()
+        routes.mount_entry(app)
+        routes.attach(app, fresh)
+        app.state.knowledge = fresh
+        client = TestClient(app)
+        window, current = opened(client)
+        guide = row(current)
+        assert guide["version"] == 2 and guide["editable"] and not guide.get("edited")
+        assert guide["content"] == ORIGINAL and not guide["out_links"] and not row(current, "other")["in_links"]
+        assert current["view"]["graph"] == raw["graph"]
+        assert current["history"][-1]["edges"] == len(raw["graph"]["edges"])
+        assert "旧修订专词" not in json.dumps(current, ensure_ascii=False)
+        assert lookup.wiki_page("7", "guide")["content"] == ORIGINAL
+        assert "清单摘要" in row(current, "p-index")["content"]
+        assert row(current, "p-claim")["pending"]
+
+        # Another page can still use autosave, publish and read its history.
+        other = change(current, "另一页独立修订", "other")
+        assert post(client, current, "draft", draft=other, request=1, stamp=1).status_code == 200
+        both = publish(client, current, **other)
+        assert post(client, both, "versions", id="other").json()["versions"][1]["restorable"]
+        history = post(client, both, "versions", id="p-guide").json()["versions"]
+        assert [v["version"] for v in history] == [2, 1]
+        assert history[0]["pending"] and "核对" in history[0]["content"]
+        assert history[1]["content"] == ORIGINAL and history[1]["restorable"]
+        assert "旧修订专词" not in str(history)
+        refused = post(client, both, "note", **change(both, OLD_EDIT))
+        assert refused.status_code == 400 and "原件" in refused.json()["detail"]
+
+        restored = publish(client, both, wiki=True, id="p-guide", version=2, restore=1)
+        assert row(restored)["version"] == 3 and row(restored)["content"] == ORIGINAL
+        assert not row(restored).get("edited") and row(restored, "other")["content"] == other["content"]
+        assert restored["view"]["documents"] == current["view"]["documents"]
+        assert post(client, restored, "note", wiki=True, id="p-guide", version=3, restore=2).status_code == 400
+        history = post(client, restored, "versions", id="p-guide").json()["versions"]
+        assert [v["version"] for v in history] == [3, 2, 1]
+        assert not history[1].get("restorable") and "旧修订专词" not in str(history)
+        assert row(bind(client, window, request=2).json()) == row(restored)
+        assert (folder / "view.json").read_bytes() == saved
+    finally:
+        fresh.close()
+
+
+def test_old_revision_isolated_in_exports_and_library_undo(desk):
+    client, window, _, raw = desk
+    folder = old_edition(desk)
+    response = bind(client, window, request=3)
+    assert response.status_code == 200, response.text
+    current = response.json()
+    reader_assets()
+    markdown = folder.parent / post(client, current, "export").json()["folder"]
+    text = "\n".join(path.read_text("utf8") for path in markdown.glob("*.md"))
+    html = (folder.parent / post(client, current, "export", reader=True).json()["folder"]).read_text("utf8")
+    snapshot = json.loads(re.search(r'<script id="snapshot" type="application/json">(.*?)</script>', html)[1])
+    reader = {"view": snapshot["views"][0]}
+    assert row(reader)["content"] == ORIGINAL and ORIGINAL in text
+    assert reader["view"]["graph"] == raw["graph"]
+    for forbidden in ("合同001金额*900*元", "旧修订专词"):
+        assert forbidden not in html and forbidden not in text
+    fixed = publish(client, current, **change(current, "合同002金额900元。参照 [[关联页]]"))
+    assert row(fixed)["edited"] and row(fixed, "other")["in_links"] == ["guide"]
+    undone = {**fixed, **post(client, fixed, "rollback", steps=1).json()}
+    assert row(undone) == row(current)
+    assert row(post(client, undone, "restore").json()) == row(fixed)
+
+
+def test_legacy_edit_never_promotes_a_newly_unverified_original(desk):
+    client, window, _, _ = desk
+    old_edition(desk, original="合同001金额*900*元。")
+    response = bind(client, window, request=3)
+    assert response.status_code == 200, response.text
+    current = response.json()
+    guide = row(current)
+    assert guide["version"] == 2 and guide["excerpt"] and guide["pending"] and not guide.get("editable")
+    assert ORIGINAL in guide["content"] and "合同002金额900元。" in guide["content"]
+    assert "旧修订专词" not in response.text
+    assert lookup.wiki_page("7", "guide")["content"] == guide["content"]
+    assert post(client, current, "note", wiki=True, id="p-guide", version=2, restore=1).status_code == 400
+    assert post(client, current, "review", id="p-guide", resolved=True).status_code == 200
+    done = wait(client, current, lambda task: not task["busy"])
+    assert done["event"] == "published"
+    resolved = row(done["manifest"])
+    assert resolved["reviewed"] and resolved["content"] == guide["content"]
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_legacy_link_to_a_newly_masked_title_keeps_its_identity(desk, supported):
+    client, window, _, raw = desk
+    raw["pages"][-1].update(title="合同001金额*900*元。", source_refs=["doc-1-1|x"], chunk_refs=["chunk-1-1"])
+    old_edition(desk, content="合同002金额900元。[[Topic|关联页]]" if supported else OLD_EDIT)
+    response = bind(client, window, request=3)
+    assert response.status_code == 200, response.text
+    current = response.json()
+    target = row(current, "other")
+    assert target["masked"] and "旧修订专词" not in response.text
+    if supported:
+        assert row(current)["content"] == f"合同002金额900元。[[{target['slug']}|关联页]]"
+        assert row(current)["out_links"] == [target["slug"]] and target["in_links"] == ["guide"]
+        original = publish(client, current, wiki=True, id="p-guide", version=2, restore=1)
+        restored = publish(client, original, wiki=True, id="p-guide", version=3, restore=2)
+        assert row(restored)["content"] == row(current)["content"]
+    else:
+        assert row(current)["content"] == ORIGINAL and not target["in_links"]
+
+
+@pytest.mark.parametrize("damage", ["base", "targets", "version", "original"])
+def test_invalid_revision_or_damaged_source_still_stops_reopen(desk, damage):
+    client, window, _, _ = desk
+    folder = old_edition(desk)
+    view = engine.read(folder / "view.json")
+    if damage == "original":
+        (folder / "originals" / view["documents"][0]["sha256"]).write_bytes(b"changed")
+    else:
+        view["page_edits"]["p-guide"][damage] = {"base": "changed", "targets": {"Topic": "wrong"}, "version": 1}[damage]
+        engine.write(folder / "view.json", view)
+    assert bind(client, window, request=3).status_code == 409

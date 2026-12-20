@@ -12,7 +12,7 @@ import re
 from . import paths
 from .evidence import check_citations
 from .materials import carriers, reread, save_original, read_original
-from .review import folded_slug, page_base, project
+from .review import StoredRevision, folded_slug, page_base, project
 from .engine import WeKnora, read, write, port
 
 
@@ -58,7 +58,15 @@ def snapshot(root, head):
         return {"pages": [], "documents": [], "graph": {"nodes": [], "edges": []}}
     if (root / head / "view.json").is_symlink():
         raise ValueError("Invalid edition view")
-    return read(root / head / "view.json")
+    view = read(root / head / "view.json")
+    # Carry provenance only in memory, including when a different page is
+    # edited. A submitted JSON field cannot make a new revision historical.
+    edits = view.get("page_edits") if isinstance(view, dict) else None
+    if isinstance(edits, dict):
+        for key, edit in edits.items():
+            if isinstance(edit, dict):
+                edits[key] = StoredRevision(edit)
+    return view
 
 
 def check_database(folder):

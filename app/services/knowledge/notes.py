@@ -52,17 +52,19 @@ def _wiki_edit(root, before, view, page, data, resolve, targets):
     else:
         if type(target) is not int or not 0 < target < page["version"]:
             raise ValueError("找不到可恢复的页面版本。")
-        for old, historical in _history(root, before, key):
+        for old, historical, stored in _history(root, before, key):
             if old["version"] == target and old.get("editable") and historical == base:
+                if old.get("revision_held"):
+                    raise ValueError("此版修订未通过原件核对，不能恢复。")
                 # Restore the exact stored text and target identities, never a client
                 # copy or a new title lookup. None selects the original native view.
-                content = old["content"] if old.get("edited") else None
-                targets = old.get("targets", {})
+                content = stored.get("content")
+                targets = stored.get("targets", {})
                 break
         else:
             raise ValueError("历史版本不属于当前原稿和来源。")
     # Identical wording can still have a different author when restoring history.
-    current = page["content"] if target is None or page.get("edited") else None
+    current = page["content"] if target is None else view.get("page_edits", {}).get(key, {}).get("content")
     if content == current:
         raise ValueError("页面正文没有变化。")
     edit = dict(base=base, version=page["version"] + 1, content=content, targets=targets,
@@ -258,20 +260,24 @@ def _history(root, version, page_id):
         previous = number
         visible = review.project(view, root / head, workspace=True)
         page = next(p for p in visible["pages"] if p["id"] == page_id)
-        yield {**page, "targets": edit.get("targets", {})}, review.page_base(row, view)
+        yield page, review.page_base(row, view), edit
 
 
 def versions(root, version, page_id):
     """Show prior published values only, with the safety projection of their original edition."""
     result = []
-    for page, base in _history(root, version, page_id):
+    for page, base, _ in _history(root, version, page_id):
         if not result:
             current = base
+            held = page.get("revision_held")
         entry = {k: page.get(k) for k in ("version", "title", "content", "updated_at", "pending", "manual", "edited")}
         if page.get("manual"):
             entry["aliases"] = page.get("aliases")
+        elif page.get("revision_held"):
+            entry["pending"] = True
+            entry["content"] = "此版修订未通过原件核对，已隐藏。\n\n" + entry["content"]
         elif page.get("editable"):
-            entry["restorable"] = bool(result and current == base and any(
-                entry[k] != result[0][k] for k in ("content", "edited")))
+            entry["restorable"] = bool(result and current == base and (held or any(
+                entry[k] != result[0][k] for k in ("content", "edited"))))
         result.append(entry)
     return result

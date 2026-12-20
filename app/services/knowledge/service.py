@@ -440,7 +440,8 @@ class KnowledgeService:
         view.pop("_decision_keys", None)
         history = []
         for head in version["lineage"]:
-            item = library.snapshot(root, head)
+            # Use the displayed graph for the current edition's link count.
+            item = view if head == version["head"] else library.snapshot(root, head)
             history.append({"names": [x["name"] for x in item["documents"]], "pages": len(item["pages"]),
                             "change": item.get("change"), "model": item.get("generation", {}).get("model"),
                             "mode": item.get("generation", {}).get("mode"),
