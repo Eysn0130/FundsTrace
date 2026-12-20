@@ -95,62 +95,82 @@ def _unproved(case_id, sources):
                 if (row["source_id"] not in sources or row["link_disposition"] != "duplicate"
                         or row["verified"] or row["kind"] not in ("table", "record")):
                     continue
-                if _missing_competitor(row, fid, ids, origins):
-                    yield row
+                if reason := _retirement_reason(row, fid, ids, origins):
+                    yield row, reason
 
 
-def _missing_competitor(row, fid, ids, origins):
+def _retirement_reason(row, fid, ids, origins):
     # Leave within-registration alignment and exact physical replays alone.
     for owner in origins[fid]:
         if (owner["source_id"] == row["source_id"]
                 or (owner["member_sha256"], owner["source_row"]) == (row["member_sha256"], row["source_row"])):
-            return False
-    # A complete competition belongs to the normal re-read. An independent
-    # mismatch can exclude a rival, never validate the disputed target.
-    matched = set()
-    missing = False
+            return None
+
+    # Compare each posting independently. A mismatch excludes a rival, but
+    # disproves the old link when it is the target's own number. Neither
+    # another candidate nor a missing competitor can undo that disproof.
+    relations = {}
     for key in ids:
         eligible = [r for r in origins[key] if not (row["scope"] and r["scope"] and row["scope"] != r["scope"])]
-        if not eligible:
-            continue
-        matched.add(key)
-        if not any(r["issued"] is None for r in eligible):
-            continue
-        if key != fid and row["issued"] and any(
-                r["issued"] and overlap.vector_relation(row["issued"], r["issued"]) == "distinct" for r in eligible):
-            continue
-        missing = True
-    return fid in matched and len(matched) > 1 and (missing or row["issued"] is None)
+        if eligible:
+            relations[key] = {
+                overlap.vector_relation(row["issued"], r["issued"])
+                if row["issued"] is not None and r["issued"] is not None else "unknown"
+                for r in eligible
+            }
+    if fid not in relations or len(relations) < 2:
+        return None
+    if "distinct" in relations[fid]:
+        return "conflicting_field"
+    if "possible" in relations[fid] or any(
+            "unknown" in group and "distinct" not in group for group in relations.values()):
+        return overlap.NUMBER_UNKNOWN_REASON
+    return None
+
+
+_REASONS = {
+    "conflicting_field": "同一流水号对应多笔交易，本行独立编号与原关联流水的编号不一致。原重复关联已停用，待核后再办理。",
+    overlap.NUMBER_UNKNOWN_REASON: "同一流水号对应多笔交易，区分各笔的编号依据不全或无法核清。原重复关联已停用，待核后再办理。",
+}
 
 
 def retire(case_id, sources=None):
     """In the caller's write transaction. Keep the original decision in the local audit."""
     if sources is None:
         sources = _old_sources(case_id)[case_id]
-    rows = list(_unproved(case_id, sources)) if sources else []
-    if not rows:
+    if not sources:
         return False
-    keys = [[r[k] for r in rows] for k in ("source_id", "record_no")]
+    groups = defaultdict(list)
+    for row, reason in _unproved(case_id, sources):
+        groups[reason].append((row["source_id"], row["record_no"]))
+    for code, rows in groups.items():
+        _retire_rows(case_id, code, rows)
+    return bool(groups)
+
+
+def _retire_rows(case_id, code, rows):
+    sources, numbers = zip(*rows)
     db.x("""insert into retired_duplicate_support
         select r.case_id,r.source_id,r.record_no,f.flow_id,r.reason_code,r.details_json
         from import_records r join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k
           using(source_id,record_no)
         join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
-        where r.case_id=? and r.disposition='duplicate' and f.disposition='duplicate'""", [*keys, case_id])
-    code = overlap.NUMBER_UNKNOWN_REASON
+        where r.case_id=? and r.disposition='duplicate' and f.disposition='duplicate'""", [sources, numbers, case_id])
     held = json.dumps({"flow_sha256": None, "source_ledger_evidence": None, "financial_effect": "undetermined",
                        "validation_issues": code, "counterparty_basis": overlap.BASIS,
-                       "reason": "同一流水号对应多笔交易，登记原件的编号依据不全。原重复关联已停用，待核后再办理。"},
+                       "reason": _REASONS[code]},
                       ensure_ascii=False)
     db.x("""update import_records r set disposition='unresolved',reason_code=?,
                 details_json=json_merge_patch(r.details_json, ?::json)
-            from retired_duplicate_support h where r.case_id=? and r.case_id=h.case_id
+            from retired_duplicate_support h join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k
+              using(source_id,record_no)
+            where r.case_id=? and r.case_id=h.case_id
             and r.source_id=h.source_id and r.record_no=h.record_no and r.disposition='duplicate'""",
-         [code, held, case_id])
-    db.x("""delete from flow_sources f using retired_duplicate_support h where f.case_id=?
-            and f.case_id=h.case_id and f.source_id=h.source_id and f.source_row=h.record_no
-            and f.flow_id=h.flow_id and f.disposition='duplicate'""", [case_id])
-    return True
+         [code, held, sources, numbers, case_id])
+    db.x("""delete from flow_sources f using retired_duplicate_support h
+            join (select unnest(?::varchar[]) source_id,unnest(?::bigint[]) record_no) k using(source_id,record_no)
+            where f.case_id=? and f.case_id=h.case_id and f.source_id=h.source_id and f.source_row=h.record_no
+            and f.flow_id=h.flow_id and f.disposition='duplicate'""", [sources, numbers, case_id])
 
 
 def recheck(case_id, sources=None):
