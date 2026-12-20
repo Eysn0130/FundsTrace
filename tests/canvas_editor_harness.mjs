@@ -9,7 +9,7 @@ const response = (value, status = 200) => ({ ok: status === 200, status,
   headers: { get: () => 'application/json' }, json: async () => value, text: async () => JSON.stringify(value) });
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 
-function editor({ relationships = [], navigation = false } = {}) {
+function editor({ relationships = [], navigation = false, sharedTracked } = {}) {
   const h = harness('app.js'), env = h.run('globalThis'), state = h.run('state');
   h.element('#bulkDir').value = 'target'; h.element('#bulkX').value = '5';
   const events = new Map(), elementEvents = new Map(), messages = [], searches = [], boxes = [1, 2].map(id => ({ dataset: { id: String(id) }, checked: true }));
@@ -62,7 +62,7 @@ function editor({ relationships = [], navigation = false } = {}) {
   const feedback = h.run('createFeedbackStore()'); feedback.bind(h.run('caseContext()'));
   env.window.FundsFeedback = feedback;
   state.positions = { 'SYN-A': { x: 3, y: 4 }, 'SYN-B': { x: 5, y: 6 } };
-  const tracked = new Map([['1:0', [1]], ['2:0', [90]], ['1:7', [70]]]);
+  const tracked = sharedTracked ?? new Map([['1:0', [1]], ['2:0', [90]], ['1:7', [70]]]);
   const graph = ids => ({ tracked_ids: [...ids], nodes: ids.length ? [{ account: 'SYN-A' }, { account: 'SYN-B' }] : [],
     edges: ids.length ? relationships.map(edge => ({ ...edge })) : [], main_accounts: [], focus_nodes: [] });
   state.lastGraph = graph([1]); state.tracked = new Set([1]); env.renderGraph();
@@ -2179,19 +2179,23 @@ for (const timing of ['reversal', 'undo', 'old page', 'committed', 'undo committ
 
 for (const timing of ['Q1 first', 'Q2 first', 'older continuation', 'card before receipt', 'card during read',
   'card after read', 'undo card during read', 'undo card concurrent',
-  'undo card concurrent page last', 'undo card concurrent page first', 'undo card same page last'])
+  'undo card concurrent page last', 'undo card concurrent page first', 'undo card same page last',
+  'undo card concurrent re-add page last', 'undo card concurrent re-add page first', 'undo old card page last'])
 test('membership command ownership: ' + timing, async () => {
   const f = editor(), { h, state } = f, revision = 'a'.repeat(32);
   const { change, inspect, viewport, scroll } = mountSidebar(f, revision);
   const undo = !timing.startsWith('card'), card = timing.includes('card'), continuation = timing === 'older continuation';
   const body = deferred(), sent = deferred(), receipt = deferred(), reading = deferred(), graph = deferred();
   const concurrent = timing.includes('concurrent'), withPage = timing.includes(' page ');
+  const readd = timing.includes('re-add'), oldCard = timing.includes('old card');
   const first = deferred(), second = deferred(), searches = [], writes = [], painted = [];
+  const graphReads = [], peerWrites = [];
   const amounts = ['15.00', '10.00'];
   if (continuation) amounts.push(...Array(49).fill('1.00'));
   let holding = false, cards = 0;
-  f.intercept((path, options) => {
+  const connect = client => client.intercept((path, options) => {
     const ids = f.tracked.get('1:0');
+    const delayed = holding && client === f;
     const scope = { case_id: 1, canvas_id: 0, analysis_revision: revision, membership_digest: ids.join('').padStart(64, '0') };
     if (path.startsWith('/api/export/tracked.xlsx')) {
       const blob = new Blob([JSON.stringify(ids.map(id => amounts[id - 1]))]);
@@ -2199,38 +2203,45 @@ test('membership command ownership: ' + timing, async () => {
     }
     if (path === '/api/track/state') {
       const { expected_ids, desired_ids } = JSON.parse(options.body);
-      writes.push([expected_ids, desired_ids]);
+      (client === f ? writes : peerWrites).push([expected_ids, desired_ids]);
+      assert.equal(options.method, 'PUT');
       assert.deepEqual(expected_ids, ids);
-      if (holding) {
-        f.tracked.set('1:0', desired_ids); sent.resolve();
+      if (delayed) {
+        if (!oldCard) f.tracked.set('1:0', desired_ids);
+        sent.resolve();
         return receipt.promise.then(() => response({ ok:true, tracked_ids:desired_ids }));
       }
     }
     if (path.startsWith('/api/graph?')) {
-      const reply = response({ ...state.lastGraph, ...scope, tracked_ids: ids });
-      if (holding) { reading.resolve(); return graph.promise.then(() => reply); }
+      const reply = response({ ...client.state.lastGraph, ...scope, tracked_ids: ids });
+      if (client === f) graphReads.push(ids);
+      if (delayed) { reading.resolve(); return graph.promise.then(() => reply); }
       return reply;
     }
     if (path.startsWith('/api/flows?')) {
       const params = new URL(path, 'http://synthetic.local').searchParams;
       const page = Number(params.get('page')), key = params.get('kw');
       const rows = amounts.map((amount, index) => ({ id:index + 1, amount }));
-      searches.push([key, page]);
+      if (client === f) searches.push([key, page]);
       const reply = response({ ...scope, rows:rows.slice((page - 1) * 50, page * 50), total:rows.length, size:50, page });
-      return holding ? (key === 'Q2' || withPage ? second : first).promise.then(() => reply) : reply;
+      return delayed ? (key === 'Q2' || withPage ? second : first).promise.then(() => reply) : reply;
     }
     if (path.startsWith('/api/context/1?')) {
       cards++;
       const anchor = { id:'1', amount:'15.00', currency:'CNY', context_relation:'anchor' };
       const reply = response({ ...scope, anchor, rows:[anchor], review:{ token:'SYN-' + cards } });
-      return holding ? first.promise.then(() => reply) : reply;
+      return delayed ? first.promise.then(() => reply) : reply;
     }
   });
+  connect(f);
   await h.run('loadGraph(false)');
   await h.element('#btnSearch').onclick();
   if (undo) await h.run('trackFlows([2])');
   const { file } = await hideExcel(f);
   searches.length = 0;
+  graphReads.length = 0;
+  const render = f.env.renderGraph;
+  f.env.renderGraph = (...args) => { painted.push([...state.tracked]); render(...args); };
   holding = true;
   let command;
   if (undo) { command = h.element('#btnUndo').onclick(); await sent.promise; }
@@ -2243,6 +2254,12 @@ test('membership command ownership: ' + timing, async () => {
   const openRow = () => inspect({ target:{ closest:key => key === 'tr[data-id]' ? { dataset:{ id:'1' } } : null },
     preventDefault() {}, stopImmediatePropagation() {} });
   if (card) {
+    if (oldCard) {
+      // The card snapshots the old set while the undo PUT is still in flight.
+      openRow(); await flush();
+      assert.equal(cards, 1);
+      f.tracked.set('1:0', writes[1][1]);
+    }
     if (withPage) {
       h.element('#btnSearch').onclick();
       assert.deepEqual(searches, [[null,1]]);
@@ -2250,8 +2267,20 @@ test('membership command ownership: ' + timing, async () => {
     if (timing !== 'card before receipt') { receipt.resolve(); await reading.promise; }
     // The pending graph read may already have captured our PUT when a
     // different window changes the same canvas again.
-    if (concurrent) f.tracked.set('1:0', [2]);
-    openRow(); await flush();
+    if (readd) {
+      const peer = editor({ sharedTracked:f.tracked });
+      mountSidebar(peer, revision);
+      connect(peer);
+      await peer.h.run('loadGraph(false)');
+      await peer.h.element('#btnSearch').onclick();
+      assert.deepEqual([...peer.state.tracked], [1]);
+      peer.h.element('#btnFlowOverview').onclick();
+      await peer.h.element('#overviewTrackAll').onchange({ target:{ checked:true } });
+      assert.deepEqual([...peer.state.tracked], [1,2]);
+      assert.equal(peer.history.status().count, 1);
+    } else if (concurrent) f.tracked.set('1:0', [2]);
+    if (!oldCard) openRow();
+    await flush();
     assert.equal(cards, 1);
     if (timing.endsWith('page first')) { second.resolve(); await flush(); }
     if (timing !== 'card after read') first.resolve();
@@ -2269,12 +2298,9 @@ test('membership command ownership: ' + timing, async () => {
   await flush();
   body.resolve(); await file;
   assert.deepEqual([h.downloads.length, h.element('#exportFeedback').textContent], [0,'']);
-  if (card && timing !== 'card after read') assert.equal(state.ctx.closed, true);
+  const closedBeforeGraph = state.ctx?.closed;
+  if (card && !oldCard && !concurrent && timing !== 'card after read') assert.equal(closedBeforeGraph, true);
   if (timing === 'Q1 first') { second.resolve(); await flush(); }
-  if (concurrent) {
-    const render = f.env.renderGraph;
-    f.env.renderGraph = () => { painted.push([...state.tracked]); render(); };
-  }
   holding = false; receipt.resolve(); graph.resolve();
   await command; await flush();
   if (f.membership.snapshot().busy) {
@@ -2284,12 +2310,20 @@ test('membership command ownership: ' + timing, async () => {
   }
   first.resolve(); second.resolve(); await flush();
   if (concurrent) {
-    assert.equal(writes.length, 2);
-    assert.deepEqual(f.tracked.get('1:0'), [2]);
+    const expected = readd ? [1,2] : [2];
+    assert.deepEqual(writes, [[[1],[1,2]],[[1,2],[1]]]);
+    if (readd) assert.deepEqual(peerWrites, [[[1],[1,2]]]);
+    assert.deepEqual(f.tracked.get('1:0'), expected);
     assert.equal(f.history.status().count, 0);
-    assert.deepEqual([...state.tracked], [2]);
-    assert.deepEqual(painted, [[2]]);
+    assert.deepEqual([...state.tracked], expected);
+    assert.deepEqual(painted, [expected]);
+    assert.deepEqual(graphReads, [[1],expected]);
+    assert.equal(closedBeforeGraph, true);
     return;
+  }
+  if (oldCard || timing === 'undo card same page last') {
+    assert.deepEqual(painted, [[1]]);
+    assert.deepEqual(graphReads, [[1]]);
   }
   assert.deepEqual({ writes, stored:f.tracked.get('1:0'), shown:[...state.tracked], history:f.history.status().count },
     { writes:[[[1],[1,2]],[[1,2],[1]]], stored:[1], shown:[1], history:undo ? 1 : 2 });

@@ -872,9 +872,21 @@
     return result;
   }
 
+  const currentWrite = () => [...trackedWrites].find(record => record.current());
+  function pendingMembershipRead() {
+    return supersededMembers.has(state.tracked) && latestGraphRead?.sequence > publishedGraphSequence
+      ? latestGraphRead : null;
+  }
+
   const membership = Object.freeze({ set: setMembership, snapshot: membershipSnapshot, syncAvailability: update,
+    // A page can retire the display before the write is acknowledged.
+    // Only requests sent after that receipt can attest to a return to the old set.
+    get readbackSequence() {
+      const read = pendingMembershipRead();
+      return read && !currentWrite() ? read.sequence : null;
+    },
     observeMembershipChange(digest, { ticketRejected = false } = {}) {
-      const write = [...trackedWrites].find(record => record.current());
+      const write = currentWrite();
       if (!ticketRejected && !/^[0-9a-f]{64}$/.test(digest)) return write?.promise;
       // A page or card can observe a commit before the PUT receipt. Once
       // the receipt arrives, its pending graph may itself be overtaken.
@@ -882,10 +894,11 @@
         write.disproved = state.tracked;
         supersededMembers.add(state.tracked);
         revokeCanvasOutputs();
-      } else if (!ticketRejected && supersededMembers.has(state.tracked) && latestGraphRead?.sequence > publishedGraphSequence) {
+      } else if (!ticketRejected) {
         // A later arrival can be an older snapshot. Keep all distinct
         // evidence for this read until the graph is checked.
-        (latestGraphRead.observedMemberships ??= new Set()).add(digest);
+        const read = pendingMembershipRead();
+        if (read) (read.observedMemberships ??= new Set()).add(digest);
       }
       return write?.promise;
     },

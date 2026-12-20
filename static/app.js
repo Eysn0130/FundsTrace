@@ -7524,6 +7524,8 @@ async function loadContext() {
   const context = caseContext(), request = state.ctx;
   const load = beginContextRead(request, context, state.lastGraph);
   const { revision, membership } = load;
+  const editor = window.FundsCanvasEditor?.membership;
+  const readback = !request.edge && editor?.readbackSequence;
   let value;
   const ownsRead = () => contextIsCurrent(request, context) && request.load === load && contextEdgeIsCurrent(request)
     && revision === state.lastGraph.analysis_revision && membership === state.lastGraph.membership_digest;
@@ -7554,7 +7556,6 @@ async function loadContext() {
     // A single-row read can see this window's committed change before
     // the receipt or its graph. Only that command can confirm the new set.
     if (refresh && !request.edge && value.analysis_revision === revision) {
-      const editor = window.FundsCanvasEditor?.membership;
       if (editor?.observeMembershipChange?.(value.membership_digest) || editor?.awaitingGraph) return;
     }
     if (refresh) return refreshChangedScreen({ retry: true });
@@ -7562,6 +7563,15 @@ async function loadContext() {
     return;
   }
   if (!value?.anchor || !Array.isArray(value.rows) || !token) throw new Error('流水核对格式无效');
+  // A second window can restore the displayed set after our PUT. A valid
+  // card requested during this very readback still contradicts the pending graph.
+  if (readback && readback === editor.readbackSequence && value.membership_digest === membership
+      && /^[0-9a-f]{64}$/.test(membership)) {
+    editor.observeMembershipChange(membership);
+    revokeContext(context, token);
+    closeContext();
+    return;
+  }
   request.data = value; request.phase = 'ready';
   renderContextRelation(value);
   const ledger = value.review.pair?.ledger_correspondence;
