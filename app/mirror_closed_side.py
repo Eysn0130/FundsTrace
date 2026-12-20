@@ -139,7 +139,7 @@ def _include(bounds, sample, low, high):
         bounds[key] = min(first, start), max(last, end)
 
 
-def _movements(case_id, bounds, pending):
+def _movements(case_id, bounds, pending, *, peer=None):
     """Prefetch the union on comparison clocks, including the whole first day."""
     movements = {}
     if not bounds:
@@ -149,30 +149,44 @@ def _movements(case_id, bounds, pending):
             select unnest(?::varchar[]) account, unnest(?::varchar[]) currency,
                    cast(unnest(?::varchar[]) as decimal(18,2)) amount,
                    unnest(?::timestamp[]) low, unnest(?::timestamp[]) high),
+        wanted as (select account from keys union select unnest(?::varchar[])),
+        {balance_chain._posted_claims_sql(case_id)},
         targets as (
-            select k.*,k.account spelling from keys k
-            union all select k.*,m.raw spelling from keys k join account_spelling_matches m using(account)
-            where m.case_id=?)
-        select f.id, k.account ledger, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
+            select k.*,m.raw spelling from keys k join possible m using(account))
+        select f.id, k.account ledger, k.currency unit, f.self_account, f.payer_account, f.payee_account,
+            f.raw_payer_account, f.raw_payee_account, c.cards,
             f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time, f.trade_time_utc,
             case when f.trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from {db.case_flows(case_id)} f join targets k on f.self_account=k.spelling and f.currency=k.currency
+        from {db.case_flows(case_id)} f join targets k on f.self_account=k.spelling
+          and (f.currency=k.currency or coalesce(f.currency,'') in ('CNY',''))
           and f.amount=k.amount and (f.trade_time is null or coalesce(f.trade_time_utc,f.trade_time)
               between cast(k.low as date) and k.high)
-        where f.case_id=?""",
+        left join counter_cards c on c.id=f.id
+        where f.case_id=?
+        union all by name (select raw possible_number,account possible_book from possible)""",
             [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
-             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id, case_id])
+             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], [peer] if peer else [], case_id])
+    possible = balance_chain._possible_books(rows)
+    rows = [row for row in rows if row["id"] is not None]
+    mismatched = [row for row in rows if row["currency"] and row["currency"] != row["unit"]]
+    if mismatched:
+        defaulted = balance_chain._defaulted_postings(case_id, mismatched)
+        rows = [row for row in rows if not row["currency"] or row["currency"] == row["unit"] or row["id"] in defaulted]
     dated = _precision(case_id, rows)
     for row in rows:
         start, end = mirror_pairs._reach(row, dated) if row["trade_time"] is not None else (datetime.min, datetime.max)
-        key = row["ledger"], row["currency"], row["amount"]
+        key = row["ledger"], row["unit"], row["amount"]
         for mover, peer, direction in (("payer", "payee", "out"), ("payee", "payer", "in")):
             if row[mover + "_account"] == row["self_account"]:
                 account = row[peer + "_account"]
                 if row["raw_" + peer + "_account"] != account:
                     account = None
-                movements.setdefault(key, []).append(
-                    (row["id"], row["basis"], start, end, direction, account, row[peer + "_name"]))
+                alternatives = {account}
+                for original in (account, *(row["cards"] or ())):
+                    alternatives.update(possible.get(account_keys.competition_key(original), ()))
+                for candidate in alternatives:
+                    movements.setdefault(key, []).append(
+                        (row["id"], row["basis"], start, end, direction, candidate, row[peer + "_name"]))
     for own in {key[0] for key in bounds}:
         for unit, amount, rival in pending.rivals_for(own):
             if not unit or amount is None or (own, unit, amount) in bounds:
@@ -188,7 +202,7 @@ def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pe
     if snapshot is None:
         bounds = {}
         _include(bounds, sample, low, high)
-        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id))
+        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id), peer=peer)
     else:
         movements = snapshot.movements
     found = set()

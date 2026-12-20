@@ -1089,9 +1089,63 @@ def _nonbook_rows(case_id, records):
             yield from source["liability_ids"]
 
 
+def _posted_claims_sql(case_id):
+    """Possible numbers of the requested ledgers, for vetoes only.
+
+    Compare one direct claim in either direction, including cards that have
+    no unique account. F15 may have joined spellings or kept them separate.
+    Never walk from one holder through a shared card to another holder.
+    """
+    cid = int(case_id)
+    return f"""written as (
+            select raw,account from account_spellings where case_id={cid}
+            union all select raw,account from account_spelling_matches where case_id={cid}
+        ), spellings as (
+            select raw,account from written union all select account,raw from written
+        ), originals as (
+            select account,account raw from wanted
+            union select account,raw from spellings join wanted using(account)
+        ), claims as (
+            select account,own_card number from flow_source_card_aliases where case_id={cid}
+            union select account,card from mirror_card_aliases where case_id={cid}
+            union select ledger,member from ledger_identities where case_id={cid}
+            union select account,raw from account_partial_matches where case_id={cid}
+            union select account,raw_account from resolution_subject_aliases where case_id={cid}
+        ), direct as (
+            select o.account,c.number raw from originals o join claims c on c.account=o.raw
+            union select o.account,c.account from originals o join claims c on c.number=o.raw
+        ), possible as (
+            select * from originals union select * from direct
+            union select d.account,s.raw from direct d join spellings s on s.account=d.raw
+        ), counter_cards as (
+            select flow_id id,list(distinct counter_card) cards
+            from flow_counter_cards where case_id={cid} group by flow_id
+        )"""
+
+
+def _possible_books(rows):
+    # A card written alongside a counterparty account need not be a node
+    # (or even in account_spellings). Compare it only on that observation.
+    from .account_keys import competition_key
+    possible = defaultdict(set)
+    for row in rows:
+        if row["possible_book"]:
+            possible[competition_key(row["possible_number"])].add(row["possible_book"])
+    return possible
+
+
+def _defaulted_postings(case_id, rows):
+    """A CNY fallback is a posting, but cannot exclude a competing foreign book."""
+    from . import principal_ledger
+    ids = {row["id"] for row in rows if row["currency"] == "CNY"}
+    if not ids:
+        return set()
+    return {int(gap["id"]) for gap in principal_ledger.source_currency_gaps(case_id, None, sorted(ids))}
+
+
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     """Index account and counterpart movements once, before judging any window."""
-    from . import db, time_precision
+    from . import account_keys, db, time_precision
     # A third ledger may show a missing movement even when no row of the own ledger names it.
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
@@ -1100,23 +1154,24 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             select id,payer_account,payee_account,self_account,amount,balance,trade_time,trade_time_utc,currency,
                    raw_payer_account,raw_payee_account,raw_self_account,resolution_policy
             from {db.case_flows(case_id)} where case_id=?
-        ), possible as (
-            select raw,account from account_spelling_matches where case_id=? and account in (select account from wanted)
-        ), numbers as (
+        ), {_posted_claims_sql(case_id)}, numbers as (
             select distinct raw_self_account from ledger where self_account in (select account from wanted)
             union select raw from possible
         )
-        select * from ledger where self_account in (select account from wanted)
-             or payer_account in (select account from wanted) or payee_account in (select account from wanted)
+        select * from ledger left join counter_cards using(id)
+          where cards is not null or self_account in (select account from wanted)
+             or payer_account in (select raw from possible) or payee_account in (select raw from possible)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name (select raw possible_number, account possible_book from possible)
         union all by name {_OTHER_BALANCES}
         union all by name {UNTIMED_SQL}
-        union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id, case_id])
-    possible = defaultdict(set)
-    for row in records:
-        if row["possible_book"]:
-            possible[row["possible_number"]].add(row["possible_book"])
+        union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id])
+    foreign = defaultdict(set)
+    for account, unit in by_ledger:
+        if unit != "CNY":
+            foreign[account].add(unit)
+    defaulted = _defaulted_postings(case_id, records) if foreign else set()
+    possible = _possible_books(records)
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
     nonbook = set(_nonbook_rows(case_id, records))
@@ -1144,12 +1199,20 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
                 row[side] = account_claims.get(row["raw_" + side], row[side])
         own, currency = row["self_account"], row["currency"]
         ends = {row["payer_account"], row["payee_account"]}
-        # F15 alternatives never enter an own chain or change a transfer's
-        # endpoints. Their original movement can only expose a gap.
+        # An alternative never enters the own chain or changes a transfer's endpoints.
         distinct = len(ends) == 2
-        if possible:
-            for side in ("raw_payer_account", "raw_payee_account"):
-                ends.update(possible.get(row[side], ()))
+        for number in (*ends, row["raw_payer_account"], row["raw_payee_account"], *(row["cards"] or ())):
+            ends.update(possible.get(account_keys.competition_key(number), ()))
+        # Even the own posting can contest another currency. It never
+        # enters that ledger's balance chain or covers a booking there.
+        basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
+        if row["id"] in defaulted or not currency:
+            for account in ends | {own}:
+                for unit in foreign.get(account, ()):
+                    if row["trade_time"] is None:
+                        undated.add((account, unit))
+                    else:
+                        books[(account, unit), basis].append(row)
         if row["trade_time"] is None:
             undated.update((account, currency) for account in ends | {own})
             continue
@@ -1158,7 +1221,6 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
         if distinct:
             for account in ends:
                 if account != own and (account, currency) in by_ledger:
-                    basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
                     books[(account, currency), basis].append(row)
     stamps = {int(row["id"]): row["trade_time"] for rows in books.values() for row in rows}
     days = {int(key) for key in time_precision.day_only(case_id, stamps)}
@@ -1197,6 +1259,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             low, high = reach(row)
             stamp = row["trade_time_utc"] if basis == "utc" else low
             movement = row["payer_account"], row["payee_account"], row["amount"]
+            if row["currency"] != key[1]:
+                movement = None
             intervals[key, basis][high - low].append((stamp, movement, row["id"]))
         if basis != "own":
             for entries in intervals[key, basis].values():
@@ -1254,6 +1318,8 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
         else:
             early = late = timedelta()
         for low, high, movement in overlapping(basis, _clamped(start, -late), _clamped(end, -early)):
+            if movement is None:
+                return True
             required.append((_clamped(low, early - TOLERANCE), _clamped(high, late + TOLERANCE), movement))
     if not required:
         return False
