@@ -1309,6 +1309,7 @@ public static class FundsTraceUpdateWindowState {
     # accounts, identities and originals are compared through each row's transaction number, not raw ids. A failure
     # prints only a fixed check label (no data or paths).
     $VerifyCode = @'
+import csv
 import os
 import hashlib
 import json
@@ -1362,6 +1363,16 @@ def verify():
                     check("canvas-edge-flows", all(str(item) in trade_by_id for item in data["ids"]))
                     data["ids"] = sorted(trade_by_id[str(item)] for item in data["ids"])
             return value
+        def original_bytes(source_id, sha256):
+            check("original-path", re.fullmatch(r"[0-9a-f]{32}", source_id) is not None)
+            original = source / "uploads" / (source_id + ".csv")
+            check("original-kept", original.is_file() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
+            content = original.read_bytes()
+            check("original-bytes", hashlib.sha256(content).hexdigest() == sha256)
+            return content
+        seeds = {item["caseId"]: item for item in fixture["sources"]}
+        check("original-cases", len(fixture["sources"]) == 2 and
+              set(seeds) == {fixture["original"]["caseId"], fixture["isolated"]["caseId"]})
         for previous in (fixture["original"], fixture["isolated"], *restored):
             cid = int(previous["caseId"])
             rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
@@ -1377,18 +1388,32 @@ def verify():
                 batches.setdefault(before[trade]["batch_id"], set()).add(after[trade]["batch_id"])
             check("flow-batches", all(len(found) == 1 and None not in found for found in batches.values())
                   and len({next(iter(found)) for found in batches.values()}) == len(batches))
-            if previous in restored:
-                linked = connection.execute("""
-                    select f.trade_no, s.sha256, x.source_row, x.disposition, s.origin, s.source_id
-                    from flows f join flow_sources x on x.case_id=f.case_id and x.flow_id=f.id
-                    join import_sources s on s.case_id=x.case_id and s.source_id=x.source_id
-                    join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id
-                      and o.batch_id=f.batch_id and o.active
-                    join batches b on b.case_id=f.case_id and b.id=f.batch_id
-                    where f.case_id=? order by f.trade_no""", [cid]).fetchall()
-                check("package-sources", len({row[-1] for row in linked}) == 1 and
-                      [row[:-1] for row in linked] == [(trade, fixture["sources"][0]["sha256"], i, "imported", "package")
-                                                       for i, trade in enumerate(sorted(before), 1)])
+            # A package has the populated seed's journal but no uploaded file.
+            # P5 keeps the original upload and may assign a new active source.
+            package = previous in restored
+            seed = seeds[fixture["original"]["caseId"] if package else previous["caseId"]]
+            check("original-path", seed["relative"] == "uploads/" + seed["sourceId"] + ".csv")
+            content = original_bytes(seed["sourceId"], seed["sha256"])
+            records = list(csv.reader(content.decode("utf-8-sig").splitlines()))[1:]
+            check("source-facts", [(row["trade_no"], row["amount"], row["balance"], row["currency"]) for row in rows] ==
+                  [(row[0], row[6], row[7] or None, row[8]) for row in records])
+            linked = connection.execute("""
+                select f.trade_no, s.sha256, x.source_row, x.disposition, s.origin,
+                       r.member_path, r.source_row, r.disposition, b.id, x.source_id
+                from flow_sources x left join flows f on x.case_id=f.case_id and x.flow_id=f.id
+                left join import_sources s on s.case_id=x.case_id and s.source_id=x.source_id
+                left join import_records r on r.case_id=x.case_id and r.source_id=x.source_id and r.record_no=x.source_row
+                left join import_source_operations o on o.case_id=x.case_id and o.source_id=x.source_id
+                  and o.batch_id=f.batch_id and o.active
+                left join batches b on b.case_id=x.case_id and b.id=o.batch_id
+                where x.case_id=? order by f.trade_no""", [cid]).fetchall()
+            check("package-sources" if package else "upload-sources",
+                  len({row[-1] for row in linked}) == 1 and [row[:-1] for row in linked] == [
+                      (row[0], seed["sha256"], i, "imported", "package" if package else "upload",
+                       "table.csv", i + 1, "imported", int(after[row[0]]["batch_id"])) for i, row in enumerate(records, 1)])
+            active_id = linked[0][-1]
+            if not package and active_id != seed["sourceId"]:
+                original_bytes(active_id, seed["sha256"])
             new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
             trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
             trade_after = {row["id"]: row["trade_no"] for row in rows}
@@ -1404,11 +1429,6 @@ def verify():
             check("main-accounts", [dict(zip(("account", "name", "source"), row)) for row in mains] == previous["mains"])
             identities = connection.execute("select account,id_no from account_ids where case_id=? order by account", [cid]).fetchall()
             check("identities", [dict(zip(("account", "id_no"), row)) for row in identities] == previous["identities"])
-        for entry in fixture["sources"]:
-            check("original-path", re.fullmatch(r"uploads/[0-9a-f]{32}\.csv", entry["relative"]) is not None)
-            original = source / entry["relative"]
-            check("original-kept", original.exists() and not original.is_symlink() and original.resolve().is_relative_to(source.resolve()))
-            check("original-bytes", hashlib.sha256(original.read_bytes()).hexdigest() == entry["sha256"])
     finally:
         connection.close()
 

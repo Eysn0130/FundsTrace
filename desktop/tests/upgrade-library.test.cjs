@@ -8,8 +8,9 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { preferenceStore } = require('../preferences.cjs');
-const { expectedDefaultCaseSha256 } = require('./installed-presentation-baseline.cjs');
-const { fixtureRuns, priorLibrary, restoredExpectation, assertRestored, canvasSnapshot } = require('./upgrade-data-smoke.cjs');
+const { expectedDefaultCaseSha256, resizePresentationWindow } = require('./installed-presentation-baseline.cjs');
+const { fixtureRuns, priorLibrary, restoredExpectation, assertRestored, canvasSnapshot,
+  fixtureCsv, verifyFlowSources } = require('./upgrade-data-smoke.cjs');
 const { expectedStartupBounds } = require('./installed-startup-journey.cjs');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -283,6 +284,79 @@ test('private update reads the resized prior window, with no permission to resto
     }
   }
   assert.match(source, /if \(presentationPreferences\?\.restore\) \{\s*try \{\s*await restorePresentationPreferences/);
+});
+
+test('ordinary startup must move a real edge even when the prior resize was restored exactly', async () => {
+  const app = await fs.readFile(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8');
+  const start = app.indexOf('    const initial = await nativeStartupWindow(', app.indexOf("await check('installedPresentationUserResize'"));
+  const end = app.indexOf('    await evaluate(', start);
+  assert.ok(start > 0 && end > start);
+  const run = vm.compileFunction('return (async () => {' + app.slice(start, end) + 'return resized; })()',
+    ['nativeStartupWindow', 'resizePresentationWindow', 'config', 'primary']);
+  for (const [width, height, scale, freshWidth, freshHeight] of [
+    [1920,1040,1,1440,810], [1024,728,1,1024,720], [1536,832,1.25,1365,768], [1440,860,1.5,1376,774],
+  ]) {
+    const rect = (w, h) => ({ x:0, y:0, width:Math.round(w * scale), height:Math.round(h * scale) });
+    const native = client => {
+      const min = rect(Math.min(1280, width), 720);
+      return { status:'passed', processBound:true, normalizationAvailable:true, scaleFactor:scale,
+        workArea:rect(width,height), client, electronWindow:client, electronMinTrack:min,
+        frameInsets:{left:8,right:8,top:0,bottom:8}, minTrack:{width:min.width+16,height:min.height+8},
+        window:{x:-8,y:0,width:client.width+16,height:client.height+8} };
+    };
+    for (const initial of [rect(freshWidth,freshHeight), rect(Math.min(1360,width),725)]) {
+      const observe = async (_, __, action) => {
+        if (!action) return native(initial);
+        assert.equal(action.action, 'UserResize');
+        const next = rect(action.widthDip, action.heightDip), before = native(initial);
+        for (const key of ['width','height']) {
+          assert.ok(Number.isInteger(action[key+'Dip']));
+          assert.ok(next[key] >= before.electronMinTrack[key] && next[key] <= before.workArea[key]);
+        }
+        const moved = next.width !== initial.width || next.height !== initial.height;
+        return { ...native(next), interaction:{source:'SendInput-native-resize-edge',userResizeObserved:moved} };
+      };
+      const after = await run(observe, resizePresentationWindow, {}, {child:{}});
+      assert.notDeepEqual(after.client, initial);
+      await assert.rejects(run(async (...args) => ({ ...await observe(...args), client:initial }),
+        resizePresentationWindow, {}, {child:{}}), /RESIZE_NOT_OBSERVED/);
+    }
+  }
+});
+
+test('public source readback follows the new IDs but requires each original record and physical CSV row', async t => {
+  let answers;
+  const ready = { origin:'http://synthetic.invalid', token:'synthetic' };
+  t.mock.method(globalThis, 'fetch', async url => Response.json(answers.get(url)));
+  for (const [caseId, origin, isolated] of [['3','upload',false], ['4','upload',true], ['9','package',false]]) {
+    const sourceId = caseId.repeat(32), sha256 = hash(fixtureCsv(isolated)), batchId = '53';
+    const amounts = isolated ? ['777.77'] : ['9999999999999999.99','0.01','0.02','20.10','30.20'];
+    const rows = amounts.map((amount, i) => ({ id:String(7+i), case_id:caseId, batch_id:batchId,
+      trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), amount, balance:i ? null : '-0.01', currency:i<3?'CNY':'USD' }));
+    const routes = rows.map(row => ready.origin + '/api/v1/cases/' + caseId + '/flows/' + row.id + '/sources');
+    const run = async change => {
+      answers = new Map(rows.map((row, i) => [routes[i], { case_id:caseId, flow_id:row.id, total:1,
+        items:[{ source_id:sourceId, origin, source_available:origin==='upload', sha256, disposition:'imported',
+          source_row:i+1, member_path:'table.csv', member_row:i+2, observation_flow_id:row.id,
+          observation_amount:row.amount, observation_balance:row.balance, observation_currency:row.currency }] }]));
+      const item = answers.get(routes[isolated ? 0 : 1]);
+      change?.(item, item.items[0]);
+      return verifyFlowSources(ready, { caseId, rows }, origin, isolated);
+    };
+    assert.deepEqual(await run(), { caseId, sourceId, batchId, sha256 });
+    for (const change of [
+      item => { item.total = 0; item.items = []; }, item => { item.case_id = '1'; },
+      (_, link) => { link.source_row = 999; }, (_, link) => { link.member_row = link.source_row; },
+      (_, link) => { link.observation_flow_id = '2'; }, (_, link) => { link.sha256 = 'e'.repeat(64); },
+      (_, link) => { link.observation_amount = '900.01'; }, (_, link) => { link.observation_currency = 'USD'; },
+      (_, link) => { link.source_available = !link.source_available; }, (_, link) => { link.disposition = 'duplicate'; },
+    ]) await assert.rejects(run(change), { code:'ERR_ASSERTION' });
+    if (!isolated) {
+      await assert.rejects(run((_, link) => { link.source_id = 'f'.repeat(32); }), { code:'ERR_ASSERTION' });
+      rows[1].batch_id = '7';
+      await assert.rejects(run(), { code:'ERR_ASSERTION' });
+    }
+  }
 });
 
 test('each old package restores its own flows, batch, tracking and both same-name canvases', () => {

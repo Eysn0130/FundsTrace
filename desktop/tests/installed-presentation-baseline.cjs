@@ -64,16 +64,38 @@ function resizeTarget(native) {
   assert.ok(Number.isFinite(scale) && scale > 0);
   const target = {};
   for (const [key, extra] of [['width', 80], ['height', 5]]) {
-    const minimum = Math.ceil(native.electronMinTrack[key] / scale);
-    const maximum = Math.floor(native.workArea[key] / scale);
+    // UserResize rounds positive DIP to the nearest pixel, including at fractional DPI.
+    const minimum = Math.ceil((native.electronMinTrack[key] - 0.5) / scale);
+    const maximum = Math.ceil((native.workArea[key] + 0.5) / scale) - 1;
     assert.ok(minimum > 0 && maximum >= minimum, 'PRESENTATION_BASELINE_RESIZE_RANGE');
+    const current = native.electronWindow[key];
     let value = Math.min(minimum + extra, maximum);
-    if (Math.abs(value - native.electronWindow[key] / scale) < 1) value = value === minimum ? maximum : minimum;
+    // A correctly restored upgrade already has the prior client's free-ratio size.
+    if (Math.abs(value - current / scale) < 1 || Math.round(value * scale) === current) {
+      const alternate = Math.min(minimum + 2 * extra, maximum);
+      value = alternate - current / scale >= 1 ? alternate : minimum;
+    }
     target[key] = value;
   }
-  assert.ok(['width','height'].some(key => Math.abs(target[key] - native.electronWindow[key] / scale) >= 1),
+  assert.ok(['width','height'].some(key => Math.abs(target[key] - native.electronWindow[key] / scale) >= 1
+    && Math.round(target[key] * scale) !== native.electronWindow[key]),
     'PRESENTATION_BASELINE_RESIZE_SPACE');
   return target;
+}
+
+async function resizePresentationWindow(before, nativeWindow, minimum) {
+  const target = resizeTarget(before);
+  const value = await nativeWindow({ action:'UserResize', widthDip:target.width, heightDip:target.height });
+  assert.ok(value.status === 'passed' && value.processBound === true, 'PRESENTATION_BASELINE_NATIVE_BINDING');
+  assert.deepEqual(value.interaction, { source:'SendInput-native-resize-edge', userResizeObserved:true });
+  assertNativeWindowBounds(value, { ...target, minWidth:minimum?.width ?? before.electronMinTrack.width / before.scaleFactor,
+    minHeight:minimum?.height ?? before.electronMinTrack.height / before.scaleFactor });
+  assert.equal(value.scaleFactor, before.scaleFactor, 'PRESENTATION_BASELINE_DPI_CHANGED');
+  for (const rect of ['client', 'electronWindow']) {
+    assert.ok(value[rect].width !== before[rect].width || value[rect].height !== before[rect].height,
+      'PRESENTATION_BASELINE_RESIZE_NOT_OBSERVED');
+  }
+  return value;
 }
 
 async function runInstalledPresentationBaseline({ config, primary, evaluate, ready, nativeWindow,
@@ -91,20 +113,8 @@ async function runInstalledPresentationBaseline({ config, primary, evaluate, rea
     preferencesFrom(bytes, expected.preferences, false);
     return bytes;
   });
-  const resized = await check('priorPresentationNativeUserResize', async () => {
-    const before = await nativeWindow();
-    const target = resizeTarget(before);
-    const value = await nativeWindow({ action:'UserResize', widthDip:target.width, heightDip:target.height });
-    assert.ok(value.status === 'passed' && value.processBound === true, 'PRESENTATION_BASELINE_NATIVE_BINDING');
-    assert.deepEqual(value.interaction, { source:'SendInput-native-resize-edge', userResizeObserved:true });
-    assertNativeWindowBounds(value, { ...target,
-      minWidth:before.electronMinTrack.width / before.scaleFactor,
-      minHeight:before.electronMinTrack.height / before.scaleFactor });
-    assert.equal(value.scaleFactor, before.scaleFactor, 'PRESENTATION_BASELINE_DPI_CHANGED');
-    assert.ok(value.client.width !== before.client.width || value.client.height !== before.client.height,
-      'PRESENTATION_BASELINE_RESIZE_NOT_OBSERVED');
-    return value;
-  });
+  const resized = await check('priorPresentationNativeUserResize', async () =>
+    resizePresentationWindow(await nativeWindow(), nativeWindow));
   const persisted = await check('priorPresentationWindowPersisted', async () => {
     const bytes = await until(async () => {
       const current = await readPreferences();
@@ -145,4 +155,4 @@ async function runInstalledPresentationBaseline({ config, primary, evaluate, rea
     processExitedZero:true, backendReleased:true, closePreservedPreferenceBytes:true };
 }
 
-module.exports = { baselineConfig, runInstalledPresentationBaseline, expectedDefaultCaseSha256 };
+module.exports = { baselineConfig, runInstalledPresentationBaseline, expectedDefaultCaseSha256, resizePresentationWindow };

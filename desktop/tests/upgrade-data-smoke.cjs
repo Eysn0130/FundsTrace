@@ -20,6 +20,7 @@ const ACCOUNTS = ['SYN-UP-A', 'SYN-UP-B', 'SYN-UP-C'];
 const NAMES = ['合成兼容甲', '合成兼容乙', '合成兼容丙'];
 const MONEY = ['9999999999999999.99', '0.01', '0.02', '20.10', '30.20'];
 const TOTALS = [{ currency: 'CNY', amount: '10000000000000000.02' }, { currency: 'USD', amount: '50.30' }];
+const PYTHON = path.resolve(__dirname, '../../.venv', path.sep === '\\' ? 'Scripts/python.exe' : 'bin/python');
 const FIELDS = ['trade_no', 'trade_time', 'payer_name', 'payer_account', 'payer_bank', 'payee_name',
   'payee_account', 'payee_bank', 'amount', 'balance', 'currency', 'summary', 'channel', 'self_account', 'self_name'];
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -152,6 +153,47 @@ async function assertSources(ready, dataDir, stored) {
     assert.equal(digest(await fs.readFile(file)), entry.sha256);
   }
 }
+// Each synthetic case has one CSV. Its journal starts at 1, its physical rows
+// at 2 (header). P5 and package restore may allocate all three IDs anew.
+async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = false) {
+  const sha256 = digest(fixtureCsv(isolated));
+  const base = `/api/v1/cases/${caseId}`;
+  assert.equal(rows.length, isolated ? 1 : MONEY.length);
+  const batchId = rows[0].batch_id;
+  assert.match(batchId, /^[1-9]\d*$/);
+  const sources = new Set();
+  for (const [index, row] of rows.entries()) {
+    assert.deepEqual([row.case_id, row.batch_id, row.trade_no, row.amount, row.balance, row.currency],
+      [caseId, batchId, isolated ? 'SYN-UP-OTHER' : `SYN-UP-${index + 1}`, isolated ? '777.77' : MONEY[index],
+        index === 0 ? '-0.01' : null, index < 3 ? 'CNY' : 'USD']);
+    const result = await json(ready, `${base}/flows/${row.id}/sources`);
+    assert.deepEqual([result.case_id, result.flow_id, result.total, result.items.length], [caseId, row.id, 1, 1]);
+    const [source] = result.items;
+    assert.deepEqual([source.origin, source.source_available, source.sha256, source.source_row, source.disposition,
+      source.member_path, source.member_row], [origin, origin === 'upload', sha256, index + 1, 'imported', 'table.csv', index + 2]);
+    assert.deepEqual([source.observation_flow_id, source.observation_amount, source.observation_balance, source.observation_currency],
+      [row.id, row.amount, row.balance, row.currency]);
+    assert.match(source.source_id, /^[a-f0-9]{32}$/);
+    sources.add(source.source_id);
+  }
+  assert.equal(sources.size, 1);
+  const [sourceId] = sources;
+  return { caseId, sourceId, batchId, sha256 };
+}
+
+// Package sources have no upload metadata endpoint, nor does the prior
+// client. After EOF, bind the public readback to its active operation.
+async function verifyClosedOperations(database, links) {
+  await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
+import duckdb, json, sys
+with duckdb.connect(sys.argv[1], read_only=True) as db:
+    for link in json.loads(sys.argv[2]):
+        rows = db.execute("""select o.source_id, cast(o.batch_id as varchar) from import_source_operations o
+            join batches b on b.case_id=o.case_id and b.id=o.batch_id
+            where o.case_id=? and o.active""", [int(link["caseId"])]).fetchall()
+        assert rows == [(link["sourceId"], link["batchId"])]
+`, database, JSON.stringify(links)], { windowsHide:true, timeout:30000, maxBuffer:4096 });
+}
 function assertOriginalSnapshot(current, original, allowCoverageAddition = false, upgradedRevisions) {
   let comparable = current;
   if (allowCoverageAddition === true && !Object.hasOwn(original.stats, 'import_coverage')) {
@@ -204,6 +246,7 @@ async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } 
   }
 }
 async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = false) {
+  const links = [];
   for (const original of [stored.original, stored.isolated]) {
     const current = await capture(ready, original.caseId);
     let expected = original;
@@ -222,9 +265,22 @@ async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = fa
     }
     if (allowCoverageAddition) stored.upgradedAnalysisRevisions ||= new Map();
     assertOriginalSnapshot(current, expected, allowCoverageAddition, stored.upgradedAnalysisRevisions);
+    const link = await verifyFlowSources(ready, current, 'upload', original === stored.isolated);
+    const entry = stored.sources.find(item => item.caseId === current.caseId);
+    assert.equal(link.sha256, entry.sha256);
+    if (!allowCoverageAddition) assert.equal(link.sourceId, entry.sourceId);
+    else {
+      const route = `/api/v1/cases/${link.caseId}/sources/${link.sourceId}`;
+      const metadata = await json(ready, `${route}/metadata`);
+      assert.deepEqual([metadata.case_id, metadata.source_id, metadata.active_batch_id, metadata.sha256,
+        metadata.source_available, metadata.withdrawn], [link.caseId, link.sourceId, link.batchId, link.sha256, true, false]);
+      if (link.sourceId !== entry.sourceId) assert.equal(digest(await bytes(ready, `${route}/file`)), link.sha256);
+    }
+    links.push(link);
   }
   const empty = await json(ready, `/api/v1/cases/${stored.emptyCaseId}/stats`); assert.equal(empty.flows, 0);
   await assertSources(ready, dataDir, stored);
+  return links;
 }
 // Only allocated identities come from the import. Keep the prior export's facts,
 // including the first canvas, and the separate analysis request's exact effect.
@@ -252,26 +308,16 @@ function assertRestored(actual, expected) {
   assertOriginalSnapshot(actual, expected, true);
 }
 async function verifyRestored(ready, restored) {
+  const links = [];
   const cases = (await json(ready, '/api/v1/cases')).items.filter(item => item.name.startsWith(CASE + '(导入'));
   assert.deepEqual(cases.map(({id,name}) => ({id,name})), restored.map(({caseId}, index) =>
     ({ id:caseId, name:`${CASE}(导入${index + 1})` })));
   for (const expected of restored) {
     const current = await capture(ready, expected.caseId);
     assertRestored(current, expected);
-    const sources = new Set();
-    for (const [index, row] of current.rows.entries()) {
-      const result = await json(ready, `/api/v1/cases/${expected.caseId}/flows/${row.id}/sources`);
-      assert.deepEqual([result.case_id, result.flow_id, result.total, result.items.length], [expected.caseId, row.id, 1, 1]);
-      const [source] = result.items;
-      assert.deepEqual([source.origin, source.source_available, source.sha256, source.source_row, source.disposition],
-        ['package', false, digest(fixtureCsv()), index + 1, 'imported']);
-      assert.deepEqual([source.observation_flow_id, source.observation_amount, source.observation_balance, source.observation_currency],
-        [row.id, row.amount, row.balance, row.currency]);
-      assert.match(source.source_id, /^[a-f0-9]{32}$/);
-      sources.add(source.source_id);
-    }
-    assert.equal(sources.size, 1);
+    links.push(await verifyFlowSources(ready, current, 'package'));
   }
+  return links;
 }
 async function analysis(ready, imported) {
   const caseId = Number(imported.caseId), checks = {};
@@ -330,8 +376,7 @@ function fixtureRuns(userRoot, fixture, mode) {
 // Bind every persisted table (including case timestamps) before the first old
 // GUI. Inspect closed copies only, using the lifecycle's locked Python.
 async function priorContents(database) {
-  const python = path.resolve(__dirname, '../../.venv', path.sep === '\\' ? 'Scripts/python.exe' : 'bin/python');
-  const { stdout } = await promisify(execFile)(python, ['-I', '-B', '-c', `
+  const { stdout } = await promisify(execFile)(PYTHON, ['-I', '-B', '-c', `
 import duckdb, hashlib, sys
 digest = hashlib.sha256()
 with duckdb.connect(sys.argv[1], read_only=True) as db:
@@ -478,14 +523,18 @@ async function exercise(args) {
       stage = 'priorPackageExport'; const exported = await bytes(ready, `/api/cases/${caseId}/export`);
       await fs.writeFile(packageFile, exported, { flag: 'wx' }); stored.packageSha256 = digest(exported); checks.priorPackageExported = true;
       await stop();
-      stage = 'priorEofReopen'; ready = await boot(); await verifyOriginal(ready, stored, dataDir); await stop(); checks.priorEofReopened = true;
+      stage = 'priorEofReopen'; ready = await boot();
+      const links = await verifyOriginal(ready, stored, dataDir);
+      await stop();
       stored.priorDatabaseSha256 = digest(await fs.readFile(path.join(dataDir, 'fund.duckdb')));
       if (args.prior) {
         const initial = path.join(args.fixture, 'seed-prior.duckdb');
         await fs.copyFile(path.join(dataDir, 'fund.duckdb'), initial, fs.constants.COPYFILE_EXCL);
         assert.equal(digest(await fs.readFile(initial)), stored.priorDatabaseSha256);
         stored.priorContentsSha256 = await priorContents(initial);
-      }
+        await verifyClosedOperations(initial, links);
+      } else await verifyClosedOperations(path.join(dataDir, 'fund.duckdb'), links);
+      checks.priorEofReopened = true;
       await fs.writeFile(snapshotFile, `${JSON.stringify(stored, null, 2)}\n`, { flag: 'wx' });
       await fs.writeFile(restoredFile, '[]\n', { flag:'wx' });
     } else {
@@ -512,9 +561,10 @@ async function exercise(args) {
       await verifyRestored(ready, stored.restored);
       await verifyOriginal(ready, stored, dataDir, true); await stop();
       stage = 'upgradedEofReopen'; ready = await boot(); await settledRereads(ready, stored);
-      await verifyOriginal(ready, stored, dataDir, true);
-      await verifyRestored(ready, stored.restored);
+      const links = await verifyOriginal(ready, stored, dataDir, true);
+      links.push(...await verifyRestored(ready, stored.restored));
       await stop();
+      await verifyClosedOperations(path.join(dataDir, 'fund.duckdb'), links);
       checks.legacyPackageRoundTrip = true; checks.upgradedEofReopened = true;
     }
   } finally { for (const instance of owned) await instance.backend.stop(); }
@@ -526,4 +576,4 @@ if (require.main === module) main().catch(error => {
   process.stderr.write(`Upgrade data smoke failed at ${stage} line ${line}.\n`); process.exitCode = 1;
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
-  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored };
+  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyFlowSources };

@@ -19,7 +19,7 @@ const { HEIGHT: CAPTION_HEIGHT, titlebarTarget, createInstalledTitlebarProbe, ru
 const { runInstalledGraphJourney, safeJourneyFailure } = require('./installed-graph-journey.cjs');
 const { createUpdateFixture, runInstalledUpdateJourney } = require('./installed-update-journey.cjs');
 const { runInstalledProductionUpdateJourney } = require('./installed-production-update-journey.cjs');
-const { runInstalledPresentationBaseline } = require('./installed-presentation-baseline.cjs');
+const { runInstalledPresentationBaseline, resizePresentationWindow } = require('./installed-presentation-baseline.cjs');
 const { FAILURE_CODES } = require('../updates.cjs');
 
 const SENTINEL = 'FundsTrace synthetic installer lifecycle v1\n';
@@ -1617,14 +1617,8 @@ async function restorePresentationPreferences(snapshot) {
     const initial = await nativeStartupWindow(config.installRoot, primary.child.pid);
     const scale = initial.scaleFactor, area = initial.workArea;
     const minimum = { width:Math.min(1280, area.width / scale), height:Math.min(720, area.height / scale) };
-    // A deliberately free ratio verifies that a saved user size is not replaced
-    // by the first-open 16:9 default. Small CI desktops still have a few spare DIP.
-    const size = { width:Math.min(minimum.width + 80, area.width / scale),
-      height:Math.min(minimum.height + 5, area.height / scale) };
-    const resized = await nativeStartupWindow(config.installRoot, primary.child.pid,
-      { action:'UserResize', widthDip:Math.round(size.width), heightDip:Math.round(size.height) });
-    assert.deepEqual(resized.interaction, {source:'SendInput-native-resize-edge',userResizeObserved:true});
-    assertNativeWindowBounds(resized, {...size,minWidth:minimum.width,minHeight:minimum.height});
+    const resized = await resizePresentationWindow(initial,
+      options => nativeStartupWindow(config.installRoot, primary.child.pid, options), minimum);
     await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const handle = await revealSidebarForResize();
     const right = handle.current + 20 <= handle.maximum;
