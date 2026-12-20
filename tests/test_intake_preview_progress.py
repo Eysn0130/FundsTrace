@@ -140,8 +140,8 @@ def test_a_repreview_reports_through_its_own_preview_id(client, make_case, monke
     preview_id, seen = uuid.uuid4().hex, []
     original = imports._repreview
 
-    def observed(*args):
-        result = original(*args)
+    def observed(*args, **kwargs):
+        result = original(*args, **kwargs)
         seen.append(imports.progress(cid, preview_id))
         return result
 
