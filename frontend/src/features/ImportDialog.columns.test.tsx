@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ImportPreview, ColumnUseDecisions as ColumnSuggestions } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { ImportDialog } from './ImportDialog';
+import { ImportHistoryDialog } from './ImportHistoryDialog';
 
 const revision = 'a'.repeat(32);
 const columns = ['SYN-记账日', 'SYN-核算号', 'SYN-发生额'];
@@ -167,7 +168,8 @@ test('a verified two-judge summary is mapped once and can be withdrawn before co
   const next = 'b'.repeat(32);
   const receipt = `${revision.slice(0, 12)}:0:1:c2`;
   const proposed = { ...decision('model_header_choice'), position: receipt, field: 'summary' as const,
-    admission: 'auto' as const, gate: { material_version: 'import-column-use-v3' }, agreement: { admitted: true },
+    admission: 'auto' as const, gate: { material_version: 'import-column-use-v5', threshold_basis: 'summary_column_holdout',
+      measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
     proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
   const client = clientFor([
     { planned: true, pending: 0, decisions: [proposed], questions: [{
@@ -482,4 +484,23 @@ it('shows a withdrawn receipt with readable evidence and no internal basis codes
   expect(history.textContent).toContain('本方户名 ← SYN-记账日');
   expect(history.textContent).toContain('表头第 1 行第 1 列');
   expect(client.columnDecisions).not.toHaveBeenCalled();
+});
+
+it('reads the original ready positions without repreviewing or asking again', async () => {
+  const client = clientFor([{ planned: true, decisions: [decision('model_header_choice')],
+    questions: [{ position: 'c3', field: 'C3', member_path: 'table.csv', header_row: 1,
+      column: 3, state: 'undecided', reason: 'investigation_unserved', reason_class: 'unfinished' }] }]);
+  const ready = { ...preview, surface: 'v1', stage: 'ready', source_available: true, request: { ready_revision: revision } };
+  client.imports = vi.fn(async () => ({ case_id: '1', items: [ready] })) as unknown as FundsCaseClientV1['imports'];
+  client.askColumn = vi.fn();
+  const open = vi.fn();
+  render(<ImportHistoryDialog target={{ caseId: '1', name: '合成' }} scopeSignal={new AbortController().signal}
+    client={client} onClose={vi.fn()} onOpen={open} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看字段进度' }));
+  expect((await screen.findByText(/第 2 列 · 本方账号 · 待确认/)).textContent).toContain('table.csv');
+  expect(screen.getByText(/第 3 列 · 待核/)).toBeTruthy();
+  expect(client.columnDecisions).toHaveBeenCalledWith(preview.import_id, revision, expect.any(AbortSignal));
+  for (const fn of [open, client.repreview, client.askColumn, client.commit]) expect(fn).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: /继续导入/ }));
+  expect(open).toHaveBeenCalledWith(ready);
 });

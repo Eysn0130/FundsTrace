@@ -235,6 +235,8 @@ def _bound_revision(session):
     if session is None:
         return None
     request = json.loads(session["request_json"] or "{}")
+    if session["stage"] != "done" and not imports.replacement_current(session, request):
+        return None
     if session["stage"] == "ready":
         # As import_ready_evidence.require_revision: a retained, unexpired preview only.
         if (session["source_state"] != "retained" or not session["expires_at"]

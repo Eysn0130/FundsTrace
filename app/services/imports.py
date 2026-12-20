@@ -2498,6 +2498,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 # The user's own import in every other respect: listed, confirmed with its
                 # main-account choice and history check, redone after a stop (review H-2).
                 request[REREAD_REPLACES_KEY] = review_of
+                require_replacement(session, request)
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -2724,6 +2725,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         if surface == "v1" and revision is not None:
             import_ready_evidence.require_revision(session, revision)
         request = json.loads(session.get("request_json") or "{}")
+        if revision is None:
+            require_replacement(session, request)
+            if (surface == "v1" and session["stage"] == "ready" and request.get(import_ready_evidence._KEY)
+                    and import_column_decision.frozen(request)):
+                raise ServiceError(409, "ready_evidence_stale", "字段确认已更新，请重新打开导入记录")
         stored_profile = request.get("_table_profile")
         refresh_account_feedback = stored_profile == table_import.AMBIGUOUS_CSV_SOURCE_PROFILE
         refresh_account_listing = stored_profile == table_import.reported_account_material.PREVIOUS_LISTING_PROFILE
@@ -4260,6 +4266,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if import_column_trial.mapping_conflict(session):
                     raise ServiceError(409, "trial_source_role_conflict", "原件说明与已登记映射冲突，请核对原件并重新预览")
             stored = json.loads(session.get("request_json") or "{}")
+            if revision is None:
+                require_replacement(session, stored)
             if stored.get("_table_profile") in {table_import.AMBIGUOUS_CSV_SOURCE_PROFILE,
                                                table_import.reported_account_material.PREVIOUS_LISTING_PROFILE}:
                 raise ServiceError(409, "preview_changed", "请用留存原件重新预览，核对当前来源用途")
@@ -4631,6 +4639,24 @@ def _registered_original(cid, source_id):
     if not rows:
         raise _missing()
     return rows[0]
+
+
+def replacement_current(session, request):
+    """The original registration must still own its receipted batch and the same original."""
+    replaced = request.get(REREAD_REPLACES_KEY)
+    if not replaced:
+        return True
+    try:
+        original = _registered_original(session["case_id"], replaced)
+    except ServiceError:
+        return False
+    return (original["active_batch_id"] is not None and original["sha256"] == session["sha256"]
+            and original["size_bytes"] == session["size_bytes"] and _source_available(original))
+
+
+def require_replacement(session, request):
+    if not replacement_current(session, request):
+        raise ServiceError(409, "reread_source_changed", "原批次已变化，请重新打开导入记录核对")
 
 
 def source_metadata(case_id, source_id):
@@ -5320,8 +5346,12 @@ def list_sessions(case_id, limit=100, import_id=None):
         available = _source_available(row)
         saved = {k: v for k, v in request.items() if not k.startswith("_")} if "mode" in request else None
         replacing = request.get(REREAD_REPLACES_KEY) if row["stage"] in ("ready", "error") else None
-        if replacing and saved and row["stage"] == "ready":
-            saved["ready_revision"] = (request.get(import_ready_evidence._KEY) or {}).get("revision")
+        if row["stage"] == "ready" and row["surface"] == "v1":
+            revision = (request.get(import_ready_evidence._KEY) or {}).get("revision")
+            if revision:
+                # The preview row, not an earlier submit attempt, owns the current mapping.
+                saved = {**(saved or {}), "mode": row["mode"], "mapping": json.loads(row["mapping_json"]),
+                         "ready_revision": revision}
         if saved and row["stage"] == "done" and row["surface"] == "v1" and request.get(COMMITTED_REVISION):
             # Reopen late column suggestions for the exact revision this session imported.
             saved["ready_revision"] = request[COMMITTED_REVISION]

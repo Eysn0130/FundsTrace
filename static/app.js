@@ -6790,35 +6790,33 @@ async function loadSameSidePairPage(selection, key, offset) {
  * reload as after a same-pair answer, on the page the user was reading. */
 async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pair') {
   const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
-  selection.mirrorSubmitting = true; syncContextSelection();
+  const operation = group && beginMirrorSubmission(selection, context);
+  if (!operation) return;
   const offset = group.pair_page?.offset || 0;
   try {
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-decisions`, {
       method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
         member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
-    if (result?.group_key !== key) return;
+    if (result?.group_key !== key || !operation.canRefresh()) return;
     await loadGraph();
     await refreshMirrorRows(context);
-    if (!contextIsCurrent(selection, context)) return;
+    if (!operation.current()) return;
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
-    if (state.ctx && !state.ctx.closed && contextIsCurrent(state.ctx, context)) {
+    if (operation.current()) {
       $('#ctxTableScroll').scrollTop = scroll;
       const again = (state.ctx.data?.same_side_groups || []).find(item => item.group_key === key);
       if (offset && again?.pair_page && offset < again.pair_page.total) {
-        state.ctx.mirrorSubmitting = false;
+        operation.release();
         await loadSameSidePairPage(state.ctx, key, offset);
       }
     }
   } catch (error) {
-    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
   } finally {
-    selection.mirrorSubmitting = false;
-    if (state.ctx) state.ctx.mirrorSubmitting = false;
-    if (state.ctx && !state.ctx.closed) syncContextSelection();
+    operation.release();
   }
 }
 
@@ -6886,45 +6884,61 @@ async function refreshMirrorRows(context) {
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
+// The submit lock belongs to this operation on this modal. Closing it still
+// permits a graph refresh on the original binding, never on a later modal.
+function beginMirrorSubmission(selection, context) {
+  if (state.ctx !== selection || selection.closed || !isCurrentCase(context)
+      || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  const token = {};
+  selection.mirrorSubmitting = token;
+  syncContextSelection();
+  const current = () => selection.mirrorSubmitting === token && contextIsCurrent(selection, context);
+  return {
+    current, round: mirrorJudgment.round,
+    canRefresh: () => isCurrentCase(context) && (!state.ctx || state.ctx.closed || state.ctx === selection),
+    release() {
+      if (selection.mirrorSubmitting !== token) return;
+      selection.mirrorSubmitting = false;
+      if (contextIsCurrent(selection, context)) syncContextSelection();
+    },
+  };
+}
+
 /* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
 async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
-  selection.mirrorSubmitting = true; syncContextSelection();
+  const operation = group && beginMirrorSubmission(selection, context);
+  if (!operation) return;
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
       : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
-    if (result?.group_key !== key) return;
-    mirrorJudgment.decided.add(key);
-    if (!contextIsCurrent(selection, context)) {
-      if (isCurrentCase(context)) { await loadGraph(); await refreshMirrorRows(context); }
+    if (result?.group_key !== key || !operation.canRefresh()) return;
+    if (!operation.current()) {
+      await loadGraph(); await refreshMirrorRows(context);
       return;
     }
+    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided.add(key);
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadGraph();
     await refreshMirrorRows(context);
-    if (!contextIsCurrent(selection, context)) return;
+    if (!operation.current()) return;
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     selection.keepPicks = picks;
-    // The reload may replace state.ctx with a copy of this selection.
     await loadContext();
-    const reloaded = state.ctx;
-    if (reloaded && !reloaded.closed && reloaded.flowId === selection.flowId && contextIsCurrent(reloaded, context)) {
+    if (operation.current()) {
       $('#ctxTableScroll').scrollTop = scroll;
     }
   } catch (error) {
-    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
   } finally {
-    selection.mirrorSubmitting = false;
-    if (state.ctx) state.ctx.mirrorSubmitting = false;
-    if (state.ctx && !state.ctx.closed) syncContextSelection();
+    operation.release();
   }
 }
 
