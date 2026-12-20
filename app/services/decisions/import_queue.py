@@ -196,7 +196,8 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
+    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, size_bytes, suffix, request_json, expires_at
+                       from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
 
@@ -242,9 +243,23 @@ def _bound_revision(session):
     return request.get(COMMITTED_REVISION)
 
 
-def _live(case_id, import_id, revision):
-    """Whether answers for this preview revision are still taken and shown."""
-    return revision is not None and _bound_revision(_session_state(case_id, import_id)) == revision
+def _live(case_id, import_id, revision, source_sha256=None):
+    """Delivery also requires the registered bytes, not just a live preview."""
+    from .. import imports
+
+    session = _session_state(case_id, import_id)
+    if revision is None or _bound_revision(session) != revision:
+        return False
+    if source_sha256 is None:
+        return True
+    if session["sha256"] != source_sha256:
+        return False
+    try:
+        imports._source(session)
+    except ServiceError:
+        return False
+    # The read may have waited through a replacement or a withdrawal.
+    return _bound_revision(_session_state(case_id, import_id)) == revision
 
 
 def _layout(case_id, import_id, preview):
@@ -292,13 +307,17 @@ def _layout(case_id, import_id, preview):
         labels = document.get("region_columns", {}).get(str(header))
         if not isinstance(labels, list):
             labels = document["columns"]
+        # Withhold the same physical columns from targets and context even
+        # when the reader's composite label differs from the raw header cell.
+        private = {n for n, label in enumerate(labels, 1)
+                   if _private_identity(label, reserved.get(key, {}).get(n, ()))}
         targets = [n for n in range(1, len(labels) + 1) if n not in reserved.get(key, {})]
         if not targets:
             continue
+        targets = [n for n in targets if n not in private]
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
-        targets = [n for n in targets if not _private_identity(labels[n - 1])]
         hints = {n: table_import._model_confirm_headings(labels[n - 1].removesuffix(f" [列{n}]"), summary["profile"])
                  for n in targets}
         fields = _open_fields(unique.get(key, {}), reasons[key], present.get(key, set()),
@@ -308,7 +327,7 @@ def _layout(case_id, import_id, preview):
         askable = set(fields) - RULE_ONLY_FIELDS
         if not askable.intersection(import_columns.FIELDS):
             targets = [n for n in targets if askable.intersection(hints[n])]
-        open_cells.append((key, fields, targets))
+        open_cells.append((key, fields, targets, private))
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
@@ -346,7 +365,7 @@ def plan(case_id, import_id, preview, *, layout=None):
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     ends = _region_ends(manifest)
     asks, skipped = [], []
-    for (member, header), fields, targets in open_cells:
+    for (member, header), fields, targets, private in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
@@ -369,6 +388,7 @@ def plan(case_id, import_id, preview, *, layout=None):
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}
         headings = {column.column: column.heading or "" for column in columns}
+        columns = [item for item in columns if item.column not in private]
         # Only a complete physical read can prove an optional column empty.
         # Reuse the bounded scan, including rows beyond the three sent as examples.
         complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
@@ -566,8 +586,10 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])}}
 
     def active():
-        # Recheck cancellation after waiting for the current preview revision.
-        return (not service._cancelled_now(item) and _live(case_id, import_id, revision)
+        # The gateway calls this before sending a turn and signing off the
+        # receipt. A change after an evidence read also revokes delivery.
+        return (not service._cancelled_now(item)
+                and _live(case_id, import_id, revision, scope["source_sha256"])
                 and not service._cancelled_now(item))
 
     def answered(provider, evidence):
@@ -600,11 +622,17 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # admissible proof, let the host inspect the competing originals.
         if decision.review_gate and decision.review_gate.reason in {
                 "review_abstained", "review_disagree", "review_vote_unmeasured"}:
+            from .. import official_review_wire as wire
             from . import evidence_import
+
+            def unavailable(stage):
+                result = investigate.AgentResult(None, "investigation_tool_failed", stage=stage)
+                return replace(decision, review_gate=gates.Gate(False, None, result.reason),
+                               counts={**decision.counts, "first_answers": len(decision.first), **result.counts})
 
             # Do not grant a guessed end-of-sheet or expand beyond this table.
             if type(scope.get("region_last_row")) is not int:
-                return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
+                return unavailable("region_end_unknown")
             target = _region_binding(case_id, import_id, scope)
             target["columns"] = sorted(asked.review_columns)
             # Cross-table identity declarations are not part of a column-use question.
@@ -618,10 +646,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 schemas["column_samples"] = tools["column_samples"].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
+                result = investigate.agent(provider, decision, asked.text + "\n" + procedure, asked.question,
+                                           asked.options, tools, schemas, target, active)
             except procedures.ProcedureMismatch:
-                return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
-            result = investigate.agent(provider, decision, asked.text + "\n" + procedure, asked.question,
-                                       asked.options, tools, schemas, target, active)
+                return unavailable("procedure_mismatch")
+            except wire.InvalidTools:
+                return unavailable("tool_schema_invalid")
             if not active():
                 return "stale"
             reason = result.reason
@@ -1128,7 +1158,7 @@ def apply_rules(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = _region_ends(manifest)
     receipts = []
-    for (member, header), fields, _targets in open_cells:
+    for (member, header), fields, _targets, _private in open_cells:
         last = ends.get((member, header))
         # Too few rows for the chain's minimum: the original is not read again.
         if not set(fields) & set(RULE_FIELDS) or last is None or last - header <= import_balance_proof.MIN_STEPS:
@@ -1308,12 +1338,12 @@ def _poll_inputs(app, case_id, import_id, revision):
     return ready, planned, queued
 
 
-def _progress(case_id, import_id, revision, ready, planned, queued):
+def _progress(case_id, import_id, revision, ready, planned, queued, decisions=None):
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
-    staged = {row["position"] for row in db.q_raw(
-        """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
-        [int(case_id), import_id, revision])}
+    if decisions is None:
+        decisions = staged(case_id, import_id, revision)
+    suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
     found = registry.latest(case_id, DOMAIN, planned.values())
     shown = []
     for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
@@ -1324,7 +1354,7 @@ def _progress(case_id, import_id, revision, ready, planned, queued):
         outcome, reason = found.get(position, (None, None))
         if position in queued:
             pass
-        elif position in staged:
+        elif position in suggestions:
             # A staged answer stands even where a later binding ended without one.
             cell["state"] = DECIDED
         elif outcome in ("adopted", "suggested"):
@@ -1346,7 +1376,7 @@ def poll(app, case_id, import_id, revision):
     inputs = _poll_inputs(app, case_id, import_id, revision)
     with db.read_snapshot():
         decisions = staged(case_id, import_id, revision)
-        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs)}
+        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs, decisions)}
 
 
 def cells(app, case_id, import_id, revision):
@@ -1370,7 +1400,7 @@ def pending(case_id, import_id, revision):
 def _positions(layout):
     """Positions to watch, including manual-only fields."""
     count = 0
-    for _key, fields, targets in layout[-1]:
+    for _key, fields, targets, _private in layout[-1]:
         count += len(RULE_ONLY_FIELDS.intersection(fields))
         if set(fields) - RULE_ONLY_FIELDS:
             count += len(targets)
@@ -1387,10 +1417,13 @@ def staged(case_id, import_id, revision):
 
     session = imports._session(case_id, import_id)
     request = json.loads(session["request_json"] or "{}")
-    return ([{"position": row["position"], **import_agreement.current(json.loads(row["decision_json"]),
-                                                                    ready=session["stage"] == "ready"),
-              "status": "suggested"} for row in rows]
-            + import_column_decision.listed(request))
+    decisions = []
+    for row in rows:
+        original = json.loads(row["decision_json"])
+        current = import_column_decision.suggestion(session, revision, row["position"], original)
+        decisions.append({"position": row["position"], **(current or original),
+                          "status": "suggested" if current else "superseded"})
+    return decisions + import_column_decision.listed(request)
 
 
 def _prune(case_id):

@@ -12,7 +12,7 @@ from test_formula_results import _workbook
 from test_official_review_tools import agent_review, calls, gate
 
 
-@pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称"])
+@pytest.mark.parametrize("heading", ["对方名称", "对端名称", "对手单位名称", "收款人全称", "对方账户持有人"])
 def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(client, make_case, models, heading):
     seen, rule = models
     rule["answer"] = by_field({DIRECTION: ("C3", 0.98)})
@@ -70,7 +70,8 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
               "调单帐号", "本人账户名称", "对方历史银行账号", "企业名称/姓名(查询条件)", "查询账（卡）号",
               "交易方证件号码", "商户代码", "From-Name（备选）", "Recipient Name", "ＣＰＴＹ＿ＡＣＣＴ",
               "Self Account Holder Name", "Counterparty Card No.", "Payer Bank Account Number",
-              "Sender Identity Document Number", "Account Identifier"]
+              "Sender Identity Document Number", "Account Identifier", "收 款 人／全称（备选）",
+              "对方帐户／持有人", "付款方全称", "Payee Full Name"]
     columns = [import_columns.Column(1, "标记", ("J",), None)]
     columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
     packet = import_queue._question(1, columns, ("direction",), 1, [2])
@@ -78,11 +79,11 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
     assert "SYN-private" not in packet.text and packet.counts["columns_omitted"] == 0
 
 
-def _wide():
+def _wide(private="对手单位名称"):
     # The middle columns have three distinct non-flag values, so only C3 is
     # a direction question. C42 is a reference, beyond the real first budget.
     headers = ["交易时间", "交易金额", "标记", "账号", "对端名称", "摘要",
-               *(f"附项{n}" for n in range(7, 42)), " 原参照 ", "对手单位名称"]
+               *(f"附项{n}" for n in range(7, 42)), " 原参照 ", private]
     lines = [",".join(headers)]
     for i, flag in enumerate(("J", "D", "J"), 1):
         lines.append(",".join([f"2026-01-01 10:0{i}:00", f"{i}.00", flag, "SYN-A", "SYN-X", "普通摘要",
@@ -90,7 +91,8 @@ def _wide():
     return ("\n".join(lines) + "\n").encode()
 
 
-def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, make_case, runtime):
+@pytest.mark.parametrize("heading", ["对手单位名称", "收款人全称", "对方账户持有人"])
+def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, make_case, runtime, heading):
     class Inspector(Answers):
         def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
             if not kwargs.get("tools"):
@@ -104,7 +106,7 @@ def test_review_reads_only_omitted_granted_samples_through_the_gateway(client, m
     provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
     runtime(provider)
     case = make_case()
-    view = preview(client, case, _wide())
+    view = preview(client, case, _wide(heading))
     assert import_queue.settle(client.app, 15)
     assert set(provider.bound["columns"]) == {3, *range(7, 43)}
     assert "declarations" not in provider.tools

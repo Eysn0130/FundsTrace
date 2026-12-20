@@ -10,7 +10,7 @@ from app import db
 from app.services import desktop_model_trial as models, official_review_gateway as gateway, official_review_wire as wire
 from app.services.decisions import evidence, import_queue, investigate, review
 from test_automatic_table_import import preview
-from test_decisions_import_queue import first_endpoints
+from test_decisions_import_queue import NO_DIRECTION, first_endpoints, staged
 from test_decisions_review import runtime  # noqa: F401
 from test_investigation_protocol import Host
 import test_official_review_mcp as gate
@@ -37,6 +37,142 @@ def _model(replies, firsts=None):
     with gate._model(replies) as (port, seen):
         endpoints = {**(firsts or {}), gate.MODEL: ("127.0.0.1", port)}
         yield gateway.OfficialReviewProvider(endpoints, host, wire.CHAT), seen
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("failure", ["short", "interrupted", "length", "oversize"])
+def test_unfinished_native_pair_never_stages_or_survives_retry(client, make_case, runtime, side, failure):
+    body = json.dumps({"usage": {"input_tokens": 110, "output_tokens": 0},
+                       "answers": {"choice": {"choice": "direction", "confidence": .99}}}).encode()
+    ok = _reply(body, mime="application/json")
+    bad = {"short": _reply(body, length=len(body) + 1, mime="application/json"),
+           "interrupted": _chunked(body, complete=False),
+           "length": _reply(body, length=-1, mime="application/json"),
+           "oversize": _reply(body, length=models._MAX_BYTES + 1, mime="application/json")}[failure]
+    with (gate._model([bad if side == 0 else ok, ok]) as (one, a),
+          gate._model([bad, ok] if side else [ok]) as (two, b),
+          _model([], {"d1-2b": ("127.0.0.1", one), "d3-nano": ("127.0.0.1", two)}) as (provider, seen)):
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 15)
+        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+        assert (len(a), len(b)) == (1, side) and len(provider.first_transport) < 2
+        assert db.q_raw("select outcome,reason from model_attempts where case_id=? and position like '%:c3'",
+                        [case]) == [{"outcome": "failed", "reason": "model_error"}]
+        ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv",
+               "header_row": 1, "field": "C3"}
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 15)
+        assert (len(a), len(b)) == (2, side + 1) and len(set(a.raw + b.raw)) == 1 and not seen
+        [suggestion] = staged(client, case, view).raise_for_status().json()["decisions"]
+        assert (suggestion["field"], suggestion["admission"]) == ("direction", "confirm_required")
+
+
+def _split(tag, *_):
+    return models.Choice("direction" if tag == "d1-2b" else "NONE", .91)
+
+
+def test_physical_row_above_four_digits_does_not_widen_other_tool_arguments(client, make_case, runtime):
+    # Only four ledger rows. The last one is far below the first three samples.
+    data = NO_DIRECTION.replace(b"2026-01-01 10:09", b"\n" * 9995 + b"2026-01-01 10:09")
+    last = len(data.splitlines())
+    assert last == 10001
+    assert not wire.integer_rule({"type": "integer", "minimum": 1, "maximum": last})
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": last - 1}),
+               calls("column_cell", {"column": 3, "row": last}, "last"), gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        runtime(provider)
+        preview(client, make_case(), data)
+        assert import_queue.settle(client.app, 30) and len(seen) == 4
+        assert "不是本表区的流水行" in seen[2]["messages"][-1]["content"]
+        assert 'R10001C3="D"' in seen[3]["messages"][-1]["content"]
+        assert provider.official_review_receipt["tool_refused"] == 1
+
+
+@pytest.mark.parametrize("after_read", [False, True])
+def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make_case, runtime, tmp_path, after_read):
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
+               gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        returned, tokenized_before_change = [], []
+
+        def run(session):
+            read = session.call_tool
+
+            def change(call):
+                if after_read:
+                    response = read(call)
+                [source] = (tmp_path / "data" / "uploads").glob("*.csv")
+                assert source.read_bytes() == NO_DIRECTION
+                # The gate measures a successful result before returning it to MCP.
+                tokenized_before_change.extend(seen.tokenized)
+                source.write_bytes(NO_DIRECTION.replace(b"4.00,D", b"4.00,J"))
+                if not after_read:
+                    response = read(call)
+                returned.append(response)
+                return response
+
+            session.call_tool = change
+            return session.review(prompt=provider.host.prompt)
+
+        provider.host.script = run
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 15)
+        if after_read:
+            assert len(returned) == 1 and returned[0][0] == 200 and 'R6C3="D"' in returned[0][1]
+        else:
+            assert returned == [(409, None)] and "R6C3=" not in repr(seen.tokenized)
+        assert seen.tokenized == tokenized_before_change
+        assert len(seen) == 2 and "R6C3=" not in repr(seen)
+        assert provider.official_review_receipt is None
+        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+
+
+@pytest.mark.parametrize("failure", ["missing", "legacy", "schema"])
+def test_restored_import_tools_wait_for_explicit_retry(client, make_case, runtime, tmp_path, monkeypatch, failure):
+    from app import paths
+    from app.services.decisions import procedures
+
+    name = import_queue.COLUMN_PROCEDURE
+    original = procedures.path(name).read_bytes()
+    blind = gate.says({"choice": "NONE"})
+    replies = [blind, blind, calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        runtime(provider)
+        case = make_case()
+        with monkeypatch.context() as patch:
+            if failure == "schema":
+                patch.setattr(wire, "integer_rule", lambda *a, **kw: False)
+            else:
+                patch.setattr(paths, "BUNDLE_DIR", tmp_path)
+            view = preview(client, case, NO_DIRECTION)
+            assert import_queue.settle(client.app, 15) and len(seen) == 1
+        [row] = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? "
+                         "and position like '%:c3'", [case])
+        assert (row["outcome"], row["reason"]) == ("failed", "investigation_tool_failed")
+        counts = json.loads(row["counts_json"])
+        stage = "tool_schema_invalid" if failure == "schema" else "procedure_mismatch"
+        assert counts["review_stage_" + stage] == counts["review_asked"] == 1
+        assert counts["first_answers"] == 2
+        assert counts["review_terminal_matched"] == 0 and counts["columns_sent"] == 3
+        if failure == "legacy":
+            db.x("update model_attempts set outcome='undecided', counts_json='{}' where case_id=? "
+                 "and position like '%:c3'", [case])
+        assert procedures.path(name).read_bytes() == original
+        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+        assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
+        assert import_queue.settle(client.app, 15) and len(seen) == 1
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv",
+               "header_row": 1, "field": "C3"}
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 15) and len(seen) == 4
+        assert "R6C3=" in seen[-1]["messages"][-1]["content"] and provider.official_review_receipt
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
 
 
 def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(client, make_case, runtime):

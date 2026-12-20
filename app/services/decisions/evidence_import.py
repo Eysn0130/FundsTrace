@@ -720,7 +720,6 @@ def _read(binding, *, allow_committed=False):
                 from . import import_queue
                 if import_queue._bound_revision(session) != revision:
                     raise Unavailable("stale")
-                imports._source(session)
             else:
                 import_ready_evidence.require_revision(session, revision)
         except ServiceError:
@@ -732,14 +731,22 @@ def _read(binding, *, allow_committed=False):
     session = current()
     with _CACHE_LOCK:
         cached = _CACHE.get(key)
-    if cached is None:
+    missing = cached is None
+    if missing:
         try:
             cached = _load(session, member_path, header_row, last)
         except Unavailable:
             raise
         except (*_READ_ERRORS, ServiceError):
             raise Unavailable("source_unreadable") from None
-        current()
+    # Verify the retained bytes even on a hit. The preview can be replaced
+    # while the file is being read, so check the revision again afterwards.
+    try:
+        imports._source(session)
+    except ServiceError:
+        raise Unavailable("stale") from None
+    current()
+    if missing:
         with _CACHE_LOCK:
             _CACHE[key] = cached
             while len(_CACHE) > _CACHE_SIZE:

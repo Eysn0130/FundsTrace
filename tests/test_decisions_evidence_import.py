@@ -444,6 +444,21 @@ def test_tools_read_the_bound_region_of_a_ready_preview_and_refuse_a_moved_previ
         evidence_import.TOOLS["declarations"].run({**binding, "preview_revision": "0" * 64}, {})
 
 
+def test_every_cached_tool_checks_retained_bytes_even_at_the_same_size(client, make_case, tmp_path):
+    binding = _binding(preview(client, make_case(), _ORIGINAL))
+    source = tmp_path / "data" / "uploads" / (binding["import_id"] + ".csv")
+    assert source.read_bytes() == _ORIGINAL
+    tools = [("column_profile", {"column": 3}), ("compare_columns", {"column": 2, "other": 3}),
+             ("direction_balance", {"column": 3}), ("declarations", {})]
+    before = [evidence_import.TOOLS[name].run(binding, args) for name, args in tools]
+    source.write_bytes(_ORIGINAL.replace(b",J,", b",X,"))
+    for name, args in tools:
+        with pytest.raises(evidence.Unavailable, match="stale"):
+            evidence_import.TOOLS[name].run(binding, args)
+    source.write_bytes(_ORIGINAL)
+    assert [evidence_import.TOOLS[name].run(binding, args) for name, args in tools] == before
+
+
 def test_a_later_page_reads_the_sheet_head_not_the_previous_page(client, make_case):
     head = "交易时间,交易金额,备注,余额\n"
     page = "".join(f"2026-01-01 10:{minute:02d}:00,1.00,货款{minute},{100 + minute}.00\n" for minute in range(1, 5))

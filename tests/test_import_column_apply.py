@@ -137,6 +137,72 @@ def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, mode
     assert refused.status_code == 404 and refused.json()["error"]["code"] == "column_apply_source_missing"
 
 
+def test_previous_summary_requires_current_physical_evidence_and_a_separate_commit(
+        client, make_case, models, tmp_path):
+    from test_import_open_fields import _ledger
+
+    case = make_case()
+    models[1]["answer"] = lambda *_: ("summary", .97)
+    original = _ledger("业务附言", ["SYN memo one", "SYN memo two"])
+    view = preview(client, case, original)
+    assert import_queue.settle(client.app, 15)
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+    source = view["import_id"]
+    path = tmp_path / "data" / "uploads" / (source + ".csv")
+    assert path.read_bytes() == original
+    revision = view["ready_evidence"]["revision"]
+    api = f"/api/v1/cases/{case}"
+    url = f"{api}/imports/{source}/column-decisions"
+    [row] = db.q_raw("select position,decision_json from import_column_decisions where import_id=?", [source])
+    # Fixture for the old manual-suggestion envelope, without any proof.
+    prior = json.loads(row["decision_json"])
+    assert prior["field"] == "summary" and prior["proof"] == {"kind": "none"}
+    prior["gate"]["material_version"] = "import-column-use-v3"
+
+    def install(item):
+        db.x("update import_column_decisions set decision_json=? where import_id=?", [json.dumps(item), source])
+
+    def status():
+        [item] = client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
+        assert item["gate"]["material_version"] == "import-column-use-v3"
+        return item["status"]
+
+    choice = {"receipt_id": row["position"], "confirmed_by_user": True}
+    payload = {"ready_revision": revision, "column_decisions": [choice], "preview_only": True}
+    for change in ({"column": 6}, {"heading_sha256": "f" * 64}, {"header_sha256": "e" * 64},
+                   {"scope": {**prior["scope"], "preview_revision": "a" * 32}},
+                   {"scope": {**prior["scope"], "region_last_row": 2}}):
+        install({**prior, **change})
+        assert status() == "superseded"
+        assert client.post(url + "/apply", json=payload).status_code == 409
+    install(prior)
+    path.write_bytes(original.replace(b"memo", b"note"))
+    assert status() == "superseded"
+    assert client.post(url + "/apply", json=payload).status_code == 409
+    path.write_bytes(original)
+    assert status() == "suggested"
+    assert client.post(url + "/apply", json={**payload, "ready_revision": "0" * 32}).status_code == 409
+    assert apply(client, case, view, choice).status_code == 409
+    refused = client.post(url + "/apply", json={**payload, "column_decisions": [{"receipt_id": row["position"]}]})
+    assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
+    assert sessions(case) == 1
+    replacement = client.post(url + "/apply", json={**payload, "preview_only": False}).raise_for_status().json()
+    assert not replacement["committed"] and replacement["preview"]["mapping"]["summary"] == "业务附言"
+    assert active_sources(case) == [source] and client.get(api + "/flows").json()["total"] == 2
+    [frozen] = staged(client, case, replacement["preview"]).raise_for_status().json()["decisions"]
+    assert frozen["status"] == "frozen" and frozen["gate"]["material_version"] == "import-column-use-v3"
+    result = complete(client, case, replacement["preview"], ready=True)
+    assert result["stage"] == "done" and result["result"]["ok"] == 2
+    assert [d["basis"] for d in result["result"]["model_mapping"]] == ["manual_override"]
+    assert active_sources(case) == [replacement["import_id"]]
+    assert sorted(r["summary"] for r in client.get(api + "/flows").json()["items"]) == ["SYN memo one", "SYN memo two"]
+    assert client.post(url + "/apply", json=payload).status_code == 404
+    client.delete(f"{api}/sources/{replacement['import_id']}/operation",
+                  params={"expected_batch_id": result["result"]["batch_id"]}).raise_for_status()
+    assert not active_sources(case) and client.get(api + "/flows").json()["total"] == 0
+
+
 def sessions(case):
     return db.q_raw("select count(*) n from import_sessions where case_id=?", [case])[0]["n"]
 

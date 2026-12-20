@@ -644,9 +644,16 @@ class _LoopbackProvider:
                         self._remaining()  # Checking the live source can itself take the rest of the lease.
                     conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
                     with conn.getresponse() as response:
-                        if response.status != 200 or response.length is not None and response.length > _MAX_BYTES:
+                        length = response.getheader("Content-Length")
+                        transfer = response.getheader("Transfer-Encoding")
+                        if (response.status != 200
+                                or transfer is not None and transfer.lower() != "chunked"
+                                or length is not None and (response.length is None or not length.strip().isdecimal())
+                                or response.length is not None and response.length > _MAX_BYTES):
                             raise ProviderError("model HTTP response rejected")
-                        data = response.read(_MAX_BYTES + 1)
+                        # read(n) accepts a premature EOF even for a declared
+                        # length. Only use it for bounded, unknown-size bodies.
+                        data = response.read() if response.length is not None else response.read(_MAX_BYTES + 1)
                 self._remaining()
             finally:
                 timer.cancel()

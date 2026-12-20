@@ -22,6 +22,7 @@ _LABELS = frozenset(table_import._norm(label) for label in (
     *(name for groups in (table_tiered_headers._OWN_COLUMNS, table_tiered_headers._COUNTER_COLUMNS)
       for words in groups.values() for name in words),
     *table_import._IDENTITY_TIERS, *table_import._IDENTITY_PAYMENT_ACCOUNT_HEADINGS,
+    *table_import._REGION_IDENTITY_HEADERS,
     *(name for roles in (table_import._ORDINARY_ROLES, table_import._READING_FIELDS, table_tiered_headers._PARENTS,
                          table_import._OWN_IDENTITY_FIELDS, table_import._FAR_END_HEADINGS,
                          reported_account_material._ROLE) for name, role in roles.items() if role in ROLES),
@@ -32,17 +33,17 @@ _LABELS = frozenset(table_import._norm(label) for label in (
 # Match an identity attribute, not just a side or the word 名称 (渠道名称,
 # 币种名称), 账户 (账户余额) or 客户 (客户附言).
 _ATTRIBUTE = re.compile(
-    r"[账帐](?:户|卡)?号|[账帐]户(?:中文|英文)?(?:名称|名|编号|标识|$)|卡号|户名|姓名|户主|持卡人"
+    r"[账帐](?:户|卡)?号|[账帐]户(?:中文|英文)?(?:名称|全称|名|编号|标识|$)|卡号|户名|姓名|户主|持卡人|持有人"
     r"|身份证|证件(?:号|编号)|证照号|(?:客户|商户)(?:编号|代码|号|id)"
     r"|(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
     r"|(?:^|本端|本方|我方|对端|对方|对手方?|[收付]款?方?)单位"
-    r"|(?:收|付)款[人方]?|[收付]方|[汇转][入出]方)(?:名称|名字|名)"
+    r"|(?:收|付)款[人方]?|[收付]方|[汇转][入出]方)(?:名称|全称|名字|名)"
     r"|(?:本端|本方|对端|对方|对手方?|付款人|收款人)$"
     r"|(?:银行|网点|机构|支行|分行|营业部|交易行|开户行)(?:名称|全称|名$)"
     r"|地址|住址|开户人|电子邮箱|手机号|联系电话"
     r"|(?:设备|终端|机器)(?:标识|识别号|编号|序列号|ip$|mac$)|(?:ip|mac)address|device(?:id|number)"
     r"|merchant(?:id|no(?![a-z])|number|name)|(?:account|acct)(?:id|no(?![a-z])|number|name|holder|$)"
-    r"|card(?:no(?![a-z])|number|holder|$)|(?:payer|payee|customer|counterparty|cpty|sender|recipient|holder)name")
+    r"|card(?:no(?![a-z])|number|holder|$)|(?:payer|payee|customer|counterparty|cpty|sender|recipient|holder)(?:full)?name")
 
 
 def private(heading, roles=()):

@@ -194,15 +194,19 @@ def text_rule(rule):
 INTEGER_LIMIT = 9999
 
 
-def integer_rule(rule):
+def integer_rule(rule, *, physical_row=False):
     """Whether `rule` is exactly a bounded integer's: `{"type": "integer", "minimum": m, "maximum": n}`,
-    0 <= m <= n <= `INTEGER_LIMIT`."""
+    with a larger, one-based bound only for an import's physical row."""
+    lower, upper = 0, INTEGER_LIMIT
+    if physical_row:
+        from .. import table_archive
+        lower, upper = 1, table_archive.EVIDENCE_MAX_RECORDS
     return (type(rule) is dict and rule.keys() == {"type", "minimum", "maximum"} and rule["type"] == "integer"
             and type(rule["minimum"]) is int and type(rule["maximum"]) is int
-            and 0 <= rule["minimum"] <= rule["maximum"] <= INTEGER_LIMIT)
+            and lower <= rule["minimum"] <= rule["maximum"] <= upper)
 
 
-def _closed_schema(schema, texts=()):
+def _closed_schema(schema, texts=(), *, tool_name=None):
     """Whether `schema` is a closed object, every key required, of enumerated integers and strings, pattern-bound
     handles and the declared open `texts`, each argument under exactly the rule of its kind."""
     if (type(schema) is not dict or schema.keys() != {"type", "additionalProperties", "required", "properties"}
@@ -226,7 +230,7 @@ def _closed_schema(schema, texts=()):
                 return False
             continue
         if "minimum" in rule:
-            if not integer_rule(rule):
+            if not integer_rule(rule, physical_row=tool_name == "column_cell" and key == "row"):
                 return False
             continue
         if (rule.keys() != {"type", "enum"} or rule["type"] not in ("integer", "string")
@@ -352,6 +356,10 @@ def recorded_target(tool, arguments):
     return {key: kept(key, value) for key, value in arguments.items()}
 
 
+class InvalidTools(ValueError):
+    """The host cannot serve the proposed evidence tools."""
+
+
 def check_tools(tools):
     """The tools of one review, in their offering order. Refuses any that cannot be served exactly."""
     tools = tuple(tools)
@@ -364,15 +372,15 @@ def check_tools(tools):
             # The final-answer tool declares no open text: its own rules read and record what is handed in.
             texts = getattr(tool, "texts", ())
             shaped = (_final_schema(tool, submission) and texts == () if tool.name == SUBMIT
-                      else submission is None and _closed_schema(tool.input_schema, texts))
+                      else submission is None and _closed_schema(tool.input_schema, texts, tool_name=tool.name))
             if (type(tool.name) is not str or not _PRODUCT_NAME.fullmatch(tool.name) or tool.name == TOOL
                     or not callable(tool.run) or type(tool.description) is not str
                     or not 1 <= len(tool.description) <= PRODUCT_DESCRIPTION_LIMIT or not shaped):
-                raise ValueError("Invalid review tool")
+                raise InvalidTools("Invalid review tool")
     except AttributeError:
-        raise ValueError("Invalid review tool") from None
+        raise InvalidTools("Invalid review tool") from None
     if len(set(names)) != len(names):
-        raise ValueError("Invalid review tools")
+        raise InvalidTools("Invalid review tools")
     return tools
 
 

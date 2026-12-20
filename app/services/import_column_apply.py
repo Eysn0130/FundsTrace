@@ -65,17 +65,19 @@ def _old(case_id, import_id):
         return old, frozen, revision
 
 
-def _late(case_id, import_id, revision, choices):
+def _late(session, revision, choices):
     """The staged suggestions of the imported preview the batch names, all of them or none."""
-    rows = {row["position"]: import_agreement.current(json.loads(row["decision_json"]), ready=False) for row in db.q_raw(
+    selected = {choice.receipt_id for choice in choices}
+    rows = {row["position"]: import_column_decision.suggestion(
+        session, revision, row["position"], json.loads(row["decision_json"])) for row in db.q_raw(
         """select position, decision_json from import_column_decisions
-           where case_id=? and import_id=? and preview_revision=?""", [int(case_id), import_id, revision])}
-    missing = [choice.receipt_id for choice in choices if choice.receipt_id not in rows]
-    if missing:
+           where case_id=? and import_id=? and preview_revision=?""",
+        [session["case_id"], session["import_id"], revision]) if row["position"] in selected}
+    if any(not rows.get(position) for position in selected):
         raise ServiceError(409, "column_apply_stale", "部分模型映射建议已失效，请刷新后再确认")
     if any(choice.rejected_by_user for choice in choices):
         raise ServiceError(422, "column_decision_invalid", "已入账来源的建议只能确认")
-    # Refused before the original is read again: a suggestion the models did not adopt needs the user.
+    # A suggestion the models did not adopt needs the user before a replacement is prepared.
     if any(not choice.confirmed_by_user and rows[choice.receipt_id]["admission"] != "auto"
            for choice in choices):
         raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
@@ -133,7 +135,13 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     manual = choices is None
     if manual and (not preview_only or not ready_revision):
         raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
-    batch = [] if manual else _late(case_id, import_id, revision, choices)
+    batch = [] if manual else _late(old, revision, choices)
+    if any(import_column_decision.previous_question(decision) for _, decision in batch):
+        if ready_revision is None:
+            raise ServiceError(409, "ready_evidence_stale", "请重新打开导入记录后确认旧版建议")
+        # The old answer can prepare a replacement. Only an explicit commit
+        # of that new preview can replace the active source.
+        preview_only = True
     earlier = import_column_decision.frozen(frozen)
     expected = frozen.get("mapping")
     if (manual and len(earlier) == 1 and earlier[0].get("proof_kind") == import_agreement.SUMMARY_KIND

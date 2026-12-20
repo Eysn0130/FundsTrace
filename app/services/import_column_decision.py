@@ -205,7 +205,54 @@ def _verify_summary(case_id, import_id, position, staged, *, confirmed):
                                        "analysis_revision": proof["analysis_revision"]})
 
 
+def previous_question(staged):
+    from .decisions import import_columns
+
+    return (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS
+            and staged.get("gate", {}).get("material_version") == import_columns.PREVIOUS_COLUMN_VERSION)
+
+
+def _confirmation_valid(session, revision, position, staged):
+    """A previous column question can nominate a manual choice, never a new proof."""
+    from . import imports
+    from .decisions import import_columns, import_queue
+
+    if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
+            or staged["proof"]["kind"] != "none"):
+        return False
+    if not previous_question(staged):
+        return staged.get("gate", {}).get("material_version") == import_columns.COLUMN_VERSION
+    scope, column = staged["scope"], staged["column"]
+    if (scope["preview_revision"] != revision or scope["source_sha256"] != session["sha256"]
+            or type(column) is not int or not position.endswith(f":{scope['header_row']}:c{column}")
+            or not staged.get("origin") and not position.startswith(revision[:12] + ":")):
+        return False
+    if session["stage"] == "done":
+        summary = json.loads(session["result_json"] or "{}").get("table_summary") or {}
+        members = [member["member_path"] for member in summary.get("members", ())]
+        if scope["member_path"] not in members or position != (
+                f"{revision[:12]}:{members.index(scope['member_path'])}:{scope['header_row']}:c{column}"):
+            return False
+    region = import_queue._whole_region(session["case_id"], session["import_id"], scope)
+    return bool(region and column in region.headings
+                and not import_queue._private_identity(region.headings[column])
+                and staged.get("header_sha256") == import_queue._header_digest(region.headings)
+                and staged["heading_sha256"] == import_queue._heading_digest(region.headings[column])
+                and import_queue._field_shape(staged["field"], column, region, imports._table_profile(session)) == "fits")
+
+
+def suggestion(session, revision, position, staged):
+    """Use the same eligibility for the visible action and the late batch."""
+    if (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS and staged["basis"] != RULED
+            and (previous_question(staged) or staged["admission"] == "confirm_required")
+            and not _confirmation_valid(session, revision, position, staged)):
+        return None
+    return import_agreement.current(staged, ready=session["stage"] == "ready")
+
+
 def _staged(case_id, import_id, session, choice, revision):
+    from . import imports
+
     rows = db.q_raw("""select preview_revision, decision_json from import_column_decisions
                        where case_id=? and import_id=? and position=?""",
                     [int(case_id), import_id, choice.receipt_id])
@@ -221,6 +268,9 @@ def _staged(case_id, import_id, session, choice, revision):
     if (proof.get("kind") == import_agreement.SUMMARY_KIND or proof.get("version") == import_agreement.SUMMARY_VERSION
             or staged.get("gate", {}).get("threshold_basis") == "summary_column_holdout"):
         if not _verify_summary(case_id, import_id, choice.receipt_id, staged, confirmed=choice.confirmed_by_user):
+            # The evidence reader withholds a stale region just like a failed
+            # proof. Preserve the source conflict at the confirmation API.
+            imports._source(session)
             raise ServiceError(422, "column_decision_unproven", "摘要列核证已失效，请重新预览")
     elif staged.get("basis") == RULED:
         # The balance-chain rule: proved again over the retained original now.
@@ -228,13 +278,10 @@ def _staged(case_id, import_id, session, choice, revision):
                 case_id, import_id, session, staged):
             raise ServiceError(422, "column_decision_unproven", "余额链认定已失效，请重新预览")
     elif staged["field"] in table_import._MODEL_CONFIRM_HEADINGS:
-        from .decisions import import_columns
-
         if not choice.confirmed_by_user:
             raise ServiceError(422, "column_decision_unproven", "请在映射格确认这项建议后使用")
-        if (staged["basis"] != "model_header_choice" or staged["admission"] != "confirm_required"
-                or staged["proof"]["kind"] != "none"
-                or staged.get("gate", {}).get("material_version") != import_columns.COLUMN_VERSION):
+        if not _confirmation_valid(session, revision, choice.receipt_id, staged):
+            imports._source(session)
             raise ServiceError(422, "column_decision_invalid", "模型映射建议与本次原件不符")
     if choice.rejected_by_user and (choice.confirmed_by_user or staged["proof"]["kind"] not in (
             import_agreement.PROOF_KIND, import_agreement.SUMMARY_KIND)):
@@ -242,7 +289,6 @@ def _staged(case_id, import_id, session, choice, revision):
     if staged["field"] == "direction" and not choice.rejected_by_user:
         # Late and historical suggestions may predate the sign check. Recheck
         # their original region before a single or batch confirmation.
-        from . import imports
         from .decisions import import_proofs, import_queue
         readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
         try:
