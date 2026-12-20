@@ -3,6 +3,7 @@ import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {build} from 'vite'
+import {checkHistory} from './check-history.mjs'
 import assert from 'node:assert/strict'
 import {readingText,matchRanges,snippet,passageText} from './find.mjs'
 import {revisionLines,graphScope,citationPath,graphCaptions} from './changes.mjs'
@@ -162,7 +163,8 @@ w.eval(readFileSync(new URL('../../static/knowledge/marked.umd.js',import.meta.u
 const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
   logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
   build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
-w.eval(desk[0].output.find(x=>x.type==='chunk').code)
+const bundle=desk[0].output.find(x=>x.type==='chunk').code
+w.eval(bundle)
 const until=async (find)=>{
   for(let i=0;i<200;i++){
     const value=find()
@@ -313,3 +315,4 @@ handlers.shown(false)
 w.close()
 console.log('Library interaction checks',checks.length,'passed')
 window.close()
+await checkHistory(bundle)
