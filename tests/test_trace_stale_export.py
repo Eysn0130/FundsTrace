@@ -1,0 +1,87 @@
+"""A canvas awaiting a trace refresh is readable for review, not an exportable decision."""
+import io
+
+import openpyxl
+import pytest
+
+from app import ledger_navigation
+from app.services import tracing
+from test_export_pending_note import image_url, raw_graph_snapshot, synthetic_image
+from test_proven_destinations import A, B, D, graph, imported, judged_case, rows_by, trace
+from test_trace_direction_contradicted import _BOOK, _book
+from test_trace_review import review
+from test_trace_route import _reopen
+
+
+def _files(client, cid, current, *, bound):
+    args = {"case_id": cid, "canvas_id": 0}
+    if bound:
+        args.update(expected_revision=current["analysis_revision"], membership_digest=current["membership_digest"])
+    snapshot = raw_graph_snapshot(cid, current)
+    if bound:
+        snapshot["membership_digest"] = current["membership_digest"]
+    else:
+        del snapshot["view"]
+    payload = dict(**args, flow_ids=current["tracked_ids"], image=image_url(synthetic_image()))
+    return {
+        "html": client.post("/api/export/graph.html", json=snapshot),
+        "png": client.post("/api/export/graph.png", json=payload),
+        "pdf": client.post("/api/export/graph.pdf", json=payload),
+        "xlsx": client.get("/api/export/tracked.xlsx", params=args),
+    }
+
+
+def _usable(client, cid, current, count):
+    result = _files(client, cid, current, bound=True)
+    assert {kind: res.status_code for kind, res in result.items()} == dict.fromkeys(result, 200)
+    assert result["pdf"].content.startswith(b"%PDF") and result["png"].content.startswith(b"\x89PNG")
+    book = openpyxl.load_workbook(io.BytesIO(result["xlsx"].content), read_only=True)
+    try:
+        assert len(list(book["追踪流水"].values)) == count + 1
+    finally:
+        book.close()
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+def test_old_match_cannot_be_exported_before_or_after_its_removal(client, make_case, monkeypatch, direction):
+    cid = make_case("SYN old exact match")
+    imported(client, cid, _book(*_BOOK), "original.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor, chosen = ids[B, A, "50.00"], ids[A, D, "50.00"]
+    if direction == "source":
+        anchor, chosen = chosen, anchor
+    with monkeypatch.context() as old:
+        old.setattr(tracing, "TRACE_POLICY", "trace-window-v12")
+        old.setattr(ledger_navigation, "_direction_contradicted", lambda *args: False)
+        assert trace(client, cid, anchor, direction)["picked_ids"] == [chosen]
+    _reopen()
+    initial = graph(client, cid)
+    assert initial["trace_stale"] and set(initial["tracked_ids"]) == {int(anchor), int(chosen)}
+    [step] = review(client, cid, anchor)["review"]["trace_steps"]
+    assert (step["rule"], step["status"]) == ("direction_contradicted", "pending")
+    for bound in (True, False):
+        result = _files(client, cid, initial, bound=bound)
+        assert {k: r.status_code for k, r in result.items()} == dict.fromkeys(result, 409)
+        assert all("追踪" in r.json()["detail"] for r in result.values())
+    assert graph(client, cid)["trace_stale"]
+    assert not client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status().json()["trace_stale"]
+    current = graph(client, cid)
+    assert current["tracked_ids"] == [int(anchor)]
+    assert current["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "direction_contradicted"}]
+    assert all(r.status_code == 409 for r in _files(client, cid, initial, bound=True).values())
+    _usable(client, cid, current, 1)
+
+
+def test_a_stale_case_cannot_block_the_current_case_or_erase_a_judgment(client, make_case):
+    cid, _ = judged_case(client, make_case, "SYN stale adjudication")
+    other, _ = judged_case(client, make_case, "SYN current adjudication")
+    before = graph(client, cid)
+    tracing.mark_stale(cid)
+    assert graph(client, cid)["trace_stale"]
+    _usable(client, other, graph(client, other), 2)
+    assert all(r.status_code == 409 for r in _files(client, cid, before, bound=True).values())
+    client.post("/api/track/refresh", json={"case_id": cid}).raise_for_status()
+    after = graph(client, cid)
+    assert not after["trace_stale"] and after["tracked_ids"] == before["tracked_ids"]
+    _usable(client, cid, after, 2)

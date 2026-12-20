@@ -701,7 +701,8 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale)
   // Traced steps waiting for a re-decision (a new rule, or one that failed) are named until it is done.
   // A refresh that failed is told apart from one still waiting (it is retried after a pause).
   const failed = traceStale && state.traceRefreshFailures > 0;
-  const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
+  const warning = failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : '';
+  const text = [warning && `${warning}，原追踪连线尚未核实`, ledger, missing].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -9806,6 +9807,7 @@ function bindUI() {
   }
   async function executeExportFormat(format, task) {
     const context = task.context;
+    if (state.lastGraph.trace_stale) throw new Error('追踪结果待更新，请在画布更新后重新导出');
     if (window.FundsAccountActions?.blocked(context)) throw new Error('账户操作尚未确认，请先核对后再导出');
     if (window.FundsMainAccountsActions?.blocked(context)) throw new Error('主账号标记正在更新，请完成或核对后再导出');
     state.graphView.openingFit?.cancel();

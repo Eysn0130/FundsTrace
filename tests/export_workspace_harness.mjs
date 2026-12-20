@@ -493,3 +493,26 @@ test('every canvas export names the membership digest the displayed graph carrie
   assert.match(body, /graph\.html'[^;]*membership_digest: state\.lastGraph\.membership_digest/);
   assert.match(body, /graph\.\$\{format\}`[^;]*membership_digest: state\.lastGraph\.membership_digest/);
 });
+
+test('a displayed stale canvas never starts a file or presents a previous line as verified', async () => {
+  const start = source.indexOf('  async function executeExportFormat(format, task)');
+  const end = source.indexOf('  exportWorkspace = installExportWorkspace(', start);
+  const node = { textContent: '' };
+  const state = { lastGraph: { trace_stale: true }, traceRefreshFailures: 0 };
+  const sandbox = { state, window: {}, $: () => node, fmtCount: String, totalLabel: () => '100.00' };
+  const render = vm.runInNewContext(source.slice(source.indexOf('function updateGraphLedgerSummary('),
+    source.indexOf('function graphMetric(')) + ';updateGraphLedgerSummary', sandbox);
+  const execute = vm.runInNewContext(source.slice(start, end) + ';executeExportFormat', sandbox);
+  for (const format of ['html', 'png', 'pdf', 'xlsx']) {
+    await assert.rejects(execute(format, { context: {} }), /追踪结果待更新/);
+  }
+  const summary = { count: 2, observation_count: 2 };
+  render(summary, false, null, true);
+  assert.match(node.textContent, /^追踪结果待更新，原追踪连线尚未核实/);
+  state.traceRefreshFailures = 1;
+  render(summary, false, null, true);
+  assert.match(node.textContent, /^追踪结果更新失败，稍后重试/);
+  render(summary, false, null, false);
+  assert.match(node.textContent, /^账面往来 2 笔/);
+  assert.doesNotMatch(node.textContent, /尚未核实/);
+});

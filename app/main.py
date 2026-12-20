@@ -2755,6 +2755,11 @@ def _check_canvas_membership(case_id, canvas_id, membership):
 
     Tracking on a canvas does not move the case's analysis revision; the digest
     /api/graph returned is the canvas's own version. Call under db._lock."""
+    from .services import tracing
+    # The graph may still display previously drawn steps during a refresh.
+    # Its membership can match exactly even when those steps lost their proof.
+    if tracing.needs_refresh(case_id):
+        raise HTTPException(409, "追踪结果待更新，请在画布更新后重新导出")
     if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
         raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
 
