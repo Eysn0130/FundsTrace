@@ -4136,8 +4136,19 @@ def _card_names(case_id, links):
     owners = defaultdict(set)
     if not links:
         return owners, {}
-    for row in db.q_raw(f"""select distinct self_account,trim(self_name) own_name from {db.case_flows(case_id)}
-            where case_id=? and coalesce(trim(self_name),'')<>''""", [case_id]):
+    # A ledger comparison uses the aliases decided here. Counting owners after that
+    # comparison can make a name unique only while the resulting alias is absent.
+    # Keep typed endpoints, spellings and unambiguous card links stated by the sources.
+    for row in db.q_raw(f"""with tied as (
+            select card,min(account) account from card_account_bindings
+            where case_id=? group by card having count(distinct account)=1)
+        select distinct coalesce(e.entity_id,t.account,s.account,f.self_account) self_account,
+            trim(f.self_name) own_name
+        from {db.case_source_flows(case_id)} f
+        left join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        left join tied t on t.card=coalesce(s.account,f.self_account)
+        where coalesce(trim(f.self_name),'')<>''""", [case_id]):
         owners[row["own_name"]].add(row["self_account"])
     ids = sorted({flow_id for pair in links for flow_id in pair})
     cards = sorted({card for card, _ in links.values()})
