@@ -449,6 +449,10 @@ def agent(provider, decision, text, question, options, tools, schemas, binding, 
     if "case_db_schema" in tools and "case_db_query" in tools:
         prompt += ("\n可先用 case_db_schema 查看本案表结构，再用 case_db_query 查证支持和反驳两方。"
                    "查询只供定位，请用本题工具回查原行。已知同笔表没有待定记录，查不到或列表截断均不能排除竞争。")
+    if "original_role_cells" in tools:
+        prompt += ("\n请用 original_role_cells 回查本行，用同额记录和其他账本核对竞争解释。"
+                   "确认 YES 应以号码所在原格为依据。只有核对原格并排除同账别名后，"
+                   "才可用 account_differs 排除 own:self，同时列出本方原格和标出号码所在原格。")
     schema, _ = _schema(Step(()), schemas, options)
     if require_confidence:
         schema["properties"]["confidence"] = {"type": "number", "minimum": 0, "maximum": 1}

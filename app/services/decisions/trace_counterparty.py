@@ -17,6 +17,10 @@ from . import investigate, registry, trace_route
 
 
 CLAIM = "TRACE-COUNTERPARTY"
+POLICY = "trace-counterparty-role-v1"
+QUESTION = ("原件已能确定各笔支出的份额，尚未确定其中一处的对方身份。"
+            "标出的号码是不是本行这笔钱的实际对方？只核原行的收付角色。"
+            "只有一个外部号码也可能是代办人、编号或本方卡号。证据不足选 DEFER。")
 claims.register_kinds({"trace_closed_shares", "trace_external_number", "trace_written_role"})
 registry.register_reasons({"share_not_unique"}, kind="undecidable")
 registry.register_reasons({
@@ -39,6 +43,19 @@ class Prepared(NamedTuple):
     places: tuple = ()
     role_places: tuple = ()
     proposal_only: bool = True
+    own_codes: tuple = ()
+
+    def cites_original(self, verdict, reads):
+        """An exclusion needs the candidate and a verified own cell, on the original row."""
+        if verdict is None or len(verdict.excluded) != 1:
+            return False
+        [(rival, why, refs)] = verdict.excluded
+        [code] = self.spec.requires["YES"]
+        if (rival != "own:self" or why != "account_differs" or code not in verdict.basis or code not in refs
+                or not set(refs).intersection(self.own_codes) or not set(refs) <= {*self.own_codes, code}):
+            return False
+        needed = {self.dossier.refs[c] for c in refs}
+        return any(name == "original_role_cells" and needed <= set(places) for name, _, places in reads)
 
 
 def _hash(value):
@@ -224,8 +241,12 @@ def _prepare(case_id, anchor_id, revision):
     roles = tuple((*row.place, c["column"]) for c in cells if c["present"] and c["value"]
                   and c["fields"] in (["self_account"], ["self_card"], ["direction"]))
     digest = _hash([scope, window.digest, proof, places, roles, sorted(own), witness, dossier.digest, definite])
+    own_codes = tuple(f"C{c['column']}" for c in cells if c["present"] and c["value"]
+                      and c["fields"] in (["self_account"], ["self_card"])
+                      and account_keys.spelling_key(c["value"]) in own)
     return Prepared(row=row, dossier=dossier, spec=evidence_trace.counterparty_spec(row, dossier),
-                    scope=scope, digest=digest, places=places, role_places=roles, proposal_only=not definite)
+                    scope=scope, digest=digest, places=places, role_places=roles, proposal_only=not definite,
+                    own_codes=own_codes)
 
 
 def prepare(case_id, anchor_id, revision):
@@ -266,3 +287,44 @@ def verify(case_id, anchor_id, revision, digest, choice):
     role = claims.Fact("trace_written_role", (place,), {"roles": 1}, fresh.dossier.digest)
     return claims.Verified("supported", CLAIM, path="written_role", facts=(scope, external, role),
                            exclusions=(claims.Exclusion("own:self", external),), scope_digest=digest)
+
+
+def _role_cells(prepared, active):
+    """Return only cells of the one grant. Rebuild the whole competition before exposing even one value."""
+    def read(binding, target):
+        if target or {k: v for k, v in binding.items() if k != "seen"} != prepared.scope or not active():
+            raise evidence.Unavailable("stale")
+        fresh = prepare(binding["case_id"], binding["anchor_id"], binding["analysis_revision"])
+        if fresh.reason or fresh.digest != prepared.digest or not active():
+            raise evidence.Unavailable("stale")
+        row = fresh.row
+        granted = {row.candidate, *(place[-1] for place in fresh.role_places)}
+        cells = [cell for cell in row.cells if cell[0] in granted]
+        text = evidence._dump({"表头行": row.header_row, "原行": row.line, "列号、表头、原值": cells})
+        if len(text) > evidence_trace.LIST:
+            raise evidence.Unavailable("input_over_budget")
+        return evidence.Finding(text, {"cells": len(cells)}, tuple((*row.place, c[0]) for c in cells), False)
+
+    return evidence.Tool(evidence_trace.LIST, read, "从同一份原件重读本行标出号码、本方账号或卡号和收付标志的原格。",
+                         {"type": "object", "properties": {}, "required": [], "additionalProperties": False})
+
+
+def schedule(app, case_id, canvas_id, anchor_id, revision, ticket, owner, active, *, check_only):
+    """The model may examine a disputed role, never turn a share into a destination on that authority."""
+    from . import card_queue, procedures
+
+    prepared = prepare(case_id, anchor_id, revision)
+    if prepared.reason or prepared.proposal_only or not prepared.own_codes:
+        return
+    spec, dossier = prepared.spec, prepared.dossier
+    procedure = procedures.digest(spec.procedure)
+    tools = {**evidence_trace.COUNTERPARTY_TOOLS, "original_role_cells": _role_cells(prepared, active)}
+    binding = _hash([prepared.digest, ticket["ticket"]])
+    return card_queue._schedule(
+        app, "trace", registry.trace_position(canvas_id, anchor_id, "target"), None, revision, binding, POLICY,
+        dossier, QUESTION, evidence_trace.COUNTERPARTY_OPTIONS, tools,
+        {name: tool.target_schema for name, tool in tools.items()}, prepared.scope,
+        lambda code: verify(case_id, anchor_id, revision, prepared.digest, code), None,
+        check_only=check_only, review_owner=owner, validate=active,
+        versions=(dossier.version, evidence_trace.VERSION, investigate.VERSION, investigate.VERDICT,
+                  procedures.DELIVERY, procedure), inquiry=prepared)
