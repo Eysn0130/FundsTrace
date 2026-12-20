@@ -6189,6 +6189,32 @@ function directionReviewPath(caseId, record) {
   return `/api/v1/cases/${caseId}/imports/${record.source_id}/review?${query}`;
 }
 
+// The journal cites the workbook reader's short decimal. The review
+// returns the untouched XML scalar. For a numeric money cell only, verify
+// the exact openpyxl %.16g spelling AND its round trip, using integer
+// ratios. Never quantize either string to cents or compare by tolerance.
+function directionWorkbookScalar(raw, xml) {
+  const match = /^(-?)(0|[1-9]\d{0,14})\.(\d{0,14}[1-9])$/.exec(raw);
+  if (!match || xml.length > 22) return false;
+  const [, sign, whole, fraction] = match;
+  const digits = BigInt(whole + fraction), scale = 10n ** BigInt(fraction.length);
+  const precision = digits.toString().length;
+  if (precision > 15 || digits * 10000n < scale) return false;
+  function nearestEven(a, b) {
+    const q = a / b, twice = 2n * (a % b);
+    return twice > b || (twice === b && q % 2n === 1n) ? q + 1n : q;
+  }
+  // Find the 53-bit significand of this bounded, nonzero decimal.
+  let denominator = 1n;
+  while (digits * denominator < (scale << 52n)) denominator <<= 1n;
+  const significand = nearestEven(digits * denominator, scale);
+  const places = 16 - precision + fraction.length, unit = 10n ** BigInt(places);
+  const written = nearestEven(significand * unit, denominator);
+  if (nearestEven(written * denominator, unit) !== significand) return false;
+  const text = written.toString().padStart(places + 1, '0');
+  return xml === sign + text.slice(0, -places) + '.' + text.slice(-places).replace(/0+$/, '');
+}
+
 function directionOriginal(page, record, workspace) {
   const row = page?.items?.[0], issue = page?.issue;
   if (page?.case_id !== String(workspace.context.caseId) || page.source_id !== record.source_id
@@ -6202,17 +6228,36 @@ function directionOriginal(page, record, workspace) {
       && typeof cell.header === 'string' && (cell.header_row == null || cell.header_row === record.header_row))) throw new Error();
   const evidence = JSON.parse(row.details.source_ledger_evidence);
   const question = JSON.parse(row.details.amount_sign_question);
+  const cited = new Set();
+  function matchesCell(c) {
+    const cell = row.original[c.column - 1];
+    if (!cell || cell.column !== c.column || typeof c.raw !== 'string' || (c.raw && cell.present === false)) return false;
+    const field = c.role === 'flag' ? 'direction' : c.role;
+    const key = field + ':' + c.column;
+    if (cited.has(key)) return false;
+    cited.add(key);
+    const heading = c.heading?.trim();
+    if (heading && cell.header.trim() !== heading) {
+      // _columns appends a physical suffix to every occurrence of a
+      // repeated heading. A literal suffix or a different column is not proof.
+      if (cell.header !== `${heading} [列${c.column}]` || cell.header_row !== record.header_row
+        || !cell.fields.includes(field) || !question.cells.some(other => other.role === c.role
+          && other.heading === c.heading && other.column !== c.column
+          && row.original[other.column - 1]?.header === `${heading} [列${other.column}]`)) return false;
+    }
+    if (cell.value.trim() === c.raw) return true;
+    return cell.kind === 'number' && cell.present === true && cell.header_row === record.header_row
+      && /(?:^|\/)worksheets\/\d{4}$/.test(record.member_path)
+      && ['amount', 'balance', 'balance_before'].includes(c.role) && cell.fields.includes(field)
+      && directionWorkbookScalar(c.raw, cell.value);
+  }
   if (evidence.kind !== 'context' || evidence.header_scope !== record.header_row
     || evidence.row.payer_account !== workspace.source || evidence.row.payee_account !== workspace.target
     || question.policy !== 'amount-sign-question-v1' || question.field !== 'direction'
     || typeof question.reason !== 'string' || !question.reason
     || !Array.isArray(question.cells) || !question.cells.some(c => c.role === 'flag' && c.raw)
     || !question.cells.some(c => c.role === 'amount' && c.raw)
-    || !question.cells.every(c => {
-      const cell = row.original[c.column - 1];
-      return cell?.column === c.column && cell.value.trim() === c.raw && (!c.raw || cell.present !== false)
-        && (!c.heading || cell.header.trim() === c.heading.trim());
-    })) throw new Error();
+    || !question.cells.every(matchesCell)) throw new Error();
   // Check explicit account cells where present. A missing value may have
   // been supplied by the registered card or header, never infer it here.
   for (const side of ['self', 'counter']) {
