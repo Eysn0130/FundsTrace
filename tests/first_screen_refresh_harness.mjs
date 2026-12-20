@@ -640,3 +640,120 @@ for (const outcome of ['ok', 'retry', 'other case']) {
   }
   assert.equal(h.reads.filter(r => r.key === 'track/refresh').length, 1);
 }
+
+// A verified withdrawal retires the old home before the first GET, including
+// when the failure happens before any replacement statistics can arrive.
+for (const cut of ['stats', 'graph', 'flows', 'time', 'view']) {
+  let epoch = after, offline = false;
+  const h = workbench(key => {
+    if (offline && key === cut) throw new Error('synthetic offline ' + cut);
+    return epoch[key];
+  }, true);
+  const timer = h.context.setTimeout;
+  h.context.setTimeout = (run, delay) => delay === 1500 ? queueMicrotask(run) : timer(run, delay);
+  await h.start();
+  h.input('fKw', 'draft');
+  h.nav.show('cases'); epoch = reverted; offline = true;
+  await h.nav.dataChanged();
+  assert.equal(h.state.screenRefreshRequired, true);
+  assert.deepEqual(h.rows(), []);
+  assert.equal(h.state.lastGraph.edges.length, 0);
+  h.nav.show('home'); await flush();
+  assert.match(h.element('resultInfo').textContent, /重试/, cut);
+  assert.equal(h.state.graphLoading, true);
+  assert.deepEqual(h.rows(), []);
+  offline = false;
+  await h.context.doSearch(); check(h, reverted);
+  assert.equal(h.element('fKw').value, 'draft');
+  assert.ok(h.reads.filter(r => r.key === 'flows').every(r => !r.url.searchParams.has('kw')));
+}
+
+// A failed initial read must not consume the saved display of a named canvas.
+{
+  const h = savedWorkbench((key, count) => {
+    if (key === 'graph' && count <= 2) throw new Error('synthetic offline');
+    return wire.swap.fresh[key];
+  });
+  const timer = h.context.setTimeout;
+  h.context.setTimeout = (run, delay) => delay === 1500 ? queueMicrotask(run) : timer(run, delay);
+  await assert.rejects(h.start(), /synthetic offline/); rejected(h);
+  await h.context.doSearch();
+  assert.equal(h.state.presentation.timeWindow.end, '2026-03-01 10:30:00');
+  assert.equal(h.visible().edges.length, 1);
+  assert.deepEqual(h.phases, ['failed']);
+  assert.equal(h.state.screenFailed, true);
+  assert.deepEqual(h.rows().map(row => row.id), wire.swap.fresh.flows.rows.map(row => row.id));
+}
+
+// A peer supplies no revision, membership or write permission. The reread
+// service may be down while the case's current committed facts are readable.
+for (const kind of ['data', 'reread']) {
+  let epoch = after, channel, statusCalls = 0;
+  const h = workbench(key => epoch[key]);
+  const sent = [];
+  h.context.window.BroadcastChannel = class {
+    constructor() { channel = this; }
+    postMessage(message) { sent.push(plain(message)); }
+  };
+  h.context.fetch = async () => {
+    statusCalls++;
+    return { ok: false };
+  };
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start(); check(h, after);
+  h.input('fKw', 'draft');
+  epoch = reverted;
+  channel.onmessage({ data: { caseId: String(cid), kind, analysis_revision: after.stats.analysis_revision } });
+  assert.deepEqual(h.rows(), []);
+  assert.equal(h.state.tracked.size, 0);
+  await flush(); check(h, reverted);
+  assert.equal(h.element('fKw').value, 'draft');
+  assert.deepEqual(sent, []);
+  if (kind === 'reread') assert.ok(statusCalls >= 2);
+  await h.nav.dataChanged();
+  assert.deepEqual(sent, [{ caseId: String(cid), kind: 'data' }]);
+}
+
+// On returning to A the server may commit after reading the page but
+// before delivering it. An observed pending reread calls for a final check.
+{
+  let epoch = before;
+  const h = workbench((key, count) => {
+    const result = epoch[key];
+    if (key === 'flows' && count === 2) epoch = after;
+    return result;
+  });
+  h.context.fetch = async () => ({ ok: true, json: async () => ({ case_id: String(cid), state: 'pending' }) });
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start(); check(h, before);
+  h.context.selectCase(1);
+  h.paints.length = 0;
+  await h.openCase(cid);
+  check(h, after);
+  assert.deepEqual(plain(h.paints), [after.flows.rows.map(row => row.id)]);
+}
+
+// The notice can precede the commit. Missing status responses cannot leave
+// the first, still-current revision in place after that commit.
+{
+  let epoch = before, channel;
+  const h = workbench(key => epoch[key]), timers = [];
+  h.context.window.BroadcastChannel = class { constructor() { channel = this; } };
+  const timer = h.context.setTimeout;
+  h.context.setTimeout = (run, delay) => delay < 60000 ? timers.push(run) : timer(run, delay);
+  let reads = 0;
+  h.context.fetch = async () => (++reads === 1
+    ? { ok: true, json: async () => ({ case_id: String(cid), state: 'none' }) }
+    : { ok: false });
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start();
+  channel.onmessage({ data: { caseId: String(cid), kind: 'reread' } });
+  await flush(); check(h, before);
+  epoch = after;
+  timers.shift()(); await flush();
+  check(h, after);
+  h.context.selectCase(1);
+  const count = h.reads.length;
+  timers.shift()(); await flush();
+  assert.equal(h.reads.length, count);
+}

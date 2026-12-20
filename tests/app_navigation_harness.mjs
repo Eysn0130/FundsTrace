@@ -78,7 +78,8 @@ function harness(startup = {}) {
       // the feedback binding, before its asynchronous load tail completes.
       await emit('funds:feedback-binding'); return caseOpen(id, context);
     },
-    async refreshAll() { calls.refresh++; await freshRead(); },
+    withdrawFirstScreen() { state.screenRefreshRequired = true; state.graphFacts = null; },
+    async refreshAll() { calls.refresh++; await freshRead(); delete state.screenRefreshRequired; },
     resetTrialLedgerLookup(resetFields) { calls.ledgerResets.push(resetFields); },
     caseWorkspace: { open(trigger) { calls.dialog.push(trigger.id); }, status: () => ({ pending: false }) },
     exportWorkspace: { status: () => ({ pending: false }) }, batchView: { deleting: false }, accountDataWrites: new Set(), nodeWrites: new Map(),
@@ -358,7 +359,7 @@ test('embedded data changes invalidate the current case and defer workbench read
 
   h.navigation.show('home'); h.navigation.show('home');
   assert.equal(h.calls.refresh, 1);
-  assert.equal(h.state.graphFacts, 'initial');
+  assert.equal(h.state.graphFacts, null, 'a pending replacement has no authority to display retired rows');
   refresh.resolve(); await flush();
   assert.equal(h.state.graphFacts, 'fresh');
   assert.equal(h.calls.refresh, 1);
@@ -579,7 +580,7 @@ test('panel access belongs to the loaded document and the current screen, includ
   assert.equal(h.navigation.panelAccess({}, '1', 1), null);
   assert.equal(h.navigation.panelAccess(child, '2', 1), null);
   assert.equal(h.navigation.panelAccess(child, '1', 2), null);
-  for (const phase of ['firstScreen', 'graphLoading', 'screenFailed']) {
+  for (const phase of ['firstScreen', 'graphLoading', 'screenRefreshRequired', 'screenFailed']) {
     h.state[phase] = true;
     assert.equal(access().writable, false);
     delete h.state[phase];
@@ -596,7 +597,7 @@ test('panel access belongs to the loaded document and the current screen, includ
 test('the case panel and both canvas import surfaces share the workbench write boundary', async () => {
   for (const surface of ['v1', 'legacy']) {
     const h = await importHost(surface);
-    for (const phase of ['firstScreen', 'screenFailed']) {
+    for (const phase of ['firstScreen', 'screenRefreshRequired', 'screenFailed']) {
       h.state[phase] = true;
       const reason = h.navigation.importBlocker(h.binding);
       assert.match(reason, phase === 'screenFailed' ? /只读/ : /载入/);
@@ -612,6 +613,24 @@ test('the case panel and both canvas import surfaces share the workbench write b
     await h.workflow.releaseExternal(h.binding, h.id, undefined, true);
     assert.equal(h.workflow.externalStatus(h.binding).length, 0);
   }
+});
+
+test('a submitted file settles in the panel before the next file can acquire a write', async () => {
+  const h = await importHost(), gate = deferred();
+  await h.receive(modalMessage(h, h.instanceId, true));
+  assert.equal((await h.requestImport()).ok, true);
+  Object.assign(h.session, { stage: 'done', attempt: 1 });
+  assert.equal((await h.requestImport('import-release', { jobId: h.id })).ok, true);
+  h.freshRead(() => gate.promise);
+  const change = h.requestImport('data-changed');
+  await flush();
+  assert.equal(h.calls.refresh, 1);
+  assert.equal((await h.requestImport()).ok, false);
+  gate.resolve();
+  assert.equal((await change).ok, true);
+  h.session.stage = 'ready';
+  assert.equal((await h.requestImport()).ok, true);
+  assert.equal((await h.requestImport('import-release', { rejected: true })).ok, true);
 });
 
 test('a closed workbench or dialog cannot start another import until reopened', async () => {

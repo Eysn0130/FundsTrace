@@ -32,7 +32,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 
 function embeddedHost() {
   const host = window as Window & { FundsAppNavigation?: { panelAccess: () => { canvasGeneration: number; writable: boolean } } };
-  const access = { canvasGeneration: 1, writable: true };
+  const access = { canvasGeneration: 1, revision: 0, writable: true };
   host.FundsAppNavigation = { panelAccess: () => access };
   const messages = vi.spyOn(window, 'postMessage').mockImplementation(() => {});
   const send = (data: Record<string, unknown>) => act(() => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: window, data: { channel: WORKSPACE_CHANNEL, version: 1, ...data } })));
@@ -761,6 +761,19 @@ describe('embedded source withdrawal', () => {
     return { file, confirmation: screen.getByRole('dialog', { name: '删除文件的导入？' }) };
   }
 
+  it('reads the members of a past receipt without reporting a new write', async () => {
+    const h = embeddedHost(), api = fakeApi();
+    api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', result: completed.result })] });
+    const job = vi.spyOn(api, 'job');
+    try {
+      render(<App api={api} embedded />); h.bind();
+      fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+      fireEvent.click(await screen.findByRole('button', { name: '查看回执' }));
+      await waitFor(() => expect(job).toHaveBeenCalledOnce());
+      expect(h.requests()).toEqual([]);
+    } finally { h.close(); }
+  });
+
   it.each([true, false])('notifies the current host once after withdrawal and removes the file when refresh acknowledgment is %s', async refreshed => {
     const h = embeddedHost(), api = fakeApi();
     const withdraw = vi.fn(async () => receipt);
@@ -1027,4 +1040,75 @@ it('pairs both parties in the verification dialog without replacing the source i
   expect(value('交易金额')).toBe('9,999,999,999,999,999.99 CNY');
   expect(value('交易后余额')).toBe('未提供');
   expect(dialog.getByRole('region',{name:'流水来源'})).toBeTruthy();
+});
+
+it('retires a pending revert on current host invalidation while keeping the case draft', async () => {
+  const h = embeddedHost(), api = fakeApi();
+  const revert = vi.fn();
+  api.revertReread = revert;
+  api.reread = async id => ({ case_id: id, state: 'current', generation: 26, message: null,
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null });
+  try {
+    render(<App api={api} embedded />); h.bind();
+    await screen.findByRole('button', { name: '核对流水 SYN-1' });
+    fireEvent.change(screen.getByLabelText('账号筛选'), { target: { value: 'SYN-DRAFT' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    const previous = screen.getByRole('button', { name: '确认退回' });
+    h.send({ type: 'data-changed', caseId: '2', generation: 1 });
+    expect(previous.isConnected).toBe(true);
+    h.access.revision++;
+    fireEvent.click(previous);
+    expect(revert).not.toHaveBeenCalled();
+    h.send({ type: 'data-changed', caseId: '1', generation: 1 });
+    expect(previous.isConnected).toBe(false);
+    fireEvent.click(previous);
+    expect(revert).not.toHaveBeenCalled();
+    await screen.findByRole('button', { name: '退回上一修订' });
+    expect(screen.getByLabelText<HTMLInputElement>('账号筛选').value).toBe('SYN-DRAFT');
+  } finally { h.close(); }
+});
+
+it('withdraws a previously offered confirmation on status failure without retrying a failed first read', async () => {
+  const h = embeddedHost(), api = fakeApi();
+  const revert = api.revertReread = vi.fn();
+  let reads = 0;
+  api.reread = async id => {
+    if (++reads > 1) throw new Error('合成状态读取失败');
+    return { case_id: id, state: 'current', generation: 26, message: null, restoring: true,
+      progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null };
+  };
+  try {
+    render(<App api={api} embedded />); h.bind();
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    const confirmation = screen.getByRole('button', { name: '确认退回' });
+    await waitFor(() => expect(confirmation.isConnected).toBe(false), { timeout: 3500 });
+    await screen.findByText('合成状态读取失败');
+    expect(screen.queryByRole('button', { name: '确认退回' })).toBeNull();
+    expect(revert).not.toHaveBeenCalled();
+    expect(reads).toBe(3);
+  } finally { h.close(); }
+});
+
+it('passes the original revert request through and notifies its original case after a rebind', async () => {
+  const h = embeddedHost(), api = fakeApi(), post = vi.fn();
+  const result = { case_id: '1', state: 'current' as const, generation: 26, message: null,
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null };
+  const pending = deferred<typeof result>();
+  const revert = api.revertReread = vi.fn(() => pending.promise);
+  api.reread = async () => result;
+  vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+  try {
+    render(<App api={api} embedded />); h.bind();
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
+    expect(revert).toHaveBeenCalledWith('1', expect.any(AbortSignal));
+    h.bind({ caseId: '2', name: '合成案件乙', generation: 2 });
+    expect(screen.queryByRole('dialog', { name: '导入记录' })).toBeNull();
+    await act(async () => pending.resolve(result));
+    expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'reread' });
+    expect(revert).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); h.close(); }
 });

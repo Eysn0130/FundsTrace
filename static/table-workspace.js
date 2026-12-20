@@ -732,6 +732,14 @@
         if (!screenMatches(result, filters)) return screenChanged();
       }
       const screen = state.firstScreen;
+      if (screen?.checkReread && isCurrentCase(screen.context)) {
+        // A pending P5 can commit while a consistent old page is in flight.
+        // Check the latest committed snapshot without waiting for the writer.
+        const stats = await api('/api/stats?case_id=' + context.caseId);
+        if (!live()) return false;
+        if (!stats.analysis_revision || stats.analysis_revision !== result.analysis_revision ||
+            (stats.case_id != null && id(stats.case_id) !== id(context.caseId))) return screenChanged();
+      }
       if (screen?.follow && isCurrentCase(screen.context)) {
         screen.graph = state.lastGraph;
         screen.stats = state.stats;
@@ -926,6 +934,7 @@
     state.firstScreen?.cancel?.();
     delete state.screenFailed;
     delete state.screenRefreshRequired;
+    delete state.pendingCanvasRestore;
     hideFlowValue(); activeRowId = null; resizingColumn = null;
     entityPickers.forEach(picker => picker.invalidate());
     for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);

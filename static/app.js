@@ -310,6 +310,7 @@ function withdrawFirstScreen(error) {
   // A failed refresh can be retried, but an incomplete graph must never
   // authorize an edit or be paired with a replacement table on its own.
   state.screenRefreshRequired = true;
+  state.statsRequest = null;
   window.FundsTableDrafts.withdrawOpening(error);
   if (!state.lastGraph) return;
   state.graphLoading = true;
@@ -329,18 +330,15 @@ function withdrawFirstScreen(error) {
 async function reconcileReread(context, watching) {
   // Status and cross-window messages are hints only. Compare the service's
   // revision with this window's own binding before replacing its screen.
+  const binding = caseContext();
   let stats;
   try { stats = await api(`/api/stats?case_id=${context.caseId}`); }
   catch { /* Without proof the workbench must take a complete new read. */ }
-  if (!isCurrentCase(context, false) || !watching() || (state.screenFailed && state.graphLoading)) return;
+  if (!isCurrentCase(binding) || !watching() || (state.screenFailed && state.graphLoading)) return;
   const revision = stats?.analysis_revision;
   if (revision && revision === state.stats?.analysis_revision
       && (state.graphLoading || revision === state.lastGraph.analysis_revision)) return;
   window.FundsAppNavigation?.invalidateCaseData?.();
-  if (!state.firstScreen && window.FundsAppNavigation && window.FundsAppNavigation.page !== 'home') {
-    state.screenRefreshRequired = true;
-    return;
-  }
   await refreshChangedScreen({ retry: true, verifiedStats: revision ? stats : null });
 }
 
@@ -403,8 +401,16 @@ async function settleFirstScreen(opening, page) {
     const read = async () => {
       await refreshStats();
       if (!isCurrentCase(context) || current?.task !== task) return false;
-      await loadGraph(retry, context, { tableQuery: 'caller' });
-      if (!isCurrentCase(context) || current?.task !== task || state.graphLoading) return false;
+      const saved = state.pendingCanvasRestore;
+      if (saved && isCurrentCase(saved.context)) {
+        await loadOpeningGraph(context, saved.snapshot, { tableQuery: 'caller' });
+        if (!isCurrentCase(context) || current?.task !== task || state.graphLoading) return false;
+        window.FundsWorkspaceSession?.restore();
+        page = state.search.page || 1;
+      } else {
+        await loadGraph(retry, context, { tableQuery: 'caller' });
+        if (!isCurrentCase(context) || current?.task !== task || state.graphLoading) return false;
+      }
       return doSearch(page, { refresh: true });
     };
     const task = follow(read());
@@ -3604,16 +3610,18 @@ function scheduleCanvasOpeningFit() {
 
 // An opening canvas owns one snapshot for the first authoritative publication.
 // Keep it on this binding's view so a newer same-binding read may win the race.
-// Rebinding replaces the view; failed reads release the pending snapshot.
+// A failed first read replaces the view too. Keep only its unapplied display
+// for a retry on this exact binding, never the graph or the right to save.
 async function loadOpeningGraph(context, snapshot, options) {
   if (!snapshot) return loadGraph(true, context, options);
-  const view = state.graphView, opening = {snapshot};
-  view.openingSnapshot = opening;
+  const view = state.graphView, opening = { context, snapshot };
+  state.pendingCanvasRestore = view.openingSnapshot = opening;
   try {
     await loadGraph(true, context, options);
     if (opening.error && isCurrentCase(context)) throw opening.error;
   } finally {
     if (view.openingSnapshot === opening) delete view.openingSnapshot;
+    else if (state.pendingCanvasRestore === opening) delete state.pendingCanvasRestore;
   }
 }
 

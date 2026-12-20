@@ -107,13 +107,13 @@
   function panelAccess(child, caseId, generation) {
     if (!workbenchOpen || !loaded || !feedbackInstances.workspace || window.closed || !child
         || child !== frame.contentDocument || caseId !== String(state.caseId) || generation !== state.caseGeneration) return null;
-    return { canvasGeneration: state.canvasGeneration, writable: page === 'cases' && !busyOwner
-      && !state.screenFailed && !state.firstScreen && !state.graphLoading };
+    return { canvasGeneration: state.canvasGeneration, revision, writable: page === 'cases' && !busyOwner
+      && !state.screenFailed && !state.screenRefreshRequired && !state.firstScreen && !state.graphLoading };
   }
   function importBlocker(context = caseContext()) {
     if (!workbenchOpen || window.closed) return '工作台已关闭，请重新打开';
     if (state.screenFailed) return '当前只读，编辑请重新打开';
-    if (state.firstScreen) return '画布正在载入，请稍后再导入';
+    if (state.firstScreen || state.screenRefreshRequired) return '画布正在载入，请稍后再导入';
     return accountReason(context);
   }
   const accountActions=window.FundsAccountWorkspace?.create({
@@ -473,8 +473,17 @@
     if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration},location.origin);
   }
   async function dataChanged() {
+    // A receipt retires the old home now, even if reading it again must
+    // wait for the user to return. An in-progress opening owns its retry.
+    // An open import queue may have another file to submit. Finish the
+    // authoritative read before returning to that queue, even off home.
+    const refresh = page === 'home' || state.firstScreen || (page === 'cases' && panelImports && !panelImports.signal.aborted);
+    if (state.firstScreen) state.firstScreen.dirty = true;
+    else if (refresh) state.screenRefreshRequired = true;
+    else withdrawFirstScreen();
     invalidateCaseData();
-    if (page === 'home') await refreshAll();
+    window.FundsUnifiedImport?.notifyChange?.(caseContext());
+    if (refresh) await refreshAll();
   }
   function registerPage(name, {element, shown}) {
     if (['home','cases','accounts','analysis'].includes(name) || extraPages.has(name) || !(element instanceof HTMLElement)) throw Error('Invalid page');

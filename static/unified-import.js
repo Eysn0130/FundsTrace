@@ -24,7 +24,7 @@
       const module = await modulePromise;
       if (token !== intent || !current(context) || controller.signal.aborted) return;
       const name = state.cases.find(item => String(item.id) === String(context.caseId))?.name || '当前案件';
-      const canWrite = () => view === owner && isCurrentCase(context) && !state.screenFailed && !state.firstScreen && !state.graphLoading;
+      const canWrite = () => view === owner && isCurrentCase(context) && !state.screenFailed && !state.screenRefreshRequired && !state.firstScreen && !state.graphLoading;
       owner.mount = module.mountImport(element, {
         canWrite,
         caseId: String(context.caseId), name, generation: context.generation, signal: controller.signal, resume,
@@ -84,21 +84,32 @@
     if (!current(context) || (!restart && watchedCase && current(watchedCase))) return;
     const owner = watchedCase = { ...context };
     const watching = () => watchedCase === owner && current(context);
-    let status, pending = false;
-    try {
-      // Marked pending before the first screen, then running: followed until it ends, however
-      // long a large case takes, backing off to one read a minute (review L7). A case change ends it.
-      for (let delay = 2000; ; delay = Math.min(delay * 2, 60000)) {
+    let status, pending = false, failures = 0;
+    // Retain the watcher through a transient status failure. A known job
+    // can run for a long time, even after another window closed its dialog.
+    for (let delay = 2000; watching(); delay = Math.min(delay * 2, 60000)) {
+      try {
         const response = await fetch(path);
-        if (!response.ok || !watching()) return;
+        if (!response.ok) throw new Error('升级重读状态暂时无法读取');
         status = await response.json();
         if (!watching() || status.case_id !== String(context.caseId)) return;
+        failures = 0;
         if (!status.restoring && !['pending', 'running'].includes(status.state)) break;
         pending = true;
-        await new Promise(resolve => setTimeout(resolve, delay));
+        const opening = state.firstScreen;
+        if (opening && current(opening.context)) opening.checkReread = true;
+      } catch {
         if (!watching()) return;
+        failures++;
+        if (failures === 1 && pending) window.FundsAppNavigation?.invalidateCaseData?.();
+        // An apply can still be queued when the notification arrives. The
+        // earlier snapshot does not settle a later commit during an outage.
+        if (pending || (restart && failures > 1)) void reconcileReread(context, watching);
+        if (!pending && !restart && failures >= 3) return;
       }
-    } catch { return; }
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+    if (!watching()) return;
     if (!pending && !restart && !['current', 'reverted'].includes(status.state)) return;
     // The completion time is a notice key, not an analysis revision. A
     // first answer can already be terminal while this window has old rows.
@@ -113,13 +124,20 @@
   }
   // A panel may finish an operation after the other workbenches have
   // already stopped polling. The message carries no facts or authority.
-  if (typeof window.BroadcastChannel === 'function') {
-    const changes = new window.BroadcastChannel('fundstrace:reread:v1');
-    changes.onmessage = ({ data }) => {
-      const context = caseContext();
-      if (context.caseId != null && data?.caseId === String(context.caseId)) void noticeReread(context, true);
-    };
+  const changes = typeof window.BroadcastChannel === 'function'
+    ? new window.BroadcastChannel('fundstrace:reread:v1') : null;
+  function notifyChange(context) {
+    if (current(context)) changes?.postMessage({ caseId: String(context.caseId), kind: 'data' });
   }
+  if (changes) changes.onmessage = ({ data }) => {
+    const context = caseContext();
+    if (context.caseId == null || data?.caseId !== String(context.caseId)) return;
+    // Read our own current snapshot immediately. Never wait on the optional
+    // upgrade status to withdraw a confirmation or an editable old scene.
+    void refreshChangedScreen({ retry: true });
+    window.FundsAppNavigation.invalidateCaseData();
+    if (data.kind !== 'data') void noticeReread(context, true);
+  };
   const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
   const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);
   function resumeNoticed(context, importId) {
@@ -148,14 +166,14 @@
   }
   function open() {
     if (state.screenFailed) { toast('当前只读，编辑请重新打开', 'warn'); return; }
-    if (state.firstScreen || state.graphLoading) { toast('画布尚未载入，请稍后再导入', 'warn'); return; }
+    if (state.firstScreen || state.screenRefreshRequired || state.graphLoading) { toast('画布尚未载入，请稍后再导入', 'warn'); return; }
     if (view && current(view.context)) return;
     if (last && current(last.context) && !['success', 'error'].includes(last.status)) return restore(last.importId);
     const context = caseContext();
     if (context.caseId == null) { toast('请先选择案件，再导入流水。', 'err'); return; }
     return display(context);
   }
-  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread });
+  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange });
   window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);
