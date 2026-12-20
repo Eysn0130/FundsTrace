@@ -1622,16 +1622,20 @@ _SECOND = timedelta(microseconds=999_999)
 _MINUTE = timedelta(seconds=59, microseconds=999_999)
 
 
-def _reach(row, dated):
-    """The instants the record's source cell allows: its whole day, minute or second as written (shown
-    times are cut, not rounded), or the very instant of a cell with fractions of a second (v21, M7)."""
-    if row["id"] in dated and row["basis"] != "utc":
-        day = row["trade_time"].date()
-        return datetime.combine(day, time.min), datetime.combine(day, time(23, 59, 59, 999_999))
-    stamp = row["trade_time_utc"] if row["basis"] == "utc" else row["trade_time"]
+def written_interval(stamp, *, day_only, minute_only):
+    """The full possible span, on the caller's comparison or book clock."""
+    if day_only:
+        return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
     if stamp.microsecond:
         return stamp, stamp
-    return stamp, _clamped(stamp, _MINUTE if row["id"] in getattr(dated, "minute", ()) else _SECOND)
+    return stamp, _clamped(stamp, _MINUTE if minute_only else _SECOND)
+
+
+def _reach(row, dated):
+    """Use the original precision, without assigning a zone to a bare clock."""
+    stamp = row["trade_time_utc"] if row["basis"] == "utc" else row["trade_time"]
+    return written_interval(stamp, day_only=row["id"] in dated and row["basis"] != "utc",
+                            minute_only=row["id"] in getattr(dated, "minute", ()))
 
 
 def _may_meet(row, other, dated):
@@ -2056,8 +2060,9 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
     if not rows:
         return []
     dated = _precision(case_id, rows)
-    from . import event_resolution
+    from . import event_resolution, mirror_closed_side
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+    currency_conflicts = mirror_closed_side.currency_conflicts(case_id, rows, dated, classes.unresolved, LONE_REACH)
     positions = _posting_positions(case_id, rows)
     told = [frozenset(pair) for pair in classes.expand(apart)]
     spanning = Counter(row["cls"] for row in rows)
@@ -2136,7 +2141,8 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=N
             if len(left) != len(right):
                 wait("counts_unequal", every)
                 continue
-            for reason, hit in (("event_conflict", lambda row: row["in_conflict"]),
+            for reason, hit in (("source_currency_ambiguous", lambda row: row["id"] in currency_conflicts),
+                                ("event_conflict", lambda row: row["in_conflict"]),
                                 ("reversal", lambda row: row["id"] in reversals),
                                 ("told_apart", lambda row: any(row["id"] in pair and pair <= ids for pair in told)),
                                 ("number_shared", lambda row: any(row["id"] in name and not ids <= name for name in unclear)),
@@ -3415,6 +3421,11 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials
     def independent(payer, payee):
         return _shares(references, payer["id"], payee["id"]) or not classes.serial_reused(payer, payee)
 
+    if pairs:
+        from . import mirror_closed_side
+        conflicts = mirror_closed_side.currency_conflicts(
+            case_id, [row for pair in pairs for row in pair], dated, classes.unresolved, RULE_DAYS)
+        pairs = [(a, b) for a, b in pairs if a["id"] not in conflicts and b["id"] not in conflicts]
     if names_only:
         return {frozenset((payer["id"], payee["id"])) for payer, payee in pairs if independent(payer, payee)}
     # Each ledger must show it lacks no record between the two (P0-M): a

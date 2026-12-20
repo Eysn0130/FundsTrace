@@ -1117,21 +1117,91 @@ def _posted_claims_sql(case_id):
         ), possible as (
             select * from originals union select * from direct
             union select d.account,s.raw from direct d join spellings s on s.account=d.raw
-        ), counter_cards as (
-            select flow_id id,list(distinct counter_card) cards
-            from flow_counter_cards where case_id={cid} group by flow_id
+        ), stated as (
+            -- The selected account is already on the flow. Preserve the other
+            -- cells of this observation, including joined and alternate columns.
+            select fs.flow_id id,c.side,
+                   unnest(list_concat([c.account_value,c.card_value,c.joined_value],
+                                      json_extract_string(c.others_json,'$[*].value'))) number
+            from import_identity_cells c join flow_sources fs
+              on fs.case_id=c.case_id and fs.source_id=c.source_id and fs.source_row=c.record_no
+            where c.case_id={cid} and (nullif(c.card_value,'') is not null
+                or nullif(c.joined_value,'') is not null or c.others_json<>'[]'
+                or c.key_from is distinct from 'account')
+            union all
+            -- Older sources may have only the typed own-card observation.
+            select c.flow_id,case when c.own_account=f.self_account then 'self' else 'counter' end,c.own_card
+            from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+            where c.case_id={cid}
+        ), origins as (
+            select id,list(distinct number) filter(where side='self') own_numbers,
+                      list(distinct number) filter(where side='counter') peer_numbers
+            from stated where nullif(number,'') is not null group by id
         )"""
 
 
 def _possible_books(rows):
-    # A card written alongside a counterparty account need not be a node
-    # (or even in account_spellings). Compare it only on that observation.
     from .account_keys import competition_key
     possible = defaultdict(set)
     for row in rows:
         if row["possible_book"]:
             possible[competition_key(row["possible_number"])].add(row["possible_book"])
     return possible
+
+
+def _direct_books(possible, numbers):
+    """Only the numbers written here can reach a ledger. Never expand a holder again."""
+    from .account_keys import competition_key
+    return {book for number in numbers if number for book in possible.get(competition_key(number), ())}
+
+
+def _independent_bookings(case_id, rows):
+    """A shared card does not move a documented posting to a second owner's book.
+
+    Require the debit/credit on the original account's own balance chain
+    and an independent opposite book naming that exact account. Neither a
+    card binding, a displayed name nor a previous fold can establish this.
+    """
+    from . import db, mirror_closed_side, mirror_pairs
+    ids = [r["id"] for r in rows if r["balance"] is not None and r["raw_self_account"] == r["self_account"]
+           and all(mirror_closed_side._written(r["raw_" + side]) for side in ("payer_account", "payee_account"))]
+    if not ids:
+        return set()
+    # Use the raw books only. A semi-join keeps this linear in the observations,
+    # even when thousands of payments have the same amount and endpoints.
+    entries = db.q_raw(f"""with ledger as (
+            select id,payer_account,payee_account,self_account,currency,amount,trade_time,trade_time_utc,
+                   case when trade_time_utc is null then 'unqualified' else 'utc' end basis
+            from {db.case_source_flows(case_id)} where case_id=? and payer_account<>payee_account
+              and self_account in (payer_account,payee_account))
+        select * from ledger semi join (select * from ledger where id in (select unnest(?::bigint[])))
+        using(payer_account,payee_account,currency,amount,basis)
+        order by coalesce(trade_time_utc,trade_time)""", [case_id, ids])
+    missing = _defaulted_postings(case_id, entries)
+    dated = mirror_closed_side._precision(case_id, entries)
+    sides = defaultdict(lambda: ([], []))
+    for row in entries:
+        sides[mirror_pairs._rule_key(row)][row["self_account"] == row["payee_account"]].append(row)
+    supported = set()
+    for paid, received in sides.values():
+        if not paid or not received or any(r["trade_time"] is None for r in (*paid, *received)):
+            continue
+        linked = mirror_pairs._linked(paid, received, dated)
+        windows = defaultdict(lambda: ([], []))
+        for side, entries in enumerate((paid, received)):
+            for row in entries:
+                windows[linked.find(row["id"])][side].append(row)
+        for left, right in windows.values():
+            # Coverage only, with a different opposite record for each line.
+            # This never chooses which payments will be folded.
+            if len(left) != len(right) or any(r["id"] in missing or r["id"] in dated or r["id"] in dated.minute
+                                             for r in (*left, *right)):
+                continue
+            if all(mirror_pairs._may_meet(a, b, dated)
+                   and mirror_pairs.posting_order(a, b, dated) == mirror_pairs.HOLDS for a, b in zip(left, right)):
+                supported.update(r["id"] for r in (*left, *right))
+    return {int(key) for key, item in ledger_evidence(case_id, supported.intersection(ids)).items()
+            if int(item["posting_order"] or 0) > 1 and not item["chain_break"]}
 
 
 def _defaulted_postings(case_id, rows):
@@ -1145,7 +1215,7 @@ def _defaulted_postings(case_id, rows):
 
 def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
     """Index account and counterpart movements once, before judging any window."""
-    from . import account_keys, db, time_precision
+    from . import db, mirror_pairs, time_precision
     # A third ledger may show a missing movement even when no row of the own ledger names it.
     # Read both in one batch, independently of any folds left over from the previous rebuild.
     books = defaultdict(list)
@@ -1158,8 +1228,8 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
             select distinct raw_self_account from ledger where self_account in (select account from wanted)
             union select raw from possible
         )
-        select * from ledger left join counter_cards using(id)
-          where cards is not null or self_account in (select account from wanted)
+        select * from ledger left join origins using(id)
+          where own_numbers is not null or peer_numbers is not null or self_account in (select raw from possible)
              or payer_account in (select raw from possible) or payee_account in (select raw from possible)
              or raw_payer_account in (select * from numbers) or raw_payee_account in (select * from numbers)
         union all by name (select raw possible_number, account possible_book from possible)
@@ -1189,6 +1259,10 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
                 undated.add((raw, currency))
                 if account_claims and raw in account_claims:
                     undated.add((account_claims[raw], currency))
+    shared = {r["id"]: extra for r in records if r["own_numbers"]
+              and (extra := _direct_books(possible, r["own_numbers"]) - {r["self_account"]})}
+    for key in _independent_bookings(case_id, [r for r in records if r["id"] in shared]):
+        shared.pop(key)
     for row in records:
         if row["id"] is None:
             continue
@@ -1201,8 +1275,9 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
         ends = {row["payer_account"], row["payee_account"]}
         # An alternative never enters the own chain or changes a transfer's endpoints.
         distinct = len(ends) == 2
-        for number in (*ends, row["raw_payer_account"], row["raw_payee_account"], *(row["cards"] or ())):
-            ends.update(possible.get(account_keys.competition_key(number), ()))
+        ends.update(_direct_books(possible, (*ends, row["raw_payer_account"], row["raw_payee_account"],
+                                             *(row["peer_numbers"] or ()))))
+        ends.update(shared.get(row["id"], ()))
         # Even the own posting can contest another currency. It never
         # enters that ledger's balance chain or covers a booking there.
         basis = "utc" if row["trade_time_utc"] is not None else "unqualified"
@@ -1239,12 +1314,10 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
                   and all(by_id[key][name] == by_id[kept][name] for name in fields)}
 
     def reach(row):
-        stamp, flow_id = row["trade_time"], int(row["id"])
-        if flow_id in days:
-            return datetime.combine(stamp.date(), time.min), datetime.combine(stamp.date(), time.max)
-        if stamp.microsecond:
-            return stamp, stamp
-        return stamp, stamp.replace(second=59, microsecond=999_999) if flow_id in minutes else stamp.replace(microsecond=999_999)
+        flow_id = int(row["id"])
+        return mirror_pairs.written_interval(row["trade_time"],
+                                             day_only=flow_id in days and row["trade_time_utc"] is None,
+                                             minute_only=flow_id in minutes)
 
     # Within one precision both ends of the intervals are in the same order. Index each
     # separately so a single date-only record never forces every search to scan a whole day.

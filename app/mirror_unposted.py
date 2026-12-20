@@ -32,13 +32,11 @@ def reach(raw, issues, record):
     stamp, zoned = journal_clock(raw, issues, record)
     if stamp is None:
         return False, datetime.min, datetime.max
-    if not zoned and stamp.time() == time.min:
-        end = datetime.combine(stamp.date(), time.max)
-    elif not stamp.second and not stamp.microsecond and not time_precision.writes_seconds(record, stamp=stamp):
-        end = stamp.replace(second=59, microsecond=999999)
-    else:
-        end = stamp if stamp.microsecond else stamp.replace(microsecond=999999)
-    return zoned, stamp, end
+    from .mirror_pairs import written_interval
+    day_only = not zoned and stamp.time() == time.min
+    minute_only = (not day_only and not stamp.second and not stamp.microsecond
+                   and not time_precision.writes_seconds(record, stamp=stamp))
+    return zoned, *written_interval(stamp, day_only=day_only, minute_only=minute_only)
 
 
 def _money(row, columns, claims, header, number):
