@@ -54,17 +54,24 @@ SESSION_KEY = "_amount_sign_interpretation"
 # ruling 2026-12-17, case 19): a flag column whose every closing balance-chain
 # step in one own account and currency runs against it states the other side
 # there. 5: keep barriers in their stream and never read across a gap.
-# 6: use posted money and comparable clocks. Older readings compare only.
-VERSION = 6
+# 6: use posted money and comparable clocks.
+# 7: validate posting units and currency before inferring any directions.
+VERSION = 7
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v6"
+READING = "amount-sign-reading-v7"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
-                             "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6"))
+                             "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
+                             "amount-sign-reading-v7"))
+
+
+def uses_posting_facts(reading):
+    """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
+    return reading is True or reading == 6
 
 
 def session_read(request):
@@ -1110,12 +1117,12 @@ def decide(facts, unlocated, *, reading=True):
                 written_basis = fact["basis"]
             if key in inverted:
                 resolved = inverted[key]
-                if reading is True:
+                if uses_posting_facts(reading):
                     if fact.get("status_unknown") and status_final.get(key) != "counted":
                         continue  # The status question (or limit change) stands.
                     if (fact.get("reversal") or fact.get("status_unknown") or key in breaks) and direction != resolved:
                         resolved = None  # The shared chain did not prove this movement.
-                proof = WITNESS_BASIS if reading is True and fact.get("witness") else RUNNING_BASIS
+                proof = WITNESS_BASIS if uses_posting_facts(reading) and fact.get("witness") else RUNNING_BASIS
                 outcomes[key] = (("direction", resolved, proof) if resolved
                                  else ("question", FLAG_INVERTED))
             elif status == DECIDED:

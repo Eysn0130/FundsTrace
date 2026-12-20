@@ -1676,11 +1676,12 @@ def _adopted_cells(row, candidates):
             for index, cell in enumerate(row)]
 
 
-def _header_parts(value, profile=IDENTITY_PROFILE):
+def _header_parts(value, profile=IDENTITY_PROFILE, *, money_headers=None):
     value = unicodedata.normalize("NFKC", _text(_header_value(value, profile)))
     if profile in FINANCIAL_PROFILES:
         normalized = _norm(value)
-        money_headers = _FINANCIAL_MONEY_HEADERS | (_CONTRACT_MONEY_HEADERS if profile in CONTRACT_PROFILES else frozenset())
+        if money_headers is None:
+            money_headers = _FINANCIAL_MONEY_HEADERS | (_CONTRACT_MONEY_HEADERS if profile in CONTRACT_PROFILES else frozenset())
         if normalized in _ALIASES["direction"] or profile in DIRECTION_PROFILES and normalized in _DIRECTION_HEADERS:
             return normalized, Decimal(1), "元/默认基础单位"
         if profile in UNIT_DECLARATION_PROFILES:
@@ -5565,7 +5566,7 @@ def _chain_balance(row, items, headers):
     return _balance_field(row, {"balance": list(items)}, "balance", {})
 
 
-def _chain_candidate(row, candidates, mode, read_row, reason, details):
+def _chain_candidate(row, candidates, mode, read_row, reason, details, *, booked=None):
     """The movements a row the balances may settle could stand for (F13, D4 step 3).
 
     Never rounded or guessed here. An amount written past the cent offers both
@@ -5584,8 +5585,13 @@ def _chain_candidate(row, candidates, mode, read_row, reason, details):
         reading = full[0][0]
         if reading is None or not reading["self_account"] or reading["amount"] <= 0:
             return None
+        if booked:
+            reading = {**reading, "amount": booked[0], "currency": booked[1]}
         return {"column": None, "original": None, "movements": (reading["amount"], -reading["amount"]),
                 "result": reading, "reading": (("direction", "in"), full)}
+    if booked:
+        # A posting balance cannot repair the precision of the original transaction.
+        return None
     cells = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
              if "index" in item and _PLAIN_OVER_PRECISE.fullmatch(_text(_value(row, item)))]
     if len(cells) != 1 or cells[0].get("factor") != 1 or cells[0].get("signed"):
@@ -5626,7 +5632,7 @@ def _chain_columns(candidates, headers):
                                for item in items if "index" in item and item["index"] < len(headers))
 
 
-def _pending_row_facts(row, candidates, headers, candidate):
+def _pending_row_facts(row, candidates, headers, candidate, *, booked=None):
     """Account, currency, amount and balance a pending row shows, where the
     region has a balance column the chain reads (None otherwise). A blank or
     unreadable balance or amount is None: the row then only breaks its own
@@ -5645,6 +5651,8 @@ def _pending_row_facts(row, candidates, headers, candidate):
                   if item.get("identity_fill") != "dot"]
     account = next((text for item in owners if (text := _text(_value(row, item)))
                     and (not _ranked(candidates) or _literal_identity(text))), None)
+    if booked:
+        return balance_chain.pending_facts(account, booked[1], booked[0], balance)
     currency_cells = [_text(_value(row, item)) for item in candidates.get("currency", ())]
     written = [cell for cell in currency_cells if cell]
     currency = ("CNY" if not written else (code if len({_source_currency(cell) for cell in written}) == 1
@@ -7182,16 +7190,18 @@ ACCOUNT_CURRENCY_HEADINGS = frozenset(("账户币种", "账户币别", "帐户�
 _DECLARED_ACCOUNT_CURRENCY = re.compile(r"^(?:账户|帐户)?币[种别][:：]\s*(\S+)$")
 
 
-def _declared_account_currency(preamble):
+def _declared_account_currency(preamble, *, strict=False):
     """L9: the account currency a pre-table label states (币种：美元), or None."""
     found = {_source_currency(match[1]) for row in preamble for cell in row or ()
              if (match := _DECLARED_ACCOUNT_CURRENCY.match(_text(cell)))}
+    if strict and found and (len(found) != 1 or not found <= _ISO_CURRENCIES):
+        return ""  # A declaration exists, but cannot supply the posting currency.
     found = {value for value in found if value in _ISO_CURRENCIES}
     return found.pop() if len(found) == 1 else None
 
 
 def _booked_amount(row, headers, candidates, declared=None):
-    """F53: the (amount, currency) booked on the account when the region has
+    """Frozen v3–v6 F53: the (amount, currency) booked on the account when the region has
     入账金额 with 入账币种 beside its transaction amount, or None.
 
     入账金额 paired with 出账金额 or 支出 is an income column instead (not here).
@@ -7216,6 +7226,57 @@ def _booked_amount(row, headers, candidates, declared=None):
     if currency not in _ISO_CURRENCIES:
         return None
     return amount.copy_abs(), currency
+
+
+def _posting_columns(headers):
+    """F53: bind posting units separately from the transaction and balance units."""
+    from .table_movement_units import MINOR_UNITS
+
+    names = [_norm(_text(value)) for value in headers]
+    if any(name in BOOKED_PAIRED_HEADINGS for name in names):
+        return None
+    amounts = []
+    for index, name in enumerate(names):
+        if not name.startswith(("入账金额", "记账金额")):
+            continue
+        base, factor, unit = _header_parts(headers[index], UNIT_DECLARATION_PROFILE,
+                                           money_headers=BOOKED_AMOUNT_HEADINGS)
+        if base in BOOKED_AMOUNT_HEADINGS:
+            currency = "CNY" if unit in {"人民币元", "cny"} else ""
+            if unit in MINOR_UNITS:
+                currency, factor = MINOR_UNITS[unit]
+            amounts.append({"index": index, "factor": factor, "unit": unit, "unit_currency": currency})
+    if not amounts:
+        return None
+
+    def columns(headings):
+        return [{"index": i} for i, name in enumerate(names) if name in headings]
+
+    return {"amount": amounts, "amount_unit": columns({"入账金额单位", "记账金额单位"}),
+            "currency": columns(BOOKED_CURRENCY_HEADINGS | {"入账币别", "记账币别"})
+                        or columns(ACCOUNT_CURRENCY_HEADINGS)}
+
+
+def _posting_money(row, columns, declared):
+    """Amount, currency and error. Keep a known book even if the amount cannot be read."""
+    currencies = {_source_currency(_text(_value(row, item))) for item in columns["currency"]}
+    if not currencies:
+        currencies.add("CNY" if declared is None else declared)
+    if len(currencies) != 1 or not currencies <= _ISO_CURRENCIES:
+        return None, None, "invalid_currency"
+    currency = currencies.pop()
+    resolved, issues = _financial_candidates(row, columns)
+    for item in resolved["amount"]:
+        cell = _value(row, item)
+        if _text(cell) and ((item["unit_currency"] and item["unit_currency"] != currency)
+                            or (_written_cny(cell) and currency != "CNY")):
+            return None, None, "currency_unit_conflict"
+    amount = _amount_field(row, resolved, "amount", issues)
+    if issues:
+        return None, None if "currency_unit_conflict" in issues else currency, issues[0]
+    if not amount:
+        return None, currency, "missing_amount" if amount is None else "invalid_amount"
+    return amount.copy_abs(), currency, None
 
 
 def _status_columns(headers, _cache={}):
@@ -10900,7 +10961,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
-    posting_facts = sign_reading and amount_sign is True
+    posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
+    check_posting = sign_reading and amount_sign is True
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
@@ -10963,7 +11025,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:preamble_end])
                                                     if preamble_end else (None, None))
         preamble_yen_row = _yen_note_row(raw_rows[:preamble_end]) if preamble_end else None
-        declared_account_currency = _declared_account_currency(raw_rows[:preamble_end]) if preamble_end else None
+        declared_account_currency = (_declared_account_currency(raw_rows[:preamble_end], strict=check_posting)
+                                     if preamble_end else None)
+        posting_headers = posting_columns = None
         # Against a CNY column only a preamble label or amount statement can
         # contradict it; without a currency column every note of the sheet is
         # read strictly (the preamble below, the rest after this pass).
@@ -11381,10 +11445,24 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
-                booked = (_booked_amount(row, headers, row_money_candidates, declared_account_currency)
-                          if posting_facts else None)
+                booked = blocked_currency = None
+                if check_posting and row_money_candidates.get("amount"):
+                    if posting_headers is not headers:
+                        posting_headers, posting_columns = headers, _posting_columns(headers)
+                    if posting_columns:
+                        value, currency, problem = _posting_money(row, posting_columns, declared_account_currency)
+                        if not problem:
+                            booked = value, currency
+                        elif not money_problem:
+                            # A failed posting cannot vote, pair or be repaired by the original amount.
+                            blocked_currency = currency
+                            money_problem = problem
+                            unit_origin = ("缺少入账金额，未计入资金统计" if problem == "missing_amount"
+                                           else "入账金额或入账币种待核。" + REASONS[problem])
+                elif amount_sign == 6 and sign_reading:
+                    booked = _booked_amount(row, headers, row_money_candidates, declared_account_currency)
                 sign_options = ({"off": sign_off, "card": sign_card,
-                                 "posting_facts": posting_facts, "booked": booked if posting_facts else None,
+                                 "posting_facts": posting_facts, "booked": booked,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
@@ -11438,7 +11516,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         parsed_details["balance_chain_original"] = adopted["original"]
                 elif (chain_amounts is None and not money_problem and reason in {"amount_precision", "missing_direction"}
                       and balance_reading_on()):
-                    candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details)
+                    candidate = _chain_candidate(row, row_candidates, actual_mode, read_row, reason, parsed_details,
+                                                 booked=booked if check_posting else None)
                     if candidate is not None:
                         precision_candidates[(sheet["path"], index)] = candidate
                         which, full = candidate.pop("reading")
@@ -11462,9 +11541,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
+                    barrier = parsed_details.get(table_amount_sign.FACT) if blocked_currency else None
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "reason": _beside_formula_basis(parsed_details, unit_origin)}
+                    if barrier and barrier["own"] and barrier["time"] and not barrier["reason"]:
+                        # Keep the physical gap on this book only. No sign, balance or
+                        # transaction amount may serve as evidence for a missing posting.
+                        barrier.update(currency=blocked_currency, status="other", amount=None, balance=None,
+                                       sign="0", basis=None, witness=None, sign_read=False, contradiction=False,
+                                       positive_candidate=False, code=None, column=None, held=False, coded=False)
+                        parsed_details[table_amount_sign.FACT] = barrier
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
                 # A row of the amount-sign reading's reversal class keeps its
@@ -11472,7 +11559,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 reversal = result is None and balance_chain.reversal_break(parsed_details)
                 if (disposition in {"unresolved", "non_monetary"} or reversal) and not money_problem and balance_reading_on() and (
                         facts := _carried(carry["pending"], (sheet["path"], index), lambda: _pending_row_facts(
-                            row, row_candidates, headers, precision_candidates.get((sheet["path"], index))))):
+                            row, row_candidates, headers, precision_candidates.get((sheet["path"], index)),
+                            booked=booked if check_posting else None))):
                     # What a pending row shows the chain, shared by import and analysis
                     # and the same in both passes.
                     parsed_details[balance_chain.PENDING_FIELD] = facts

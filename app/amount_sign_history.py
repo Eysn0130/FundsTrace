@@ -1,8 +1,9 @@
-"""Reproduce the direction a retained preview showed before the posting-based reading.
+"""Reproduce the direction a retained preview showed under its saved reading.
 
 These readings are comparison inputs only. New uploads and P5 re-read the original
 with the active rules. In particular, v4 intentionally omitted blank balances and
 v4/v5 compared wall times and transaction currencies, even on a foreign posting.
+v6 used the current inversion test with the former, unscaled posting reader.
 Correcting those here would invalidate a comparison against an old ready session.
 """
 from collections import Counter, defaultdict
@@ -10,7 +11,7 @@ from datetime import datetime
 from decimal import Decimal
 
 
-REPLAYABLE = (3, 4, 5)
+REPLAYABLE = (3, 4, 5, 6)
 
 
 def saved(version, current):
@@ -43,6 +44,9 @@ def inverted(version, members, breaks, *, unlocated):
     """Return exactly the former flag overrides by (member, physical row)."""
     if type(version) is not int or version not in REPLAYABLE:
         raise ValueError("Expected a historical amount-sign version")
+    if version == 6:
+        from .table_amount_sign import flag_inverted_segments
+        return {} if unlocated else flag_inverted_segments(members, breaks)
     if version == 3 or (version == 5 and unlocated):
         return {}
     books = defaultdict(list)
