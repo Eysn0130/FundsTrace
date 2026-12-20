@@ -5,7 +5,8 @@ import re
 from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, WHEN, same_subject, subjects, visible_text
+from .amount_binding import (CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, RESERVATION, WHEN, period,
+                             same_subject, subjects, visible_text)
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -101,12 +102,12 @@ _ATTRIBUTION = re.compile(r"(?:(?:资料|文件|数据|信息|原文)?来源|出
 _LABEL_TRIM = " \t（(【】[]-*：:"
 
 
-def _statement(text):
+def _statement(text, question=""):
     return (any(s.number for s in subjects(text)) or bool(amount_binding.claims(text, ""))
-            or next(results(text), None) is not None)
+            or next(results(text), None) is not None or bool(_short_category(text, question)))
 
 
-def _named_statements(text, pattern):
+def _named_statements(text, pattern, question=""):
     """Scope each filename separately, even if a sentence closes two citations."""
     text = visible_text(text)
     if "|" in text:
@@ -143,14 +144,14 @@ def _named_statements(text, pattern):
             heading = prefix.lstrip().startswith("#")
             # A suffix can close a claim on this line or on the previous
             # line. A leading title remains in force up to the next title.
-            inline = (not heading and _statement(prefix) and
+            inline = (not heading and _statement(prefix, question) and
                       (_ATTRIBUTION.search(label) or prefix.rstrip().endswith(("（", "(")) or not _statement(tail)))
             if active:
                 yield active, "".join(body) + prefix
                 active, body, prefix = None, [], "" if not inline else prefix
             if inline:
                 yield name, prefix
-            elif (not heading and previous and _statement(previous)
+            elif (not heading and previous and _statement(previous, question)
                   and (_ATTRIBUTION.fullmatch(label) or (not label and not _statement(tail)))):
                 yield name, previous
             else:
@@ -168,8 +169,6 @@ def _named_statements(text, pattern):
 
 
 _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款|其的?性质)")
-_RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
-_RESERVED_QUOTE = re.compile(rf'(?:“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*")\s*[，,]?\s*{_RESERVATION}')
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
 _SAME_ACTION = re.compile(rf"\s*(?:该|这|此)笔\s*({_ACTION.pattern})")
 _CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
@@ -185,6 +184,20 @@ class Action(NamedTuple):
     verb: str
     dates: frozenset
     parties: frozenset
+    amounts: frozenset = frozenset()
+
+    @classmethod
+    def read(cls, clause, verb):
+        dates, parties = amount_binding.action_scope(clause[:verb.end()])
+        facts = amount_binding.action_facts(clause.rstrip("？?"))
+        dates |= frozenset(f.when for f in facts if f.when)
+        parties |= frozenset(party for f in facts for party in f.parties)
+        return cls(verb[0], dates, parties, _amount_keys(facts))
+
+
+def _amount_keys(facts):
+    return frozenset((fact.currency, fact.value) for fact in facts
+                     if fact.value is not None and fact.currency and not fact.comparison and not fact.uncertain)
 
 
 def _predicates(row, action):
@@ -205,7 +218,7 @@ def _predicates(row, action):
                 action = None
                 if len(verbs) == 1:
                     verb, = verbs
-                    action = Action(verb[0], *amount_binding.action_scope(clause[:verb.end()]))
+                    action = Action.read(clause, verb)
             yield clause, action
 
 
@@ -213,8 +226,7 @@ def _scoped_statements(text):
     """A continuation can refer only to the immediately preceding record in the same block."""
     # A reservation on a whole quote covers the predicates and any nested
     # signature. It also ends the scope for subsequent references.
-    lines = visible_text(FILE.sub(" ", text)).splitlines()
-    for line in (part for row in lines for part in _RESERVED_QUOTE.split(row)):
+    for line in amount_binding.assertion_lines(visible_text(FILE.sub(" ", text))):
         previous = frozenset()
         action = None
         for row, term in amount_binding.sentences(line):
@@ -223,9 +235,12 @@ def _scoped_statements(text):
                 action = None
             previous = term.owners if term and not term.uncertain else frozenset()
             if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
+                action = None
                 continue
+            if action:
+                previous |= owners
             # Keep a trailing qualification with the assertion it modifies.
-            row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
+            row = re.sub(rf"[，,]\s*(?={RESERVATION})", "", row.rstrip("。!！"))
             for part, action in _predicates(row, action):
                 clause, notes = amount_binding.record_statuses(part)
                 # Strip the individual notes before looking for an outer
@@ -236,13 +251,19 @@ def _scoped_statements(text):
                     scope = clause
                     if verb := _FINANCIAL.search(clause):
                         scope = re.sub(r"未能(?:确认)?\s*$", "", clause[:verb.start()])
-                    if not (_UNCERTAIN.search(scope) or re.search(_RESERVATION, scope)
+                    if not (_UNCERTAIN.search(scope) or re.search(RESERVATION, scope)
                             or re.search(r"否认|并非|不属实", scope)):
                         for note, refs in notes:
                             yield note, refs, None
                 explicit = subjects(clause)
-                previous |= explicit
-                owners = explicit or owners
+                # A matched reference was resolved by _predicates. If the
+                # reference remains, the preceding action did not match.
+                if not explicit and _SAME_ACTION.match(clause):
+                    previous = owners = frozenset()
+                    action = None
+                else:
+                    previous |= explicit
+                    owners = explicit or owners
                 yield clause, owners, action
 
 
@@ -301,6 +322,7 @@ class PaymentDetail(NamedTuple):
     when: str
     parties: frozenset
     failure: str
+    amounts: frozenset
 
     @classmethod
     def read(cls, facts, before, phrase, failure):
@@ -316,7 +338,7 @@ class PaymentDetail(NamedTuple):
         attached = next(iter(times)) if len(times) == 1 else ""
         # 未能 modifies the result verb here, not the certainty of a report.
         failure = re.sub(r"^(?:未能|没有)(?=成功|完成)", "未", failure)
-        return cls(extent, when[0] if when else attached, parties, failure)
+        return cls(extent, when[0] if when else attached, parties, failure, _amount_keys(facts))
 
 
 def results(text):
@@ -327,14 +349,14 @@ def results(text):
         # Preserve uncertain statements, but do not use them as proof.
         remainder = _RESULT.sub(" ", clause)
         if ((_FINANCIAL.search(clause) and _ASSERTIVE.search(remainder) or re.search(_NATURE, remainder))
-                and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause))):
+                and not (_UNCERTAIN.search(clause) or re.search(RESERVATION, clause))):
             yield ("unresolved", True, codes, clause.strip()), clause.strip()
         for index, match in enumerate(matches):
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
             # “未能到账” denies the action. “未能确认已到账” is uncertain.
             context = before.removesuffix("未能") if match.lastgroup in ("arrival", "payment", "refund") else before
-            if (_UNCERTAIN.search(context) or re.match(_RESERVATION, after.lstrip(" （("))
+            if (_UNCERTAIN.search(context) or re.match(RESERVATION, after.lstrip(" （("))
                     or (match[0].startswith("确认") and before.endswith(("未", "待")))):
                 continue
             if "若" in before or after.startswith(("后", "之后", "方可", "才")):
@@ -415,46 +437,59 @@ def _classification_support(place, target, found, question):
     occurrences that have no category of their own before resolving ellipsis.
     """
     action, category = place
-    dates, parties = action.dates, action.parties
+    dates, parties, amounts = action.dates, action.parties, action.amounts
     if verb := _ACTION.search(question):
         if verb[0] == action.verb:
-            asked_dates, asked_parties = amount_binding.action_scope(question[:verb.end()])
-            dates |= asked_dates
-            parties |= asked_parties
+            asked = Action.read(question, verb)
+            dates |= asked.dates
+            parties |= asked.parties
+            amounts |= asked.amounts
+    dates = {period(d) for d in dates}
     kind = {"退款": "refund", "支付": "payment"}.get(action.verb)
-    related, times, people = set(), set(), set()
+    related, times, people, values = set(), set(), set(), set()
     for name, polarity, refs, detail in found:
         if (target and not same_subject(target, refs)) or (not target and refs):
             continue
         if name == "classification" and detail[0].verb == action.verb:
             occurrence, other = detail
-            when, actors = occurrence.dates, occurrence.parties
+            when, actors, observed = occurrence.dates, occurrence.parties, occurrence.amounts
         elif name == kind:
             other = None
             when = {detail.when} if detail.when else set()
-            actors = detail.parties
+            actors, observed = detail.parties, detail.amounts
         else:
             continue
-        if (dates and dates != when) or (parties and not parties.issubset(actors)):
+        when = {period(d) for d in when}
+        if ((dates and dates != when) or (parties and not parties.issubset(actors))
+                or (amounts and amounts != observed)):
             continue
         times.update(when)
         people.update(actors)
+        values.update(observed)
         if other == category:
             related.add(polarity)
-    if len(times) > 1 or len({side for side, _ in people}) != len(people):
+    if len(times) > 1 or len(values) > 1 or len({side for side, _ in people}) != len(people):
         return set()
     return related
 
 
-def unsupported_result(text, found, question=""):
-    asked = subjects(question)
+def _short_category(text, question):
     # A standalone label asserts no transaction. In a direct question
     # about one action's nature, the answer supplies its classification.
     if "性质" in question:
         verbs = _ACTION.findall(question)
-        answer = text.strip(" \n。*")
+        trim = _LABEL_TRIM + "\n。，,）)"
+        lines = FILE.sub(" ", text).splitlines()
+        answer = "\n".join(line for line in lines if not _ATTRIBUTION.fullmatch(line.strip(trim))).strip(trim)
+        if label := _ATTRIBUTION.search(answer):
+            answer = answer[:label.start()].strip(trim)
         if len(verbs) == 1 and re.fullmatch(r"[\u4e00-\u9fff]{2,24}", answer) and not _ACTION.search(answer):
-            text = verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
+            return verbs[0] + (answer if re.match(_CLASSIFY, answer) else "属于" + answer)
+
+
+def unsupported_result(text, found, question=""):
+    asked = subjects(question)
+    text = _short_category(text, question) or text
     classification = ""
     for (kind, positive, codes, place), phrase in results(text):
         target = codes or asked
@@ -648,7 +683,7 @@ def citation_risk(text, sources, names, question="", *, originals=None):
             return reason
         sources = {k: local.common(originals[k]) if k in originals else local
                    for k, local in sources.items()}
-    for name, body in _named_statements(text, names.pattern):
+    for name, body in _named_statements(text, names.pattern, question):
         keys = names.scopes.get(name.casefold(), frozenset()).intersection(selected)
         if not keys:
             return "identifier"

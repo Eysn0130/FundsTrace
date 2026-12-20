@@ -1,6 +1,7 @@
 """Bind a monetary assertion to a record before comparing any values."""
 from decimal import Decimal, localcontext
 from html import unescape
+import operator
 import re
 from typing import NamedTuple
 import unicodedata
@@ -202,6 +203,12 @@ def _allocation(owners, field):
 EXTENT = r"全额|全部|足额|悉数|全数|部分|一部分|一半"
 WHEN = (r"(?:今天|今日|昨日|昨天|前天|前日|去年|[本上这](?:个?月|周|季度|年度?)"
         r"|(?:\d{2,4}年)?\d{1,2}月\d{1,2}[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})")
+
+
+def period(label):
+    return {"今天": "今日", "昨天": "昨日", "前天": "前日"}.get(label, label)
+
+
 PAYMENT_MODIFIER = rf"(?:成功|实际|确认|完成|{EXTENT}|[在于]?{WHEN})"
 _CORRECTION = re.compile(r"原金额|更正前|更正后|更正(?:为|成)?")
 _RELATION = re.compile(
@@ -271,6 +278,16 @@ _DOUBT = re.compile(r"未|不能|是否|无法|并非|不是|不为|不属|没�
                     r"|可能|如果|若|假如"
                     r"|不超过|不低于|不少于|至多|至少|上限|下限|预计|估算|预估|有误")
 _QUALIFIER = r"(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|存疑|有误|不详)"
+RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
+_RESERVED_QUOTE = re.compile(rf'(?:“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*")\s*[，,]?\s*{RESERVATION}')
+
+
+def assertion_lines(text):
+    """A reserved quotation neither proves its contents nor connects its neighbours."""
+    for line in text.splitlines():
+        yield from _RESERVED_QUOTE.split(line)
+
+
 _OUTCOME_TAIL = re.compile(rf"(?:但|却)?(?:{_QUALIFIER}|{FAILURE})\s*[）)]?\s*$")
 _ACTION_REFERENCE = re.compile(rf"(?:该|此|这|上述)笔?(支付|付款|退款|入账|到账)\s*({_QUALIFIER}|{FAILURE})")
 _NO_VALUE = re.compile(r"(?:未|没有|无法)(?:记载|注明|列明|确认|核实)(?:该)?金额|没有金额|金额(?:未|不详|无记录|待核)"
@@ -708,7 +725,7 @@ def _prose_facts(text, *, carrier):
     registration = frozenset()
     prior_subject = False
     text = _attach_parties(visible_text(text), carrier=carrier)
-    for line in text.splitlines():
+    for line in assertion_lines(text):
         previous, registration = registration, frozenset()
         if re.fullmatch(r"\s*登记编号[^。；;！？!?]+。?\s*", line):
             registration = frozenset(s for s in subjects(line) if s.kind == "登记")
@@ -791,20 +808,23 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 described = True
             if owner and (note := _RECORD_STATUS.match(segment)):
                 segment = segment[note.end():]
-            # A member's parenthetical amount does not finish the outer
-            # enumeration. A subtotal inside the first member's note
-            # cannot include the later members of the list.
+            # A note inside a continuing list can describe either one
+            # member or the group so far. Neither closes the outer list.
             if (owner and (len(pending) > 1 or not described)
                     and (note := _NOTE.match(segment.lstrip())) and not subjects(note[1])
-                    and not _EACH.search(note[1]) and (len(pending) == 1 or not _GROUP_AMOUNT.search(note[1]))):
+                    and (not described or not (_EACH.search(note[1]) or _GROUP_AMOUNT.search(note[1])))):
                 inner = list(_amounts(note[1], False))
                 if inner:
+                    grouped = _EACH.search(note[1]) or _GROUP_AMOUNT.search(note[1])
+                    scope = frozenset(pending) if grouped else frozenset({owner})
+                    allocation = _allocation(scope, note[1])
                     for fact in inner:
-                        yield fact._replace(owners=frozenset({owner}), uncertain=qualified or fact.uncertain)
+                        yield fact._replace(owners=scope, allocation=allocation,
+                                            uncertain=qualified or fact.uncertain or allocation == "unknown")
                     segment = segment.lstrip()[note.end():]
             segment, unresolved = _named_sides(segment)
             if unresolved:
-                yield Fact(frozenset(pending) or owners, "", None, None, True)
+                yield Fact(frozenset(pending) or owners, _role(segment) or role or "当事人", None, None, True)
                 qualified = True
             amounts = list(_amounts(segment, bool(owner)))
             if not amounts:
@@ -1090,10 +1110,13 @@ def _corrected(items):
     for i, item in enumerate(items):
         key = item.owners, item.role, item.allocation
         if item.revision == "更正后":
+            if item.uncertain or item.value is None or not item.currency:
+                continue
             prior = previous.get(key, [])
             if len(prior) == 1 and (len(item.owners) == 1 or item.allocation in ("each", "total")):
                 old = items[prior[0]]
-                if (not item.parties or item.parties == old.parties) and (not item.when or item.when == old.when):
+                if ((not item.parties or item.parties == old.parties)
+                        and (not item.when or period(item.when) == period(old.when))):
                     items[prior[0]] = old._replace(revision="更正前")
                     items[i] = item._replace(parties=old.parties, completed=item.completed or old.completed,
                                              when=item.when or old.when)
@@ -1124,12 +1147,16 @@ def claims(text, question):
     return assertions(text, question)[1]
 
 
+_BOUNDS = {"": operator.eq, "lt": operator.lt, "le": operator.le, "gt": operator.gt,
+           "ge": operator.ge, "ne": operator.ne}
+
+
 def _incompatible_groups(facts):
     """Compare explicit allocations only to veto contradictions, never as proof of a new amount."""
     groups = {}
     for fact in facts:
         if (fact.allocation not in ("each", "total") or fact.uncertain or fact.value is None
-                or not fact.currency or fact.comparison or fact.revision == "更正前"):
+                or not fact.currency or fact.comparison not in _BOUNDS or fact.revision == "更正前"):
             continue
         key = fact.owners, fact.role, fact.parties
         groups.setdefault(key, {}).setdefault(fact.allocation, []).append(fact)
@@ -1139,19 +1166,20 @@ def _incompatible_groups(facts):
             with localcontext(prec=len(each.value.as_tuple().digits) + len(str(count))):
                 combined = each.value * count
             for total in group.get("total", ()):
-                if total.when and each.when and total.when != each.when:
+                if total.when and each.when and period(total.when) != period(each.when):
                     continue
-                if each.currency != total.currency or combined != total.value:
+                # Check a stated exact value against the other constraint.
+                # A limit alone can never supply an exact figure.
+                if (each.currency != total.currency
+                        or not each.comparison and not _BOUNDS[total.comparison](combined, total.value)
+                        or not total.comparison and not _BOUNDS[each.comparison](total.value, combined)):
                     yield each
                     yield total
 
 
-def _with_members(facts, conflicts=()):
+def _with_members(facts):
     """'Each' asserts the group and a value for every member. A total never does."""
     for fact in facts:
-        if fact in conflicts:
-            yield fact._replace(uncertain=True)
-            continue
         yield fact
         if fact.allocation == "each":
             for owner in fact.owners:
@@ -1165,7 +1193,11 @@ def supported(claims, evidence, question):
     requested = frozenset(name for _, segment in _segments(question)
                           for name in _parties(re.sub(_CONDITION + _OBLIGATION, "", segment)))
     asked_revision = _revision(question)
-    evidence = set(_with_members(evidence, set(_incompatible_groups(evidence))))
+    # Expand before comparing. A disputed per-member figure still
+    # contradicts a different value, but cannot establish one by itself.
+    conflicts = set(_incompatible_groups(evidence))
+    eligible = set(_with_members(evidence - conflicts))
+    evidence = eligible | set(_with_members(conflicts))
     for claim in _with_members(claims):
         owners, role, currency, value, uncertain, parties, revision, comparison, completed, when, allocation = claim
         party_only = value is None and bool(parties)
@@ -1237,7 +1269,9 @@ def supported(claims, evidence, question):
                         return False
                     candidates.add(frozenset(observed))
                 continue
-            if fact.value is None and fact.parties and not fact.uncertain:
+            # A disputed name can veto a direction, not an independently
+            # stated price on the same contract.
+            if fact.value is None and fact.parties and (not direction or not fact.uncertain):
                 continue
             if not _covers_role(fact.role, relation) and not (currency_only and not relation):
                 continue
@@ -1251,7 +1285,7 @@ def supported(claims, evidence, question):
                 continue
             if direction and fact.parties and not direction.issubset(fact.parties) and not fact.uncertain:
                 continue
-            if when and when != fact.when:
+            if when and period(when) != period(fact.when):
                 continue
             if (any(not ref.number for ref in fact.owners)
                     or fact.uncertain or (fact.currency, fact.value, fact.comparison) != (currency, value, comparison)
@@ -1259,6 +1293,8 @@ def supported(claims, evidence, question):
                 return False
             if direction and not fact.parties:
                 return False
+            if fact not in eligible:
+                continue
             # Once the target is matched, one explicit type and its
             # unlabelled spelling can agree. Two distinct types cannot.
             if target:

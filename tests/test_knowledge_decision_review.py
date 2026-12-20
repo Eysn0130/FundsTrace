@@ -102,6 +102,7 @@ UNPAID = "合同 A 张三未支付100元。"
 TRANSFER = "合同 A 张三已向李四支付100元。"
 REFUND = "合同 A 退款已完成，退款不属于投资收益。"
 DAYS = "合同 A 昨日退款已完成。合同 A 今日退款已完成。其性质为投资收益。"
+CHAIN = "合同 A 今日退款已完成。该笔退款属于投资收益。该笔退款不属于投资收益。"
 TITLES = {
     "unpaid": (UNPAID, UNSUPPORTED, False),
     "colon": (UNPAID, COLON, False),
@@ -115,6 +116,8 @@ TITLES = {
     "dated-ok": (DAYS, "合同 A 今日退款属于投资收益。", True),
     "paired": (TRANSFER, "合同 A：李四是收款人、王五是付款人（已支付100元）", False),
     "paired-ok": (TRANSFER, "合同 A：李四是收款人、张三是付款人（已支付100元）", True),
+    "chain": (CHAIN, "合同 A 今日退款是投资收益。", False),
+    "chain-ok": (CHAIN, "合同 A 今日退款已完成。", True),
 }
 VARIANTS = ["normal", *TITLES]
 title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
