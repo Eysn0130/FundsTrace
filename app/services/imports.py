@@ -3568,9 +3568,9 @@ def _parse_committed(session, request):
                     # those fail too. Which pending reading fails cannot
                     # be told, so several are named together (review of
                     # 26da7f0).
-                    # Bank endpoints can reject an explicit selection or
-                    # confirmed layout. With an automatic map they only
-                    # change individual row outcomes, compared below.
+                    # A formerly pinned endpoint profile can cease to fit
+                    # even without a manual selection: an attribute is no
+                    # longer a competing account. Verify the former parse.
                     # The amount-sign reading only reinterprets rows a
                     # parse read; it never makes a source unreadable.
                     # Nor do the balance and long-number readings (T3).
@@ -3582,6 +3582,7 @@ def _parse_committed(session, request):
                                  long_number_reading.RECEIPT_KEY, unit_statement_reading.RECEIPT_KEY,
                                  same_ledger_repeat.RECEIPT_KEY, table_import.ORDER_KEY} and (
                                  name != table_import.BANK_ENDPOINT_KEY
+                                 or profile in table_import.REPORTED_ENDPOINT_PROFILES
                                  or profile in table_import.BANK_ENDPOINT_PROFILES and (overrides or layout)) and (
                                  name != identity_reading.RECEIPT_KEY
                                  or profile in table_import.REPORTED_ENDPOINT_PROFILES) and (
