@@ -42,11 +42,10 @@ _RUN = re.compile(rf"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．]){_GROUPED}"
 # Consume a decimal's fractional digits here, before looking for the next
 # spelling. Otherwise "1.01 6222 ..." would hide an alias behind "01".
 _SPAN = re.compile(rf"(?P<digits>{_GROUPED})(?P<fraction>[.．][0-9０-９]+)?")
-_CONTINUATION = re.compile(r"\s*\w")
 # A unit starts a possible monetary reading even when the rest cannot
 # be parsed as a decimal. This is a boundary check, not an amount parser.
 _AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?(?P<whole>[0-9０-９]+)"
-                     r"(?:[.．][0-9０-９]+|\s*(?P<unit>[^\W\d_]))")
+                     r"(?:[.．][0-9０-９]+|\s*(?P<unit>[^\W\d_])|\s*[(（]\s*(?P<label>[^\W\d_])\s*[)）])")
 _ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号):?$")
 # The same role statement that can support a number must also veto
 # exclusion when an adjacent amount makes the end of that number unclear.
@@ -132,12 +131,12 @@ def _possible_join(key, tail, own):
                 and bool(account_keys._CARD_DIGITS.match(digits[:-1]))))
 
 
-def _unit_boundary(text, end):
+def _unit_boundary(text, end, unit):
     """A unit can end an amount, precede a mixed numeral or lead into
     a stated movement. A word such as 分红 or 元旦 is not a unit."""
     from ... import table_import
 
-    if text[end - 1] not in "元圆圓角分":
+    if unit not in "元圆圓角分":
         # Even without a known major unit, a following minor amount
         # prevents a lookup from attaching the whole part to an account.
         numeral = False
@@ -150,17 +149,34 @@ def _unit_boundary(text, end):
             or text.startswith(tuple(table_import._IN | table_import._OUT), end))
 
 
+def _disputed_extensions(text, own):
+    """An own spelling inside a longer run vetoes both readings unless
+    the whole number stands alone or completes an explicit party label.
+    Never require the rest of the cell to parse as a particular amount.
+    """
+    for span in _SPAN.finditer(text):
+        key = _key(span["digits"])
+        if not _alias_prefix(key.lstrip("0"), own):
+            continue
+        if not span["fraction"] and not text[span.end():].strip():
+            prefix = "".join(account_keys._unwrapped(text[:span.start()]).split())
+            if not prefix or _ACCOUNT_LABEL.search(prefix) or any(role.search(prefix) for role in ROLE.values()):
+                continue
+        if _key(text) != key:
+            yield span
+
+
+def disputed_spelling(text, key, own):
+    """Retain this source for rechecks without reporting a definite place."""
+    return bool(text and any(_key(span["digits"]) == key for span in _disputed_extensions(text, own)))
+
+
 def _amount_spans(text, *, account_column=False, own=()):
     """Yield the physical span to withhold and whether a number is unresolved.
     Never borrow fractional digits from the preceding amount."""
-    # Look for the known shorter reading before trying to recognise money.
-    # A standalone longer account may share a prefix. When more text is
-    # attached to the extra digits, neither length is established.
     if own:
-        for span in _SPAN.finditer(text):
-            if ((span["fraction"] or _CONTINUATION.match(text, span.end()))
-                    and _alias_prefix(_key(span["digits"]).lstrip("0"), own)):
-                yield span.start(), span.end(), True
+        for span in _disputed_extensions(text, own):
+            yield span.start(), span.end(), True
     previous = 0
     for match in _AMOUNT.finditer(text):
         start = last = match.start()
@@ -173,7 +189,8 @@ def _amount_spans(text, *, account_column=False, own=()):
         whole = match["whole"]
         head = text[start:last].rstrip()
         key = _key(head + whole)
-        if match["unit"] and not _unit_boundary(text, match.end()):
+        unit = match["unit"] or match["label"]
+        if unit and not _unit_boundary(text, match.end(), unit):
             continue
         previous = match.end()
         # Only an already complete number followed by a distinct amount

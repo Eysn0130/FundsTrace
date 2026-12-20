@@ -262,7 +262,7 @@ def test_only_a_complete_independent_number_can_rule_out_a_shorter_alias(monkeyp
         longer = group + "20"
         assert numbers.excludes_own(longer, own)
         assert numbers.names_us(1, None, SimpleNamespace(counterpart=longer)) == "other"
-        for value in (longer + "块零1分", longer + "块", "1.01 " + longer + "块"):
+        for value in (longer + "块零1分", longer + "块", "1.01 " + longer + "块", longer + "（元）01分"):
             assert not numbers.excludes_own(value, own)
             assert numbers.names_us(1, None, SimpleNamespace(counterpart=value)) == "blank"
             assert not numbers.numbers_in([(1, value)], _all, own)

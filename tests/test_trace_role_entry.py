@@ -49,6 +49,21 @@ def test_only_the_verified_share_can_ask_for_a_missing_role(client, make_case, l
     assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
 
 
+def test_ambiguous_payer_cannot_be_excluded_by_a_yes_vote(client, make_case, local):
+    from test_trace_counterparty import E, _GROUPED_A
+
+    cid, anchor, _ = _book(client, make_case)
+    peer = statement(E, ("2026-04-30 13:00:00", _GROUPED_A + "20（元）01分", "进", "20.01"))
+    imported(client, cid, peer, "peer.csv")
+    runtime = local()
+    runtime.response = "YES"
+    assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    assert queue.for_app(client.app).wait_idle(30)
+    assert not runtime.seen
+    assert not tracing.route_receipt(cid, 0, anchor)
+    assert not db.q_raw("select 1 from trace_verifications where case_id=?", [cid])
+
+
 @pytest.mark.parametrize("path", ["complete", "sql_only", "missing_rival", "bad_reason", "wrong_cell"])
 def test_sourced_investigation_is_bound_to_the_role_and_cannot_claim_the_allocation(client, make_case, local, path):
     cid, anchor, _ = _book(client, make_case)

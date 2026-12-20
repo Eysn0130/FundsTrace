@@ -239,7 +239,7 @@ def _prepare(case_id, anchor_id, revision):
            for value in (gap["raw_" + peer + "_account"], record.counterpart, gap[peer + "_card"])):
         return Prepared("endpoint_conflict")
     definite = _role(row, cells)
-    occurrences = evidence_trace.number_occurrences(case_id, text)
+    occurrences = evidence_trace.number_occurrences(case_id, text, aliases=own, bind_sources=True)
     if any(group == "cells" for _, group in occurrences):
         return Prepared("not_account")
     mirrors, witness, rivals = _competition(case_id, record, text, own)

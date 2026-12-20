@@ -541,7 +541,7 @@ def _contains(text, key, *, aliases=()):
     return False
 
 
-def number_occurrences(case_id, number, *, aliases=()):
+def number_occurrences(case_id, number, *, aliases=(), bind_sources=False):
     """All registered places and their roles, before the tool's display limit.
 
     Bind sources conservatively without discarding possible occurrences.
@@ -566,8 +566,12 @@ def number_occurrences(case_id, number, *, aliases=()):
     rows = db.q_raw(_PLACES_SQL.format(columns=", ".join(f"f.{column}" for column in columns), where=where),
                     [case_id, *[key] * len(columns), case_id])
     places = []
+    check_extensions = bind_sources and key.isdigit() and counterparty_numbers._alias_prefix(key.lstrip("0"), aliases)
     for row in rows:
         here = (row["source_id"], int(row["record_no"]))
+        if check_extensions and any(counterparty_numbers.disputed_spelling(row[column], key, aliases)
+                                    for column in columns):
+            places.append((here, "possible"))
         own = account_cell(row["raw_self_account"])
         for column, label, group in _PLACES_ACCOUNTS:
             if group == "end" and own:
@@ -579,7 +583,8 @@ def number_occurrences(case_id, number, *, aliases=()):
                    if _contains(row[column], key, aliases=aliases)]
     places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
                for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
-               if _contains(row["literal"], key, aliases=aliases)]
+               if _contains(row["literal"], key, aliases=aliases)
+               or check_extensions and counterparty_numbers.disputed_spelling(row["literal"], key, aliases)]
     return places
 
 

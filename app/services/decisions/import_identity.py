@@ -42,9 +42,12 @@ _BUSINESS_SUBJECTS = frozenset(
 
 
 def _name_scope(note):
-    if _HOLDER.search(note[0]) and not any(label in note[0] for label in _BUSINESS_SUBJECTS):
+    # An exclusion qualifies the preceding subject. Only the affirmative
+    # part can introduce a different owner of the name.
+    subject = re.sub(r"(?:^|[,;])不[^,;]*", "", note[0][1:-1])
+    if not subject or (_HOLDER.search(subject) and not any(label in subject for label in _BUSINESS_SUBJECTS)):
         return ""
-    return note[0]
+    return subject
 
 
 # Match a name owned by the party. Possession can attach to the party,

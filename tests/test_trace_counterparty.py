@@ -363,6 +363,9 @@ _GROUPED_A = " ".join(A[i:i+4] for i in range(0, len(A), 4))
     pytest.param(None, _GROUPED_A + " 20元零1分", id="mixed-separated"),
     pytest.param(None, _GROUPED_A + "20块零1分", id="compound-ledger"),
     pytest.param("转账给 " + _GROUPED_A + "20块零1分", None, id="compound-transfer"),
+    pytest.param(None, _GROUPED_A + "20元01分", id="unit-ledger"),
+    pytest.param(None, _GROUPED_A + "20（元）01分", id="annotated-ledger"),
+    pytest.param("转账给 " + _GROUPED_A + "20（元）01分", None, id="annotated-transfer"),
 ])
 def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, written):
     cid, anchor, _ = _book(client, make_case, remarks=memo)
@@ -419,13 +422,20 @@ def test_amount_components_never_extend_an_account_in_number_lookups(client, mak
             result["source_id"] in seen) == (1, 0, True)
 
 
-def test_number_places_uses_the_asked_rows_aliases_for_composite_cells(client, make_case):
+@pytest.mark.parametrize("suffix,amount", [("20块", "2.01"), ("20（元）01分", "20.01"), ("20（元）01分", "2.01")],
+                         ids=["standalone", "annotated", "independent"])
+def test_number_places_uses_the_asked_rows_aliases_for_composite_cells(client, make_case, suffix, amount):
     # A longer number is written independently in the question. Another
     # book's composite cell does not establish a second occurrence of it.
     cid, anchor, _ = _book(client, make_case, "转账给 " + A + "20")
-    raw = statement(E, ("2026-04-30 13:00:00", _GROUPED_A + "20块", "进", "2.01"))
+    raw = statement(E, ("2026-04-30 13:00:00", _GROUPED_A + suffix, "进", amount))
     source = imported(client, cid, raw, "peer.csv")["result"]["source_id"]
     prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    if amount == "20.01":
+        assert prepared.reason == "competing_ledger"
+        counts = evidence_trace.number_places(cid, A + "20", aliases={A}).numbers
+        assert (counts["as_text"], counts["as_end"]) == (1, 0)
+        return
     assert not prepared.reason
     # Withholding a location must not remove the source from rechecks.
     assert source in {item[0] for item in prepared.sources}

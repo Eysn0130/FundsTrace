@@ -12,7 +12,9 @@ from test_formula_results import _workbook
 from test_official_review_tools import agent_review, calls, gate
 
 
+_HOLDER_ONLY = "收款人（单位或个人，不含产品）法定全称"
 _COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
+                   pytest.param(_HOLDER_ONLY, id="holder-only"),
                    pytest.param("Beneficiary Name", id="beneficiary"),
                    pytest.param("收款人（单位或个人）全称", id="joint-holder"),
                    pytest.param("Name of Beneficiary", id="reverse-holder"),
@@ -273,6 +275,7 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
                                      "客户（产品）名称", "Beneficiary (Product) Name",
                                      "收款人（单位或个人）的付款渠道名称", "客户的产品名称", "客户的附言",
                                      pytest.param("客户（个人产品）的名称", id="qualified-product"),
+                                     pytest.param("客户（个人产品，不含渠道）的名称", id="product-only"),
                                      "Beneficiary (Payment Channel) Name", "Beneficiary (Individual) Channel Name"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
@@ -389,8 +392,9 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
 @pytest.mark.parametrize("cn,en", [("收款人（单位）全称", "Beneficiary Name"),
                                    ("收款人（单位或个人）全称", "Name of Beneficiary"),
                                    ("收款人（单位或个人）法定全称", "Beneficiary (Individual or Organization) Name"),
-                                   ("收款人（单位或个人）的法定全称", "Beneficiary (Individual or Organization) Name")],
-                         ids=["original", "joint-reverse", "legal-qualified", "possessive-holder"])
+                                   ("收款人（单位或个人）的法定全称", "Beneficiary (Individual or Organization) Name"),
+                                   (_HOLDER_ONLY, "Beneficiary (Individual or Organization) Name")],
+                         ids=["original", "joint-reverse", "legal-qualified", "possessive-holder", "holder-only"])
 def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime, cn, en):
     from test_official_review_transport import _model, _reply
 
@@ -415,15 +419,37 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
             assert all(word not in body for word in (cn, en, "SYN-CN-", "SYN-EN-"))
 
 
-def test_a_holders_name_is_never_a_direction_question_even_with_binary_values(client, make_case, models):
+@pytest.mark.parametrize("heading", ["收款人（单位或个人）的法定全称", _HOLDER_ONLY],
+                         ids=["possessive-holder", "holder-only"])
+def test_a_holders_name_is_never_a_direction_question_even_with_binary_values(client, make_case, models, heading):
     from test_decisions_import_queue import NO_DIRECTION
 
     seen, rule = models
     rule["answer"] = lambda *_: ("direction", .97)
     case = make_case()
-    view = preview(client, case, NO_DIRECTION.replace("标记".encode(), "收款人（单位或个人）的法定全称".encode()))
+    view = preview(client, case, NO_DIRECTION.replace("标记".encode(), heading.encode()))
     assert import_queue.settle(client.app, 10)
     result = staged(client, case, view).raise_for_status().json()
     assert not seen and not result["decisions"]
     assert not any(q.get("column") == 3 for q in result["questions"])
     assert "direction" not in view["mapping"]
+
+
+def test_private_direction_memory_cannot_displace_an_open_column(client, make_case, models):
+    seen, rule = models
+    rule["answer"] = lambda *_: ("direction", .97)
+    headings = ["交易时间", "交易金额", _HOLDER_ONLY, "账号", "标记"]
+    data = ",".join(headings) + "\n" + "".join(
+        f"2026-01-01 10:0{i}:00,{i}.00,{flag},SYN-A,{flag}\n" for i, flag in enumerate("JDJD", 1))
+    # A prior confirmation under this exact header survives for history.
+    db.x("insert into import_column_memory values (?, 'direction', 3, ?, current_timestamp)",
+         [import_queue._header_digest(dict(enumerate(headings, 1))), import_queue._heading_digest(_HOLDER_ONLY)])
+    before = db.q_raw("select * from import_column_memory")
+    case = make_case()
+    view = preview(client, case, data.encode())
+    assert import_queue.settle(client.app, 10)
+    result = staged(client, case, view).raise_for_status().json()
+    assert [(d["column"], d["basis"]) for d in result["decisions"]] == [(5, "model_header_choice")]
+    assert [asked_column(text) for _, text in seen] == ["C5", "C5"]
+    assert all("R1C3" not in text and _HOLDER_ONLY not in text for _, text in seen)
+    assert db.q_raw("select * from import_column_memory") == before
