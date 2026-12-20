@@ -48,3 +48,6 @@ $InputReport | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Ev
 if ($LASTEXITCODE -ne 0) { throw 'Published upgrade lifecycle failed.' }
 & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $Installer -ReportDirectory (Join-Path $EvidenceRoot 'standard-user') -PublishedInAppUpdate:$InAppUpdate
 if ($LASTEXITCODE -ne 0) { throw 'Published upgrade standard-user lifecycle failed.' }
+$Mode = if ($InAppUpdate) { 'in-app' } else { 'overwrite' }
+& $PythonExe "$PSScriptRoot/candidate_recheck.py" verify-published --project-root $ProjectRoot --report-root $EvidenceRoot --commit $env:GITHUB_SHA --sha256 $TargetSha256 --bytes $TargetBytes --mode $Mode
+if ($LASTEXITCODE -ne 0) { throw 'Published installer or upgrade lifecycle evidence differs.' }

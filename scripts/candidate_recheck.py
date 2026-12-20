@@ -384,23 +384,37 @@ def verify_production_update(folder, installer):
     return cycle["installerSha512"]
 
 
-def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False):
+def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,
+                           published_commit=None):
     """Read both accounts for a known journey. Rechecks never replay the original update fixture."""
     root = Path(root)
     version = baseline["targetVersion"]
     require(type(private_update) is bool and type(production_update) is bool and
             not (private_update and production_update), "Invalid update mode")
-    if production_update:
+    if production_update or published_commit is not None:
+        require(not private_update, "A private fixture is not a published installer")
         path = root / "published-upgrade-inputs.json"
         require(path.is_file() and not path.is_symlink(), "Missing published upgrade inputs")
         inputs = read_json(path)
         require(isinstance(inputs, dict) and inputs.get("source") == "published GitHub Release installer" and
                 inputs.get("rebuilt") is False and
-                inputs.get("productionInAppUpdate") is True and inputs.get("targetVersion") == version and
+                inputs.get("productionInAppUpdate") is production_update and inputs.get("targetVersion") == version and
                 inputs.get("targetReleaseTag") == "v" + version and inputs.get("targetSha256") == sha256 and
                 type(inputs.get("targetBytes")) is int and inputs["targetBytes"] == size and
                 same_identity(inputs.get("upgradeBaseline"), baseline),
                 "Published upgrade inputs differ")
+        if published_commit is not None:
+            require(re.fullmatch(r"[0-9a-f]{40}", published_commit) and inputs.get("testCommit") == published_commit
+                    and type(inputs.get("schemaVersion")) is int and inputs["schemaVersion"] == 1,
+                    "Published upgrade test identity differs")
+            installer = root / "published-upgrade-inputs" / f"FundsTrace-{version}-windows-x64-unsigned.exe"
+            app = root / "electron/win-unpacked/FundsTrace.exe"
+            require(installer.is_file() and not installer.is_symlink() and installer.stat().st_size == size and
+                    digest(installer) == sha256 and app.is_file() and not app.is_symlink() and
+                    digest(app) == inputs.get("extractedApplicationSha256"), "Published installer or application changed")
+            if production_update:
+                with installer.open("rb") as stream:
+                    expected = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
     else:
         require(not (root / "published-upgrade-inputs.json").exists(), "Unexpected published upgrade inputs")
     standard = root / "standard-user"
@@ -425,6 +439,8 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
             require(not (folder / "native-production-update.json").exists() and
                     not (folder / "native-prior-presentation-baseline.json").exists(), "Unexpected production update report")
     require(len(update_digests) <= 1, "Update installer differs between accounts")
+    if published_commit is not None and production_update:
+        require(update_digests == {expected}, "Production update digest differs from frozen installer")
 
 
 def collect_reports(report_root, source):
@@ -540,18 +556,27 @@ def main():
     payload = commands.add_parser("verify-payload")
     payload.add_argument("--source", required=True)
     payload.add_argument("--payload-root", required=True)
+    published = commands.add_parser("verify-published")
+    for key in ("project-root", "report-root", "commit", "sha256"):
+        published.add_argument("--" + key, required=True)
+    published.add_argument("--bytes", type=int, required=True)
+    published.add_argument("--mode", choices=("overwrite", "in-app"), required=True)
     receipt = commands.add_parser("receipt")
     for key in ("source", "report-root", "commit", "test-run", "output"):
         receipt.add_argument("--" + key, required=True)
     args = parser.parse_args()
-    if args.command == "download":
+    if args.command in ("download", "verify-published"):
         require(re.fullmatch(r"[0-9a-f]{64}", args.sha256) and 0 < args.bytes <= 2**53 - 1,
                 "Frozen installer digest and byte count required")
-        source_root = Path(args.source_root)
-        require(not source_root.exists(), "SourceRoot must be new and exclusive")
         project = Path(args.project_root)
         version = read_json(project / "desktop/package.json")["version"]
         baseline = load_baseline(project / "desktop/upgrade-baseline.json", version)
+        if args.command == "verify-published":
+            verify_upgrade_reports(args.report_root, baseline, args.sha256, args.bytes,
+                                   production_update=args.mode == "in-app", published_commit=args.commit)
+            return
+        source_root = Path(args.source_root)
+        require(not source_root.exists(), "SourceRoot must be new and exclusive")
         run = gh_json(f"actions/runs/{args.run_id}")
         origin = download_artifact(run, args.run_id, args.commit, source_root)
         origin.update(verify_artifact(source_root / "artifact", version, args.sha256, args.bytes, baseline))

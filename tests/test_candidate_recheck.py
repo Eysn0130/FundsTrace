@@ -715,6 +715,74 @@ def published_upgrade(current_lifecycle):
     return root, source["upgradeBaseline"], source["targetSha256"], source["targetBytes"]
 
 
+@pytest.mark.parametrize("in_app", [False, True])
+def test_published_command_verifies_the_bytes_and_both_account_journeys(
+        published_upgrade, tmp_path, monkeypatch, in_app):
+    root, baseline, digest, size = published_upgrade
+    project = tmp_path / "project"
+    desktop = project / "desktop"
+    desktop.mkdir(parents=True)
+    checks.write_json(desktop / "package.json", {"version": "0.2.1"})
+    checks.write_json(desktop / "upgrade-baseline.json", {
+        key: baseline[key] for key in ("schemaVersion", "targetVersion", "prior")})
+    raw = b"MZ synthetic original EXE"
+    exe = root / "published-upgrade-inputs/FundsTrace-0.2.1-windows-x64-unsigned.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(raw)
+    app = root / "electron/win-unpacked/FundsTrace.exe"
+    app.parent.mkdir(parents=True)
+    app.write_bytes(b"MZ synthetic installed EXE")
+    inputs = root / "published-upgrade-inputs.json"
+    record = checks.read_json(inputs)
+    record.update(schemaVersion=1, productionInAppUpdate=in_app, extractedApplicationSha256=checks.digest(app))
+    inputs.write_bytes(json_bytes(record))
+    if not in_app:
+        for folder in (root, root / "standard-user"):
+            (folder / "native-prior-presentation-baseline.json").unlink()
+            (folder / "native-production-update.json").unlink()
+            path = folder / "native-installer-smoke.json"
+            installer = checks.read_json(path)
+            del installer["productionUpdateClose"]
+            for key in ("productionUpdateOfficialFeedConfigured", "productionUpdateAutoRelaunch",
+                        "productionUpdateRelaunchClose"):
+                del installer["checks"][key]
+            path.write_bytes(json_bytes(installer))
+    args = ["candidate_recheck.py", "verify-published", "--project-root", str(project),
+            "--report-root", str(root), "--commit", COMMIT, "--sha256", digest, "--bytes", str(size),
+            "--mode", "in-app" if in_app else "overwrite"]
+    monkeypatch.setattr(sys, "argv", args)
+    checks.main()
+    for file in (exe, app):
+        original = file.read_bytes()
+        file.write_bytes(b"!" + original[1:])
+        with pytest.raises(ValueError):
+            checks.main()
+        file.write_bytes(original)
+    for key, wrong in (("testCommit", "b" * 40), ("schemaVersion", True), ("productionInAppUpdate", not in_app)):
+        inputs.write_bytes(json_bytes({**record, key: wrong}))
+        with pytest.raises(ValueError):
+            checks.main()
+        inputs.write_bytes(json_bytes(record))
+    for folder in (root, root / "standard-user"):
+        report = folder / "native-installer-smoke.json"
+        original = report.read_bytes()
+        broken = checks.read_json(report)
+        del broken["checks"]["priorLibraryRetained"]
+        report.write_bytes(json_bytes(broken))
+        with pytest.raises(ValueError):
+            checks.main()
+        report.write_bytes(original)
+    if in_app:
+        # The accounts may agree on a digest that belongs to neither tested executable.
+        for folder in (root, root / "standard-user"):
+            report = folder / "native-production-update.json"
+            broken = checks.read_json(report)
+            broken["updateCycle"]["installerSha512"] = base64.b64encode(hashlib.sha512(b"other").digest()).decode()
+            report.write_bytes(json_bytes(broken))
+        with pytest.raises(ValueError):
+            checks.main()
+
+
 @pytest.mark.parametrize("account", ["", "standard-user"])
 def test_published_upgrade_verifies_the_actual_production_helpers_only(published_upgrade, account):
     checks.verify_upgrade_reports(*published_upgrade, production_update=True)
@@ -900,6 +968,9 @@ def test_published_preparation_retains_release_semantics_and_recheck_never_uses_
     published = (ROOT / "scripts/test-windows-published-upgrade.ps1").read_text()
     recheck = (ROOT / "scripts/test-windows-candidate-recheck.ps1").read_text()
     assert "source = 'published GitHub Release installer'" in published and 'targetReleaseTag = "v$Version"' in published
+    assert published.index("test-windows-standard-user.ps1") < published.index("verify-published")
+    assert "--commit $env:GITHUB_SHA" in published and "--mode $Mode" in published
+    assert "if ($LASTEXITCODE -ne 0)" in published.split("verify-published", 1)[1]
     assert "prepare-windows-installer.ps1" in published and "prepare-windows-installer.ps1" in recheck
     assert "targetReleaseTag" not in recheck and "transfer_windows_candidate" not in recheck
     assert "-FreshInstallOnly" in recheck and "-PriorVersion $Source.upgradeBaseline.prior.version" in recheck
