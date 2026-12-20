@@ -1,0 +1,121 @@
+"""A query is a lead, never a reread of an original. Synthetic ledgers and a local MCP gateway."""
+import json
+
+import pytest
+
+from app import analysis_snapshot
+from app.services import case_database, case_database_review as review
+from app.services.decisions import evidence, investigate
+from app.services.desktop_model_trial import Choice
+from test_case_database import cases  # noqa: F401
+from test_official_review_tools import agent_review, calls, gate
+from test_product_card_queue import _settled, _test_card, _trace, local  # noqa: F401
+
+
+def _scope(cid):
+    return {"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid), "record_ids": ["1", "2"]}
+
+
+SQL = "select source_id, record_no, 999000.01 as amount from ledger_rows order by record_no"
+
+
+def test_ledger_keys_and_a_calculation_never_prove_an_original_value(cases):
+    first, _ = cases
+    scope = _scope(first)
+    tools = review.for_question(scope, lambda: True)
+    schemas = {name: t.target_schema for name, t in tools.items()}
+    lent = {t.name: t for t in investigate.as_review_tools(tools, schemas, scope)}
+    query = lent[review.QUERY_TOOL].run
+    _, missed = query({"sql": SQL})
+    assert missed["numbers"] == {"refused": 1} and not missed["cited"]
+    schema, _ = lent[review.SCHEMA_TOOL].run({})
+    assert "ledger_rows" in schema and "pairs_known" in schema
+    text, report = query({"sql": SQL})
+    assert "999000.01" in text and not report["cited"]
+    assert report["numbers"]["listed"] == 3 and report["numbers"]["rows"] == 3
+    assert SQL not in json.dumps(report) and '999000' not in json.dumps(report)
+    _, refusal = query({"sql": "delete from ledger_rows"})
+    assert refusal["numbers"] == {"refused": 1} and not refusal["cited"]
+    assert '3' in query({"sql": "select count(*) from ledger_rows"})[0]
+
+
+def test_database_tools_recheck_the_whole_grant_and_the_revision(cases):
+    first, other = cases
+    scope = _scope(first)
+    live = True
+    tools = review.for_question(scope, lambda: live)
+    schema = tools[review.SCHEMA_TOOL].run
+    for altered in (_scope(other), {**scope, "record_ids": ["2"]}, {**scope, "case_id": True}):
+        with pytest.raises(evidence.Unavailable):
+            schema(altered, {})
+    assert schema(scope, {}).text
+    live = False
+    with pytest.raises(evidence.Unavailable, match="stale"):
+        tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+    live = True
+    analysis_snapshot.invalidate(first)
+    with pytest.raises(evidence.Unavailable, match="stale"):
+        schema(scope, {})
+
+
+@pytest.mark.parametrize("event", ["revision", "revoked", "wrong_snapshot"])
+def test_no_finding_leaves_after_revocation_or_snapshot_replacement(cases, monkeypatch, event):
+    first, other = cases
+    scope = _scope(first)
+    live = True
+    tools = review.for_question(scope, lambda: live)
+    tools[review.SCHEMA_TOOL].run(scope, {})
+    query = case_database.query
+
+    def changing(*a, **kw):
+        nonlocal live
+        original = query(*a, **kw)
+        if event == "revision":
+            analysis_snapshot.invalidate(first)
+        else:
+            live = False
+        return original
+
+    if event == "wrong_snapshot":
+        second = case_database.snapshot(other)
+        monkeypatch.setattr(case_database, "snapshot", lambda *_: second)
+    else:
+        monkeypatch.setattr(case_database, "query", changing)
+    with pytest.raises(evidence.Unavailable, match="stale"):
+        tools[review.QUERY_TOOL].run(scope, {"sql": SQL})
+
+
+@pytest.mark.parametrize("original", [True, False])
+def test_only_an_original_read_can_authorize_a_supported_claim(client, make_case, local, original):
+    cid, anchor, target = _trace(client, make_case)
+    runtime = local()
+    runtime.host = runtime
+    runtime.available = lambda: None
+    runtime.status = lambda: {"state": "ready", "reason": None, "review": {"state": "ready"}}
+    runtime.single_choice = lambda tag, *_: Choice("C1" if tag == "d1-2b" else "C6", .99)
+    prompts = []
+
+    def answer(text, *args, **kwargs):
+        prompts.append(text)
+        if not kwargs.get("tools"):
+            assert "首判候选" not in text and "case_db" not in text
+            return {"choice": "C7"}
+        replies = [calls("case_db_schema", {}, "list"),
+                   calls("case_db_query", {"sql": SQL}, "clue")]
+        if original:
+            replies.append(calls("window_outflows", {"window": "day"}, "original"))
+        replies.append(gate.says({"answer": "C7", "confidence": .98}))
+        return agent_review(runtime, replies, text, *args, **kwargs)
+
+    runtime.review_counterparty = answer
+    _, token, revision = _test_card(client, cid, anchor, target)
+    result = _settled(client, cid, "trace")
+    assert (result["outcome"], result["reason"]) == (
+        ("adopted", None) if original else ("undecided", "review_evidence_missing"))
+    counts = json.loads(result["counts_json"])
+    assert counts["review_sql_queries"] == counts["review_schema_reads"] == 1
+    assert counts["review_source_reads"] == counts["review_cited"] == int(original)
+    assert counts["review_tools_forwarded"] == 2 + int(original)
+    assert len(prompts) == 2 and "首判候选" in prompts[1]
+    assert runtime.published == ([(cid, target, token, revision, "C7")] if original else [])
+    assert SQL not in json.dumps(runtime.official_review_receipt)

@@ -7,6 +7,11 @@ open text: the review gate and the investigation receipt keep only its digest an
 (source_id, record_no) of each listed row only when every row names a record of the ledger; otherwise the
 result is a clue and cites nothing.
 """
+from copy import deepcopy
+
+from fastapi import HTTPException
+
+from .. import analysis_snapshot
 from . import case_database
 from .decisions import evidence
 
@@ -43,7 +48,10 @@ def _schema(binding, target):
 
 
 def _query(binding, target):
-    snap = _snapshot(_case(binding))
+    return _query_result(_snapshot(_case(binding)), target)
+
+
+def _query_result(snap, target):
     try:
         result = case_database.query(snap, target["sql"], row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT)
     except case_database.QueryError as error:
@@ -64,3 +72,53 @@ TOOLS = {
                               "对本案数据库执行一条只读 SELECT，返回至多 50 行；带 source_id、record_no 的行可作记录号引用。",
                               _QUERY, texts=("sql",)),
 }
+
+
+def for_question(scope, active):
+    """Lend a fresh pair of search tools for one live case question.
+
+    A SQL projection may combine a real record key with a calculated value.
+    It can suggest where to look, but it cannot mint an original-cell handle.
+    The domain's own tools must reread the source and enumerate the rivals.
+    """
+    expected = deepcopy(scope)
+    case_id = _case(expected)
+    revision = expected.get("analysis_revision")
+    if not isinstance(revision, str) or not revision or "seen" in expected:
+        raise evidence.Unavailable("binding_invalid")
+    described = False
+
+    def current(binding):
+        # The host alone adds the changing set of records already read.
+        if (_case(binding) != case_id or {k: v for k, v in binding.items() if k != "seen"} != expected
+                or not active()):
+            raise evidence.Unavailable("stale")
+        try:
+            analysis_snapshot.revision(case_id, revision)
+        except HTTPException:
+            raise evidence.Unavailable("stale") from None
+
+    def read(binding, target, *, schema):
+        nonlocal described
+        current(binding)
+        if not schema and not described:
+            return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
+        snapshot = _snapshot(case_id)
+        if snapshot.case_id != case_id or snapshot.revision != revision or snapshot.closed:
+            raise evidence.Unavailable("stale")
+        if schema:
+            text, cut = evidence.render(case_database.schema_text(snapshot), SCHEMA_LIMIT)
+            result = evidence.Finding(text, {}, (), cut)
+        else:
+            result = _query_result(snapshot, target)._replace(cited=())
+        current(binding)
+        if schema:
+            described = True
+        return result
+
+    return {
+        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(run=lambda b, t: read(b, t, schema=True)),
+        QUERY_TOOL: TOOLS[QUERY_TOOL]._replace(
+            run=lambda b, t: read(b, t, schema=False),
+            description="先查本案表结构，再用单条只读 SELECT 找线索。只列前 50 行，记录号需回查原件，截断不能排除竞争。"),
+    }

@@ -233,9 +233,9 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
 def test_the_question_version_names_every_part_it_depends_on_in_order():
     from app.services.decisions import card_queue
 
-    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v4"
+    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v5"
     assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
-            == "trace-v3:card-v4|trace-dossier-v1|evidence-trace-v3|verdict-v1")
+            == "trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1")
     # Another tool set is another question.
     assert card_queue.question_version("p", "a", "b") != card_queue.question_version("p", "a", "c")
     for bad in ("", "a|b", 3):

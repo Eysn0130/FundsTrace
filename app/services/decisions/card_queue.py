@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 
 from ... import db, mirror_pairs
-from .. import model_runtime, trace_review, trial_pair_decision
+from .. import case_database_review, model_runtime, trace_review, trial_pair_decision
 from ..cases import ServiceError
 from ..desktop_model_trial import Choice, first_answers
 from . import calibration, claims, evidence_pair, gates, investigate, queue, registry, review
@@ -35,10 +35,25 @@ def _offer(text, options):
 def _investigate(provider, decision, text, question, options, tools, schemas, scope, active):
     """Bind the host's matched transcript to cited reads made for this card, on this turn."""
     reads = []
+    counts = {"review_schema_reads": 0, "review_sql_queries": 0, "review_sql_refused": 0,
+              "review_sql_truncated": 0, "review_source_reads": 0}
+    database = case_database_review.for_question(scope, active) if scope.get("analysis_revision") else {}
+    tools = {**tools, **database}
+    schemas = {**schemas, **{name: tool.target_schema for name, tool in database.items()}}
 
     def tracked(name, tool):
         def run(binding, target):
             finding = tool.run(binding, target)
+            if name == case_database_review.SCHEMA_TOOL:
+                counts["review_schema_reads"] += 1
+            elif name == case_database_review.QUERY_TOOL:
+                if finding.numbers.get("refused"):
+                    counts["review_sql_refused"] += 1
+                else:
+                    counts["review_sql_queries"] += 1
+                    counts["review_sql_truncated"] += int(finding.truncated)
+            elif finding.cited:
+                counts["review_source_reads"] += 1
             reads.append((name, sha256(finding.text.encode()).hexdigest(), bool(finding.cited)))
             return finding
         return tool._replace(run=run)
@@ -50,6 +65,9 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
     handoff = (question + "\n两路首判分别给出 " + _json(first) + "。\n本次复审由 " + decision.gate.reason
                + " 触发。两路都可能有误。请用只读工具回查原件，核对全部竞争解释，独立给出结论和把握度。"
                "未取得原件依据时选待核。")
+    if database:
+        handoff += ("\n可先用 case_db_schema 查看本案表结构，再用 case_db_query 查证支持和反驳两方。"
+                    "查询只供定位，请用本题工具回查原行。已知同笔表没有待定记录，查不到或列表截断均不能排除竞争。")
     result = investigate.agent(provider, decision, text, handoff, options,
                                {name: tracked(name, tool) for name, tool in tools.items()},
                                schemas, scope, active, require_confidence=True)
@@ -61,7 +79,7 @@ def _investigate(provider, decision, text, question, options, tools, schemas, sc
                  if not call["summary"].get("refused")]
         cited = ([(c["tool"], c.get("result_sha256")) for c in calls] == [(n, d) for n, d, _ in reads]
                  and any(has_places for _, _, has_places in reads))
-    return result, cited
+    return result._replace(paths={**(result.paths or {}), **counts}), cited
 
 
 def _answer(provider, text, question, options, digest, tools, schemas, scope, active, verify, unit=None):
@@ -158,7 +176,7 @@ def question_version(policy, *parts):
     question, and no calibration of the earlier one applies to it."""
     if not all(type(part) is str and part and "|" not in part for part in parts):
         raise ValueError("question version parts are non-empty strings without '|'")
-    return "|".join((policy + ":card-v4", *parts))
+    return "|".join((policy + ":card-v5", *parts))
 
 
 def _schedule(app, domain, position, body, revision, source, policy, material, question, options,
