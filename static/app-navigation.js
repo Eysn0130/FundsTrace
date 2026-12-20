@@ -370,6 +370,18 @@
     if (handled.size > 2048) handled.delete(handled.values().next().value);
     if (busyOwner) { reply(false,'正在切换案件，请稍后操作'); return; }
     try {
+      if (message.action==='select-case' || message.action==='open-canvas') {
+        acquire();
+        const startup = state.firstScreen?.startup;
+        if (startup) {
+          // Keep the request with its original frame while the host finishes opening.
+          const binding = caseContext(), sender = fromAnalysis ? analysisFrame : frame;
+          const child = sender.contentDocument;
+          if (!await startup || !isCurrentCase(binding) || !workbenchOpen || !child || child !== sender.contentDocument) {
+            throw new Error('工作台未就绪或已切换，请重新操作');
+          }
+        }
+      }
       if (message.action==='source-copy') {
         const native=window.FundsDesktopSources, binding=caseContext(), payload=message.payload;
         if(!native || !feedbackInstances.workspace || message.instanceId!==feedbackInstances.workspace || typeof payload.sourceId!=='string' || !/^[a-f0-9]{12,32}$/.test(payload.sourceId) || !['open','reveal'].includes(payload.action)) throw new Error('文件操作不可用');
@@ -385,12 +397,12 @@
         } finally {sourceCopyRequests.delete(message.requestId);}
       } else if (message.action==='select-case') {
         if (typeof message.payload.caseId!=='string') throw new Error('案件标识无效');
-        acquire();
+        const binding = caseContext();
         const rows = await refreshManagedCases();
-        if (message.caseId!==String(state.caseId) || message.generation!==state.caseGeneration) throw new Error('案件已变化，请重新操作');
+        if (!isCurrentCase(binding)) throw new Error('案件已变化，请重新操作');
         const target = rows.find(item=>String(item.id)===message.payload.caseId);
         if (!target) throw new Error('案件已不存在，请刷新案件列表');
-        if (!await openManagedCase(target.id,caseContext())) throw new Error('当前操作未完成，请处理后再切换');
+        if (!await openManagedCase(target.id,binding)) throw new Error('当前操作未完成，请处理后再切换');
         sync(); reply(true);
       } else if (message.action==='import-acquire') {
         const binding = caseContext();
@@ -420,7 +432,6 @@
       } else if (message.action==='open-canvas') {
         const binding=caseContext(), canvasId=message.payload.canvasId;
         const reason=accountReason(binding); if(reason || window.FundsCanvasActions?.blocked()) throw new Error(reason || '画布操作尚未确认，请先核对');
-        acquire();
         if(typeof canvasId!=='string' || !/^[1-9]\d*$/.test(canvasId)) throw new Error('画布标识无效');
         if(window.FundsAccountActions?.blocked(caseContext()) || !await window.FundsImportWorkflow.canWrite(caseContext())) throw new Error('当前写入尚未完成，请先核对');
         if(!isCurrentCase(binding) || accountReason(binding) || window.FundsCanvasActions?.blocked()) throw new Error('案件或画布已变化，请重新打开');

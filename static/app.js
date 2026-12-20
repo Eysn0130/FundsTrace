@@ -238,6 +238,7 @@ function initWatermark() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  const startup = Promise.withResolvers();
   let opening;
   try {
     initWatermark();
@@ -257,7 +258,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     checkOpening();
     // During canvas resolution the opening still owns the saved display and
     // filters. Coalesce a data notification until that binding is known.
-    opening = state.firstScreen = { context: startupContext, dirty: false };
+    // A reload or direct workspace link can expose navigation before the
+    // desktop signal. Only this document's opening holds those requests.
+    opening = state.firstScreen = { context: startupContext, dirty: false, startup: startup.promise };
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
     // The scoped book takes precedence over a link. Resolve its selector
     // before the snapshot too, so a retry never shows the default label.
@@ -296,7 +299,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     syncScreenAccess();
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
+    startup.resolve(true);
   } catch (error) {
+    startup.resolve(false);
     if (state.firstScreen === opening) delete state.firstScreen;
     if (opening && isCurrentCase(opening.context)) {
       // Statistics or the list can fail before loadCanvas claims the binding.
@@ -3944,6 +3949,8 @@ function bindCanvases() {
   $('#canvasSel').onchange = async event => {
     const context = caseContext(), v = Number(event.target.value) || 0;
     event.target.value = String(state.canvasId);
+    const startup = state.firstScreen?.startup;
+    if (startup && (!await startup || !isCurrentCase(context))) return;
     if (v === state.canvasId || actions.status().pending || externalImportPending(context) || window.FundsAccountActions?.blocked(context)) return;
     if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
     if (!isCurrentCase(context) || actions.status().pending || externalImportPending(context)) return;
@@ -9599,6 +9606,8 @@ async function refreshManagedCases() {
 
 async function openManagedCase(id, context, options = {}) {
   if (!isCurrentCase(context)) return false;
+  const startup = state.firstScreen?.startup;
+  if (startup && (!await startup || !isCurrentCase(context))) return false;
   if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) { toast('流水导入尚未结束，请先在案件与导入核对', 'err'); return false; }
   if (window.FundsAccountActions?.blocked(context)) { toast('账户操作尚未确认，请先在账户与身份页面核对', 'err'); return false; }
   if (window.FundsDataToolsActions?.blocked(context)) { toast('本案件资料更新尚未确认，请先完成数据工具中的操作', 'err'); return false; }

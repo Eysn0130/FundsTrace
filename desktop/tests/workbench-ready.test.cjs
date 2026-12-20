@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { setImmediate: flush } = require('node:timers/promises');
 
 function workbench() {
   const listeners = new Map(), signals = [];
@@ -30,7 +31,7 @@ function workbench() {
       && state.firstScreen.graph === state.lastGraph && state.firstScreen.stats === state.stats };
     window.FundsInvestigation = { waitForOpeningProjection: () => projection.promise };
   `, context);
-  return { context, signals, start: listeners.get('DOMContentLoaded') };
+  return { context, listeners, signals, start: listeners.get('DOMContentLoaded') };
 }
 
 test('workbench readiness waits for the first query instead of DOM or backend health alone', async () => {
@@ -48,6 +49,98 @@ test('workbench readiness waits for the first query instead of DOM or backend he
   assert.deepEqual(harness.signals, []);
   projection.resolve(); await starting;
   assert.deepEqual(harness.signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+});
+
+function switchingWorkbench() {
+  const h = workbench(), { context: c } = h;
+  const gate = c.gate = Promise.withResolvers(), pages = c.pages = [];
+  const select = { value: '0', selectedOptions: [{ textContent: 'Synthetic' }] };
+  c.document.querySelector = selector => selector === '#canvasSel' ? select : { style: {} };
+  c.document.addEventListener = () => {};
+  c.window.FundsCanvasWorkspace = {
+    createView: () => ({ attach() {} }),
+    create: () => ({ status: () => ({}), blocked: () => false, sync() {} }),
+  };
+  vm.runInContext(`
+    bindCanvases();
+    hasNodeDrafts = () => false;
+    selectCase = id => { state.caseId = id; state.caseGeneration++; state.canvasGeneration++; };
+    activateCanvas = id => { state.canvasId = id; state.canvasGeneration++; };
+    caseRequest = async () => ({ id: 7, snapshot: { nodes: [], edges: [] } });
+    loadGraph = async () => { if (state.caseId === 1 && !state.canvasId) await gate.promise; };
+    doSearch = () => {
+      pages.push([state.caseId, state.canvasId].join('/'));
+      state.firstScreen.graph = state.lastGraph; state.firstScreen.stats = state.stats;
+      return state.firstScreen.follow(Promise.resolve(true));
+    };
+  `, c);
+  c.projection = Promise.withResolvers();
+  return { ...h, gate, pages, select };
+}
+
+for (const target of ['case', 'canvas']) test(`early ${target} selection follows the original workbench readiness exactly once`, async () => {
+  const { context: c, gate, pages, signals, select, start } = switchingWorkbench();
+  const opening = start();
+  await flush();
+  if (target === 'canvas') {
+    gate.resolve();
+    await flush();
+    select.value = '7';
+  }
+  const change = target === 'case' ? c.openManagedCase(2, c.caseContext()) : select.onchange({ target: select });
+  await flush();
+  const pending = c.caseContext();
+  gate.resolve();
+  c.projection.resolve();
+  await Promise.all([opening, change]);
+  assert.equal(pending.caseId, 1);
+  assert.equal(pending.canvasId, 0);
+  assert.deepEqual(pages, ['1/0', target === 'case' ? '2/0' : '1/7']);
+  assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+});
+
+for (const scenario of ['current', 'frame replaced', 'canvas rebound during list read']) test(
+  `embedded case selection during startup, ${scenario}`, async () => {
+    const { context: c, listeners, gate, pages, signals, start } = switchingWorkbench();
+    const results = [], frame = { contentDocument: {}, addEventListener() {},
+      contentWindow: { postMessage(message) { if (message.type === 'result') results.push(message.ok); } } };
+    const query = c.document.querySelector;
+    c.document.querySelector = selector => selector === '#casesFrame' ? frame : { ...query(selector), addEventListener() {} };
+    c.location = new URL(c.window.location.href);
+    c.window.FundsWorkspaceSession = { lastCanvas: () => 0, restore() {} };
+    c.refreshManagedCases = async () => {
+      if (scenario === 'canvas rebound during list read') { c.activateCanvas(7); c.activateCanvas(0); }
+      return [{ id: 2 }];
+    };
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/app-navigation.js'), 'utf8'), c);
+    const opening = start();
+    await flush();
+    const change = listeners.get('message')({ origin: c.location.origin, source: frame.contentWindow, data: {
+      channel: 'fundstrace:workspace', version: 1, type: 'request', action: 'select-case', requestId: 'early',
+      caseId: '1', generation: 1, payload: { caseId: '2' },
+    } });
+    if (scenario === 'frame replaced') frame.contentDocument = {};
+    gate.resolve();
+    c.projection.resolve();
+    await Promise.all([opening, change]);
+    assert.deepEqual(results, [scenario === 'current']);
+    assert.deepEqual(pages, scenario === 'current' ? ['1/0', '2/0'] : ['1/0']);
+    assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+  });
+
+test('a real canvas rebind during startup rejects the opening and the waiting case switch', async () => {
+  const { context: c, gate, pages, signals, start } = switchingWorkbench();
+  const opening = start();
+  await flush();
+  const change = c.openManagedCase(2, c.caseContext());
+  c.activateCanvas(7); c.activateCanvas(0);
+  gate.resolve();
+  c.projection.resolve();
+  await assert.rejects(opening, /启动期间案件或画布已切换/);
+  assert.equal(await change, false);
+  assert.equal(c.caseContext().caseId, 1);
+  assert.deepEqual(pages, []);
+  assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'failed' }]);
 });
 
 test('initialization failure signals failure and never publishes a ready workbench', async () => {
