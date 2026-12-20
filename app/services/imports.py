@@ -3342,7 +3342,9 @@ def _session_reading(request, name):
 
 def _pending_readings(request):
     """The readings a session was not prepared under in their current version."""
-    return [name for name, (version, _code) in _READING_GATES.items() if _session_reading(request, name) != version]
+    return [name for name, (version, _code) in _READING_GATES.items()
+            if (saved := _session_reading(request, name)) != version
+            or (name == table_amount_sign.RECEIPT_KEY and type(saved) is not int)]
 
 
 def _refuse_changed_readings(parsed, request, pending, former, import_id):

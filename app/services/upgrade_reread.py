@@ -125,13 +125,15 @@ from .cases import ServiceError
 #      an unclosed row there waits (flag_contrary_to_balance_chain).
 #  27  amount-sign-reading-v5: an inverted flag cannot borrow a balance
 #      across a gap, a held row, an ambiguous instant or another book.
-REREAD_GENERATION = 27
+#  28  amount-sign-reading-v6: read the amount, currency and instrument actually
+#      posted; preserve signed headers, independent witnesses and uncertain times.
+REREAD_GENERATION = 28
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {27: "6586cf9cca27be3ecda8f6e9523e4343"}
+READINGS_PINNED = {28: "cbdca40e7347c69930d29fc7a046f303"}
 
 
 def readings_digest():

@@ -11382,7 +11382,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
                 booked = (_booked_amount(row, headers, row_money_candidates, declared_account_currency)
-                          if sign_reading else None)
+                          if posting_facts else None)
                 sign_options = ({"off": sign_off, "card": sign_card,
                                  "posting_facts": posting_facts, "booked": booked if posting_facts else None,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
@@ -11549,6 +11549,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     result, disposition, reason = None, "unresolved", "invalid_currency"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
+                if result is not None and sign_reading and not posting_facts:
+                    # Earlier readings applied booked amounts only after interpreting the original row.
+                    booked = _booked_amount(row, headers, row_candidates, declared_account_currency)
                 if result is not None and booked:
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as

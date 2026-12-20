@@ -54,24 +54,31 @@ SESSION_KEY = "_amount_sign_interpretation"
 # ruling 2026-12-17, case 19): a flag column whose every closing balance-chain
 # step in one own account and currency runs against it states the other side
 # there. 5: keep barriers in their stream and never read across a gap.
-VERSION = 5
+# 6: use posted money and comparable clocks. Older readings compare only.
+VERSION = 6
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v5"
+READING = "amount-sign-reading-v6"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
-                             "amount-sign-reading-v4", "amount-sign-reading-v5"))
+                             "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6"))
 
 
 def session_read(request):
-    """Whether a prepared session was read by the current amount-sign reading
-    (its readings dictionary, or the key sessions carried before it); a
-    re-read of the session uses that reading, never a reader's default (L8)."""
+    """Select the actual session reading. Only new uploads use today's rules by default."""
+    from . import amount_sign_history
+    from .services.cases import ServiceError
     from .services.imports import _session_reading
-    return isinstance(request, dict) and _session_reading(request, RECEIPT_KEY) == VERSION
+
+    try:
+        return amount_sign_history.saved(_session_reading(request or {}, RECEIPT_KEY), VERSION)
+    except ValueError:
+        raise ServiceError(409, REPREVIEW, "旧版收付读法无法复现，请重新预览原件") from None
+
+
 SIGN_BASIS = "source_amount_sign"
 RUNNING_BASIS = "source_running_balance"
 WITNESS_BASIS = "same_entry_book_balances"
@@ -1045,7 +1052,11 @@ def decide(facts, unlocated, *, reading=True):
             if fact["sign_read"] and direction and direction != fact["direction"]:
                 contradicted = True
         positive = (evidence or not POSITIVE_NEEDS_REGION_NEGATIVE) and not contradicted
-        inverted = flag_inverted_segments(members, breaks) if reading is True and region not in unlocated else {}
+        if reading is True:
+            inverted = {} if region in unlocated else flag_inverted_segments(members, breaks)
+        else:
+            from . import amount_sign_history
+            inverted = amount_sign_history.inverted(reading, members, breaks, unlocated=region in unlocated)
         if positive and any(fact["positive_candidate"] and chain.get(fact["row"], (None,))[0] == "out"
                             for fact in members):
             positive = False
