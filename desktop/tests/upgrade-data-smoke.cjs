@@ -10,11 +10,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { launchConfig, HEADER } = require('../host-policy.cjs');
 const { startBackend } = require('../backend.cjs');
+const { fixtureCsv: installedCsv, ACCOUNTS: INSTALLED_ACCOUNTS } = require('./installed-graph-journey.cjs');
 
 const SENTINEL = 'FundsTrace synthetic installer lifecycle v1\n';
 const EMPTY_CASE = 'SYN prior installer lifecycle case';
 const CASE = 'SYN prior compatibility populated case';
 const OTHER_CASE = 'SYN prior compatibility isolated case';
+const WORKBENCH_CASE = 'SYN current installer lifecycle case';
+const WORKBENCH_FILE = 'synthetic-installed-chain.csv';
 const CSV_NAME = 'synthetic-prior-compatibility.csv';
 // Both pinned readers register this plain CSV under v69 (including P5).
 const CSV_PROFILE = 'funds-trace-table-v69';
@@ -108,7 +111,10 @@ function canvasSnapshot(rows) {
     view: { scope: 'all', mode: 'overview', total_nodes: 3, total_edges: 3, visible_nodes: 3, visible_edges: 3, label_mode: 'all' } };
 }
 async function response(ready, endpoint, options = {}, status = 200) {
-  const value = await fetch(`${ready.origin}${endpoint}`, { ...options, redirect: 'manual',
+  // In the live workbench only the renderer can read its case. Never obtain
+  // its bootstrap header or give the renderer the helper's filesystem paths.
+  if (ready.read) assert.deepEqual(options, {});
+  const value = ready.read ? await ready.read(endpoint) : await fetch(`${ready.origin}${endpoint}`, { ...options, redirect: 'manual',
     headers: { [HEADER]: ready.token, ...options.headers }, signal: AbortSignal.timeout(120000) });
   assert.equal(value.status, status); return value;
 }
@@ -132,31 +138,38 @@ async function upload(ready, caseId, isolated = false) {
 }
 async function verifyCaseNames(ready, stored) {
   const { items } = await json(ready, '/api/v1/cases');
+  if (!stored.workbench) assert.ok(!items.some(item => item.name === WORKBENCH_CASE));
   for (const [id, name] of [[stored.emptyCaseId, EMPTY_CASE], [stored.original.caseId, CASE], [stored.isolated.caseId, OTHER_CASE]]) {
-    // Selecting by name and reopening the saved ID must resolve to the same single case.
-    assert.deepEqual(items.filter(item => item.id === id || item.name === name)
-      .map(item => [item.id, item.name]), [[id, name]]);
+    assertCase(items, id, name);
   }
 }
-async function capture(ready, caseId) {
+function assertCase(items, id, name) {
+  assert.match(id, /^[1-9]\d*$/);
+  assert.deepEqual(items.filter(item => item.id === id || item.name === name)
+    .map(item => [item.id, item.name]), [[id, name]]);
+}
+async function capture(ready, caseId, checkGraph) {
   const base = `/api/v1/cases/${caseId}`;
-  const rows = (await json(ready, `${base}/flows?page_size=200`)).items;
+  const rows = facts((await json(ready, `${base}/flows?page_size=200`)).items);
   const canvases = await json(ready, `/api/canvases?case_id=${caseId}`);
   const saved = [];
   for (const canvas of canvases) {
     const value = await json(ready, `/api/canvases/${canvas.id}?case_id=${caseId}`);
     const graph = await json(ready, `/api/graph?case_id=${caseId}&canvas_id=${canvas.id}`);
+    assert.deepEqual([value.id, value.name], [canvas.id, canvas.name]);
+    checkGraph?.(graph.edges, rows);
     saved.push({ id: String(canvas.id), name: canvas.name, snapshot: value.snapshot,
       trackedIds: graph.tracked_ids.map(String).sort() });
   }
   const graph = await json(ready, `/api/graph?case_id=${caseId}`);
-  return { caseId: String(caseId), rows: facts(rows), stats: await json(ready, `${base}/stats`),
+  checkGraph?.(graph.edges, rows);
+  return { caseId: String(caseId), rows, stats: await json(ready, `${base}/stats`),
     canvases: saved.sort((a, b) => a.id.localeCompare(b.id)), defaultTrackedIds: graph.tracked_ids.map(String).sort(),
     mains: (await json(ready, `/api/main-accounts?case_id=${caseId}`)).map(({ account, name, source }) => ({ account, name, source })),
     identities: (await json(ready, `/api/account-ids/list?case_id=${caseId}`)).map(({ account, id_no }) => ({ account, id_no })) };
 }
-async function assertSources(ready, dataDir, stored) {
-  for (const entry of stored.sources) {
+async function assertSources(ready, dataDir, sources) {
+  for (const entry of sources) {
     assert.match(entry.sourceId, /^[0-9a-f]{32}$/);
     assert.equal(entry.relative, `uploads/${entry.sourceId}.csv`);
     assert.equal(digest(await bytes(ready, `/api/v1/cases/${entry.caseId}/sources/${entry.sourceId}/file`)), entry.sha256);
@@ -164,25 +177,45 @@ async function assertSources(ready, dataDir, stored) {
     assert.equal(digest(await fs.readFile(file)), entry.sha256);
   }
 }
+// The two pinned v69 readers excerpt the same two cells from these plain
+// CSVs. Do not compare newer optional raw columns or unrelated detail keys.
+function assertExcerpts(details, [number, time]) {
+  assert.deepEqual(JSON.parse(details.source_field_evidence ?? 'null'), [
+    { field:'trade_no', role:'trade_no', column:'交易流水号', column_index:1, raw:number },
+  ]);
+  assert.deepEqual(JSON.parse(details.source_time_evidence ?? 'null'), {
+    policy:'source-time-roles-v1', ordinary_time_role:'transaction', values:[
+      { role:'transaction', column:'交易时间', column_index:2, raw:time, wall_clock:time,
+        offset:null, utc:null, basis:'source_wall_clock' },
+    ],
+  });
+  assert.ok(!details.source_field_evidence_limited && !details.source_time_evidence_limited);
+}
 // Each synthetic case has one CSV. Its journal starts at 1, its physical rows
 // at 2 (header). P5 and package restore may allocate all three IDs anew.
-async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = false) {
-  const csv = fixtureCsv(isolated), sha256 = digest(csv);
+async function verifyFlowSources(ready, { caseId, rows }, origin, kind = 'original') {
+  const workbench = kind === 'workbench', filename = workbench ? WORKBENCH_FILE : CSV_NAME;
+  const csv = workbench ? Buffer.from(installedCsv()) : fixtureCsv(kind === 'isolated'), sha256 = digest(csv);
+  // These fixed fixtures have no quoted cells or embedded delimiters.
+  const records = csv.toString('utf8').split('\r\n').slice(1, -1).map(line => line.split(','));
   const base = `/api/v1/cases/${caseId}`;
-  assert.equal(rows.length, isolated ? 1 : MONEY.length);
+  assert.equal(rows.length, records.length);
   const batchId = rows[0].batch_id;
   assert.match(batchId, /^[1-9]\d*$/);
   const sources = new Set();
   for (const [index, row] of rows.entries()) {
-    assert.deepEqual([row.case_id, row.batch_id, row.trade_no, row.amount, row.balance, row.currency],
-      [caseId, batchId, isolated ? 'SYN-UP-OTHER' : `SYN-UP-${index + 1}`, isolated ? '777.77' : MONEY[index],
-        index === 0 ? '-0.01' : null, index < 3 ? 'CNY' : 'USD']);
+    const cells = records[index];
+    assert.match(row.id, /^[1-9]\d*$/);
+    assert.deepEqual([row.case_id, row.batch_id, row.trade_no, row.trade_time, row.payer_name, row.payer_account,
+      row.payee_name, row.payee_account, row.amount, row.balance, row.currency, row.summary],
+      [caseId, batchId, ...cells.slice(0, 7), workbench ? null : cells[7] || null, ...cells.slice(-2)]);
     const result = await json(ready, `${base}/flows/${row.id}/sources`);
     assert.deepEqual([result.case_id, result.flow_id, result.total, result.items.length], [caseId, row.id, 1, 1]);
     const [source] = result.items;
     assert.deepEqual([source.row_kind, source.parser_version, source.sheet, source.filename, source.size_bytes,
       source.record_details?.sheet, source.record_details?.source_row],
-      ['table_record', CSV_PROFILE, '', CSV_NAME, csv.length, '', String(index + 2)]);
+      ['table_record', CSV_PROFILE, '', filename, csv.length, '', String(index + 2)]);
+    assertExcerpts(source.record_details, cells);
     assert.deepEqual([source.origin, source.source_available, source.sha256, source.source_row, source.disposition,
       source.member_path, source.member_row], [origin, origin === 'upload', sha256, index + 1, 'imported', 'table.csv', index + 2]);
     assert.deepEqual([source.observation_flow_id, source.observation_amount, source.observation_balance, source.observation_currency],
@@ -196,7 +229,7 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = fal
   const report = await json(ready, `${base}/sources/${sourceId}/report`);
   assert.deepEqual([report.case_id, report.source_id, report.filename, report.sha256, report.profile,
     report.source_available, report.source_files, report.members, report.items.length],
-    [caseId, sourceId, CSV_NAME, sha256, CSV_PROFILE, origin === 'upload', 'not_included', members, rows.length]);
+    [caseId, sourceId, filename, sha256, CSV_PROFILE, origin === 'upload', 'not_included', members, rows.length]);
   for (const [i, record] of report.items.entries()) {
     const physical = i + 2;
     // The occurrence key uses the stable table identity profile, independent of the reader version.
@@ -204,6 +237,7 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = fal
     assert.deepEqual([record.record_no, record.flow_id, record.member_path, record.source_row, record.record_key,
       record.disposition, record.details?.sheet, record.details?.source_row],
       [i + 1, rows[i].id, 'table.csv', physical, key, 'imported', '', String(physical)]);
+    assertExcerpts(record.details, records[i]);
   }
   const sessions = await json(ready, `${base}/imports?import_id=${sourceId}`);
   assert.equal(sessions.case_id, caseId);
@@ -215,7 +249,7 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, isolated = fal
     assert.deepEqual([session.case_id, session.import_id, session.surface, session.filename, session.stage,
       session.source_state, session.source_available, session.result?.source_id, session.result?.batch_id,
       session.result?.table_summary?.profile, session.result?.table_summary?.members],
-      [caseId, sourceId, 'v1', CSV_NAME, 'done', 'retained', true, sourceId, batchId, CSV_PROFILE, members]);
+      [caseId, sourceId, 'v1', filename, 'done', 'retained', true, sourceId, batchId, CSV_PROFILE, members]);
   }
   return { caseId, sourceId, batchId, sha256 };
 }
@@ -275,7 +309,9 @@ async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } 
     }
   };
   for (const route of ['/', '/api/cases', `/api/stats?case_id=${stored.original.caseId}`]) await read(route, answer => answer.arrayBuffer());
-  for (const caseId of [stored.original.caseId, stored.isolated.caseId, ...(stored.restored || []).map(item => item.caseId)]) {
+  const cases = [stored.original, stored.isolated, ...(stored.restored || [])];
+  if (stored.workbench) cases.push(stored.workbench.value);
+  for (const { caseId } of cases) {
     while (true) {
       const { status, value } = await read(`/api/v1/cases/${caseId}/reread`, answer => answer.json()); assert.equal(status, 200);
       if (REREAD_SETTLED.has(value.state)) break;
@@ -284,6 +320,76 @@ async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } 
     }
   }
 }
+async function verifyUpload(ready, current, kind, entry) {
+  const link = await verifyFlowSources(ready, current, 'upload', kind);
+  if (entry) assert.deepEqual([link.caseId, link.sha256], [entry.caseId, entry.sha256]);
+  const route = `/api/v1/cases/${link.caseId}/sources/${link.sourceId}`;
+  const metadata = await json(ready, `${route}/metadata`);
+  assert.deepEqual([metadata.case_id, metadata.source_id, metadata.active_batch_id, metadata.sha256,
+    metadata.source_available, metadata.withdrawn], [link.caseId, link.sourceId, link.batchId, link.sha256, true, false]);
+  if (entry && link.sourceId !== entry.sourceId) assert.equal(digest(await bytes(ready, `${route}/file`)), link.sha256);
+  return link;
+}
+
+function assertWorkbenchEdges(edges, rows) {
+  assert.deepEqual(edges.map(({source, target, ids, cnt, total, amount_totals}) =>
+    [source, target, ids.map(String), cnt, total, amount_totals]).sort((a, b) => a[0].localeCompare(b[0])),
+    rows.map(row => [row.payer_account, row.payee_account, [row.id], 1, row.amount,
+      [{ currency:'CNY', amount:row.amount }]]));
+}
+
+// The graph journey tracks all three rows on the default canvas, then clones
+// that selection and saves it. Check the stored drawing before freezing even
+// its first layout: a correct live draft alone does not prove a correct save.
+function assertWorkbench(value) {
+  const { caseId, rows, stats, canvases, defaultTrackedIds } = value;
+  assert.deepEqual([stats.case_id, stats.flows, stats.batches, stats.accounts, stats.amount_total, stats.amount_totals],
+    [caseId, 3, 1, 4, '12345678901579.70', [{currency:'CNY', amount:'12345678901579.70'}]]);
+  const ids = rows.map(row => row.id).sort();
+  assert.equal(new Set(ids).size, 3);
+  for (const row of rows) assert.deepEqual([row.payer_bank, row.payee_bank, row.channel, row.self_account, row.self_name],
+    ['', '', '', '', '']);
+  assert.deepEqual(defaultTrackedIds, ids);
+  assert.equal(canvases.length, 1);
+  const [{id, name, trackedIds, snapshot}] = canvases;
+  assert.match(id, /^[1-9]\d*$/);
+  assert.deepEqual([name, trackedIds, String(snapshot.case_id), snapshot.case_name],
+    ['SYN installed saved graph', ids, caseId, WORKBENCH_CASE]);
+  assert.deepEqual(snapshot.nodes.map(node => node.id).sort(), INSTALLED_ACCOUNTS);
+  assert.deepEqual(snapshot.presentation.annotations.map(note => [note.id, note.text]),
+    [[INSTALLED_ACCOUNTS[3], 'SYN installed note\nVerified exact cents']]);
+  assertWorkbenchEdges(snapshot.edges.map(({source, target, data}) => ({...data, source, target})), rows);
+}
+
+async function readWorkbench(ready, dataDir, caseId, expected, revisions = new Map()) {
+  assertCase((await json(ready, '/api/v1/cases')).items, caseId, WORKBENCH_CASE);
+  const value = await capture(ready, caseId, assertWorkbenchEdges);
+  const link = await verifyUpload(ready, value, 'workbench', expected?.source);
+  assertWorkbench(value);
+  if (expected) assertOriginalSnapshot(value, expected.value, true, revisions);
+  const source = expected?.source ?? { ...link, relative:`uploads/${link.sourceId}.csv` };
+  await assertSources(ready, dataDir, [source]);
+  return { value, source, link };
+}
+
+// Keep the expectation in the existing private current-library snapshot.
+// Only the active journey can add it, exactly once and before any update.
+async function workbenchCheckpoint(ready, dataDir, fixture, binding) {
+  const file = path.join(fixture, 'snapshot.json');
+  assert.ok((await fs.lstat(fixture)).isDirectory() && (await fs.lstat(file)).isFile());
+  const stored = JSON.parse(await fs.readFile(file, 'utf8'));
+  assert.equal(stored.schemaVersion, 1);
+  if (!binding) {
+    await readWorkbench(ready, dataDir, stored.workbench.value.caseId, stored.workbench);
+    return;
+  }
+  assert.ok(!Object.hasOwn(stored, 'workbench'));
+  const { value, source } = await readWorkbench(ready, dataDir, binding.caseId);
+  assert.equal(value.canvases[0].id, binding.canvasId);
+  stored.workbench = { value, source };
+  await fs.writeFile(file, `${JSON.stringify(stored, null, 2)}\n`);
+}
+
 async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = false) {
   await verifyCaseNames(ready, stored);
   const links = [];
@@ -305,22 +411,21 @@ async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = fa
     }
     if (allowCoverageAddition) stored.upgradedAnalysisRevisions ||= new Map();
     assertOriginalSnapshot(current, expected, allowCoverageAddition, stored.upgradedAnalysisRevisions);
-    const link = await verifyFlowSources(ready, current, 'upload', original === stored.isolated);
+    const kind = original === stored.isolated ? 'isolated' : 'original';
     const entry = stored.sources.find(item => item.caseId === current.caseId);
-    assert.equal(link.sha256, entry.sha256);
-    if (!allowCoverageAddition) assert.equal(link.sourceId, entry.sourceId);
+    assert.ok(entry);
+    if (allowCoverageAddition) links.push(await verifyUpload(ready, current, kind, entry));
     else {
-      const route = `/api/v1/cases/${link.caseId}/sources/${link.sourceId}`;
-      const metadata = await json(ready, `${route}/metadata`);
-      assert.deepEqual([metadata.case_id, metadata.source_id, metadata.active_batch_id, metadata.sha256,
-        metadata.source_available, metadata.withdrawn], [link.caseId, link.sourceId, link.batchId, link.sha256, true, false]);
-      if (link.sourceId !== entry.sourceId) assert.equal(digest(await bytes(ready, `${route}/file`)), link.sha256);
+      const link = await verifyFlowSources(ready, current, 'upload', kind);
+      assert.deepEqual([link.sourceId, link.sha256], [entry.sourceId, entry.sha256]);
+      links.push(link);
     }
-    links.push(link);
   }
+  if (stored.workbench) links.push((await readWorkbench(ready, dataDir, stored.workbench.value.caseId,
+    stored.workbench, stored.upgradedAnalysisRevisions)).link);
   const empty = await json(ready, `/api/v1/cases/${stored.emptyCaseId}/stats`);
   assert.deepEqual([empty.case_id, empty.flows, empty.batches], [stored.emptyCaseId, 0, 0]);
-  await assertSources(ready, dataDir, stored);
+  await assertSources(ready, dataDir, stored.sources);
   return links;
 }
 // Only allocated identities come from the import. Keep the prior export's facts,
@@ -618,4 +723,5 @@ if (require.main === module) main().catch(error => {
   process.stderr.write(`Upgrade data smoke failed at ${stage} line ${line}.\n`); process.exitCode = 1;
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
-  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources };
+  fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources,
+  workbenchCheckpoint };
