@@ -31,8 +31,7 @@ COPY_NOTE = "本行所在文件与已登记来源或本次上传的另一成员�
 SAME_ORIGINAL_NOTE = ("本行与已登记来源的同一物理行字节相同，是同一原件经另一入口再上传；两个入口对它的读法不同（F62），"
                       "不能记为那一行的重复，暂不新增资金，待核。")
 _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
-_ZIP = ".zip"
-SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
+SUFFIXES = _TABLE_SUFFIXES | import_originals.ARCHIVE_SUFFIXES
 _TEXT = {"summary", "channel"}
 # A registered row whose numbers are unknown (its original cleaned before its
 # number cells were recorded) decides no join: the record is held, not new.
@@ -178,45 +177,61 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     # recorded readings (posting_identity) leave the decoded sheets alike.
     recorded = table.table_structure_reading.structured(readings)
 
-    def sheets_of(leaf, read, kind):
-        if decoded is None:
-            return _decode_table(read(), kind, profile, readings)
-        if (leaf, kind, profile, recorded) not in decoded:
-            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
-        return decoded[leaf, kind, profile, recorded]
+    def sheets_of(leaf=None, read=None):
+        # The cache belongs to one binding of one verified snapshot. A
+        # collision check after number capture reuses the same decoded leaf.
+        key = (leaf, suffix, profile, recorded)
+        if decoded is not None and key in decoded:
+            return decoded[key]
+        if leaf is None:
+            raw, kind = stream.read(), suffix
+        else:
+            with read(leaf) as payload:
+                raw = payload.read()
+            kind = table_archive.member_reading(leaf, raw[:4096])
+            if kind not in _TABLE_SUFFIXES:
+                return []
+        sheets = _decode_table(raw, kind, profile, readings)
+        if decoded is not None:
+            decoded[key] = sheets
+        return sheets
 
-    if suffix != _ZIP:
+    if suffix not in import_originals.ARCHIVE_SUFFIXES:
         try:
-            sheets = sheets_of(None, stream.read, suffix)
-        except (table.TableImportError, ValueError, BadZipFile):
+            sheets = sheets_of()
+        except (ValueError, BadZipFile):
             unreadable.update(wanted)
             return
         for sheet in sheets:
             yield sheet["path"], sheet
         return
 
-    # Only the already registered leaves of competing rows are touched.
-    # An inner worksheet has its own member path and logical digest.
-    leaves = {table.archive_workbook_path(path) or path for path in wanted}
-    for leaf in sorted(leaves):
-        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES):
-            continue
-        try:
-            stream.seek(0)
-            with import_originals._member(stream, leaf) as payload:
-                raw = payload.read()
-            # The reader the import chose for this member: by its leading bytes for a workbook name.
-            kind = table_archive.member_reading(leaf, raw[:4096])
-            if kind not in _TABLE_SUFFIXES:
-                continue
-            sheets = sheets_of(leaf, lambda: raw, kind)
-        except (table.TableImportError, ValueError, OSError, BadZipFile):
-            unreadable.update(path for path in wanted if (table.archive_workbook_path(path) or path) == leaf)
-            continue
-        for sheet in sheets:
-            path = leaf if sheet["path"] == "table.csv" else f"{leaf}/{sheet['path']}"
-            if path in wanted:
-                yield path, sheet
+    # Physical workbook leaves can contain several registered sheets.
+    # Share the bounded reader: a solid 7z decodes the whole stream once.
+    leaves = defaultdict(set)
+    readable = _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES)
+    for path in wanted:
+        leaf = table.archive_workbook_path(path) or path
+        if table_archive.member_reading(leaf) in readable:
+            leaves[leaf].add(path)
+    if not leaves:
+        return
+    try:
+        with import_originals.member_reader(stream) as read:
+            for leaf, paths in sorted(leaves.items()):
+                try:
+                    sheets = sheets_of(leaf, read)
+                except (ValueError, OSError, EOFError, BadZipFile):
+                    unreadable.update(paths)
+                    continue
+                for sheet in sheets:
+                    path = leaf if sheet["path"] == "table.csv" else f"{leaf}/{sheet['path']}"
+                    if path in paths:
+                        paths.remove(path)
+                        yield path, sheet
+                unreadable.update(paths)
+    except (ValueError, OSError, EOFError, BadZipFile):
+        unreadable.update(wanted)
 
 
 def _own_card_columns(columns, headings):
@@ -398,7 +413,7 @@ def _registered_readings(session):
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
-                   readings=None, unreadable=None, joined=None, merged=None):
+                   readings=None, unreadable=None, joined=None, merged=None, require_complete=False):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
@@ -411,7 +426,8 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     longer decodes is added to ``unreadable`` (member paths) and recorded in
     the diagnostics by its source and reason code only. A misaligned line is
     joined back into the column its import recorded (``merged``: (path, row)
-    -> column) and added to ``joined`` ((path, row)).
+    -> column) and added to ``joined`` ((path, row)). An incoming archive
+    commit requires complete reads of the members it uses for proof.
     """
     suffix = session["suffix"]
     failed = set() if unreadable is None else unreadable
@@ -437,7 +453,12 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     and table._dedicated_member_family([sheet], profile) else nullcontext()):
                     rows = sheet["rows"]
                     document = docs.get(path)
-                    if not document or members.get(path) != sheet["sha256"]:
+                    archived = suffix in import_originals.ARCHIVE_SUFFIXES
+                    if (not document or members.get(path) != sheet["sha256"]
+                            or archived and document.get("source_rows", len(rows)) != len(rows)):
+                        # Even a readable prefix cannot exclude a later competitor.
+                        if archived:
+                            failed.add(path)
                         continue
                     headers = document.get("header_rows", ())
                     layouts, citations = {}, {}
@@ -537,11 +558,18 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         if raising:
             raise
-        return {}
+        if suffix in import_originals.ARCHIVE_SUFFIXES:
+            failed.update(wanted)
+        found.clear()
     finally:
         if failed:
             from app import diagnostics
             diagnostics.record("overlap_reread_failed", import_id=session.get("import_id") or "", code=UNREADABLE_REASON)
+    if require_complete and failed:
+        # Never register a failed read as a member with no numbers. This
+        # includes a read first needed when comparing rows at commit.
+        from app.import_validation import IntegrityError
+        raise IntegrityError("Incomplete archive posting evidence")
     return found
 
 
@@ -1879,7 +1907,8 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
                 and record["disposition"] == "accepted"):
             wanted[record["member_path"]].add(int(record["source_row"]))
     found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded,
-                           readings=table.source_readings(plan), merged=plan_merged_columns(plan))
+                           readings=table.source_readings(plan), merged=plan_merged_columns(plan),
+                           require_complete=session["suffix"] in import_originals.ARCHIVE_SUFFIXES)
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -2290,7 +2319,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             # rows does (table_import.source_readings, upgrade_reread).
             plan[NUMBER_MEMBERS] = []
         return set()
-    archived = session["suffix"] == _ZIP
+    archived = session["suffix"] in import_originals.ARCHIVE_SUFFIXES
     # Occurrence and trial sources keep their own registered identities. The
     # archive writer keeps one flow per member record and standalone CSV
     # bytes; a standalone table folds equal rows.
@@ -2435,7 +2464,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
-                            joined=joined_here, merged=plan_merged_columns(plan))
+                            joined=joined_here, merged=plan_merged_columns(plan), require_complete=commit and archived)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = set()
@@ -2935,7 +2964,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     if any(cells != [] for cells in respelled):
                         return ("held", next(cells for cells in respelled if cells != []))
                     found_flows.append(fid)
-            if not found_flows and unknown:
+            # A matching flow does not resolve a second indistinguishable
+            # candidate whose number evidence is still missing.
+            if unknown:
                 return ("unknown", unknown)
             return in_stable_order(found_flows)
 
@@ -3233,7 +3264,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         # ledger observation, even when one transfer is possible.
                         and (not bank_workbook or original[2] == other[2]
                              or item["self_account"] != peer["self_account"])
-                        # ZIP keeps different physical records by key. It
+                        # An archive keeps different physical records by key. It
                         # cannot consume the standalone same-row fold.
                         and (not archived or original[2] != other[2])
                         and (original[2] == other[2]) == (identity == facts(peer)[0])):
@@ -3372,7 +3403,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                           and (found := state(entries)) is not None}
                 numbers = (own_numbers, _row_ordinals(own_cells))
                 joinable = in_stable_order(fid for fid, found in states.items() if found == "same")
-                if replay is None and not joinable and "unknown" in states.values():
+                if replay is None and "unknown" in states.values():
                     # Beside a registered row of its facts whose numbers are
                     # unknown: held under its own reason, never new (#162).
                     held.add(pos)
