@@ -81,7 +81,7 @@ class Boundary extends React.Component {
   }
 }
 
-function DraftConflict({local,stored,choose}){
+function DraftConflict({local,stored,choose,outdated=false}){
   const [saving,setSaving]=useState(false),[error,setError]=useState('')
   const samePage=!stored||(stored.id===local.id&&stored.version===local.version&&!!stored.wiki===!!local.wiki)
   async function resolve(replace){
@@ -96,22 +96,24 @@ function DraftConflict({local,stored,choose}){
       <h2>{label}</h2>
       {value?<><strong>{value.title||'未命名笔记'}</strong>
         {!!value.aliases?.length&&<p>别名　{value.aliases.join('、')}</p>}
-        <pre>{value.content}</pre></>:<p>草稿已被移除。</p>}
+        {outdated?<textarea readOnly aria-label={label} rows={10} value={value.content}
+          onFocus={event=>event.currentTarget.select()}/>:<pre>{value.content}</pre>}</>:<p>草稿已被移除。</p>}
     </section>
   }
   return <div className="workspace"><main className="draft-conflict scroll">
-    <h1>草稿已改变</h1>
-    <p>本窗的修改还没有保存。请先核对两份内容，选择后只保留一份。</p>
-    {!samePage&&<p>两份草稿属于不同页面，不能直接替换。请先复制需要保留的本窗内容。</p>}
+    <h1>{outdated?'知识库已更新':'草稿已改变'}</h1>
+    {outdated?<p>本窗未保存的修改来自旧版本，只能复制。请先复制需要保留的文字，再放弃本窗修改。</p>:
+      <p>本窗的修改还没有保存。请先核对两份内容，选择后只保留一份。</p>}
+    {!outdated&&!samePage&&<p>两份草稿属于不同页面，不能直接替换。请先复制需要保留的本窗内容。</p>}
     <div className="draft-options">
-      {preview('已暂存',stored)}
+      {!outdated&&preview('已暂存',stored)}
       {preview('本窗未保存',local)}
     </div>
     {error&&<p role="alert" className="error">{error}</p>}
     <div className="draft-actions">
       <button type="button" className="outline" disabled={saving} onClick={()=>resolve(false)}>
-        {stored?'保留已暂存的草稿':'放弃本窗修改'}</button>
-      {samePage&&<button type="button" className="primary" disabled={saving} onClick={()=>resolve(true)}>
+        {!outdated&&stored?'保留已暂存的草稿':'放弃本窗修改'}</button>
+      {!outdated&&samePage&&<button type="button" className="primary" disabled={saving} onClick={()=>resolve(true)}>
         {stored?'用本窗内容替换草稿':'暂存本窗内容'}</button>}
     </div>
   </main></div>
@@ -154,6 +156,7 @@ function Library({b,initial}){
   b.notice=say
   b.seq=data.seq
   b.draftContext=data.draft_context
+  b.recoveryKey=draft=>recoveryKey(data,draft)
   b.saved=()=>{if(valid(b)&&data.seq===seq.current)interrupted.delete(b.draftContext)}
   function publish(manifest,change){
     warnIfUnlogged(manifest)
@@ -291,6 +294,15 @@ function Library({b,initial}){
     }catch(e){}
   }
   if(!ready)return null
+  const older=previousDraft(data)
+  if(older){
+    const [context,entry]=older
+    return <DraftConflict key={context} outdated local={entry.draft} stored={null} choose={async()=>{
+      if(!await b.check?.()||!valid(b)||seq.current!==data.seq||interrupted.get(context)!==entry)return
+      interrupted.delete(context)
+      setData({...data})
+    }}/>
+  }
   const held=waitingDraft(b)
   if(held&&b.conflict)return <DraftConflict local={held.draft} stored={data.draft} choose={async replace=>{
     if(!await b.check?.()||!valid(b)||held!==waitingDraft(b))return
@@ -311,11 +323,30 @@ function Library({b,initial}){
 // Only a fresh binding can compare it with the current draft.
 let settled=Promise.resolve(true)
 const interrupted=new Map()
+// An earlier edition can supply text for copying only after a fresh grant
+// for the same case instance, library and page with the same originals.
+function recoveryKey(data,draft){
+  if(!data.draft_scope)return null
+  if(!draft.id)return draft.wiki?null:JSON.stringify([data.draft_scope,null])
+  const page=data.view.pages.find(p=>p.id===draft.id)
+  if(!page||(draft.wiki?!page.editable:!page.manual))return null
+  if(!draft.wiki)return JSON.stringify([data.draft_scope,page.id,'note'])
+  const sources=(page.source_refs||[]).map(id=>[id,data.view.documents.find(d=>d.id===id)?.sha256])
+  if(sources.some(([,digest])=>!digest))return null
+  return JSON.stringify([data.draft_scope,page.id,'wiki',page.slug,sources,page.anchors,page.slices])
+}
+function previousDraft(data){
+  for(const [context,entry] of interrupted){
+    if(context!==data.draft_context&&entry.recovery&&entry.recovery===recoveryKey(data,entry.draft))
+      return [context,entry]
+  }
+}
 function waitingDraft(b){
   return b?.draftContext&&interrupted.get(b.draftContext)
 }
 function remember(b,pending){
-  if(b.draftContext&&pending)interrupted.set(b.draftContext,{...pending,revision:b.draftRevision})
+  if(b.draftContext&&pending)interrupted.set(b.draftContext,{...pending,revision:b.draftRevision,
+    recovery:b.recoveryKey(pending.draft)})
 }
 async function settle(b,detaching=false){
   const held=waitingDraft(b)
@@ -375,7 +406,7 @@ function bind(){
   if(generation!==context.generation)selectedScope='case'
   const b=binding={context, request:++requestId,stamp:0,cite:citation,session:null,seq:null,
     scope:citation?.scope||selectedScope,notice:null,pageBinding:null,check:null,
-    draftContext:null,draftRevision:null,conflict:false,
+    draftContext:null,draftRevision:null,recoveryKey:null,conflict:false,
     async switchLibrary(){
       if(!await b.check?.()||!valid(b))return
       if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')

@@ -13,7 +13,7 @@ from test_knowledge_wiki_publication import exports
 
 @pytest.mark.parametrize("first,last", [("A", "B"), ("甲", "乙"), ("001", "002"), ("0001", "1"),
                                         ("HT101", "HT102"), ("甲字第11号", "乙字第12号")])
-@pytest.mark.parametrize("separator", ["号", ""])
+@pytest.mark.parametrize("separator", ["号", "", "号的", "的"])
 def test_record_before_label_in_last_part(tmp_path, first, last, separator):
     source = f"合同 {first} 已签署，{last}{separator}合同金额900元。"
     doc = split_doc(tmp_path, first="合同 C 登记。", last=source)
@@ -26,10 +26,20 @@ def test_record_before_label_in_last_part(tmp_path, first, last, separator):
     assert doc["locations"][pos]["text"][start:end] == last
 
 
+@pytest.mark.parametrize("records", ["合同 A 和合同 B", "合同 A、合同 B", "A号合同以及B号合同", "合同 A 与 B"])
+@pytest.mark.parametrize("amount", ["金额共900元", "的金额之和为900元", "合计金额900元"])
+def test_listing_contracts_never_assigns_the_total_to_one(tmp_path, records, amount):
+    doc = split_doc(tmp_path, first="合同 C 已签署。", last=records + amount + "。")
+    for key in ("A", "B"):
+        verify(tmp_path, [doc], [(doc, doc["chunks"][-1])], f"合同 {key} 金额？",
+               f"合同 {key} 金额900元。", answer_ok=False, page_ok=False)
+
+
 @pytest.mark.parametrize("source,correct,wrong", [
     ("低于", "小于", "不超过"), ("超过", "高于", "不少于"), ("不足", "不到", "高于"),
     ("不高于", "至多", "至少"), ("将近", "将近", "超过"), ("并不等于", "不等于", "等于"),
     ("≤", "不超过", "低于"), ("约", "大约", "至少"),
+    ("不超", "不超过", "不足"), ("不得超出", "至多", "超过"),
 ])
 def test_comparison_is_part_of_the_amount(tmp_path, source, correct, wrong):
     doc = document(tmp_path, 1, "金额.txt", f"合同甲金额{source}900.05美元。".encode())
@@ -50,6 +60,7 @@ def test_column_limit_is_not_an_exact_amount(tmp_path, header, bound):
 @pytest.mark.parametrize("claim,ok", [
     ("合同 A 为900。", False), ("合同 A 是100。", False), ("合同 A 是九百。", False),
     ("为900。", False), ("合同 A 为100.00元。", True), ("合同 A 等于人民币100元。", True),
+    ("合同 A 为900（含税）。", False), ("合同 A 是一百整。", False), ("合同 A 900（税后）。", False),
 ])
 def test_abbreviated_value_still_requires_a_unit(tmp_path, claim, ok):
     doc = document(tmp_path, 1, "金额.txt", "合同 A 金额100元。合同 B 金额900元。".encode())
@@ -79,6 +90,22 @@ def test_abbreviated_value_still_requires_a_unit(tmp_path, claim, ok):
     ("甲已支付100元，乙已支付20元", "乙已支付20元", "乙已支付100元"),
     ("甲已支付", "甲已付款", "乙已支付"),
     ("退款不属于投资收益", "退款不是投资收益", "退款是投资收益"),
+    ("退款不属于投资收益", "退款并非投资收益", "退款就是投资收益"),
+    ("退款已经完成", "退款已完成", "退款失败"),
+    ("张三已支付100元", "张三已付款100元", "李四已支付100元"),
+    ("甲昨日已支付100元", "甲已于昨日支付100元", "乙昨日已支付100元"),
+    ("张三 已向李四支付100元", "张三已支付100元给李四", "王五 已向李四付款100元"),
+    ("甲昨日已付100元，甲今日已付200元", "甲今日已付200元", "甲今日已付100元"),
+    ("甲支付失败", "甲付款失败", "甲已支付"),
+    ("支付未完成", "付款未完成", "支付失败"),
+    ("张三已支付100元", "张三为付款人", "李四为付款人"),
+    ("张三未支付", "张三尚未付款", "李四未支付"),
+    ("张三未能到账", "张三未能入账", "李四未能到账"),
+    ("张三支付未完成", "张三付款未完成", "李四付款未完成"),
+    ("张三付款失败", "张三支付失败", "张三为付款人"),
+    ("已支付100元", "支付成功", "支付失败"),
+    ("已到账100元", "已入账100元", "未能到账"),
+    ("已支付100元", "已支付100元", "已支付100元，但未完成"),
 ])
 def test_same_action_and_parties(tmp_path, source, correct, wrong):
     doc = document(tmp_path, 1, "明细.txt", f"合同 A {source}。".encode())
@@ -87,9 +114,20 @@ def test_same_action_and_parties(tmp_path, source, correct, wrong):
                f"合同 A {statement}。", answer_ok=ok, page_ok=ok)
 
 
+@pytest.mark.parametrize("field,answer,ok,page_ok", [
+    ("付款人是谁", "张三", True, True), ("付款人是谁", "李四", False, True),
+    ("支付金额是多少", "900（含税）", False, False),
+])
+def test_short_answer_preserves_question_role(tmp_path, field, answer, ok, page_ok):
+    doc = document(tmp_path, 1, "支付.txt", "合同 A 张三已支付100元。合同 B 李四已支付900元。".encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], f"合同 A {field}？", answer,
+           answer_ok=ok, page_ok=page_ok)
+
+
 @pytest.mark.parametrize("extra", [
     "乙已收到这笔预付款。", "退款已经汇入乙的账户。", "预付款已全部退清。", "退款是投资收益。",
     "甲已将预付款退还给乙。", "乙已收到该笔退款。", "乙尚未收到预付款。",
+    "退款已经完成。", "退款就是投资收益。", "退款应归类为投资收益。",
 ])
 def test_return_condition_does_not_prove_an_independent_statement(tmp_path, extra):
     doc = split_doc(tmp_path, first="退货清单。", last=SOURCE)
@@ -116,7 +154,8 @@ def test_only_a_route_derived_from_the_verified_title_can_change_case(tmp_path, 
             assert (page["title"], page["slug"]) == (title, slug)
 
 
-def test_publication_and_history_recheck_old_claims(desk):
+@pytest.mark.parametrize("old", ["退款是投资收益。", "退款已经完成。", "退款就是投资收益。"])
+def test_publication_and_history_recheck_old_claims(desk, old):
     client, window, _, view = desk
     root = paths.case_root("7")
     original = "合同 A 已签署，B号合同金额900元。合同 C 甲已支付100元。合同 D 借款100元。合同 E 甲已向乙支付100元。" + SOURCE
@@ -127,9 +166,9 @@ def test_publication_and_history_recheck_old_claims(desk):
     for name in ("view.json", "data/native.json"):
         engine.write(root / HEAD / name, view)
 
-    wrong = ["合同 A 金额900元。", "合同 B 为900。", "合同 C 乙已支付100元。", "合同 D 还款100元。",
+    wrong = ["合同 A 金额900元。", "合同 B 为900。", "合同 B 为900（含税）。", "合同 C 乙已支付100元。", "合同 D 还款100元。",
              "合同 E 甲已支付100元给丙。", "合同 E 乙已支付100元给甲。",
-             SOURCE + "乙已收到这笔预付款。", SOURCE + "退款是投资收益。"]
+             "合同 C 支付失败。", SOURCE + "乙已收到这笔预付款。", SOURCE + old]
     # Simulate a previously published unsafe revision without bypassing the reader.
     before = library.state(root)
     head, folder = library.stage(root, HEAD)

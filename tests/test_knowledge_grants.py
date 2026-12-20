@@ -5,7 +5,7 @@ import time
 import pytest
 
 from app.services.knowledge import library, lookup, organize, paths, service
-from test_knowledge_service import P, bind, home_ticket, kb, open_page, opened, plan, wait
+from test_knowledge_service import P, bind, fake_worker, home_ticket, kb, open_page, opened, plan, upload_body, wait
 from test_knowledge_wiki_edit import change, desk, post, publish, row
 
 
@@ -215,6 +215,44 @@ def test_background_navigation_retires_older_binds_without_revoking_active_peer(
         open_page(kb)
     assert bind(kb, first, generation=3, request=4).json()["detail"] == "原页面已关闭。"
     assert post(kb, peer, "status").status_code == 200
+
+
+def test_busy_bind_retires_older_orders_but_only_its_own_target_can_retry(kb, monkeypatch):
+    first, _ = opened(kb)
+    _, peer = opened(kb)
+    ticket = plan(kb, peer).json()["ticket"]
+    fake_worker(monkeypatch, 'import json,time;print(json.dumps({"event":"loading"}),flush=True);time.sleep(30)')
+    assert kb.post(P + "/upload", json=upload_body(peer, ticket)).json() == {"started": True}
+    active = wait(kb, peer, lambda s: s.get("event") == "loading" and kb.service.task.get("process"))
+    assert bind(kb, first, "7", generation=2, request=3).json()["detail"] == service.OTHER_WINDOW_BUSY
+    assert post(kb, peer, "cancel", run=active["run"]).json() == {"cancelled": True}
+    wait(kb, peer, lambda s: not s["busy"])
+    grant = lookup.bind("7")
+    for generation, request in [(1, 4), (2, 2), (2, 3)]:
+        assert bind(kb, first, "8", generation=generation, request=request).status_code == 409
+        assert post(kb, peer, "status").status_code == 200
+        assert lookup.bind("7") == grant
+    assert bind(kb, first, "7", generation=2, request=3).json()["allowed"]
+    assert bind(kb, first, "7", generation=2, request=3).status_code == 409
+    assert bind(kb, first, "8", generation=2, request=4).json()["allowed"]
+
+
+def test_copy_scope_survives_editions_but_not_scope_or_case_reuse(desk):
+    client, window, old, _ = desk
+    edited = publish(client, old, **change(old))
+    prior = {**edited, **post(client, edited, "rollback").json()}
+    restored = post(client, prior, "restore").json()
+    editions = [old, edited, prior, restored]
+    assert len({b["draft_scope"] for b in editions}) == 1
+    assert len({b["draft_context"] for b in editions}) == len(editions)
+    assert post(client, old, "draft", draft=change(old), request=2, stamp=1).status_code == 409
+    general = bind(client, window, scope="general", request=3).json()
+    away = bind(client, window, "8", generation=1, request=4).json()
+    client.cases["7"] = "2026-12-20T11:00:00"
+    paths.case_root("7").rename(paths.case_root("7").with_name("retired-synthetic"))
+    fresh = bind(client, window, generation=2, request=5).json()
+    assert len({b["draft_scope"] for b in (old, general, away, fresh)}) == 4
+    assert not fresh["draft"] and not fresh["view"]["pages"]
 
 
 def test_draft_recovery_compares_the_shown_revision_before_writing(desk):

@@ -192,19 +192,20 @@ def search(case, query, limit=LIMIT, *, binding=None, for_review=False):
                     break
         finally:
             db.close()
-        if for_review:
-            # Do not deliver an orphaned index snippet. The carrier check
-            # establishes availability only, never proof of a financial claim.
-            from .materials import reread
-
-            checked = set()
+        if for_review and found:
+            # The native reader rechecks the carriers and titles in this
+            # snapshot. Keep the part references before projection folds
+            # them to document IDs. No body, desk revision or helper is needed.
+            published = [p for p in view["pages"] if p["status"] == "published"]
+            pages = [{**p, "content": ""} for p in published]
+            safe = review.project({**view, "pages": pages}, folder, allow_helper=False)["pages"]
+            titles = {p["id"]: p["title"] for p in safe}
+            if len(titles) != len(published):
+                raise ValueError("Ambiguous Wiki page")
             for hit in found.values():
-                doc, _, part = chunks[hit["chunk"]]
-                if doc["id"] not in checked:
-                    reread(folder, doc)
-                    checked.add(doc["id"])
-                hit["pages"] = [p["title"] for p in view["pages"] if p["status"] == "published"
-                                and any(ref.partition("|")[0] == part for ref in p.get("source_refs") or [])][:4]
+                hit["pages"] = [titles[p["id"]] for p in published
+                                if any(ref.partition("|")[0] == hit["knowledge_id"]
+                                       for ref in p.get("source_refs") or [])][:4]
         return list(found.values())
 
 

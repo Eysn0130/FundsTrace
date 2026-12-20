@@ -272,7 +272,7 @@ class KnowledgeService:
             raise RuntimeError("The knowledge entry needs exactly one window binding")
         with self.lock:
             window = secrets.token_hex(16)
-            self.issued[window] = (-1, -1)
+            self.issued[window] = ((-1, -1), None)
             if len(self.issued) > 32:
                 self.issued.popitem(last=False)
         return source.replace("__FTKB_WINDOW__", window)
@@ -501,6 +501,9 @@ class KnowledgeService:
         nine = self.nine()
         draft = organize.draft(root, version)
         return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
+                # Correlate local text for read-only recovery. No operation
+                # accepts this in place of a session, edition or draft revision.
+                "draft_scope": _seal(self.home_key, "draft_scope", self.active["case"], self.active["scope"]),
                 "draft_context": _seal(self.home_key, "draft", self.active["case"], self.active["scope"],
                                        version["head"], version["sequence"]),
                 "diagnostics_unavailable": self.journal_failed, "branches": branches,
@@ -521,7 +524,9 @@ class KnowledgeService:
             if type(generation) is not int or type(seq) is not int or generation < 0 or seq < 0:
                 raise HTTPException(400, "无效会话")
             # A peer takeover must not reset the previous window's ordering.
-            if (generation, seq) <= self.issued[window]:
+            order = (generation, seq)
+            seen, retry = self.issued[window]
+            if order < seen or (order == seen and retry is None):
                 raise HTTPException(409, "旧会话已失效")
             if "citation" in body:
                 # A link carries a position, never a right to take over another page or switch cases.
@@ -540,12 +545,18 @@ class KnowledgeService:
             requested = body.get("scope", "case") if valid else "case"
             if not isinstance(requested, str) or requested not in SCOPES:
                 raise HTTPException(400, "请选择可访问的知识库。")
+            # A busy refusal retires earlier requests without granting the
+            # window a session. Only that refused target can retry this order.
+            target = (case, requested, body.get("background") is True, body.get("citation"))
+            if order == seen and target != retry:
+                raise HTTPException(409, OTHER_WINDOW_BUSY if self.task["busy"] else "旧会话已失效")
+            self.issued[window] = (order, target)
             if window != self.active["window"]:
                 # Another page (a reload or another window). A background bind never takes over a library that
                 # a page has bound. A running task is never taken from a page that still follows it; once that
                 # page has gone quiet, a page for the same library can take over the task.
                 if body.get("background") is True and self.active["session"]:
-                    self.issued[window] = (generation, seq)
+                    self.issued[window] = (order, None)
                     return {"allowed": False, "busy": True}
                 if self.task["busy"]:
                     quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
@@ -555,7 +566,7 @@ class KnowledgeService:
             elif (valid and generation == self.active["generation"] and case == self.active["case"]
                     and requested != self.active["scope"] and self.task["busy"]):
                 raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
-            self.issued[window] = (generation, seq)
+            self.issued[window] = (order, None)
             self.invalidate()
             self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested)
             if not valid:

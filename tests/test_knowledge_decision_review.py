@@ -118,6 +118,24 @@ def test_import_review(client, make_case, runtime, published):
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
 
+def test_keyword_reply_only_includes_published_reader_titles(client, make_case, runtime, request, monkeypatch):
+    import test_knowledge_lookup as source
+
+    unsafe, safe = "合同 X 已支付900元", "原文指引"
+    first, other = source.PAGES
+    monkeypatch.setattr(source, "PAGES", [dict(first, title=unsafe, content=unsafe),
+                                        dict(other, title=safe, slug="投资收益")])
+    case = make_case()
+    request.getfixturevalue("published")(case)
+    provider = _import(client, runtime, case)
+    _check(provider)
+    search = provider.turns[1]["messages"][-1]["content"]
+    assert safe in search and "待核条目" in search
+    assert all(unsafe not in turn["messages"][-1]["content"] for turn in provider.turns[1:])
+    assert unsafe not in repr(provider.official_review_receipt)
+    assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
     case, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())

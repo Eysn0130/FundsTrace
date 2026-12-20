@@ -5,7 +5,7 @@ import re
 from typing import NamedTuple
 
 from . import amount_binding
-from .amount_binding import CODE, EXTENT, PAYMENT_MODIFIER, WHEN, same_subject, subjects, visible_text
+from .amount_binding import CODE, EXTENT, FAILURE, PAYMENT_MODIFIER, WHEN, same_subject, subjects, visible_text
 from .materials import read_original, reread
 
 UUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -206,37 +206,42 @@ def asserts_paid(text):
 
 _RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|收到(?:了)?(?:该笔|这笔|此笔)?(?:{EXTENT})?"
             r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
-_STATUS = r"(?:已经?|(?<=未)|(?<=没有)|(?<=不曾)|(?<=并非))"
+_STATUS = r"(?:已经?|(?<=未)|(?<=未曾)|(?<=未能)|(?<=没有)|(?<=不曾)|(?<=并非))"
+_TERMINAL = rf"(?:已经?)?(?:完成|成功|{FAILURE})"
 _FUNDS = rf"(?:了)?(?:[该这此]笔|上述)?(?:{EXTENT})?(?:退还的)?(?:预付款|退款|货款|款项)"
 _PAPER = r"(?!申请|通知|回单|凭证|材料|单据|证明|信息)"
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
-    rf"|(?P<refund>{_STATUS}(?:成功|完成|{EXTENT})?退款(?![到入]账)|退款(?:已|未)?(?:完成|成功))"
+    rf"|(?P<refund>退款{_TERMINAL}|{_STATUS}(?:成功|完成|{EXTENT})?退款(?![到入]账))"
     rf"|(?P<performance>(?:{_STATUS}|实际)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还)"
     rf"|[把将]{_FUNDS}(?:退还?|返还)|退清|转账|汇入|存入)"
     rf"|(?:退还|返还|支付)了|(?:收取|收到){_FUNDS}{_PAPER})"
-    r"|(?P<investment>退款(?:并非|并?不?(?:属于|是|系|为))投资收益)"
-    rf"|(?P<payment>{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
-    r"|支付(?:已)?(?:完成|成功)|实付(?=\s*(?:金额|[（(:：]|\d)))"
+    r"|(?P<investment>退款(?:并非|并?不?(?:就?是|属于|系|为))(?:一笔)?投资收益)"
+    rf"|(?P<payment>(?:支付|付款|打款){_TERMINAL}"
+    rf"|{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
+    r"|实付(?=\s*(?:金额|[（(:：]|\d)))"
     r"|(?P<settled>已经?结清|结清了)"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
-    rf"|(?P<arrival>(?:已经?|(?<=未)|(?<=没有)|(?<=并非)|(?<=不曾)|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
-    rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
+    rf"|(?P<arrival>(?:{_STATUS}|成功|确认|{EXTENT}){PAYMENT_MODIFIER}{{0,3}}{_RECEIPT}"
+    rf"|{_RECEIPT}(?:了|{_TERMINAL})|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
     r"|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
     r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
     r"|(?P<custody>(?:保管|存放|寄存|封存)(?:在|于|地点[为是:：])[^，,。；;]+)"
     r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
 _UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
 _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
+_FINANCIAL = re.compile(r"退款|预付款|退还|返还|收款|收取|收妥|收讫|收到|支付|付款|转账|[到入]账|还款")
+_ASSERTIVE = re.compile(rf"已经?(?!更正)|没有|未曾|未能|{FAILURE}|完成|成功|投资收益|收讫|收妥")
 
 
 class PaymentDetail(NamedTuple):
     extent: str
     when: str
     parties: frozenset
+    failure: str
 
     @classmethod
-    def read(cls, facts, before, phrase):
+    def read(cls, facts, before, phrase, failure):
         modifier = re.search(rf"(?:{EXTENT}|{WHEN})$", before)
         text = (modifier[0] if modifier else "") + phrase
         extent = re.search(EXTENT, text)
@@ -245,17 +250,29 @@ class PaymentDetail(NamedTuple):
         if extent in ("全部", "足额", "悉数", "全数"):
             extent = "全额"
         parties = frozenset(party for fact in facts for party in fact.parties)
-        return cls(extent, when[0] if when else "", parties)
+        return cls(extent, when[0] if when else "", parties, failure)
 
 
 def results(text):
     for clause, codes in attributed_statements(text):
         facts = None
-        for match in _RESULT.finditer(clause):
+        matches = list(_RESULT.finditer(clause))
+        # An unresolved assertion about performance or classification is
+        # still a claim. Only the same wording can support it. Do not turn
+        # uncertainty or an application into evidence of performance.
+        if (not matches and _FINANCIAL.search(clause) and _ASSERTIVE.search(clause)
+                and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause))):
+            yield ("unresolved", True, codes, clause.strip()), clause.strip()
+        for match in matches:
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
-            if (_UNCERTAIN.search(before) or re.match(_RESERVATION, after.lstrip(" （("))
+            # “未能到账” denies the action. “未能确认已到账” is uncertain.
+            context = before.removesuffix("未能") if match.lastgroup in ("arrival", "payment", "refund") else before
+            if (_UNCERTAIN.search(context) or re.match(_RESERVATION, after.lstrip(" （("))
                     or (match[0].startswith("确认") and before.endswith(("未", "待")))):
+                continue
+            if "若" in before or after.startswith(("后", "之后", "方可", "才")):
+                yield ("condition", True, codes, clause.strip()), match[0]
                 continue
             place = ""
             if match.lastgroup in ("arrival", "payment", "refund"):
@@ -266,7 +283,10 @@ def results(text):
                 if (match.lastgroup == "payment" and before.endswith("未")
                         and any(f.role == "未付" and f.value is not None for f in facts)):
                     continue
-                place = PaymentDetail.read(facts, before, match[0])
+                # A pending payment need not have failed. Keep the stated
+                # outcome separate from both non-payment and success.
+                failure = re.search(FAILURE, clause[match.start():])
+                place = PaymentDetail.read(facts, before, match[0], failure[0] if failure else "")
             elif match.lastgroup == "custody":
                 if not codes:
                     continue
@@ -280,8 +300,8 @@ def results(text):
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
             if match.lastgroup == "investment":
                 positive = positive and not re.match("退款并?[不非]", match[0])
-            elif match.lastgroup == "refund":
-                positive = positive and "未" not in match[0]
+            elif isinstance(place, PaymentDetail):
+                positive = positive and not place.failure
             yield (match.lastgroup, positive, codes, place), match[0]
 
 
@@ -331,11 +351,11 @@ def unsupported_result(text, found, question=""):
             if isinstance(place, PaymentDetail):
                 if place.parties and not place.parties.issubset(location.parties):
                     continue
-                if polarity != positive:
+                if place.when and place.when != location.when:
+                    continue
+                if polarity != positive or place.failure != location.failure:
                     return phrase
                 if place.extent and location.extent and place.extent != location.extent:
-                    return phrase
-                if place.when and location.when and place.when != location.when:
                     return phrase
                 if (not place.extent or location.extent) and (not place.when or location.when):
                     related.add(polarity)

@@ -90,7 +90,7 @@ report.results.syntax=readBlocks('a\nb',book)===null
 
 // Exercise real picker selection and an immediate save in the built desk.
 // JSDOM has no default typing action, so the first bracket is in the fixture.
-async function checkWikiInput(){
+async function checkWikiInput(published=false){
   const desk=await build({root:fileURLToPath(new URL('.',import.meta.url)),configFile:false,publicDir:false,
     logLevel:'error',define:{'process.env.NODE_ENV':'"production"'},
     build:{write:false,target:'chrome140',lib:{entry:'main.jsx',name:'Desk',formats:['iife']}}})
@@ -99,10 +99,11 @@ async function checkWikiInput(){
   const pending=Promise.withResolvers(),drafts=[],replacements=[]
   let status=()=>Response.json({busy:false})
   const context={caseId:'7',generation:1}
-  const page={page_type:'concept',version:1,editable:true}
-  const manifest={allowed:true,draft_context:'ctx',draft_revision:'original',scope:'case',seq:1,selected:'topic',embedding:true,
+  const page={page_type:'concept',version:1,editable:true,source_refs:['doc']}
+  const manifest={allowed:true,draft_scope:'instance',draft_context:'ctx',draft_revision:'original',scope:'case',seq:1,selected:'topic',embedding:true,
     history:[],branches:[],desk:{recent:[],favorites:[],archived:[],organized:[],saved:[],tags:{},properties:{}},
-    reading:{font:15,widths:{},model:'9b'},view:{documents:[],graph:{nodes:[],edges:[]},pages:[
+    reading:{font:15,widths:{},model:'9b'},view:{documents:[{id:'doc',name:'合成.txt',sha256:'first',bytes:6,
+      locations:[{where:'第 1 行',text:'合成'}],chunks:[]}],graph:{nodes:[],edges:[]},pages:[
       {...page,id:'topic',slug:'topic',title:'关联页',content:'整理说明['},
       {...page,id:'guide',slug:'guide',title:'合成指引',content:'示例'}
     ]}}
@@ -115,7 +116,7 @@ async function checkWikiInput(){
       if(op==='bind'){
         const {request,case:id}=JSON.parse(init.body)
         return Response.json({...manifest,session:'s'+request,page_binding:'p'+request,
-          ...(id==='8'?{draft_context:'other',draft:null}:{})})
+          ...(id==='8'?{draft_scope:'another',draft_context:'other',draft:null}:{})})
       }
       if(op==='status')return status()
       if(op==='organize')return Response.json(manifest.desk)
@@ -192,6 +193,44 @@ async function checkWikiInput(){
     const reopen=await until(()=>button('重新打开'))
     assert.ok(!root.textContent.includes('整理说明'))
     status=()=>Response.json({busy:false})
+    if(published){
+      Object.assign(manifest,{seq:2,draft_context:'second',draft:null})
+      Object.assign(manifest.view.pages[0],{version:2,content:'对窗已发布'})
+      reopen.click()
+      const copy=()=>root.querySelector('.draft-conflict textarea[readonly]')
+      assert.equal((await until(copy)).value,drafts[0])
+      assert.equal(await handlers.saveDraft(),'held')
+      assert.ok(!button('暂存本窗内容')&&!button('用本窗内容替换草稿'))
+      for(const change of ['other','recreated','source','page']){
+        handlers.shown(false)
+        context.caseId=change==='other'?'8':'7'
+        context.generation++
+        manifest.draft_scope=change==='recreated'?'recreated':'instance'
+        manifest.view.documents[0].sha256=change==='source'?'changed':'first'
+        manifest.view.pages[0].id=change==='page'?'replacement':'topic'
+        handlers.shown(true)
+        await until(()=>root.querySelector('.workspace'))
+        assert.ok(!copy()&&!root.textContent.includes(drafts[0]))
+      }
+      handlers.shown(false)
+      manifest.view.pages[0].id='topic'
+      Object.assign(manifest,{seq:4,draft_context:'restored'})
+      handlers.shown(true)
+      const text=await until(copy)
+      text.focus()
+      assert.equal(text.value.slice(text.selectionStart,text.selectionEnd),drafts[0])
+      button('放弃本窗修改').click()
+      await until(()=>!copy())
+      assert.equal(await handlers.saveDraft(),true)
+      handlers.shown(false)
+      handlers.shown(true)
+      await until(()=>root.querySelector('.workspace'))
+      assert.ok(!copy()&&!root.textContent.includes(drafts[0]))
+      assert.equal(await handlers.saveDraft(),true)
+      assert.deepEqual(replacements,[])
+      console.log('Earlier edition is copy-only after reauthorization and releases the close guard on discard')
+      return
+    }
     reopen.click()
     const replace=()=>button('用本窗内容替换草稿')
     await until(replace)
@@ -234,6 +273,7 @@ async function checkWikiInput(){
   }finally{handlers.shown(false);win.close()}
 }
 await checkWikiInput()
+await checkWikiInput(true)
 
 report.complete=Object.values(report.results).every(Boolean)
 console.log('Editor conversion checks',report.complete,Object.entries(report.results).filter(([,ok])=>!ok).map(([k])=>k))
