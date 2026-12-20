@@ -312,6 +312,10 @@ def project(view, folder, *, allow_helper=True, workspace=False):
         # still has to match source case for case-sensitive identifiers.
         proof = page_evidence(p)
         slug = p["slug"]
+        # Graph and link search also index aliases. Filter only the reader's
+        # copy, preserving the original edition and manual note aliases.
+        if p.get("aliases"):
+            p["aliases"] = [alias for alias in p["aliases"] if not page_risk(alias, original, proof)]
         # A numbered ASCII route alone need not be a record number.
         unsafe = page_risk(p["title"], original, proof)
         # Only an exact machine rendering of the verified title can rely

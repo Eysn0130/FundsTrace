@@ -25,8 +25,14 @@ from test_trial_pair_decision import create_scope, note
 
 
 @pytest.fixture
-def published(tmp_path, monkeypatch, database):
+def published(tmp_path, monkeypatch, database, request):
     with monkeypatch.context() as setup:
+        if getattr(request, "param", None) == "unpaid":
+            import test_knowledge_lookup as source
+            first, other = source.PAGES
+            setup.setattr(source, "PAGES", [dict(first, title=UNSUPPORTED, content=UNSUPPORTED), other])
+            setup.setitem(source.DOCS[0]["chunks"][0], "content",
+                          source.DOCS[0]["chunks"][0]["content"] + "\n合同 A 张三未支付100元。")
         folder = _edition(tmp_path / "fixture", setup)
     bundle = tmp_path / "bundle"
     (bundle / "static/knowledge").mkdir(parents=True)
@@ -59,6 +65,7 @@ def published(tmp_path, monkeypatch, database):
         monkeypatch.setattr(lookup, "wiki_page", observed(lookup.wiki_page))
         return service
 
+    publish.variant = getattr(request, "param", "normal")
     yield publish
     service.close()
 
@@ -82,7 +89,11 @@ def _script(provider, case, blind, answer, *, mixed=False):
     provider.review_counterparty = decide
 
 
-def _check(provider):
+UNSUPPORTED = "合同 A 张三是实际付款人"
+title_variants = pytest.mark.parametrize("published", ["normal", "unpaid"], indirect=True)
+
+
+def _check(provider, variant="normal"):
     blind, offered = provider.offered
     assert not blind and {"knowledge_search", "wiki_page"} <= set(offered)
     receipt = provider.official_review_receipt
@@ -97,6 +108,11 @@ def _check(provider):
         assert not call["summary"]["cited"]
         assert "text_sha256" in next(iter(call["target"].values()))
     assert all(text not in repr(receipt) for text in ("预付款", "投资收益", "收益页", "合同摘要"))
+    if variant == "unpaid":
+        search, page = (turn["messages"][-1]["content"] for turn in provider.turns[1:])
+        assert "张三未支付100元" in search and "投资收益" in search
+        assert UNSUPPORTED not in search + page + repr(receipt)
+        assert "待核条目" in search and "review/" in page
     print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
           "turns", len(provider.turns))
 
@@ -110,10 +126,11 @@ def _import(client, runtime, case):
     return provider
 
 
+@title_variants
 def test_import_review(client, make_case, runtime, published):
     case = make_case()
     published(case)
-    _check(_import(client, runtime, case))
+    _check(_import(client, runtime, case), published.variant)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
@@ -136,7 +153,7 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
 
 
-@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("mixed,published", [(False, "normal"), (False, "unpaid"), (True, "normal")], indirect=["published"])
 def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
     case, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
     plan, witness = trial_pair_decision.explicit_claim(case, body, offer["scope_sha256"])
@@ -158,10 +175,11 @@ def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
         assert original["tool"] == "group_list" and original["summary"]["cited"]
         assert (row["outcome"], row["reason"]) == ("undecided", "review_vote_unmeasured")
         return
-    _check(provider)
+    _check(provider, published.variant)
     assert (row["outcome"], row["reason"]) == ("undecided", "proof_failed")
 
 
+@title_variants
 def test_trace_review(client, make_case, local, published):
     case, anchor, _, _ = _broken_book(client, make_case)
     published(case)
@@ -170,7 +188,7 @@ def test_trace_review(client, make_case, local, published):
     _script(provider, case, "DEFER", {"answer": "R1", "confidence": .99})
     trace(client, case, anchor)
     row = _ended(client, case, anchor)
-    _check(provider)
+    _check(provider, published.variant)
     assert (row["outcome"], row["reason"]) == ("undecided", "proof_failed")
 
 

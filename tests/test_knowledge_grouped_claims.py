@@ -202,3 +202,236 @@ def test_publication_and_history_recheck_old_claims(desk, old):
     md = "\n".join(files.values())
     assert row(offline, "other")["content"] == correct and correct in md
     assert all(text not in md and text not in str(offline) and text not in str(history) for text in wrong)
+
+
+# Historical v2 overlays on a neutral, independently editable original.
+_UPGRADES = [
+    pytest.param("合同A号和B号合计支付900元。", "合同 A 支付900元。", False, id="M00"),
+    pytest.param("合同 A 张三未支付100元。", "合同 A 张三是实际付款人。", False, id="N00"),
+    pytest.param("合同 A 张三已向李四支付100元。", "合同 A 张三已支付100元（王五收款）。", False, id="N12"),
+    pytest.param("合同 A 金额为900元（仅为上限）。", "合同 A 金额900元。", False, id="N16"),
+    pytest.param("合同 A 退款已完成，退款不属于投资收益。", "合同 A 退款已完成并属于投资收益。", False, id="N35"),
+    pytest.param("合同 A 金额合计900元。", "合同 A 金额合计900元。", True, id="N44"),
+    pytest.param("合同 A 合计金额900元。", "合同 A 合计金额900元。", True, id="N47"),
+]
+_DELIVERY = _UPGRADES + [
+    pytest.param("合同 A 金额100元。合同 A 金额共900元。", "合同 A 金额为100.00元。", False, id="X1"),
+    pytest.param("合同 A 金额100元。合同 A 金额共100美元。", "合同 A 金额为100.00元。", False, id="X2"),
+]
+
+
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY)
+def test_reopen_and_restore_each_assertion(desk, request, original, text, allowed):
+    from test_knowledge_history_preview import reopen
+
+    client, _, _, view = desk
+    root = paths.case_root("7")
+    native = view["pages"][-1]
+    doc = document(root / HEAD, 3, "明细.txt", original.encode())
+    view["documents"].append(doc)
+    native.update(content="资料整理。", source_refs=[doc["id"]], chunk_refs=[doc["chunks"][0]["id"]])
+    for name in ("view.json", "data/native.json"):
+        engine.write(root / HEAD / name, view)
+    before = library.state(root)
+    head, folder = library.stage(root, HEAD)
+    edit = dict(base=review.page_base(native, view), version=2, content=text, targets={},
+                updated_at="2026-12-18T00:00:00+00:00")
+    event = dict(kind="wiki_edit", id="other", title=native["title"], version=2, restored=None)
+    engine.write(folder / "view.json", dict(view, page_edits={"other": edit}, desk_edges=1, change=event))
+    library.activate(root, before, head)
+    snapshot = (folder / "view.json").read_bytes()
+
+    def check(book, version):
+        current = row(book, "other")
+        assert current["version"] == version and current["editable"] and current["anchors"] == {doc["id"]: [0]}
+        assert bool(current.get("revision_held")) == (not allowed)
+        assert current["content"] == (text if allowed else native["content"])
+        assert lookup.wiki_page("7", "Topic")["content"] == native["content"]
+        files, offline = exports(client, book)
+        assert row(offline, "other")["content"] == current["content"]
+        assert (text in "\n".join(files.values())) == allowed
+        assert (text in str(offline)) == allowed
+
+    client, current = reopen(client, request)
+    check(current, 2)
+    prior = publish(client, current, wiki=True, id="other", version=2, restore=1)
+    history = post(client, prior, "versions", id="other").json()["versions"]
+    assert [v["version"] for v in history] == [3, 2, 1]
+    assert bool(history[1].get("restorable")) == allowed and (text in str(history)) == allowed
+    restore = dict(wiki=True, id="other", version=3, restore=2)
+    if allowed:
+        check(publish(client, prior, **restore), 4)
+    else:
+        pointer = library.state(root)
+        assert history[1]["pending"] and "核对" in history[1]["content"]
+        assert post(client, prior, "note", **restore).status_code == 400
+        assert post(client, prior, "note", **change(prior, text, "other")).status_code == 400
+        assert library.state(root) == pointer
+    assert (folder / "view.json").read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("other,ok", [
+    ("A 金额共900元", False), ("A 金额共100美元", False), ("A 合计金额900元", False),
+    ("A 金额合计100美元", False), ("A 金额900元", False), ("A 价款合计100.00元", True),
+    ("B 金额共900元", True), ("A 违约金共900元", True), ("A 已支付90元", True),
+])
+def test_same_record_competition(tmp_path, other, ok, split, reverse):
+    target = "合同 A 金额100元。"
+    lines = [target, f"合同 {other}。"]
+    if reverse:
+        lines.reverse()
+    doc = (split_doc(tmp_path, *lines) if split else
+           document(tmp_path, 1, "合同.txt", "".join(lines).encode()))
+    chunk, = [c for c in doc["chunks"] if target in c["content"]]
+    verify(tmp_path, [doc], [(doc, chunk)], "合同 A 的金额？", "合同 A 金额为100.00元。", answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("original,text,allowed", _UPGRADES + [
+    ("合同 A 金额共900元。", "合同 A 合计金额900元。", True),
+    ("合同 A 合计金额900元。", "合同 A 金额合计900元。", True),
+    ("合同 A 金额共900元，已更正为100元。", "合同 A 金额100元。", True),
+    ("合同 A 金额共900元，已更正为100元。", "合同 A 金额900元。", False),
+    ("合同 A 金额为900元（仅为上限）。", "合同 A 金额不超过900元。", True),
+    ("合同 A 金额为900元（上限）。", "合同 A 金额不超过900元。", True),
+    ("合同 A 付款限额为900元。", "合同 A 支付900元。", False),
+    ("合同 A 支付限额为900元。", "合同 A 支付不超过900元。", True),
+    ("合同 A 支付金额为900元。", "合同 A 支付限额为900元。", False),
+    ("合同 A 支付金额为900元。", "合同 A 支付900元。", True),
+    ("合同 A 金额为900元。", "合同 A 金额为900元（仅为上限）。", False),
+    ("合同 A 张三未支付100元。", "合同 A 张三未支付100元。", True),
+    ("合同 A 张三应支付100元。", "合同 A 张三是实际付款人。", False),
+    ("合同 A 张三已支付100元。", "合同 A 张三是实际付款人。", True),
+    ("合同 A 张三已支付100元。", "合同 A 支付人为李四。", False),
+    ("合同 A 张三已支付100元。", "合同 A 由李四支付。", False),
+    ("合同 A 张三已支付100元。", "合同 A 由张三支付。", True),
+    ("合同 A 张三已支付100元。", "合同 A 张三已支付100元（李四支付）。", False),
+    ("合同 A 张三已向李四支付100元。", "合同 A 张三已支付100元（李四收款）。", True),
+    ("合同 A 张三已向李四支付100元。", "合同 A 张三已支付100元，李四收款。", True),
+    ("合同 A 已支付100元。", "合同 A 支付未能成功。", False),
+    ("合同 A 支付未能成功。", "合同 A 支付未能成功。", True),
+    ("合同 A 未能确认支付成功。", "合同 A 支付失败。", False),
+    ("合同 A 未能确认支付失败。", "合同 A 支付未能成功。", False),
+    ("合同 A 退款不属于投资收益。", "合同 A 退款不属于投资收益并已完成。", False),
+    ("合同 A 退款不属于投资收益。", "合同 A 退款不属于投资收益，已完成。", False),
+    ("合同 A 退款已完成。", "合同 A 退款已完成并计入投资收益。", False),
+    ("合同 A 退款已完成，退款不属于投资收益。", "合同 A 退款已完成并不属于投资收益。", True),
+    ("合同 A 退款已完成，退款不属于投资收益。", "合同 A 退款已完成，退款不属于投资收益。", True),
+    ("合同 A 已支付100元。", "合同 A 已支付100元，但交易失败。", False),
+    ("合同 A 已支付100元。", "合同 A 已支付100元，最终失败。", False),
+    ("合同 A 支付已完成。", "合同 A 支付未能完成。", False),
+])
+def test_all_assertions_in_last_part(tmp_path, original, text, allowed):
+    doc = split_doc(tmp_path, first="合同 C 登记。", last=original)
+    verify(tmp_path, [doc], [(doc, doc["chunks"][-1])], "合同 A 的情况？", text,
+           answer_ok=allowed, page_ok=allowed)
+    page, = review.project(summary([doc], text), tmp_path)["pages"]
+    if not allowed:
+        assert page["risk"] and page["anchors"] and original in page["content"] and page["pending"]
+
+
+@pytest.mark.parametrize("source,keys,role", [
+    ("合同001号、002号合计支付900元。", ("001", "002"), "支付"),
+    ("合同A号和B号合计支付900元。", ("A", "B"), "支付"),
+    ("合同A（主）和合同B（附）总额为900元。", ("A", "B"), "总额"),
+])
+def test_aggregate_neither_member(tmp_path, source, keys, role):
+    doc = document(tmp_path, 1, "清单.txt", source.encode())
+    pairs = [(doc, doc["chunks"][0])]
+    for key in keys:
+        question = f"合同 {key} 的{role}情况？"
+        verify(tmp_path, [doc], pairs, question, f"合同 {key} {role}900元。", answer_ok=False, page_ok=False)
+        pos, start, end = evidence.source_positions(pairs, question)[doc["id"]]
+        assert doc["locations"][pos]["text"][start:end] == key
+
+
+@pytest.mark.parametrize("source,text,ok", [
+    ("合同A号和B号合计支付900元。", "合同 A 和合同 B 共支付900元。", True),
+    ("合同A号和B号合计支付900元。", "合同 A 和合同 B 共支付900美元。", False),
+    ("合同A号和B号合计支付900元。", "合同 A 和合同 B 共支付90元。", False),
+    ("合同A号和B号合计支付900元。", "合同 A 和合同 B 支付900元。", False),
+    ("合同A已签署，合同B金额合计900元。", "合同 B 金额900元。", True),
+    ("合同 A 退款已完成，退款不属于投资收益。", "合同 A 退款已完成，且属于投资收益。", False),
+    ("合同 A 退款已完成，退款不属于投资收益。", "合同 A 退款已完成并非投资收益。", True),
+    ("合同 A 退款已完成。", "合同 A 退款已完成并属于违约金。", False),
+    ("合同 A 张三已支付100元（昨日）。", "合同 A 张三今日已支付100元。", False),
+    ("合同 A 张三已支付100元（昨日）。", "合同 A 张三昨日已支付100元。", True),
+    ("合同 A 张三已向李四支付100元。", "合同 A 张三已支付100元（王五已收款）。", False),
+    ("合同 A 支付金额100元。", "合同 A 支付金额为100元（此为上限）。", False),
+])
+def test_scope_and_qualifications(tmp_path, source, text, ok):
+    doc = document(tmp_path, 1, "合同.txt", source.encode())
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "", text, answer_ok=ok, page_ok=ok)
+
+
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY)
+def test_home_and_generated_page_delivery(desk, monkeypatch, original, text, allowed):
+    from test_knowledge_service import P, home_ticket, panel_worker, wait
+    from test_knowledge_wiki_publication import rebind
+
+    client, _, _, view = desk
+    folder = paths.case_root("7") / HEAD
+    engine.write(folder / "binding.json", {"kb": "syn", "mcp": "/mcp/syn", "bearer": "syn"})
+    view["documents"][0] = document(folder, 1, "明细.txt", original.encode())
+    view["pages"][0].update(title="明细摘要", content=text, summary=text)
+    current = rebind(desk)
+    page = row(current)
+    assert bool(page.get("editable")) == allowed
+    assert page["anchors"] == {"doc-1-1": [0]}
+    if not allowed:
+        assert page["risk"] and page["pending"] and not page["summary"]
+        assert page["draft"] == text and original in page["content"]
+    assert lookup.wiki_page("7", "guide")["content"] == page["content"]
+    files, offline = exports(client, current)
+    assert row(offline)["content"] == page["content"]
+    assert (text in "\n".join(files.values())) == (text in str(offline)) == allowed
+
+    with monkeypatch.context() as setup:
+        panel_worker(client, setup, "answer:" + text)
+        ticket = home_ticket(client, "a" * 36)
+        headers = {"x-ftkb-owner": "desktop-main"}
+        start = dict(ticket, op="start", question="合同 A 的情况？", model="9b", skipped=0)
+        assert client.post(P + "/home", headers=headers, json=start).json() == {"busy": True}
+        wait(client, current, lambda task: not task["busy"])
+        result = client.post(P + "/home", headers=headers, json=dict(ticket, op="status")).json()
+        assert (result["text"] == text) == allowed
+        ref, = result["references"]
+        assert ref["ordinal"] == 0 and ref["locator"] and result["revision"] == current["seq"]
+
+    if allowed:
+        alternative = "合同 A 的金额共900.00元。"
+        draft = change(current, alternative)
+        assert post(client, current, "draft", draft=draft, request=3, stamp=1).status_code == 200
+        saved = publish(client, current, **draft)
+        files, offline = exports(client, saved)
+        assert row(saved)["content"] == row(offline)["content"] == alternative
+        assert alternative in "\n".join(files.values())
+        assert lookup.wiki_page("7", "guide")["content"] == text
+
+
+def test_generated_aliases_cannot_bypass_the_verified_title(tmp_path):
+    original = "合同 A 张三未支付100元。"
+    unsafe = "合同 A 张三是实际付款人"
+    doc = document(tmp_path, 1, "合同.txt", original.encode())
+    view = summary([doc], original)
+    view["pages"][0].update(aliases=["合同说明", unsafe], summary=unsafe)
+    for workspace in (True, False):
+        page, = review.project(view, tmp_path, workspace=workspace)["pages"]
+        assert page["aliases"] == ["合同说明"] and not page["summary"]
+        assert page["content"] == original
+    assert view["pages"][0]["aliases"] == ["合同说明", unsafe]
+
+
+@pytest.mark.parametrize("original,correct,wrong", [
+    ("张共明已支付100元", "张共明已付款100元", "张明是实际付款人"),
+    ("李四已支付100元", "由李四支付", "由王五支付"),
+    ("支付未能成功", "支付未能成功", "支付已完成"),
+    ("确认支付失败", "支付失败", "支付成功"),
+    ("退款已完成，退款不属于投资收益，退款属于保证金", "退款已完成并属于保证金", "退款属于投资收益"),
+])
+def test_action_scope_and_intact_names(tmp_path, original, correct, wrong):
+    doc = document(tmp_path, 1, "合同.txt", f"合同 A {original}。".encode())
+    for assertion, allowed in ((correct, True), (wrong, False)):
+        verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 A 的情况？",
+               f"合同 A {assertion}。", answer_ok=allowed, page_ok=allowed)

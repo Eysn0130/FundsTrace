@@ -169,6 +169,27 @@ def _named_statements(text, pattern):
 
 _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合同|款项|退款|已经?|尚未|未|其?[收付]款)")
 _RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
+_ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
+_CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
+_CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_CLASSIFY})(?:一笔)?"
+                         r"(?![\u4e00-\u9fff]{1,23}元(?:$|\s))([\u4e00-\u9fff]{2,24})(?![\u4e00-\u9fff\d])")
+_CONTINUED_PREDICATE = re.compile(
+    rf"\s*(?:但|却|而)?(?:该笔|这笔|该)?(?:交易|款项)?(?:最终|实际)?"
+    rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_CLASSIFY})")
+
+
+def _predicates(row):
+    """Expand an omitted action only inside the same statement and record."""
+    action = None
+    for part in amount_binding.payment_clauses(row):
+        for clause in re.split(rf"(?<=\S)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
+            if not clause.strip():
+                continue
+            if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
+                clause = action + clause[continuation.start("predicate"):]
+            yield clause
+            verbs = set(_ACTION.findall(clause))
+            action = next(iter(verbs)) if len(verbs) == 1 else None
 
 
 def attributed_statements(text):
@@ -182,7 +203,7 @@ def attributed_statements(text):
                 continue
             # Keep a trailing qualification with the assertion it modifies.
             row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
-            for clause in amount_binding.payment_clauses(row):
+            for clause in _predicates(row):
                 explicit = subjects(clause)
                 previous |= explicit
                 owners = explicit or owners
@@ -216,7 +237,7 @@ _RESULT = re.compile(
     rf"|(?P<performance>(?:{_STATUS}|实际)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还)"
     rf"|[把将]{_FUNDS}(?:退还?|返还)|退清|转账|汇入|存入)"
     rf"|(?:退还|返还|支付)了|(?:收取|收到){_FUNDS}{_PAPER})"
-    r"|(?P<investment>退款(?:并非|并?不?(?:就?是|属于|系|为))(?:一笔)?投资收益)"
+    rf"|(?P<classification>{_CLASSIFIED.pattern})"
     rf"|(?P<payment>(?:支付|付款|打款){_TERMINAL}"
     rf"|{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
     r"|实付(?=\s*(?:金额|[（(:：]|\d)))"
@@ -250,17 +271,18 @@ class PaymentDetail(NamedTuple):
         if extent in ("全部", "足额", "悉数", "全数"):
             extent = "全额"
         parties = frozenset(party for fact in facts for party in fact.parties)
-        return cls(extent, when[0] if when else "", parties, failure)
+        times = {fact.when for fact in facts if fact.when}
+        attached = next(iter(times)) if len(times) == 1 else ""
+        return cls(extent, when[0] if when else attached, parties, failure)
 
 
 def results(text):
     for clause, codes in attributed_statements(text):
         facts = None
         matches = list(_RESULT.finditer(clause))
-        # An unresolved assertion about performance or classification is
-        # still a claim. Only the same wording can support it. Do not turn
-        # uncertainty or an application into evidence of performance.
-        if (not matches and _FINANCIAL.search(clause) and _ASSERTIVE.search(clause)
+        # A recognized outcome never certifies an unparsed second assertion.
+        # Preserve uncertain statements, but do not use them as proof.
+        if (_FINANCIAL.search(clause) and _ASSERTIVE.search(_RESULT.sub(" ", clause))
                 and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause))):
             yield ("unresolved", True, codes, clause.strip()), clause.strip()
         for match in matches:
@@ -285,7 +307,7 @@ def results(text):
                     continue
                 # A pending payment need not have failed. Keep the stated
                 # outcome separate from both non-payment and success.
-                failure = re.search(FAILURE, clause[match.start():])
+                failure = re.search(FAILURE, match[0])
                 place = PaymentDetail.read(facts, before, match[0], failure[0] if failure else "")
             elif match.lastgroup == "custody":
                 if not codes:
@@ -298,8 +320,10 @@ def results(text):
             elif match.lastgroup == "signing":
                 place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
-            if match.lastgroup == "investment":
-                positive = positive and not re.match("退款并?[不非]", match[0])
+            if match.lastgroup == "classification":
+                action, relation, category = _CLASSIFIED.fullmatch(match[0]).groups()
+                positive = positive and not re.search("不|非", relation)
+                place = action, category
             elif isinstance(place, PaymentDetail):
                 positive = positive and not place.failure
             yield (match.lastgroup, positive, codes, place), match[0]
@@ -346,7 +370,12 @@ def unsupported_result(text, found, question=""):
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
-            if not target and refs and kind in ("arrival", "missing", "performance", "investment"):
+            if not target and refs and kind in ("arrival", "missing", "performance", "classification"):
+                continue
+            if kind == "classification":
+                # A separate classification is not evidence for or against this one.
+                if place == location:
+                    related.add(polarity)
                 continue
             if isinstance(place, PaymentDetail):
                 if place.parties and not place.parties.issubset(location.parties):
@@ -369,7 +398,7 @@ def unsupported_result(text, found, question=""):
         if related != {positive}:
             # Keep the page pending, but show an unsupported payment first
             # if both the classification and performance lack a local source.
-            if kind == "investment":
+            if kind == "classification":
                 classification = phrase
                 continue
             return phrase
