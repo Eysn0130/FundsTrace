@@ -6,7 +6,7 @@ import pytest
 
 from app import ledger_navigation
 from app.services import tracing
-from test_export_pending_note import image_url, raw_graph_snapshot, synthetic_image
+from test_export_pending_note import image_url, models_handed_to_g6, raw_graph_snapshot, synthetic_image
 from test_proven_destinations import A, B, D, graph, imported, judged_case, rows_by, trace
 from test_trace_direction_contradicted import _BOOK, _book
 from test_trace_review import review
@@ -70,6 +70,25 @@ def test_old_match_cannot_be_exported_before_or_after_its_removal(client, make_c
     assert current["tracked_ids"] == [int(anchor)]
     assert current["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "direction_contradicted"}]
     assert all(r.status_code == 409 for r in _files(client, cid, initial, bound=True).values())
+    # Older clients sent the original cash-flow IDs without a membership
+    # digest. A current revision alone does not say what was on the canvas.
+    legacy = _files(client, cid, initial, bound=False)
+    assert {key: r.status_code for key, r in legacy.items()} == {
+        "png": 409, "pdf": 409, "html": 409, "xlsx": 200}
+    book = openpyxl.load_workbook(io.BytesIO(legacy["xlsx"].content), read_only=True)
+    try:
+        labels, only = list(book["追踪流水"].values)
+        assert only[labels.index("流水ID")] == str(anchor)
+    finally:
+        book.close()
+    old = raw_graph_snapshot(cid, initial)
+    assert client.post("/api/export/graph.html", json=old).status_code == 409
+    old["membership_digest"] = current["membership_digest"]
+    assert client.post("/api/export/graph.html", json=old).status_code == 409
+    restored = _files(client, cid, current, bound=False)
+    assert all(r.status_code == 200 for r in restored.values())
+    [edge] = models_handed_to_g6(restored["html"].text)["edges"]
+    assert [str(value) for value in edge["data"]["ids"]] == [str(anchor)]
     _usable(client, cid, current, 1)
 
 

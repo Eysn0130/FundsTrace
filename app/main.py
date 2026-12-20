@@ -2750,18 +2750,32 @@ def _snapshot_flow_ids(edges):
     return sorted(found)
 
 
-def _check_canvas_membership(case_id, canvas_id, membership):
+def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
     """Refuse an export whose displayed canvas gained or lost records since.
 
     Tracking on a canvas does not move the case's analysis revision; the digest
     /api/graph returned is the canvas's own version. Call under db._lock."""
     from .services import tracing
+    require_case(case_id)
+    if canvas_id is not None:
+        _require_canvas(case_id, canvas_id)
     # The graph may still display previously drawn steps during a refresh.
     # Its membership can match exactly even when those steps lost their proof.
     if tracing.needs_refresh(case_id):
         raise HTTPException(409, "追踪结果待更新，请在画布更新后重新导出")
     if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
         raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
+    if canvas_id is not None and flow_ids:
+        # A refresh can retract a relation without changing the case revision.
+        # Legacy clients send only the visible IDs, and a filtered picture
+        # legitimately contains a subset. Check each named record in one read.
+        ids = sorted(set(flow_ids))
+        [row] = db.q_raw("""select count(*) n from tracked_flows t join effective_flows f
+                             on f.case_id=t.case_id and f.id=t.flow_id
+                             where t.case_id=? and t.canvas_id=? and t.flow_id in (select unnest(?::bigint[]))""",
+                         [case_id, canvas_id, ids])
+        if row["n"] != len(ids):
+            raise HTTPException(409, "图谱含当前画布范围外的流水，请刷新画布后再导出")
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
@@ -2778,7 +2792,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
-        _check_canvas_membership(case_id, canvas_id, membership)
+        _check_canvas_membership(case_id, canvas_id, membership, flow_ids)
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as

@@ -192,8 +192,17 @@ def test_png_and_pdf_keep_the_undecided_basis_of_the_exported_records(client, ma
     [narrow] = window["edges"]
     assert (narrow["cnt"], narrow["total"], len(narrow["ids"])) == (1, "100.00", 1)
     assert descriptions(client, cid, narrow["ids"]) == (LINE, LINE)
-    # Another canvas of the case does not hold these records.
-    assert descriptions(client, cid, edge["ids"], canvas_id=7) == (LINE, LINE)
+    # A snapshot naming a different canvas cannot borrow the current
+    # canvas's records, even if the client did not send a member digest.
+    canvas = client.post("/api/canvases/save", json={"case_id": cid, "name": "SYN empty",
+                                                     "snapshot": {"nodes": [], "edges": []}}).raise_for_status().json()
+    other = canvas["canvas_id"]
+    assert descriptions(client, cid, [], canvas_id=other) == (LINE, LINE)
+    image = {"case_id": cid, "canvas_id": other, "image": image_url(synthetic_image()), "flow_ids": edge["ids"]}
+    for ext in ("png", "pdf"):
+        assert client.post("/api/export/graph." + ext, json=image).status_code == 409
+    other_body = {**raw_graph_snapshot(cid, current), "canvas_id": other}
+    assert client.post("/api/export/graph.html", json=other_body).status_code == 409
 
     [group] = current["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
