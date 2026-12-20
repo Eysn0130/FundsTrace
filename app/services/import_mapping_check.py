@@ -46,13 +46,18 @@ def freeze(session, plan):
     uses = []
     if regions := plan.get("column_regions"):
         assigned = {column[:4] for column in columns}
+        # Reported-only headers allow keeping a physical column as-is,
+        # never choosing it as primary. The internal plan and old receipts
+        # omit the API's default False for these columns.
+        retain_only = plan["profile"] in table_import.CSV_REPORTED_HEADER_PROFILES
         for region in regions:
             for col in region["columns"]:
                 position = region["member_path"], str(region["header_row"]), str(col["index"])
                 fields = col["fields"]
-                if (col["primary"] or (col["options"] and not fields)
+                primary = col.get("primary", False) if retain_only else col["primary"]
+                if (primary or (col["options"] and not fields)
                         or any((*position, field) not in assigned for field in fields)):
-                    uses.append((*position, sorted(fields), col["primary"]))
+                    uses.append((*position, sorted(fields), primary))
         uses.sort()
     payload = [session["sha256"], session["size_bytes"], members, documents, columns, uses]
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

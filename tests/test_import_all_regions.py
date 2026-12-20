@@ -236,6 +236,47 @@ def test_unreceipted_replay_uses_the_saved_reading_even_when_neither_side_has_de
     assert not any(facts(database, case).values())
 
 
+@pytest.mark.parametrize("head,row,expected", [
+    ("工作日期,工作时间,本方账号,交易金额,币种", "10:21:01,000000180,1.23,CNY", {3, 4, 5}),
+    ("工作日期,本方账号,交易金额,借贷标志", "000000180,1.23,借", {4}),
+    ("工作日期,本方账号,交易金额,借贷标志,收付标志", "000000180,1.23,借,支", {4, 5}),
+])
+def test_source_only_columns_can_be_retained_without_a_primary(client, database, make_case, head, row, expected):
+    case = make_case()
+    blob = (head + "\n" + "".join(f"2026-09-0{i},{row}\n" for i in (1, 2))).replace(",", "\t").encode()
+    view = preview(client, case, blob, "reported.tsv")
+    summary = view["table_summary"]
+    assert not view["automatic"] and summary["reason_counts"] == {"csv_physical_source_only": 2}
+    [region] = summary["column_regions"]
+    assert {c["index"] for c in region["columns"] if c["options"] == ["retain"]} == expected
+    assert not any(c["primary"] for c in region["columns"])
+    bound = session(database, view)
+    frozen = json.loads(bound["request_json"])[check.KEY]
+    assert frozen == check.freeze(bound, summary)
+    legacy = deepcopy(summary)
+    for col in legacy["column_regions"][0]["columns"]:
+        col.pop("primary")
+    assert check.freeze(bound, legacy) == frozen
+
+    api = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+    updated = client.post(api + "/preview", json={
+        "mode": view["mode"], "mapping": view["mapping"], "ready_revision": view["ready_evidence"]["revision"],
+        "column_edits": [{"member_path": "table.csv", "header_row": 1, "column": min(expected),
+                          "fields": [], "primary": None}]}).raise_for_status().json()
+    assert updated["mapping"] == view["mapping"]
+    held = updated["table_summary"]["column_regions"][0]["columns"][min(expected) - 1]
+    assert held["fields"] == [] and held["status"] == "preserve"
+    revised = check.freeze(bound, updated["table_summary"])
+    assert revised != frozen and json.loads(session(database, updated)["request_json"])[check.KEY] == revised
+    job = complete(client, case, updated, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 0
+    cold_reopen(database)
+    assert not _observations(client, case)
+    receipt = client.get(api).raise_for_status().json()["result"]
+    assert check.freeze(bound, receipt["table_summary"]) == revised
+    assert client.get(f"/api/v1/cases/{case}/sources/{view['import_id']}/file").raise_for_status().content == blob
+
+
 def test_primary_choice_is_physical_even_when_the_same_two_text_columns_remain(client, database, make_case):
     case = make_case()
     raw = ledger(CLOSED + ",摘要,备注", rows=2, extra=lambda *_: ["SYN-X", "SYN-Y"])
