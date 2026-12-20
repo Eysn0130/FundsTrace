@@ -14,7 +14,7 @@ import re
 import unicodedata
 
 from . import db, transaction_time
-from .table_import import ORDER_KEY, ORDER_READING, POSTING_ORDER_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE
+from .table_import import MAX_COLUMNS, ORDER_KEY, ORDER_READING, POSTING_ORDER_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE
 
 POLICY = "scoped-event-reference-v1"
 BANK_SUMMARY_POLICY = "scoped-source-postings-v5"
@@ -66,16 +66,70 @@ def parse_fields(headers, cells, *, accepted, posting_scope=None, order_only=Fal
     # chain proves for ordinary running balances, without rewriting this field.
     balance_kind = ("post_book" if not order_only and sum(header in POST_BALANCE_HEADERS for header in headers) == 1
                     else "unknown")
-    order = ""
-    if (headers.count("记账顺序号") == 1 and type(posting_scope) is int
-            and 0 < posting_scope <= 10 ** 38 - 1):
-        value = cells[headers.index("记账顺序号")]
-        if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,37}", value):
-            order = value
-    if balance_kind != "unknown" or order:
-        result[LEDGER_FIELD] = _json({"policy": LEDGER_POLICY, "balance_kind": balance_kind,
-                                    "posting_order": order, "posting_scope": str(posting_scope) if order else ""})
+    positions = []
+    if type(posting_scope) is int and 0 < posting_scope <= 10 ** 38 - 1:
+        for column, name in enumerate(headers, 1):
+            if name == "记账顺序号":
+                raw = cells[column - 1]
+                positions.append([column, raw if _order_number(raw) else ""])
+    numbers = {_order_number(raw) for _, raw in positions if raw}
+    if balance_kind != "unknown" or numbers:
+        # A repeated heading is several physical columns. Preserve their
+        # locations even on rows where only one of them carries a number.
+        order = str(next(iter(numbers))) if len(numbers) == 1 else ""
+        details = {"policy": LEDGER_POLICY, "balance_kind": balance_kind,
+                   "posting_order": order, "posting_scope": str(posting_scope) if numbers else ""}
+        if numbers and (len(positions) > 1 or positions[0][1] != order):
+            details["posting_cells"] = positions
+        result[LEDGER_FIELD] = _json(details)
     return result
+
+
+# Physical column index and up to 38 digits for each cell, plus the existing fields.
+MAX_LEDGER_BYTES = 512 + 48 * MAX_COLUMNS
+
+
+def _order_number(value):
+    return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,38}", value) else 0
+
+
+def posting_numbers(note):
+    """Independent number streams in one table area. Single columns include old registrations."""
+    cells = note.get("posting_cells", ())
+    if len(cells) > 1:
+        return {column: int(raw) for column, raw in cells if raw}
+    return {0: int(note["posting_order"])} if note["posting_order"] else {}
+
+
+def scoped_orders(note):
+    if "scoped_orders" in note:
+        return note["scoped_orders"]
+    return {scope: int(note["posting_order"]) for scope in note.get("order_scopes", ())}
+
+
+def common_order(notes, *, consecutive=False):
+    """Return positions only when a whole scope orders the rows and all copies agree."""
+    if not notes:
+        return None
+    if any(note.get("conflict") or note.get("disputed_books") for note in notes):
+        return None
+    ranks = [scoped_orders(note) for note in notes]
+    common = set.intersection(*(set(row) for row in ranks))
+    if not common:
+        return None
+    # One complete declaration must place the tie. Every other copy,
+    # including a partial one, must agree on all comparisons it makes.
+    scope = next(iter(common))
+    order = sorted(range(len(notes)), key=lambda i: ranks[i][scope])
+    previous = {}
+    for i in order:
+        for key, value in ranks[i].items():
+            if key in previous and previous[key] >= value:
+                return None
+            previous[key] = value
+    if consecutive and any(ranks[order[-1]][key] - ranks[order[0]][key] != len(notes) - 1 for key in common):
+        return None
+    return order
 
 
 def validate_reference(value):
@@ -89,17 +143,30 @@ def validate_reference(value):
 
 
 def validate_ledger(value):
-    if not isinstance(value, str) or len(value.encode()) > 512:
+    if not isinstance(value, str) or len(value.encode()) > MAX_LEDGER_BYTES:
         raise ValueError("invalid ledger evidence")
     data = json.loads(value)
-    if (not isinstance(data, dict) or set(data) != {"policy", "balance_kind", "posting_order", "posting_scope"}
+    if (not isinstance(data, dict) or set(data) - {"posting_cells"} != {"policy", "balance_kind", "posting_order", "posting_scope"}
             or data.get("policy") != LEDGER_POLICY or data.get("balance_kind") not in {"unknown", "post_book"}
-            or not isinstance(data.get("posting_order"), str)
-            or not isinstance(data.get("posting_scope"), str)
-            or bool(data["posting_order"]) != bool(data["posting_scope"])
-            or data["posting_order"] and (not re.fullmatch(r"[1-9][0-9]{0,37}", data["posting_order"])
-                                          or not re.fullmatch(r"[1-9][0-9]{0,37}", data["posting_scope"]))):
+            or not isinstance(data.get("posting_order"), str) or not isinstance(data.get("posting_scope"), str)):
         raise ValueError("invalid explicit ledger fields")
+    if "posting_cells" not in data and len(value.encode()) > 512:
+        raise ValueError("invalid ledger evidence")
+    if "posting_cells" in data:
+        cells = data["posting_cells"]
+        if (not isinstance(cells, list) or not 1 <= len(cells) <= MAX_COLUMNS
+                or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
+                       or not 1 <= pair[0] <= MAX_COLUMNS or pair[1] != "" and not _order_number(pair[1])
+                       for pair in cells)
+                or any(a[0] >= b[0] for a, b in zip(cells, cells[1:]))):
+            raise ValueError("invalid posting columns")
+        numbers = {int(raw) for _, raw in cells if raw}
+        if not numbers or data["posting_order"] != (str(next(iter(numbers))) if len(numbers) == 1 else ""):
+            raise ValueError("inconsistent posting columns")
+    if (bool(data["posting_order"] or data.get("posting_cells")) != bool(data["posting_scope"])
+            or any(v and not re.fullmatch(r"[1-9][0-9]{0,37}", v)
+                   for v in (data["posting_order"], data["posting_scope"]))):
+        raise ValueError("invalid posting scope")
     return data
 
 
@@ -773,7 +840,7 @@ def ledger_metadata(case_id, flow_ids):
             continue
         if chain["balance_kind"] == "post_book" and declared["balance_kind"] != "post_book":
             declared.update(balance_kind="post_book", basis=balance_chain.BASIS)
-        if not declared["posting_order"] and chain["posting_order"]:
+        if not scoped_orders(declared) and chain["posting_order"]:
             declared.update(posting_order=chain["posting_order"], order_scopes=chain["order_scopes"],
                             order_basis=balance_chain.BASIS)
         declared["source_ids"] = sorted({*declared["source_ids"], *chain["source_ids"]})
@@ -813,7 +880,7 @@ def _unread_order_regions(case_id, sources):
 
 
 def _explicit_metadata(case_id, flow_ids):
-    """Return explicit fields only when every retained declaration agrees.
+    """Keep absolute numbers local to their retained physical declarations.
 
     A sequence is local to its source, member, header region, currency and own
     ledger. The opaque scopes only authorize comparison; their lexical order
@@ -866,33 +933,41 @@ def _explicit_metadata(case_id, flow_ids):
                     header = max((h for h in regions if h < record["source_row"]), default=None)
                     if regions.get(header, True):
                         waiting.add(str(row["flow_id"]))
-                # Absence on an ordinary source carries no ledger declaration.
-                if not record["evidence"] and row["parser_version"] not in PROFILES:
-                    continue
                 evidence = validate_ledger(record["evidence"]) if record["evidence"] else None
-                scope = None
-                if evidence:
-                    region = evidence.pop("posting_scope")
-                    if region and row["own_account"]:
-                        scope = hashlib.sha256(_json([source, record["member_path"], region,
-                                                     row["own_account"], row["currency"]]).encode()).hexdigest()
-                values[str(row["flow_id"])].append((source, evidence, scope))
+                ranks = {}
+                if evidence and row["own_account"]:
+                    area = [source, record["member_path"], evidence["posting_scope"], row["own_account"], row["currency"]]
+                    for column, number in posting_numbers(evidence).items():
+                        scope = hashlib.sha256(_json([*area, column] if column else area).encode()).hexdigest()
+                        ranks[scope] = number
+                values[str(row["flow_id"])].append((source, evidence, ranks))
     result = {}
     for flow_id, declarations in values.items():
-        evidence = {_json(value) for _, value, _ in declarations}
-        if len(evidence) == 1 and declarations[0][1] is not None:
-            result[flow_id] = {**declarations[0][1],
-                "source_ids": sorted({source for source, _, _ in declarations}),
-                "order_scopes": sorted({scope for _, _, scope in declarations if scope})}
-        else:
-            result[flow_id] = {"policy": LEDGER_POLICY, "balance_kind": "unknown", "posting_order": "",
-                               "source_ids": [], "order_scopes": [], "conflict": True,
-                               **({"undeclared": True} if all(value is None for _, value, _ in declarations) else {})}
-            # A disputed number cannot order two postings. Its original
-            # scope can still contradict the clocks used to exclude a run.
-            witnesses = {(scope, int(value["posting_order"])) for _, value, scope in declarations if scope}
-            if witnesses:
-                result[flow_id]["conflicting_orders"] = sorted(witnesses)
+        # A copy can start at a different number. Only rows that co-occur
+        # in one scope may constrain one another, never their absolute ranks.
+        ranks = {}
+        conflict = False
+        # An ordinary copy registers positions only. Its unknown balance
+        # kind neither certifies nor contradicts an explicit book balance.
+        kind = "unknown"
+        for _, value, scope_ranks in declarations:
+            if value and value["balance_kind"] != "unknown":
+                kind = value["balance_kind"]
+            for scope, number in scope_ranks.items():
+                if ranks.setdefault(scope, number) != number:
+                    conflict = True
+        numbers = set(ranks.values())
+        entry = {"policy": LEDGER_POLICY, "balance_kind": kind,
+                 "source_ids": sorted({source for source, _, _ in declarations}),
+                 "posting_order": str(next(iter(numbers))) if len(numbers) == 1 else "",
+                 "order_scopes": sorted(ranks) if len(numbers) == 1 else []}
+        if len(numbers) > 1:
+            entry["scoped_orders"] = ranks
+        if not any(value for _, value, _ in declarations):
+            entry["undeclared"] = True
+        elif conflict:
+            entry["conflict"] = True
+        result[flow_id] = entry
     for flow_id in waiting:
         result[flow_id] = {"policy": LEDGER_POLICY, "balance_kind": "unknown", "posting_order": "",
                            "source_ids": [], "order_scopes": [], "conflict": True}

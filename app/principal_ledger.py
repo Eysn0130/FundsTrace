@@ -205,9 +205,9 @@ def _posting_reading(case_id, rows, *, orders=None):
     tied = len({low for low, _ in spans.values()}) < len(rows)
     metadata = event_resolution.ledger_metadata(case_id, ids) if tied else None
     if orders is None:
-        explicit = ({key: note for key, note in metadata.items() if not note.get("order_basis")}
-                    if tied else event_resolution._explicit_metadata(case_id, ids))
-        orders = balance_chain.checked_orders(case_id, explicit)
+        # Unnumbered registrations can bridge two numbered postings,
+        # even when a printed chain has supplied a local tie rank.
+        orders = balance_chain.checked_orders(case_id, event_resolution._explicit_metadata(case_id, ids))
     rows = order_by_spans(rows, orders, spans, tie_metadata=metadata or orders)
     if rows is None or not balance_chain.in_declared_order(rows, orders):
         return None
@@ -420,13 +420,10 @@ def source_order(group, metadata):
     """Order one timestamp group only by a shared source posting scope."""
     if len(group) <= 1:
         return list(group)
+    from . import event_resolution
     notes = [metadata.get(row["id"], {}) for row in group]
-    source_sets = [set(note.get("order_scopes", [])) for note in notes]
-    common = set.intersection(*source_sets) if all(source_sets) else set()
-    seq = [note.get("posting_order") for note in notes]
-    if common and all(seq) and len(set(seq)) == len(seq):
-        return sorted(group, key=lambda row: int(metadata[row["id"]]["posting_order"]))
-    return None
+    order = event_resolution.common_order(notes)
+    return None if order is None else [group[i] for i in order]
 
 
 def clock_spans(case_id, rows):

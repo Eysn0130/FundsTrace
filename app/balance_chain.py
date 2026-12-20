@@ -70,7 +70,8 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     stream flow gets ``chain_break``; proved ones also ``balance_kind``
     "post_book", ``basis`` BASIS and, when every occurrence agrees,
     ``posting_order`` with segment-scoped ``order_scopes`` (``order_basis``
-    BASIS). ``event_resolution.ledger_metadata`` merges it under declared
+    BASIS). Different local starts keep their ranks in ``scoped_orders``.
+    ``event_resolution.ledger_metadata`` merges it under declared
     fields; consumers read that, not this, directly.
 ``pending_facts(account, currency, amount, balance) -> str`` and
 ``pending_entry(facts, disposition=None) -> (key, Entry)``
@@ -591,11 +592,8 @@ def trace_streams(case_id, ids, *, complete=False, declared=None):
                     note = row and declarations.get(str(row["flow_id"]))
                     if not note or note.get("order_basis"):
                         continue
-                    if note.get("posting_order"):
-                        row["declared_order"] = (int(note["posting_order"]), set(note["order_scopes"]))
-                    elif note.get("conflicting_orders"):
-                        row["conflicting_orders"] = note["conflicting_orders"]
-                    else:
+                    row["orders"] = event_resolution.scoped_orders(note)
+                    if not row["orders"]:
                         continue
                     if entry.clock:
                         numbered.append((row, entry.clock))
@@ -732,6 +730,10 @@ def ledger_evidence(case_id, flow_ids):
                                "order_scopes": list(scopes), "order_basis": BASIS}
         else:
             result[flow_id] = {**base, "balance_kind": "post_book", "basis": BASIS, "posting_order": "", "order_scopes": []}
+            # A partial reprint may start at position one. Only compare
+            # positions within each actual closing segment.
+            if len(scopes) == len(set(kept)):
+                result[flow_id].update(scoped_orders=dict(kept), order_basis=BASIS)
     return result
 
 
@@ -810,6 +812,124 @@ def _time_reading(case_id, account, currency, start, end, *, after):
     return None, None
 
 
+def _clock_runs(rows):
+    """Split a single table area only at a missing or broken clock/balance link."""
+    from .principal_ledger import units
+
+    run = []
+    for key, moment, movement, balance in rows:
+        if not moment or movement is None or balance is None or balance < 0:
+            yield run
+            run = []
+            continue
+        post = units(balance)
+        change = units(movement.copy_abs()) * (1 if movement > 0 else -1)
+        if run and (moment[0] != run[-1][1][0] or post - change != run[-1][-1]):
+            yield run
+            run = []
+        run.append((key, moment, movement, post - change, post))
+    yield run
+
+
+def _alternate_runs(book, numbers):
+    """Read the clock chain in each other closing order allowed by a partial sequence.
+
+    A posting is an edge from its pre-balance to its post-balance. Follow
+    matching edges, consuming each exactly once. A numbered edge must be
+    the next declared one, while an unnumbered one can bridge either way.
+    The search budget limits work, never the set of competitors admitted.
+    """
+    ranks = [numbers.get(row[0]) for row in book]
+    known = [n for n in ranks if n is not None]
+    if len(known) == len(book) or all(a < b for a, b in zip(known, known[1:])):
+        return
+    known.sort()
+    edges = defaultdict(list)
+    for i, row in enumerate(book):
+        edges[row[3]].append(i)
+    # Iterative backtracking also handles a long, uniquely linked prefix.
+    path, used, cursor = [], set(), 0
+    choices = [iter(edges[book[0][3]])]
+    work = 0
+    while choices:
+        work += 1
+        if work > 100_000 + 4 * len(book):
+            yield None
+            return
+        i = next(choices[-1], None)
+        if i is None:
+            choices.pop()
+            if path:
+                previous = path.pop()
+                used.remove(previous)
+                cursor -= ranks[previous] is not None
+            continue
+        if i in used or ranks[i] is not None and ranks[i] != known[cursor]:
+            continue
+        path.append(i)
+        used.add(i)
+        cursor += ranks[i] is not None
+        if len(path) == len(book):
+            work += len(book)
+            yield path.copy()
+        choices.append(iter(edges[book[i][4]]) if len(path) < len(book) else iter(()))
+
+
+def _bridge_conflicts(case_id, groups, affected):
+    """Bring the blank positions back only in the books with a real sequence inversion."""
+    from . import db
+
+    sources = sorted({key[0] for key in groups})
+    if not sources:
+        return
+    books = defaultdict(dict)
+    scopes = {key[:-1] for key in groups}
+    # Some explicit-event tables have no source_ledger_evidence. Use
+    # the same physical header boundaries as case-package validation:
+    # the first header is omitted and later ones are journal rows.
+    for row in db.q_raw("""with positions as (
+            select case_id,source_id,member_path,record_no,source_row,reason_code,disposition,
+                   lag(source_row,1,0) over(partition by source_id,member_path order by record_no) as prior
+            from import_records where case_id=? and source_id in (select unnest(?::varchar[]))),
+        placed as (
+            select *,max(case when reason_code='repeated_header' then source_row
+                              when source_row=prior+2 then source_row-1 end)
+                     over(partition by source_id,member_path order by record_no)::varchar area
+            from positions)
+        select r.source_id,r.member_path,r.area,f.id,f.trade_time,f.trade_time_utc,f.balance,
+               case when f.self_account=f.payee_account then f.amount
+                    when f.self_account=f.payer_account then -f.amount end movement,
+               coalesce(o.entity_id,f.self_account) own_account,f.currency
+        from placed r join flow_sources fs
+          on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+        left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
+        where r.area is not null and r.disposition in ('imported','duplicate') order by coalesce(f.trade_time_utc,f.trade_time)""", [case_id, sources]):
+        scope = row["source_id"], row["member_path"], row["area"], row["own_account"], row["currency"]
+        if scope in scopes:
+            moment = clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None)
+            books[scope][row["id"]] = (row["id"], moment, row["movement"], row["balance"])
+    for key, group in groups.items():
+        numbers = {flow_id: n for n, flow_id, _, _ in group}
+        rows = list(books[key[:-1]].values())
+        if len(rows) <= len(numbers):
+            continue
+        for run in _clock_runs(rows):
+            if len(run) < 3:
+                continue
+            for path in _alternate_runs(run, numbers):
+                if path is None:
+                    for fid, *_ in run:
+                        affected[fid].append(None)
+                    break
+                # These are positions in a possible reading, not new
+                # declarations. Only moved postings can invalidate a cut.
+                alternative = [(pos, *run[j][:3]) for pos, j in enumerate(path)]
+                for pos, j in enumerate(path):
+                    if pos != j:
+                        affected[run[j][0]].append(alternative)
+
+
 def _order_conflicts(case_id, sources):
     """Check every numbered posting, including those outside the requested time interval.
 
@@ -839,24 +959,33 @@ def _order_conflicts(case_id, sources):
     stamps = {}
     for row in records:
         note = event_resolution.validate_ledger(row["evidence"])
-        if not note["posting_order"] or not row["own_account"]:
+        if not note["posting_scope"] or not row["own_account"]:
             continue
         key = (row["source_id"], row["member_path"], note["posting_scope"], row["own_account"], row["currency"])
         stamp = row["trade_time_utc"] or row["trade_time"]
-        groups[key].append((int(note["posting_order"]), row["id"],
-                            clock(stamp, row["trade_time_utc"] is not None), row["movement"]))
+        for column, number in event_resolution.posting_numbers(note).items():
+            groups[*key, column].append((number, row["id"], clock(stamp, row["trade_time_utc"] is not None),
+                                         row["movement"]))
         stamps[row["id"]] = stamp
     minutes = time_precision.whole_minutes(case_id, stamps)
     affected = defaultdict(list)
-    for group in groups.values():
+    partial = {}
+    seen = set()
+    for scope, group in groups.items():
         conflicts = set()
         if len(group) < 2:
             continue
+        # Identical columns count once, including padded equivalents.
+        if scope[-1]:
+            signature = (scope[:-1], frozenset((key, n) for n, key, _, _ in group))
+            if signature in seen:
+                continue
+            seen.add(signature)
         group.sort(key=lambda item: item[0])
         previous = None
         intervals = []
         for number, key, moment, _ in group:
-            if previous and number == previous[0]:
+            if previous and number == previous[0] and key != previous[1]:
                 conflicts.update((previous[1], key))
             previous = (number, key)
             if moment:
@@ -877,13 +1006,16 @@ def _order_conflicts(case_id, sources):
             earliest[basis] = min(high, earliest.get(basis, high))
         for key in conflicts:
             affected[key].append(group)
+        if conflicts:
+            partial[scope] = group
+    _bridge_conflicts(case_id, partial, affected)
     return affected
 
 
 def checked_orders(case_id, declared):
     """Attach only counterevidence here. Never authorize comparing different books."""
     from . import db
-    sources = sorted({source for note in declared.values() if note.get("posting_order") and not note.get("order_basis")
+    sources = sorted({source for note in declared.values() if not note.get("order_basis")
                       for source in note["source_ids"]})
     if not sources:
         return declared
@@ -906,27 +1038,27 @@ def declared_order_allows(case_id, rows, *, declared=None):
 
 def in_declared_order(rows, declared):
     """Check one candidate order against the already checked scopes."""
+    from . import event_resolution
     previous = {}
     for row in rows:
         note = declared.get(str(row["id"]))
-        if not note or note.get("undeclared"):
+        if not note:
             continue
         if note.get("conflict") or note.get("disputed_books"):
             return False
-        if note["posting_order"]:
-            number = int(note["posting_order"])
-            for scope in note["order_scopes"]:
-                if scope in previous and previous[scope] >= number:
-                    return False
-                previous[scope] = number
+        for scope, number in event_resolution.scoped_orders(note).items():
+            if scope in previous and previous[scope] >= number:
+                return False
+            previous[scope] = number
     return True
 
 
 def declared_before(earlier, later):
     """Compare explicit posting numbers only within a shared source scope."""
-    left = earlier and earlier.get("declared_order")
-    right = later and later.get("declared_order")
-    return bool(left and right and left[0] < right[0] and not left[1].isdisjoint(right[1]))
+    left = (earlier or {}).get("orders", {})
+    right = (later or {}).get("orders", {})
+    common = left.keys() & right.keys()
+    return bool(common) and all(left[key] < right[key] for key in common)
 
 
 def _balance_link(a, b):
@@ -973,17 +1105,10 @@ def printed_sequence(stream, sequence, *, posted_only=False):
         last = entry
         if not row:
             continue
-        if order := row.get("declared_order"):
-            number, scopes = order
-            for scope in scopes:
-                if scope in previous and number < previous[scope]:
-                    inverted = True
-                previous[scope] = number
-                postings[scope].append((number, row.get("order_span")))
-        # Only undisputed numbers above can exclude an alternative.
-        # Check the original clocks of disputed witnesses in their own
-        # scopes too, even if a second registration left the number blank.
-        for scope, number in row.get("conflicting_orders", ()):
+        for scope, number in row.get("orders", {}).items():
+            if scope in previous and number < previous[scope]:
+                inverted = True
+            previous[scope] = number
             postings[scope].append((number, row.get("order_span")))
     # A partial copy can repeat a valid comparison while omitting a
     # contradiction in the full statement. Check every scope separately.
@@ -1119,20 +1244,12 @@ def _span_rows(case_id, account, currency, start, end, after=True, *, whole=True
 
 def _closed(rows, evidence):
     """closed_rows' answer for its rows and their chain evidence: the rows in posting order, or None."""
-    if {str(key) for key in rows} - evidence.keys():
+    from . import event_resolution
+    order = event_resolution.common_order([evidence.get(str(key), {}) for key in rows], consecutive=True)
+    if order is None:
         return None
-    scopes, ranked = None, []
-    for flow_id, row in rows.items():
-        item = evidence[str(flow_id)]
-        if not item.get("posting_order") or not item.get("order_scopes"):
-            return None
-        scopes = set(item["order_scopes"]) if scopes is None else scopes & set(item["order_scopes"])
-        ranked.append((int(item["posting_order"]), row))
-    ranked.sort(key=lambda pair: pair[0])
-    ranks = [rank for rank, _ in ranked]
-    if not scopes or ranks != list(range(ranks[0], ranks[0] + len(ranks))):
-        return None
-    return [row for _, row in ranked]
+    entries = list(rows.values())
+    return [entries[i] for i in order]
 
 
 def closed_spans(case_id, spans):
@@ -1234,8 +1351,8 @@ def _window_checks(case_id, by_ledger, *, account_claims=None, same_side=None, p
         case_id, by_ledger, account_claims=account_claims, same_side=same_side)
     ids = [row["id"] for _, ledger in timelines.values() for row in ledger]
     notes = event_resolution._explicit_metadata(case_id, ids) if ids else {}
-    declared = checked_orders(case_id, {i: note for i, note in notes.items() if not note.get("undeclared")
-                                        and (note.get("posting_order") or note.get("conflict"))})
+    declared = {i: note for i, note in checked_orders(case_id, notes).items()
+                if note.get("posting_order") or note.get("scoped_orders") or note.get("conflict") or note.get("disputed_books")}
     if pending is None:
         pending = mirror_pairs._unresolved_movements(case_id)
     if str(pending.case_id) != str(case_id):

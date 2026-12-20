@@ -325,3 +325,37 @@ def test_older_ready_cannot_add_unseen_posting_evidence(client, database, make_c
     assert recorded["posting_order"] == "posting-order-v1"
     assert upgrade_reread.current_readings(source["parser_version"])["posting_order"] == recorded["posting_order"]
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
+
+
+@pytest.mark.parametrize("carrier,second", [
+    ("single_twice", "124356"), ("zip", "124356"), ("directory_once", "124356"),
+    ("zip", "123456"), ("zip", "ordered"),
+])
+def test_duplicate_physical_order_columns_survive_reopen(client, database, make_case, carrier, second):
+    import json
+    from app import event_resolution
+    from test_mirror_pending_groups import export_import
+    from test_mirror_second_review import state
+
+    cid = make_case()
+    entries = []
+    for name, data in _books():
+        header, *rows = csv.reader(data.decode().splitlines())
+        if name.startswith("A"):
+            first, other = ("123456", "123456") if second == "ordered" else ("124356", second)
+            rows = [r + [a, b.zfill(4)] for r, a, b in zip(rows, first, other, strict=True)]
+            header += ["记账顺序号", "记账顺序号"]
+        entries.append(book(name, rows, head=header))
+    CARRIERS[carrier](client, cid, *entries)
+    _reopen(database)
+    expected = (10, "608.00", 0) if second == "ordered" else (12, "1208.00", 1)
+    assert state(client, cid) == expected
+    [record] = database.q_raw("""select r.details_json from import_records r join flow_sources fs
+        on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+        where f.case_id=? and f.trade_no='SYN-00605-P0'""", [cid])
+    value = event_resolution.validate_ledger(json.loads(record["details_json"])[event_resolution.LEDGER_FIELD])
+    assert value["posting_cells"] == [[15, first[2]], [16, other[2].zfill(4)]]
+    if carrier == "zip":
+        _, restored = export_import(client, cid)
+        assert state(client, restored) == expected
