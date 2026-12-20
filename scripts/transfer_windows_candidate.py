@@ -493,7 +493,9 @@ def main():
         candidate_recheck.download_artifact(run, args.run_id, source, download)
         root = download / "artifact"
         if current:
-            candidate_recheck.verify_artifact(root, args.tag[1:], args.sha256, args.bytes, baseline)
+            origin = {"sourceRun": args.run_id, "sourceAttempt": candidate_recheck.source_attempt(run),
+                      "sourceCommit": source}
+            candidate_recheck.verify_artifact(root, args.tag[1:], args.sha256, args.bytes, baseline, origin=origin)
         candidates = list(root.rglob("windows-candidate.json"))
         assert len(candidates) == 1
         base = candidates[0].parent
@@ -597,6 +599,8 @@ def main():
             "installedAppChecks": len(reports["native-installed-app-smoke.json"]["checks"]),
             "standardAppChecks": len(data(standard / "native-installed-app-smoke.json")["checks"]),
             "standardUserArchiveSha256": digest(zip_path), "publicReleasePublished": False}
+        if current:
+            summary["sourceAttempt"] = origin["sourceAttempt"]
         if fresh_zip is not None:
             summary["freshUserArchiveSha256"] = digest(fresh_zip)
         summary_path = base / "release-verification.json"
@@ -604,7 +608,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="fundstrace-evidence-") as evidence_temporary:
             archive_dir = Path(evidence_temporary) / args.tag
             prepare_evidence(base, archive_dir, tag=args.tag, source_commit=source,
-                             source_run=args.run_id, installer=expected)
+                             source_run=args.run_id, source_attempt=summary.get("sourceAttempt"), installer=expected)
             archive = archive_evidence(archive_dir)
         upload_verified_installer(installer, args.tag, source, expected, archive, release_id=release["id"])
         print(json.dumps({**summary, "evidenceArchive": archive, "uploadedAssets": [installer.name]}))

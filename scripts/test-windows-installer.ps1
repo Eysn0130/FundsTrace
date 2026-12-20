@@ -9,7 +9,10 @@ param(
     [string]$TrustedCertificateFixture,
     [switch]$PublishedInAppUpdate,
     [switch]$FreshInstallOnly,
-    [switch]$PreflightOnly
+    [switch]$PreflightOnly,
+    [string]$TestRun = $env:GITHUB_RUN_ID,
+    [string]$TestAttempt = $env:GITHUB_RUN_ATTEMPT,
+    [string]$TestCommit = $env:GITHUB_SHA
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -453,7 +456,7 @@ try {
     $Stage = 'reportLocation'
     if (-not (Test-Path -LiteralPath (Split-Path -Parent $ReportPath) -PathType Container)) { throw 'Report directory is missing.' }
     $ReportReady = $true
-    $Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReportPath -Encoding utf8
+    if ($PreflightOnly) { $Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReportPath -Encoding utf8 }
     $CandidateRoot = Join-Path $ProjectRoot 'build/desktop/electron/win-unpacked'
     $NativeManifest = Join-Path $ProjectRoot 'build/desktop/backend/funds-trace-backend/build-manifest.json'
     $PythonExe = Join-Path $ProjectRoot '.venv/Scripts/python.exe'
@@ -502,6 +505,16 @@ try {
     }
     $Report.currentInstallerSha256 = Get-Sha256 $InstallerPath
     $Report.currentInstallerBytes = (Get-Item -LiteralPath $InstallerPath).Length
+    if ($TestRun -cnotmatch '\A[1-9][0-9]*\z' -or $TestAttempt -cnotmatch '\A[1-9][0-9]*\z' -or
+        $TestCommit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing lifecycle run identity.' }
+    $Role = if ($FreshInstallOnly) { 'fresh-standard-user' } elseif ($CiTemporaryRoot) { 'standard-user' } else { 'main' }
+    $Report.lifecycle = [ordered]@{
+        testRun = $TestRun; testAttempt = $TestAttempt; testCommit = $TestCommit
+        accountRole = $Role; targetSha256 = $Report.currentInstallerSha256
+    }
+    # Invoke-Native removes inherited FUNDS_TRACE_* entries. Only report writers receive this one.
+    $ReportEnvironment = @{ FUNDS_TRACE_INSTALL_LIFECYCLE = ($Report.lifecycle | ConvertTo-Json -Compress) }
+    $Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReportPath -Encoding utf8
     $Stage = 'createTemporary'
     $TemporaryRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("FundsTrace 安装 生命周期 " + [guid]::NewGuid().ToString('N'))
     if ($CiTemporaryRoot) {
@@ -537,7 +550,7 @@ try {
         $FreshStartup = (Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $FreshStartupPath, '--fresh-startup'
-        ) -TimeoutSeconds 840) | ConvertFrom-Json
+        ) -Environment $ReportEnvironment -TimeoutSeconds 840) | ConvertFrom-Json
         if ($FreshStartup.status -cne 'passed' -or $FreshStartup.mode -cne 'fresh-startup') { throw 'First installed GUI startup failed.' }
         foreach ($Name in @('freshStateInitiallyAbsent', 'installedExecutableStarted', 'authenticatedWorkspaceLoaded',
             'firstWorkspaceEntered', 'defaultCaseSelected', 'defaultCaseEmpty', 'activationFree', 'noPageExceptions', 'normalClose', 'backendReleasedAfterClose', 'clientCreatedDefaultData')) {
@@ -567,7 +580,7 @@ try {
             (Join-Path $ProjectRoot 'desktop/tests/installed-formats-smoke.cjs'),
             '--backend', (Join-Path $InstallRoot 'resources/backend'), '--fixtures', $FormatFixture,
             '--python', $PythonExe, '--report', $FormatReportPath
-        ) -TimeoutSeconds 420) | ConvertFrom-Json
+        ) -Environment $ReportEnvironment -TimeoutSeconds 420) | ConvertFrom-Json
         if ($Formats.status -cne 'passed') { throw 'Installed frozen backend format checks failed.' }
         $Report.checks.frozenBackendFormats = 'passed'
     } else {
@@ -676,7 +689,7 @@ try {
         $PriorPresentation = (Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $PriorPresentationReport, '--presentation-baseline', $PriorPresentationConfig
-        ) -TimeoutSeconds 180) | ConvertFrom-Json
+        ) -Environment $ReportEnvironment -TimeoutSeconds 180) | ConvertFrom-Json
         foreach ($Name in @('priorCaseSelected', 'priorPresentationStartupCompleted', 'priorPresentationPreferencesBefore',
             'priorPresentationNativeUserResize', 'priorPresentationWindowPersisted', 'priorPresentationNativeCaptionClose',
             'priorPresentationCleanExit', 'priorPresentationBackendReleased', 'priorPresentationBaselineBytes',
@@ -738,7 +751,7 @@ try {
         $UpdateJson = Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $UpdateReportPath, '--screenshot', $UpdateScreenshot, '--production-update', $UpdateConfig
-        ) -TimeoutSeconds 720
+        ) -Environment $ReportEnvironment -TimeoutSeconds 720
         $UpdateReport = $UpdateJson | ConvertFrom-Json
         if ($UpdateReport.status -cne 'passed' -or $UpdateReport.checks.priorCaseSelected -isnot [bool] -or
             -not $UpdateReport.checks.priorCaseSelected -or $UpdateReport.updateCycle.currentVersion -cne $Baseline.prior.version -or
@@ -957,7 +970,7 @@ public static class FundsTraceUpdateWindowState {
             $First = (Invoke-Native -FileName $NodeExe -Arguments @(
                 (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
                 '--report', (Join-Path $TemporaryRoot 'upgrade-startup.json'), '--upgrade-startup'
-            ) -TimeoutSeconds 840) | ConvertFrom-Json
+            ) -Environment $ReportEnvironment -TimeoutSeconds 840) | ConvertFrom-Json
             if ($First.status -cne 'passed' -or $First.mode -cne 'upgrade-startup') { throw 'First upgraded GUI startup failed.' }
             foreach ($Name in @('onlyPriorLibraryPresent', 'installedExecutableStarted', 'authenticatedWorkspaceLoaded',
                 'firstWorkspaceEntered', 'defaultCaseEmpty', 'defaultCaseSelected', 'activationFree', 'noPageExceptions', 'normalClose',
@@ -1070,7 +1083,7 @@ public static class FundsTraceUpdateWindowState {
     $ImportReportPath = Join-Path (Split-Path -Parent $ReportPath) 'native-import-recovery-smoke.json'
     $ImportJson = Invoke-Native -FileName $NodeExe -Arguments @(
         (Join-Path $ProjectRoot 'desktop/tests/import-recovery-smoke.cjs'), $InstalledBackend, '--report', $ImportReportPath
-    ) -TimeoutSeconds 240
+    ) -Environment $ReportEnvironment -TimeoutSeconds 240
     $ImportHelper = $ImportJson | ConvertFrom-Json
     if ($ImportHelper.status -cne 'passed') { throw 'Installed backend import recovery failed.' }
     $Report.checks.installedImportRecovery = 'passed'
@@ -1082,7 +1095,7 @@ public static class FundsTraceUpdateWindowState {
         $StartupCloseJson = Invoke-Native -FileName $NodeExe -Arguments @(
             (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
             '--report', $StartupClosePath, '--startup-close'
-        ) -TimeoutSeconds 180
+        ) -Environment $ReportEnvironment -TimeoutSeconds 180
     } finally {
         # Keep the helper's own report (check names only) beside this report, so a failure shows which check it was.
         # A failed copy must neither hide the step's own error nor fail a step that passed.
@@ -1216,12 +1229,12 @@ public static class FundsTraceUpdateWindowState {
         '-InstallRoot',$InstallRoot,'-NextInstaller',$NextInstaller,'-NextUnpacked',$NextUnpacked,
         '-ReportPath',$AppReportPath,'-ScreenshotPath',$AppScreenshotPath,'-TrustedCertificateFixture',$TrustedCertificateFixture,
         '-ExpectedCaseId',$ExpectedCaseId
-    ) -TimeoutSeconds 1800
+    ) -Environment $ReportEnvironment -TimeoutSeconds 1800
     } else {
     $AppJson = Invoke-Native -FileName $NodeExe -Arguments @(
         (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs'), $InstallRoot,
         '--report', $AppReportPath, '--screenshot', $AppScreenshotPath
-    ) -TimeoutSeconds 360
+    ) -Environment $ReportEnvironment -TimeoutSeconds 360
     }
     $AppHelper = $AppJson | ConvertFrom-Json
     if ($AppHelper.status -cne 'passed') { throw 'Installed application did not reach a usable workspace.' }

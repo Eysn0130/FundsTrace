@@ -174,7 +174,7 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     identity = {"bytes": artifact["bytes"], "sha256": artifact["sha"]}
     private = fault != "without-update"
     reports, _, fresh = fresh_candidate((release_candidate[0], identity), version="0.2.1",
-                                        baseline=artifact["baseline"], update=private)
+                                        baseline=artifact["baseline"], update=private, run="123")
     formats = json.loads(fresh["installed-formats-smoke.json"])
     formats["backendManifestSha256"] = original["nativeManifestSha256"]
     fresh["installed-formats-smoke.json"] = json.dumps(formats).encode()
@@ -188,6 +188,7 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
             (folder / name).write_bytes(content)
         if fault != "historical":
             helper = startup_close_diagnostic()
+            helper["lifecycle"] = json.loads(files["native-installer-smoke.json"])["lifecycle"]
             if fault == "failed-" + account:
                 helper["checks"]["installedStartupCloseCleanExit"] = False
             write_json(folder / "startup-close.json", helper)
@@ -232,9 +233,13 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
 def test_recheck_rejects_contradictory_optional_startup_diagnostics(current_lifecycle, account):
     root, source = current_lifecycle
     helper = startup_close_diagnostic()
+    helper["lifecycle"] = transfer.data(root / account / "native-installer-smoke.json")["lifecycle"]
     path = root / account / "startup-close.json"
     write_json(path, helper)
     assert transfer.candidate_recheck.collect_reports(root, source)
+    write_json(path, {**helper, "lifecycle": {**helper["lifecycle"], "testAttempt": "1"}})
+    with pytest.raises(ValueError, match="Lifecycle identity differs"):
+        transfer.candidate_recheck.collect_reports(root, source)
     helper["startupClose"]["nativeCaption"]["processBound"] = 1
     write_json(path, helper)
     with pytest.raises(ValueError, match="Startup-close"):
@@ -262,6 +267,7 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
 
 @pytest.mark.parametrize("fault", [
     None, "historical", "wrong-payload", "missing-from-both", "failed-standard-user", "failed-fresh-standard-user",
+    "replayed-attempt",
     *UPGRADE_FAULTS, *FRESH_FAULTS,
     ("", "native-backend-smoke.json", "checks", "syntheticCasePersistedAfterCrash", None),
     "bad-gate-standard-user", "bad-gate-fresh-standard-user", "changed-after-checksum",
@@ -321,6 +327,7 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
         assert method == "api"
         return json.dumps({
             f"repos/{transfer.REPO}/actions/runs/123": {"head_sha": commit, "head_branch": "main",
+                "run_attempt": 2 if fault == "replayed-attempt" else 1,
                 "event": "workflow_dispatch", "conclusion": "success", "path": transfer.candidate_recheck.WORKFLOW},
             f"repos/{transfer.REPO}/commits/v0.2.1": {"sha": commit},
             f"repos/{transfer.REPO}/compare/{commit}...main?per_page=1": {"merge_base_commit": {"sha": commit}},
@@ -354,7 +361,8 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
     monkeypatch.setattr(transfer, "api", server.api)
     monkeypatch.setattr(transfer, "upload_verified_installer", record_upload)
     if fault not in (None, "historical", "without-update"):
-        message = (None if isinstance(fault, tuple) else "resource" if fault in ("wrong-payload", "missing-from-both")
+        message = ("Lifecycle identity" if fault == "replayed-attempt" else
+                   None if isinstance(fault, tuple) else "resource" if fault in ("wrong-payload", "missing-from-both")
                    else "checksum" if fault == "changed-after-checksum" else "Startup-close")
         with pytest.raises((AssertionError, ValueError), match=message):
             transfer.main()
@@ -364,6 +372,7 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
     assert uploads == [("v0.2.1", commit, artifact["sha"])]
     stored = server.files_at(server.head)
     prefix = "releases/v0.2.1/evidence/"
+    assert json.loads(stored[prefix + "release-verification.json"])["sourceAttempt"] == "1"
     assert stored[prefix + "windows-candidate.sha256"] == (base / "windows-candidate.sha256").read_bytes()
     for name, (account, members) in archives.items():
         with zipfile.ZipFile(io.BytesIO(stored[prefix + name])) as archive:

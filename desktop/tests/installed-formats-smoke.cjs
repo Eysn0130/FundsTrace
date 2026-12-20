@@ -195,6 +195,7 @@ async function run(options) {
     fixtureVersions: receipt.versions, developmentLockSha256: receipt.developmentLockSha256,
     backendManifestSha256: digest(await fs.readFile(path.join(options.backend, 'build-manifest.json'))),
     backendExecutableSha256: digest(await fs.readFile(path.join(options.backend, 'funds-trace-backend.exe'))) };
+  require('./installed-report.cjs').bindInstalledReport(report);
   const runtime = await fs.mkdtemp(path.join(parent, 'formats-owned-'));
   const instances = [], summaries = [];
   let stage = 'owned-runtime', failed;

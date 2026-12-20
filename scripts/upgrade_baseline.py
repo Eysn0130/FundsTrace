@@ -130,6 +130,30 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def lifecycle_identity(run, attempt, commit, sha256):
+    """Expected public identity from the selected run and installer, never from a child report."""
+    require(all(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) for value in (run, attempt))
+            and isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)
+            and isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256),
+            "Invalid lifecycle run, attempt or candidate")
+    return {"testRun": run, "testAttempt": attempt, "testCommit": commit, "targetSha256": sha256}
+
+
+def lifecycle_reader(read, identity, role):
+    """Apply the same check to loose JSON, auxiliary reports and archive members."""
+    require(isinstance(identity, dict) and role in ("main", "standard-user", "fresh-standard-user"),
+            "Missing lifecycle execution or account")
+    expected = {**identity, "accountRole": role}
+
+    def checked(name):
+        report = read(name)
+        require(isinstance(report, dict) and same_identity(report.get("lifecycle"), expected),
+                f"Lifecycle identity differs: {role}/{name}")
+        return report
+
+    return checked
+
+
 def verify_first_preferences(fresh, current):
     """Keep the first real GUI's bounded original JSON, not only its digest."""
     encoded = fresh.get("firstStartupPreferencesBase64")
@@ -256,7 +280,8 @@ def _validate_standard_user(wrapper, environment):
     # The token probe itself has no status or checks envelope.
     require_true(environment, ("standardToken", "unicodeProfile", "ownAppData", "ownLocalAppData",
                                "localCacheBaseWritable", "ownTemporaryRemoved"), "standard-user environment")
-    require(all(value is True for value in environment.values()), "Contradictory standard-user environment")
+    require(all(value is True for key, value in environment.items() if key != "lifecycle"),
+            "Contradictory standard-user environment")
 
 
 def _validate_installed_runtime(installer, app, recovery, private_update):

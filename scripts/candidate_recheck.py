@@ -3,6 +3,7 @@
 This module never imports the transfer entry point or writes to GitHub.  The
 download command is the only operation needing a token; later commands are local.
 """
+from functools import partial
 from pathlib import Path, PurePosixPath
 import argparse
 import base64
@@ -16,13 +17,13 @@ import zipfile
 if __package__:
     from .release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from .upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
-                                   require_true, same_identity,
+                                   lifecycle_identity, lifecycle_reader, require_true, same_identity,
                                    valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
                                    validate_packaged_backend, validate_production_download, validate_upgrade_account)
 else:
     from release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
-                                  require_true, same_identity,
+                                  lifecycle_identity, lifecycle_reader, require_true, same_identity,
                                   valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
                                   validate_packaged_backend, validate_production_download, validate_upgrade_account)
 
@@ -155,7 +156,13 @@ def verify_file(path, expected):
             f"File bytes or SHA differ: {expected['path']}")
 
 
-def verify_artifact(root, version, target_sha256, target_bytes, baseline):
+def source_attempt(run):
+    attempt = run.get("run_attempt")
+    require(type(attempt) is int and attempt > 0, "Invalid source run attempt")
+    return str(attempt)
+
+
+def verify_artifact(root, version, target_sha256, target_bytes, baseline, *, origin=None):
     root = Path(root)
     manifests = list(root.rglob("windows-candidate.json"))
     require(len(manifests) == 1, "Expected one original candidate manifest")
@@ -249,10 +256,13 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
             require(PREFIX + name in actual and candidate.get(key) == sums[PREFIX + name],
                     f"Original candidate report digest differs: {name}")
         validate_packaged_backend(candidate, read_report(base, "native-backend-smoke.json"))
+        require(isinstance(origin, dict), "Missing selected lifecycle run")
+        identity = lifecycle_identity(origin.get("sourceRun"), origin.get("sourceAttempt"),
+                                      origin.get("sourceCommit"), target_sha256)
         verify_upgrade_reports(base, baseline, target_sha256, target_bytes,
-                               private_update=candidate.get("inAppUpdateFixture"))
+                               private_update=candidate.get("inAppUpdateFixture"), identity=identity)
         result["formatBackend"] = format_backend(candidate, sums)
-        verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"])
+        verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"], identity=identity)
     return result
 
 
@@ -294,6 +304,9 @@ def validate_receipt(value):
                 and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) and type(item.get("bytes")) is int
                 for item in reports.values()), "Recheck subreport digests missing")
     if dual_library(value.get("targetVersion")):
+        for prefix in ("source", "test"):
+            lifecycle_identity(value.get(prefix + "Run"), value.get(prefix + "Attempt"),
+                               value.get(prefix + "Commit"), value.get("targetSha256"))
         require(type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1
                 and value.get("failedCheck") is None and CURRENT_RECEIPT_FILES <= reports.keys()
                 and all(reports[key]["bytes"] > 0 for key in CURRENT_RECEIPT_FILES),
@@ -310,8 +323,8 @@ def verify_preparation(root, receipt):
     """The verified unpack and both lifecycles must belong to this recheck run."""
     require("preparation.json" in receipt["reports"], "Recheck preparation missing")
     prepared = read_json(Path(root) / "preparation.json")
-    fields = ("schemaVersion", "status", "source", "rebuilt", "sourceRun", "sourceCommit", "artifactId",
-              "artifactName", "testRun", "testCommit", "targetVersion", "targetSha256", "targetBytes",
+    fields = ("schemaVersion", "status", "source", "rebuilt", "sourceRun", "sourceAttempt", "sourceCommit", "artifactId",
+              "artifactName", "testRun", "testAttempt", "testCommit", "targetVersion", "targetSha256", "targetBytes",
               "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")
     require(isinstance(prepared, dict) and prepared.get("failedCheck") is None
             and all(same_identity(prepared.get(k), receipt[k]) for k in fields),
@@ -327,17 +340,17 @@ def read_report(folder, name):
     return read_json(path)
 
 
-def verify_optional_close(folder):
+def verify_optional_close(folder, read):
     helper = folder / "startup-close.json"
     if helper.exists():
-        require(helper.is_file() and not helper.is_symlink() and valid_startup_close_diagnostic(read_json(helper)),
+        require(valid_startup_close_diagnostic(read(helper.name)),
                 "Startup-close diagnostic contradicts installer")
 
 
-def verify_production_update(folder, installer):
+def verify_production_update(read, installer):
     # Only the published-release journey retains both old-client helpers.
     def report(name):
-        return passed_report(read_report(folder, name), name, current=dual_library(installer["currentVersion"]))
+        return passed_report(read(name), name, current=dual_library(installer["currentVersion"]))
 
     prior = report("native-prior-presentation-baseline.json")
     update = report("native-production-update.json")
@@ -376,7 +389,7 @@ def verify_production_update(folder, installer):
 
 
 def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,
-                           published_commit=None):
+                           published_commit=None, identity=None):
     """Read both accounts for a known journey. Rechecks never replay the original update fixture."""
     root = Path(root)
     version = baseline["targetVersion"]
@@ -394,6 +407,12 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
                 type(inputs.get("targetBytes")) is int and inputs["targetBytes"] == size and
                 same_identity(inputs.get("upgradeBaseline"), baseline),
                 "Published upgrade inputs differ")
+        if dual_library(version):
+            expected_run = lifecycle_identity(inputs.get("testRun"), inputs.get("testAttempt"),
+                                              inputs.get("testCommit"), sha256)
+            if published_commit is not None or identity is not None:
+                require(same_identity(identity, expected_run), "Published upgrade run differs")
+            identity = expected_run
         if published_commit is not None:
             require(re.fullmatch(r"[0-9a-f]{40}", published_commit) and inputs.get("testCommit") == published_commit
                     and type(inputs.get("schemaVersion")) is int and inputs["schemaVersion"] == 1,
@@ -410,14 +429,17 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
         require(not (root / "published-upgrade-inputs.json").exists(), "Unexpected published upgrade inputs")
     update_digests = set()
     for folder in (root, root / "standard-user"):
+        read = partial(read_report, folder)
+        if dual_library(version):
+            read = lifecycle_reader(read, identity, "main" if folder == root else "standard-user")
         installer, app = validate_upgrade_account(
-            lambda name: read_report(folder, name), baseline, sha256, size, standard=folder != root,
+            read, baseline, sha256, size, standard=folder != root,
             private_update=private_update, production_update=production_update)
-        verify_optional_close(folder)
+        verify_optional_close(folder, read)
         if private_update:
             update_digests.add(app["updateCycle"]["installerSha256"])
         if production_update:
-            update_digests.add(verify_production_update(folder, installer))
+            update_digests.add(verify_production_update(read, installer))
         else:
             require(not (folder / "native-production-update.json").exists() and
                     not (folder / "native-prior-presentation-baseline.json").exists(), "Unexpected production update report")
@@ -449,8 +471,11 @@ def collect_reports(report_root, source):
     require(required <= set(reports), "Recheck lifecycle reports missing")
     version, baseline = source["targetVersion"], source["upgradeBaseline"]
     require(baseline.get("targetVersion") == version, "Recheck version differs from upgrade pair")
+    identity = None
     if dual_library(version):
-        verify_upgrade_reports(report_root, baseline, source["targetSha256"], source["targetBytes"])
+        identity = lifecycle_identity(source.get("testRun"), source.get("testAttempt"),
+                                      source.get("testCommit"), source["targetSha256"])
+        verify_upgrade_reports(report_root, baseline, source["targetSha256"], source["targetBytes"], identity=identity)
     else:
         for prefix in ("", "standard-user/"):
             installer = read_json(report_root / (prefix + "native-installer-smoke.json"))
@@ -460,15 +485,17 @@ def collect_reports(report_root, source):
                                 "compatibility.json", current=False)
         require(wrapper["checks"].get("cleanup") is True, "User cleanup incomplete")
     verify_fresh_reports(report_root, baseline, source["targetSha256"], source["targetBytes"],
-                         backend=source.get("formatBackend"))
+                         backend=source.get("formatBackend"), identity=identity)
     return reports
 
 
-def verify_fresh_reports(report_root, baseline, sha256, size, *, backend):
+def verify_fresh_reports(report_root, baseline, sha256, size, *, backend, identity):
     folder = report_root / "fresh-standard-user"
-    validate_fresh_account(lambda name: read_report(folder, name), baseline, sha256, size, backend=backend)
+    read = partial(read_report, folder)
     if dual_library(baseline["targetVersion"]):
-        verify_optional_close(folder)
+        read = lifecycle_reader(read, identity, "fresh-standard-user")
+        verify_optional_close(folder, read)
+    validate_fresh_account(read, baseline, sha256, size, backend=backend)
 
 
 def gh_json(endpoint):
@@ -515,7 +542,10 @@ def main():
         published.add_argument("--" + key, required=True)
     published.add_argument("--bytes", type=int, required=True)
     published.add_argument("--mode", choices=("overwrite", "in-app"), required=True)
+    published.add_argument("--test-run")
+    published.add_argument("--test-attempt")
     receipt = commands.add_parser("receipt")
+    receipt.add_argument("--test-attempt")
     for key in ("source", "report-root", "commit", "test-run", "output"):
         receipt.add_argument("--" + key, required=True)
     args = parser.parse_args()
@@ -526,14 +556,18 @@ def main():
         version = read_json(project / "desktop/package.json")["version"]
         baseline = load_baseline(project / "desktop/upgrade-baseline.json", version)
         if args.command == "verify-published":
+            identity = (lifecycle_identity(args.test_run, args.test_attempt, args.commit, args.sha256)
+                        if dual_library(version) else None)
             verify_upgrade_reports(args.report_root, baseline, args.sha256, args.bytes,
-                                   production_update=args.mode == "in-app", published_commit=args.commit)
+                                   production_update=args.mode == "in-app", published_commit=args.commit, identity=identity)
             return
         source_root = Path(args.source_root)
         require(not source_root.exists(), "SourceRoot must be new and exclusive")
         run = gh_json(f"actions/runs/{args.run_id}")
         origin = download_artifact(run, args.run_id, args.commit, source_root)
-        origin.update(verify_artifact(source_root / "artifact", version, args.sha256, args.bytes, baseline))
+        if dual_library(version):
+            origin["sourceAttempt"] = source_attempt(run)
+        origin.update(verify_artifact(source_root / "artifact", version, args.sha256, args.bytes, baseline, origin=origin))
         origin.update(source=SOURCE_KIND, rebuilt=False)
         write_json(source_root / "source.json", origin)
     elif args.command == "verify-payload":
@@ -542,10 +576,12 @@ def main():
     else:
         value = read_json(args.source)
         current = verify_artifact(value["evidenceRoot"], value["targetVersion"], value["targetSha256"],
-                                  value["targetBytes"], value["upgradeBaseline"])
+                                  value["targetBytes"], value["upgradeBaseline"], origin=value)
         require(all(current[key] == value.get(key) for key in current), "Original evidence changed during recheck")
-        value.update(schemaVersion=1, status="passed", testRun=args.test_run, testCommit=args.commit,
-                     reports=collect_reports(args.report_root, value))
+        value.update(schemaVersion=1, status="passed", testRun=args.test_run, testCommit=args.commit)
+        if dual_library(value["targetVersion"]):
+            value["testAttempt"] = args.test_attempt
+        value["reports"] = collect_reports(args.report_root, value)
         validate_receipt(value)
         if dual_library(value["targetVersion"]):
             verify_preparation(args.report_root, value)

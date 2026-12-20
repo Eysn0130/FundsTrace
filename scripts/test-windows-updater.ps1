@@ -57,11 +57,16 @@ try {
     @{ version=$NextVersion; installer=$NextInstaller; pfx=$SharedCertificate.pfx; passphrase=$SharedCertificate.passphrase } |
         ConvertTo-Json | Set-Content -LiteralPath $Fixture -Encoding utf8
     $Stage = 'installedUpdateJourney'
+    # The Node child writes its own identity. Preserve it through the wrapper's final rewrite.
+    $ExpectedLifecycle = $env:FUNDS_TRACE_INSTALL_LIFECYCLE | ConvertFrom-Json -AsHashtable
     Write-PreparationStage 'installedUpdateJourney'
     $Output = & node.exe (Join-Path $ProjectRoot 'desktop/tests/installed-app-smoke.cjs') $InstallRoot `
         --report $ReportPath --screenshot $ScreenshotPath --update-fixture $Fixture
     if ($LASTEXITCODE -ne 0) { throw 'Installed update journey failed.' }
     $Report = ($Output -join "`n") | ConvertFrom-Json -AsHashtable
+    foreach ($Key in $ExpectedLifecycle.Keys) {
+        if ($Report.lifecycle[$Key] -cne $ExpectedLifecycle[$Key]) { throw 'Update lifecycle identity differs.' }
+    }
     if ($Report.status -cne 'passed' -or $Report.updateCycle.nextVersion -cne $NextVersion) { throw 'Update report mismatch.' }
     $Stage = 'automaticRelaunch'
     $Executable = [IO.Path]::GetFullPath((Join-Path $InstallRoot 'FundsTrace.exe'))

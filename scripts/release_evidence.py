@@ -401,7 +401,14 @@ def _lifecycle_reports(candidate, summary, evidence, standard, contents, install
     version = summary["tag"][1:]
     baseline = {"targetVersion": version}
     backend = None
+
+    def fresh_report(name):
+        return _json_value(contents[name])
+
     if upgrade_baseline.dual_library(version):
+        identity = upgrade_baseline.lifecycle_identity(summary["sourceRun"], summary.get("sourceAttempt"),
+                                                       summary["sourceCommit"], installer["sha256"])
+        fresh_report = upgrade_baseline.lifecycle_reader(fresh_report, identity, "fresh-standard-user")
         backend = upgrade_baseline.format_backend(candidate, sums)
         pair = candidate.get("upgradeBaseline")
         _require(isinstance(pair, dict), "Missing candidate upgrade baseline")
@@ -417,13 +424,13 @@ def _lifecycle_reports(candidate, summary, evidence, standard, contents, install
         updates = set()
         for account, read in ((False, lambda name: _json(evidence / name)),
                               (True, lambda name: _json_value(standard[name]))):
+            read = upgrade_baseline.lifecycle_reader(read, identity, "standard-user" if account else "main")
             _, app = upgrade_baseline.validate_upgrade_account(
                 read, baseline, installer["sha256"], installer["bytes"], standard=account, private_update=private)
             if private:
                 updates.add(app["updateCycle"]["installerSha256"])
         _require(len(updates) <= 1, "Update installer differs between accounts")
-    upgrade_baseline.validate_fresh_account(lambda name: _json_value(contents[name]), baseline,
-                                            installer["sha256"], installer["bytes"], backend=backend)
+    upgrade_baseline.validate_fresh_account(fresh_report, baseline, installer["sha256"], installer["bytes"], backend=backend)
     for name, value in contents.items():
         _require(hashlib.sha256(value).hexdigest() == sums.get("build/desktop/fresh-standard-user/" + name),
                  f"Fresh-user original checksum mismatch: {name}")
@@ -518,7 +525,8 @@ def _readme(manifest):
 
 
 def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
-                     source_run: str, installer: dict, release_snapshot: dict | None = None) -> dict:
+                     source_run: str, installer: dict, source_attempt: str | None = None,
+                     release_snapshot: dict | None = None) -> dict:
     """Copy the public evidence set declared by this candidate into a new directory.
 
     The original files are copied byte-for-byte.  ``installer`` is the candidate
@@ -528,6 +536,9 @@ def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
     base, output = Path(base), Path(output)
     _identity(tag, source_commit, source_run)
     installer = _installer(installer, tag)
+    current = upgrade_baseline.dual_library(tag[1:])
+    if current:
+        upgrade_baseline.lifecycle_identity(source_run, source_attempt, source_commit, installer["sha256"])
     _require(not output.exists() and not output.is_symlink(), "Output directory must be new")
     _require(not output.parent.is_symlink() and output.parent.is_dir(), "Output parent must be a real directory")
     candidate = _json(_regular(base, EVIDENCE_FILES["windows-candidate.json"]))
@@ -560,6 +571,8 @@ def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
                       "sha256": _digest(path)})
     manifest = {"schemaVersion": 1, "tag": tag, "sourceCommit": source_commit,
                 "sourceRun": source_run, "installer": installer, "files": files}
+    if current:
+        manifest["sourceAttempt"] = source_attempt
     (output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (output / "README.md").write_text(_readme(manifest), encoding="utf-8")
     return verify_evidence(output)
@@ -569,8 +582,11 @@ def verify_evidence(directory: Path) -> dict:
     """Verify the complete archive without consulting original files or network."""
     directory = Path(directory)
     manifest = _json(_regular(directory, "manifest.json"))
-    _require(isinstance(manifest, dict) and set(manifest) == {
-        "schemaVersion", "tag", "sourceCommit", "sourceRun", "installer", "files"}, "Invalid evidence manifest")
+    _require(isinstance(manifest, dict) and isinstance(manifest.get("tag"), str), "Invalid evidence manifest")
+    keys = {"schemaVersion", "tag", "sourceCommit", "sourceRun", "installer", "files"}
+    if _version(manifest["tag"]) >= (0, 2, 1):
+        keys.add("sourceAttempt")
+    _require(set(manifest) == keys, "Invalid evidence manifest")
     _require(type(manifest["schemaVersion"]) is int and manifest["schemaVersion"] == 1, "Unsupported evidence schema")
     _identity(manifest["tag"], manifest["sourceCommit"], manifest["sourceRun"])
     installer = _installer(manifest["installer"], manifest["tag"], manifest=True)
@@ -636,6 +652,8 @@ def verify_evidence(directory: Path) -> dict:
     _require(summary.get("schemaVersion") == 1 and summary.get("status") == "passed", "Release verification did not pass")
     for key in ("tag", "sourceCommit", "sourceRun"):
         _require(summary.get(key) == manifest[key], f"Release verification {key} mismatch")
+    if "sourceAttempt" in manifest:
+        _require(summary.get("sourceAttempt") == manifest["sourceAttempt"], "Release verification sourceAttempt mismatch")
     _require(_installer(summary.get("installer"), manifest["tag"]) == installer, "Release verification installer mismatch")
     candidates = candidate.get("files")
     _require(isinstance(candidates, list), "Candidate files are missing")

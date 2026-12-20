@@ -915,6 +915,7 @@ async function restorePresentationPreferences(snapshot) {
   const config = await check('ciSyntheticUser', async () => {
     assert.equal(process.platform, 'win32'); assert.equal(process.arch, 'x64');
     assert.equal(process.env.CI, 'true'); assert.equal(process.env.GITHUB_ACTIONS, 'true');
+    require('./installed-report.cjs').bindInstalledReport(report);
     assert.ok(Number(process.versions.node.split('.')[0]) >= 22 && typeof WebSocket === 'function');
     const value = argumentsOf();
     assert.ok(process.env.APPDATA && path.isAbsolute(process.env.APPDATA));

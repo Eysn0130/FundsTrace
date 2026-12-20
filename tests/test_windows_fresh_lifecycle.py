@@ -1,7 +1,63 @@
-"""Static CI orchestration guards; native Windows execution remains a separate gate."""
+"""Offline CI orchestration guards; native Windows execution remains a separate gate."""
+import json
+import os
 from pathlib import Path
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_installed_report_writer_only_records_the_controlled_handoff():
+    # Run the same helper the three native report writers use, without starting the app or a backend.
+    binding = dict(testRun="123", testAttempt="2", testCommit="a" * 40, accountRole="main", targetSha256="b" * 64)
+    script = """
+    const assert = require('node:assert/strict');
+    const {bindInstalledReport} = require('./desktop/tests/installed-report.cjs');
+    const key = 'FUNDS_TRACE_INSTALL_LIFECYCLE';
+    const original = JSON.parse(process.env[key]);
+    const rows = [];
+    for (const accountRole of ['main', 'standard-user', 'fresh-standard-user']) {
+      process.env[key] = JSON.stringify({...original, accountRole});
+      const report = {};
+      bindInstalledReport(report);
+      assert.equal(process.env[key], undefined);
+      rows.push(report);
+    }
+    assert.throws(() => bindInstalledReport({}), /Invalid installed lifecycle/);
+    for (const wrong of [{testRun:123}, {testAttempt:'0'}, {testCommit:'x'}, {targetSha256:null},
+                         {accountRole:'other'}, {extra:'not-public'}]) {
+      process.env[key] = JSON.stringify({...original, ...wrong});
+      const report = {};
+      assert.throws(() => bindInstalledReport(report), /Invalid installed lifecycle/);
+      assert.deepEqual(report, {});
+    }
+    process.stdout.write(JSON.stringify(rows));
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR")}
+    env["FUNDS_TRACE_INSTALL_LIFECYCLE"] = json.dumps(binding)
+    reports = json.loads(subprocess.check_output(["node", "-e", script], cwd=ROOT, env=env))
+    assert reports == [{"lifecycle": {**binding, "accountRole": role}}
+                       for role in ("main", "standard-user", "fresh-standard-user")]
+
+
+def test_installer_passes_identity_only_to_the_report_processes():
+    installer = (ROOT / "scripts/test-windows-installer.ps1").read_text()
+    assert installer.index("$Report.currentInstallerSha256 = Get-Sha256") < installer.index("$ReportEnvironment =")
+    assert installer.index("$Start.Environment.Remove") < installer.index("$Start.Environment[$Name] =")
+    for line, invocation in enumerate(installer.split("Invoke-Native -FileName ")[1:]):
+        arguments = invocation.split("-TimeoutSeconds", 1)[0]
+        writer = any(name in arguments for name in (
+            "installed-app-smoke.cjs", "import-recovery-smoke.cjs", "installed-formats-smoke.cjs",
+            "test-windows-updater.ps1",
+        ))
+        assert ("-Environment $ReportEnvironment" in arguments) == writer, line
+    for name in ("installed-app-smoke", "import-recovery-smoke", "installed-formats-smoke"):
+        source = (ROOT / f"desktop/tests/{name}.cjs").read_text()
+        assert source.index("bindInstalledReport(report)") < source.index("JSON.stringify(report, null, 2)")
+    standard = (ROOT / "scripts/test-windows-standard-user.ps1").read_text()
+    assert "$Binding = __REPORT_BINDING__ | ConvertFrom-Json" in standard
+    assert "& __LIFECYCLE__ @RunArguments" in standard
+    assert standard.count("lifecycle = $Binding; standardToken") == 2
 
 
 def test_fresh_gui_precedes_fixture_generation_and_current_backend_seed():

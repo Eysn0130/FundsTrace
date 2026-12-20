@@ -55,7 +55,7 @@ def current_account(files, reports, prefix, *, update=False):
         files["native-installed-app-smoke.json"] = json.dumps(app).encode()
 
 
-def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, fault=None):
+def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, fault=None, run=RUN):
     base, old = startup_candidate(candidate, update=update)
     installer = {**old, "path": f"build/desktop/electron/FundsTrace-{version}-windows-x64-unsigned.exe"}
     fresh = standard_contents(base)
@@ -64,7 +64,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     if version == "0.2.1":
         baseline = baseline or synthetic_baseline(version)
         manifest = (base / "backend/funds-trace-backend/build-manifest.json").read_bytes()
-        reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest))
+        reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest),
+                                  run=run, commit=SOURCE)
         main = {name: (base / name).read_bytes() for name in reports if "/" not in name}
         main["native-backend-smoke.json"] = json.dumps(BACKEND_OK).encode()
         standard = standard_contents(base)
@@ -131,7 +132,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     sums.write_text("\n".join([*lines, candidate_line]) + "\n")
     summary = json.loads((base / "release-verification.json").read_text())
     if baseline:
-        summary.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"])
+        summary.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"],
+                       sourceRun=run, sourceAttempt="1")
     summary["freshUserArchiveSha256"] = sha((base / evidence.FRESH_ARCHIVE).read_bytes())
     write_json(base / "release-verification.json", summary)
     return base, installer, fresh
@@ -139,7 +141,7 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
 
 def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate, tmp_path):
     base, installer, _ = fresh_candidate(candidate, version="0.2.1")
-    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, installer=installer)
+    params = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, source_attempt="1", installer=installer)
     with pytest.raises(ValueError, match="requires llama"):
         evidence.prepare_evidence(base, tmp_path / "incomplete", **params)
     _, raw, _ = bind_llama(base)
@@ -148,9 +150,18 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
     assert (output / "evidence/llama-receipt.json").read_bytes() == raw
     assert (output / "evidence" / evidence.FRESH_ARCHIVE).read_bytes() == (base / evidence.FRESH_ARCHIVE).read_bytes()
     assert evidence.verify_evidence(output) == manifest
+    assert manifest["sourceAttempt"] == "1"
+    write_json(output / "manifest.json", {**manifest, "sourceAttempt": "2"})
+    with pytest.raises(ValueError, match="sourceAttempt"):
+        evidence.verify_evidence(output)
 
 
 @pytest.mark.parametrize("fault,reason", [
+    (("main", "native-installer-smoke.json", "lifecycle.testRun", "999"), "Lifecycle identity"),
+    (("standard", "native-import-recovery-smoke.json", "lifecycle.accountRole", "main"), "Lifecycle identity"),
+    (("fresh", "standard-user-environment.json", "lifecycle.testAttempt", "2"), "Lifecycle identity"),
+    (("fresh", "installed-formats-smoke.json", "lifecycle.testCommit", "b" * 40), "Lifecycle identity"),
+    (("fresh", "fresh-startup-smoke.json", "lifecycle.targetSha256", "c" * 64), "Lifecycle identity"),
     (("fresh", "installed-formats-smoke.json", "backendExecutableSha256", "e" * 64), "backendExecutableSha256"),
     (("fresh", "installed-formats-smoke.json", "backendManifestSha256", "a" * 64), "backendManifestSha256"),
     (("fresh", "installed-formats-smoke.json", "cases.0.effectiveAmountTotals.0.amount", "1025.48"), "effectiveAmount"),
@@ -172,7 +183,7 @@ def test_v021_archive_rechecks_lifecycle_even_with_rebound_zip_and_candidate(can
     bind_llama(base)
     with pytest.raises(ValueError, match=reason):
         evidence.prepare_evidence(base, tmp_path / "archive", tag="v0.2.1", source_commit=SOURCE,
-                                  source_run=RUN, installer=installer)
+                                  source_run=RUN, source_attempt="1", installer=installer)
 
 
 def test_fresh_archive_roundtrip_and_historical_contract(candidate, tmp_path):

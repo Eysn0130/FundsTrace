@@ -191,7 +191,7 @@ def presentation(area=(1920, 1040), before=(1360, 725), after=(1440, 730), scale
                               nativeRestore=caption(False), sidebarWidth=340, persistedNormalBoundsUnchanged=True))
 
 
-def current_reports(baseline, digest, size, manifest):
+def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1", commit=None):
     """Synthetic successful reports, following the installer and the two different startup helpers."""
     version, prior = baseline["targetVersion"], baseline["prior"]
     identity = dict(schemaVersion=1, status="passed", failedCheck=None, targetVersion=version,
@@ -294,11 +294,18 @@ def current_reports(baseline, digest, size, manifest):
     files["fresh-standard-user/native-installer-smoke.json"] = json_bytes(fresh)
     files["fresh-standard-user/fresh-startup-smoke.json"] = json_bytes(startup)
     files["fresh-standard-user/installed-formats-smoke.json"] = json_bytes(installed_formats(manifest))
-    return files
+    bound = {}
+    for name, data in files.items():
+        role = name.split("/")[0] if "/" in name else "main"
+        binding = dict(testRun=run, testAttempt=attempt, testCommit=commit or COMMIT,
+                       accountRole=role, targetSha256=digest)
+        bound[name] = json_bytes({**json.loads(data), "lifecycle": binding})
+    return bound
 
 
 def verify(value, version=VERSION):
-    return checks.verify_artifact(value["base"], version, value["sha"], value["bytes"], value["baseline"])
+    return checks.verify_artifact(value["base"], version, value["sha"], value["bytes"], value["baseline"],
+                                  origin=dict(sourceRun="123", sourceAttempt="1", sourceCommit=COMMIT))
 
 
 def unpack(value, tmp_path):
@@ -317,8 +324,14 @@ def test_unique_artifact_id_is_selected_from_the_exact_successful_source(origin)
     assert result["artifactId"] == 456 and result["artifactName"] == artifact["name"]
 
 
-def test_download_reads_the_exact_selected_artifact_id_without_a_name_based_or_write_command(artifact, origin, tmp_path, monkeypatch):
+@pytest.mark.parametrize("version", [VERSION, "0.2.1"])
+def test_download_reads_the_exact_selected_artifact_id_without_a_name_based_or_write_command(origin, tmp_path, monkeypatch, version):
     run, item = origin
+    artifact = make_artifact(tmp_path, version)
+    if version == "0.2.1":
+        run["run_attempt"] = 1
+        candidate, _, _ = bind_llama(artifact["base"])
+        rebind_original(artifact["base"], candidate)
     archive = tmp_path / "api-download.zip"
     with zipfile.ZipFile(archive, "w") as zipped:
         for file in artifact["base"].rglob("*"):
@@ -328,7 +341,7 @@ def test_download_reads_the_exact_selected_artifact_id_without_a_name_based_or_w
     item["digest"] = "sha256:" + sha(content)
     project = tmp_path / "project"
     (project / "desktop").mkdir(parents=True)
-    (project / "desktop/package.json").write_bytes(json_bytes({"version": VERSION}))
+    (project / "desktop/package.json").write_bytes(json_bytes({"version": version}))
     baseline = {key: artifact["baseline"][key] for key in ("schemaVersion", "targetVersion", "prior")}
     (project / "desktop/upgrade-baseline.json").write_bytes(json_bytes(baseline))
     endpoints = []
@@ -353,6 +366,14 @@ def test_download_reads_the_exact_selected_artifact_id_without_a_name_based_or_w
     assert commands == [["gh", "api", "repos/Eysn0130/FundsTrace/actions/artifacts/456/zip"]]
     assert checks.read_json(source_root / "source.json")["artifactId"] == 456
     assert (source_root / "artifact/windows-candidate.json").read_bytes() == (artifact["base"] / "windows-candidate.json").read_bytes()
+    if version == "0.2.1":
+        assert checks.read_json(source_root / "source.json")["sourceAttempt"] == "1"
+        run["run_attempt"] = 2
+        retry = tmp_path / "retry"
+        monkeypatch.setattr(sys, "argv", [str(retry) if arg == str(source_root) else arg for arg in sys.argv])
+        with pytest.raises(ValueError, match="Lifecycle identity differs"):
+            checks.main()
+        assert not (retry / "source.json").exists()
 
 
 @pytest.mark.parametrize("field,wrong", [
@@ -692,7 +713,10 @@ def current_lifecycle(tmp_path):
     rebind_original(artifact["base"], candidate)
     source = verify(artifact, "0.2.1")
     root = tmp_path / "recheck"
-    reports = current_reports(artifact["baseline"], artifact["sha"], artifact["bytes"], source["nativeManifestSha256"])
+    source.update(sourceRun="123", sourceAttempt="1", sourceCommit=COMMIT,
+                  testRun="999", testAttempt="2", testCommit=COMMIT)
+    reports = current_reports(artifact["baseline"], artifact["sha"], artifact["bytes"],
+                              source["nativeManifestSha256"], run="999", attempt="2")
     for name, raw in reports.items():
         (root / name).parent.mkdir(exist_ok=True, parents=True)
         (root / name).write_bytes(raw)
@@ -723,23 +747,25 @@ def test_current_recheck_requires_every_upgrade_proof(current_lifecycle, account
 @pytest.fixture
 def receipt_command(current_lifecycle, monkeypatch):
     root, source = current_lifecycle
+    source = {key: value for key, value in source.items() if not key.startswith("test")}
     source.update(source=checks.SOURCE_KIND, rebuilt=False, sourceRun="123", sourceCommit=COMMIT,
                   artifactId=456, artifactName="fundstrace-windows-x64-candidate-123")
     source_file = root.parent / "source.json"
     output = root.parent / "receipt.json"
     monkeypatch.setattr(sys, "argv", ["candidate_recheck.py", "receipt", "--source", str(source_file),
-        "--report-root", str(root), "--commit", COMMIT, "--test-run", "999", "--output", str(output)])
+        "--report-root", str(root), "--commit", COMMIT, "--test-run", "999", "--test-attempt", "2", "--output", str(output)])
     checks.write_json(source_file, source)
     preparation = {key: source[key] for key in (
-        "source", "rebuilt", "sourceCommit", "sourceRun", "artifactId", "artifactName", "targetVersion",
+        "source", "rebuilt", "sourceCommit", "sourceRun", "sourceAttempt", "artifactId", "artifactName", "targetVersion",
         "targetSha256", "targetBytes", "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")}
-    preparation.update(status="passed", schemaVersion=1, testCommit=COMMIT, testRun="999",
+    preparation.update(status="passed", schemaVersion=1, testCommit=COMMIT, testRun="999", testAttempt="2",
                        extractedApplicationSha256=sha(b"MZ synthetic installed EXE"))
     checks.write_json(root / "preparation.json", preparation)
     return root, source, output
 
 
 @pytest.mark.parametrize("key,wrong", [
+    ("testAttempt", "1"), ("sourceAttempt", "2"),
     ("artifactId", 999), ("sourceRun", "555"), ("testRun", "555"), ("testCommit", "b" * 40),
     ("rebuilt", 0), ("targetSha256", "c" * 64), ("extractedApplicationSha256", "f" * 64),
     ("originalChecksumsSha256", "1" * 64), ("upgradeBaseline", None), ("failedCheck", "installerIcon"),
@@ -769,7 +795,48 @@ def test_current_receipt_cannot_drop_account_reports_or_rebind_recovery(receipt_
     candidate["importRecoveryReportSha256"] = "f" * 64
     rebind_original(base, candidate)
     with pytest.raises(ValueError, match="digest differs: native-import-recovery"):
-        checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"])
+        checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"],
+                               origin=source)
+
+
+def test_receipt_rejects_replays_but_accepts_identical_results_from_the_new_attempt(receipt_command):
+    root, source, output = receipt_command
+    original = Path(source["evidenceRoot"])
+    files = sorted(checks.CURRENT_RECEIPT_FILES - {"preparation.json"})
+    previous = {name: (original / name).read_bytes() for name in files}
+    current = {name: (root / name).read_bytes() for name in files}
+    assert len(files) == 15
+    for name in files:
+        a, b = json.loads(previous[name]), json.loads(current[name])
+        assert a.pop("lifecycle") != b.pop("lifecycle")
+        assert a == b
+
+    def reject(replacements):
+        for name, data in replacements.items():
+            (root / name).write_bytes(data)
+        with pytest.raises(ValueError, match="Lifecycle identity differs"):
+            checks.main()
+        assert not output.exists()
+        for name in replacements:
+            (root / name).write_bytes(current[name])
+
+    reject(previous)
+    for name in files:
+        reject({name: previous[name]})
+    reject({"standard-user/" + name: current[name] for name in files if "/" not in name})
+    reject({"standard-user/standard-user-environment.json": current["fresh-standard-user/standard-user-environment.json"]})
+    # Reruns keep the same commit, installer, run ID and roles. Only the attempt differs.
+    stale = {}
+    for name, data in current.items():
+        record = json.loads(data)
+        record["lifecycle"]["testAttempt"] = "1"
+        stale[name] = json_bytes(record)
+    reject(stale)
+    checks.main()
+    receipt = checks.read_json(output)
+    assert (receipt["sourceRun"], receipt["sourceAttempt"], receipt["testRun"], receipt["testAttempt"]) == (
+        "123", "1", "999", "2")
+    assert all(receipt["reports"][name]["sha256"] == sha(data) for name, data in current.items())
 
 
 @pytest.mark.parametrize("account", ["", "standard-user", "fresh-standard-user"])
@@ -844,6 +911,11 @@ def change_report(report, field, value):
 
 
 UPGRADE_FAULTS = [
+    ("", "native-installer-smoke.json", "lifecycle.testCommit", "b" * 40),
+    ("standard-user", "native-installed-app-smoke.json", "lifecycle.accountRole", "main"),
+    ("", "native-import-recovery-smoke.json", "lifecycle.targetSha256", "f" * 64),
+    ("standard-user", "standard-user-environment.json", "lifecycle.testRun", "4321"),
+    ("standard-user", "compatibility.json", "lifecycle.testAttempt", True),
     ("standard-user", "native-installed-app-smoke.json", "startup.agent.input-ready", None),
     ("", "native-installed-app-smoke.json", "startup.agent.session-bound", 3300),
     ("", "native-installed-app-smoke.json", "startup.agent.workbench-ready", 3501),
@@ -874,6 +946,9 @@ UPGRADE_FAULTS = [
           "uninstallRegistrationRemoved", "installedExecutableRemoved", "reviewTracesRemoved")],
 ]
 FRESH_FAULTS = [
+    ("fresh-standard-user", "installed-formats-smoke.json", "lifecycle", None),
+    ("fresh-standard-user", "fresh-startup-smoke.json", "lifecycle.accountRole", "standard-user"),
+    ("fresh-standard-user", "compatibility.json", "lifecycle.testRun", "4321"),
     *[("fresh-standard-user", "installed-formats-smoke.json", key, wrong) for key, wrong in (
         ("backendManifestSha256", "0" * 64), ("backendExecutableSha256", "e" * 64),
         ("cases.0.effectiveAmountTotals.0.amount", "1025.48"), ("cases.0.rawAmountTotals.1.currency", "CNY"),
@@ -949,6 +1024,9 @@ def test_current_receipt_rechecks_both_original_and_new_reports(receipt_command,
     assert checks.read_json(output)["reports"][path.relative_to(root).as_posix()]["sha256"] == sha(original)
 
     base = Path(source["evidenceRoot"])
+    # Mutate the source independently. A copied recheck identity would hide regressions in the other checks.
+    report = checks.read_json(base / account / name)
+    change_report(report, field, value)
     (base / account / name).write_bytes(json_bytes(report))
     candidate = checks.read_json(base / "windows-candidate.json")
     candidate.update(installerReportSha256=checks.digest(base / "native-installer-smoke.json"),
@@ -958,7 +1036,8 @@ def test_current_receipt_rechecks_both_original_and_new_reports(receipt_command,
                      freshUserCompatibilitySha256=checks.digest(base / "fresh-standard-user/compatibility.json"))
     rebind_original(base, candidate)
     with pytest.raises(ValueError):
-        checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"])
+        checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"],
+                               origin=source)
 
 
 @pytest.fixture
@@ -966,7 +1045,7 @@ def published_upgrade(current_lifecycle):
     root, source = current_lifecycle
     inputs = {key: source[key] for key in ("upgradeBaseline", "targetVersion", "targetSha256", "targetBytes")}
     inputs.update(source="published GitHub Release installer", rebuilt=False, productionInAppUpdate=True,
-                  targetReleaseTag="v0.2.1", testCommit=COMMIT)
+                  targetReleaseTag="v0.2.1", testCommit=COMMIT, testRun="999", testAttempt="2")
     checks.write_json(root / "published-upgrade-inputs.json", inputs)
     for folder in (root, root / "standard-user"):
         path = folder / "native-installer-smoke.json"
@@ -976,7 +1055,7 @@ def published_upgrade(current_lifecycle):
         installer["productionUpdateClose"] = dict.fromkeys((*CLOSE_FLAGS, "sameWindowsSession"), True)
         path.write_bytes(json_bytes(installer))
         checks.write_json(folder / "native-prior-presentation-baseline.json", {
-            **APP_OK, "presentationBaseline": installer["priorUiPresentationBaseline"],
+            **APP_OK, "lifecycle": installer["lifecycle"], "presentationBaseline": installer["priorUiPresentationBaseline"],
             "priorCheckpointSha256": "4" * 64, "checks": dict.fromkeys((
                 "priorCaseSelected", "priorPresentationStartupCompleted", "priorPresentationPreferencesBefore",
                 "priorPresentationNativeUserResize", "priorPresentationWindowPersisted", "priorPresentationNativeCaptionClose",
@@ -984,7 +1063,7 @@ def published_upgrade(current_lifecycle):
                 "priorPresentationNoPageExceptions"), True)})
         attempts = [dict(phase="ready", durationMs=1250, errorCode=None)]
         checks.write_json(folder / "native-production-update.json", {
-            **APP_OK, "priorCheckpointSha256": "5" * 64,
+            **APP_OK, "lifecycle": installer["lifecycle"], "priorCheckpointSha256": "5" * 64,
             "productionUpdateObservations": {"downloadAttempts": attempts},
             "checks": dict.fromkeys(("priorCaseSelected", "installedProductionUpdateConfiguration",
                 "installedProductionUpgradePreferencesBefore", "installedProductionUpdateAvailable",
@@ -1036,7 +1115,7 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
             path.write_bytes(json_bytes(installer))
     args = ["candidate_recheck.py", "verify-published", "--project-root", str(project),
             "--report-root", str(root), "--commit", COMMIT, "--sha256", digest, "--bytes", str(size),
-            "--mode", "in-app" if in_app else "overwrite"]
+            "--test-run", "999", "--test-attempt", "2", "--mode", "in-app" if in_app else "overwrite"]
     monkeypatch.setattr(sys, "argv", args)
     checks.main()
     for account, name, field, value in UPGRADE_FAULTS:
@@ -1055,7 +1134,8 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
         with pytest.raises(ValueError):
             checks.main()
         file.write_bytes(original)
-    for key, wrong in (("testCommit", "b" * 40), ("schemaVersion", True), ("productionInAppUpdate", not in_app)):
+    for key, wrong in (("testCommit", "b" * 40), ("testRun", "123"), ("testAttempt", "1"),
+                       ("schemaVersion", True), ("productionInAppUpdate", not in_app)):
         inputs.write_bytes(json_bytes({**record, key: wrong}))
         with pytest.raises(ValueError):
             checks.main()
@@ -1070,6 +1150,13 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
             checks.main()
         report.write_bytes(original)
     if in_app:
+        for name in ("native-prior-presentation-baseline.json", "native-production-update.json"):
+            other = root / "standard-user" / name
+            original = other.read_bytes()
+            other.write_bytes((root / name).read_bytes())
+            with pytest.raises(ValueError, match="Lifecycle identity differs"):
+                checks.main()
+            other.write_bytes(original)
         # The accounts may agree on a digest that belongs to neither tested executable.
         for folder in (root, root / "standard-user"):
             report = folder / "native-production-update.json"
