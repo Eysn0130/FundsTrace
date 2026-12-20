@@ -37,7 +37,8 @@ _CN_HOLDER = r"(?:个人|单位|机构|企业|公司|法人|自然人|主体)"
 _EN_HOLDER = r"(?:individual|company|corporate|organi[sz]ation|person|business)"
 _HOLDER = re.compile(rf"{_CN_HOLDER}|{_EN_HOLDER}")
 _BUSINESS_SUBJECTS = frozenset(
-    label for field in ("channel", "currency", "summary", "balance") for label in table_import._ALIASES[field])
+    label for field in ("channel", "currency", "summary", "balance") for label in table_import._ALIASES[field]
+) | {"产品", "product"}
 
 
 def _name_scope(note):
@@ -46,12 +47,17 @@ def _name_scope(note):
     return note[0]
 
 
+# Match a name owned by the party. Possession can attach to the party,
+# a qualified holder or the name attribute. A new subject (e.g. a product
+# or channel) breaks the relation even when the heading starts with a party.
+_CN_PARTY = (r"(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
+             r"|^单位|[收付]单位|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])")
+_CN_QUALIFIERS = rf"(?:(?:或|及|和|的|之)?(?:{_CN_HOLDER}|中文|英文|中英文|法定|登记|注册))*"
+_CN_NAME = r"(?:名称|全称|全名|名字|名)"
 _EN_PARTY = r"(?:payer|payee|customer|counterparty|cpty|sender|recipient|beneficiary|(?:account|card)?holder)"
 _EN_QUALIFIERS = rf"(?:(?:or|and)?(?:{_EN_HOLDER}|legal|registered|english|chinese|full))*"
 _PARTY_NAME = re.compile(
-    r"(?:本端|本方|本人|我方|对端|对方|对手方?|交易方|查询对象|开户人?|客户|企业|公司|商户|法人"
-    r"|^单位|[收付]单位|[收付汇]款[人方]?|[收付]方|[汇转][入出][人方])"
-    rf"(?:(?:或|及|和)?(?:{_CN_HOLDER}|中文|英文|中英文|法定|登记|注册))*(?:名称|全称|全名|名字|名)"
+    rf"{_CN_PARTY}{_CN_QUALIFIERS}[的之]?{_CN_NAME}"
     rf"|{_EN_PARTY}s?{_EN_QUALIFIERS}name"
     rf"|nameof(?:the)?{_EN_QUALIFIERS}{_EN_PARTY}")
 

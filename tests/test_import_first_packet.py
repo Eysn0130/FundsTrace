@@ -17,6 +17,7 @@ _COMPOUND_NAMES = [pytest.param("收款人（单位）全称", id="payee-unit"),
                    pytest.param("收款人（单位或个人）全称", id="joint-holder"),
                    pytest.param("Name of Beneficiary", id="reverse-holder"),
                    pytest.param("收款人（单位或个人）法定全称", id="legal-holder"),
+                   pytest.param("收款人（单位或个人）的法定全称", id="possessive-holder"),
                    pytest.param("Beneficiary (Individual or Organization) Name", id="qualified-holder")]
 
 
@@ -96,7 +97,8 @@ def test_identity_variants_stay_out_of_the_packet_and_review_grant():
               "Full Name of the Payer", "NAME_OF_ACCOUNT_HOLDER", "Recipient (Individual or Company) Name",
               "付款人【个人或企业】法定中文名称", "收款方（自然人或法人）登记全名",
               "付款方（个人或单位）注册全称", "收款人（境内外主体）法定全称",
-              "Payer [Business or Individual] Legal Name", "Full Name of the Recipient (Person or Organisation)"]
+              "Payer [Business or Individual] Legal Name", "Full Name of the Recipient (Person or Organisation)",
+              "付款方【企业或个人】之登记名称", "对方单位或个人的中文全名"]
     columns = [import_columns.Column(1, "标记", ("J",), None)]
     columns.extend(import_columns.Column(i, label, ("SYN-private",), None) for i, label in enumerate(labels, 2))
     packet = import_queue._question(1, columns, ("direction",), 1, [2])
@@ -269,6 +271,8 @@ def test_contact_device_and_institution_columns_are_outside_both_grants(heading)
                                      "客户附言", "收款人渠道名称", "Name of Payment Channel", "Beneficiary Bank Fee",
                                      "收款人（单位或个人）付款渠道名称", "收款人（渠道）名称",
                                      "客户（产品）名称", "Beneficiary (Product) Name",
+                                     "收款人（单位或个人）的付款渠道名称", "客户的产品名称", "客户的附言",
+                                     pytest.param("客户（个人产品）的名称", id="qualified-product"),
                                      "Beneficiary (Payment Channel) Name", "Beneficiary (Individual) Channel Name"])
 def test_business_context_is_not_filtered_as_identity(heading):
     assert not import_identity.private(heading)
@@ -384,8 +388,9 @@ def test_corrupt_column_procedure_does_not_send_investigation(client, make_case,
 
 @pytest.mark.parametrize("cn,en", [("收款人（单位）全称", "Beneficiary Name"),
                                    ("收款人（单位或个人）全称", "Name of Beneficiary"),
-                                   ("收款人（单位或个人）法定全称", "Beneficiary (Individual or Organization) Name")],
-                         ids=["original", "joint-reverse", "legal-qualified"])
+                                   ("收款人（单位或个人）法定全称", "Beneficiary (Individual or Organization) Name"),
+                                   ("收款人（单位或个人）的法定全称", "Beneficiary (Individual or Organization) Name")],
+                         ids=["original", "joint-reverse", "legal-qualified", "possessive-holder"])
 def test_compound_names_are_absent_from_both_native_packets_and_review_turns(client, make_case, runtime, cn, en):
     from test_official_review_transport import _model, _reply
 
@@ -408,3 +413,17 @@ def test_compound_names_are_absent_from_both_native_packets_and_review_turns(cli
         for packet in [*first.raw, *second.raw, *seen.raw]:
             body = json.dumps(json.loads(packet), ensure_ascii=False)
             assert all(word not in body for word in (cn, en, "SYN-CN-", "SYN-EN-"))
+
+
+def test_a_holders_name_is_never_a_direction_question_even_with_binary_values(client, make_case, models):
+    from test_decisions_import_queue import NO_DIRECTION
+
+    seen, rule = models
+    rule["answer"] = lambda *_: ("direction", .97)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION.replace("标记".encode(), "收款人（单位或个人）的法定全称".encode()))
+    assert import_queue.settle(client.app, 10)
+    result = staged(client, case, view).raise_for_status().json()
+    assert not seen and not result["decisions"]
+    assert not any(q.get("column") == 3 for q in result["questions"])
+    assert "direction" not in view["mapping"]

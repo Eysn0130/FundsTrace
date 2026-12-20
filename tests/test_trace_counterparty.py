@@ -361,6 +361,8 @@ _GROUPED_A = " ".join(A[i:i+4] for i in range(0, len(A), 4))
     pytest.param("转账给 " + _GROUPED_A + "20元零1分", None, id="mixed-transfer"),
     pytest.param(None, _GROUPED_A + "20元零1分", id="mixed-ledger"),
     pytest.param(None, _GROUPED_A + " 20元零1分", id="mixed-separated"),
+    pytest.param(None, _GROUPED_A + "20块零1分", id="compound-ledger"),
+    pytest.param("转账给 " + _GROUPED_A + "20块零1分", None, id="compound-transfer"),
 ])
 def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, written):
     cid, anchor, _ = _book(client, make_case, remarks=memo)
@@ -391,6 +393,7 @@ def test_role_requires_unambiguous_number_boundaries(client, make_case, memo, wr
                                                if group == "end"}
             else:
                 assert not evidence_trace.number_places(cid, prefix).numbers["places"]
+                assert result["source_id"] not in {p[0] for p, _ in evidence_trace.number_occurrences(cid, A)}
             assert not evidence_trace.number_places(cid, A + "20").numbers["places"]
             gap = rows_by(client, cid)[A, "", "20.01"]
             [record] = evidence_pair.load(cid, [gap], neighbours=False).records
@@ -414,3 +417,18 @@ def test_amount_components_never_extend_an_account_in_number_lookups(client, mak
     assert (evidence_trace.number_places(cid, C).numbers["as_text"],
             evidence_trace.number_places(cid, C + "20").numbers["places"],
             result["source_id"] in seen) == (1, 0, True)
+
+
+def test_number_places_uses_the_asked_rows_aliases_for_composite_cells(client, make_case):
+    # A longer number is written independently in the question. Another
+    # book's composite cell does not establish a second occurrence of it.
+    cid, anchor, _ = _book(client, make_case, "转账给 " + A + "20")
+    raw = statement(E, ("2026-04-30 13:00:00", _GROUPED_A + "20块", "进", "2.01"))
+    source = imported(client, cid, raw, "peer.csv")["result"]["source_id"]
+    prepared = role.prepare(cid, anchor, analysis_snapshot.revision(cid))
+    assert not prepared.reason
+    # Withholding a location must not remove the source from rechecks.
+    assert source in {item[0] for item in prepared.sources}
+    found = evidence_trace.COUNTERPARTY_TOOLS["number_places"].run(prepared.scope, {})
+    assert (found.numbers["as_text"], found.numbers["as_end"]) == (1, 0)
+    assert source not in {place[0] for place in found.cited}
