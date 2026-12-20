@@ -813,7 +813,7 @@ def _time_reading(case_id, account, currency, start, end, *, after):
 
 
 def _clock_runs(rows):
-    """Split a single table area only at a missing or broken clock/balance link."""
+    """Split one ledger only at a missing or broken clock/balance link."""
     from .principal_ledger import units
 
     run = []
@@ -876,61 +876,50 @@ def _alternate_runs(book, numbers):
 
 
 def _bridge_conflicts(case_id, groups, affected):
-    """Bring the blank positions back only in the books with a real sequence inversion."""
+    """Project each disputed declaration onto the complete ledger by observation ID.
+
+    A duplicate excerpt may contain only numbered rows. The unnumbered
+    bridges can belong to other files, including the original statement.
+    Read each effective observation once, before any event or mirror folds.
+    """
     from . import db
 
-    sources = sorted({key[0] for key in groups})
-    if not sources:
+    if not groups:
         return
-    books = defaultdict(dict)
-    scopes = {key[:-1] for key in groups}
-    # Some explicit-event tables have no source_ledger_evidence. Use
-    # the same physical header boundaries as case-package validation:
-    # the first header is omitted and later ones are journal rows.
-    for row in db.q_raw("""with positions as (
-            select case_id,source_id,member_path,record_no,source_row,reason_code,disposition,
-                   lag(source_row,1,0) over(partition by source_id,member_path order by record_no) as prior
-            from import_records where case_id=? and source_id in (select unnest(?::varchar[]))),
-        placed as (
-            select *,max(case when reason_code='repeated_header' then source_row
-                              when source_row=prior+2 then source_row-1 end)
-                     over(partition by source_id,member_path order by record_no)::varchar area
-            from positions)
-        select r.source_id,r.member_path,r.area,f.id,f.trade_time,f.trade_time_utc,f.balance,
+    accounts, currencies = zip(*groups)
+    books = defaultdict(list)
+    for row in db.q_raw(f"""with wanted as (
+            select unnest(?::varchar[]) own_account, unnest(?::varchar[]) currency)
+        select f.id,f.trade_time,f.trade_time_utc,f.balance,
                case when f.self_account=f.payee_account then f.amount
                     when f.self_account=f.payer_account then -f.amount end movement,
-               coalesce(o.entity_id,f.self_account) own_account,f.currency
-        from placed r join flow_sources fs
-          on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
-        join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+               w.own_account,w.currency
+        from {db.case_source_flows(case_id)} f
         left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
-        where r.area is not null and r.disposition in ('imported','duplicate') order by coalesce(f.trade_time_utc,f.trade_time)""", [case_id, sources]):
-        scope = row["source_id"], row["member_path"], row["area"], row["own_account"], row["currency"]
-        if scope in scopes:
-            moment = clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None)
-            books[scope][row["id"]] = (row["id"], moment, row["movement"], row["balance"])
-    for key, group in groups.items():
-        numbers = {flow_id: n for n, flow_id, _, _ in group}
-        rows = list(books[key[:-1]].values())
-        if len(rows) <= len(numbers):
-            continue
-        for run in _clock_runs(rows):
+        join wanted w on w.own_account=coalesce(o.entity_id,f.self_account) and w.currency=f.currency
+        order by coalesce(f.trade_time_utc,f.trade_time)""", [accounts, currencies]):
+        moment = clock(row["trade_time_utc"] or row["trade_time"], row["trade_time_utc"] is not None)
+        books[row["own_account"], row["currency"]].append((row["id"], moment, row["movement"], row["balance"]))
+    for ledger, declarations in groups.items():
+        for run in _clock_runs(books[ledger]):
             if len(run) < 3:
                 continue
-            for path in _alternate_runs(run, numbers):
-                if path is None:
-                    for fid, *_ in run:
-                        affected[fid].append(None)
-                    break
-                # These are positions in a possible reading, not new
-                # declarations. Only moved postings can invalidate a cut.
-                alternative = [(pos, *run[j][:3]) for pos, j in enumerate(path)]
-                for pos, j in enumerate(path):
-                    if pos != j:
-                        affected[run[j][0]].append(alternative)
+            # Sharing a ledger supplies possible bridges, never a common rank.
+            for numbers in declarations:
+                for path in _alternate_runs(run, numbers):
+                    if path is None:
+                        for fid, *_ in run:
+                            affected[fid].append(None)
+                        break
+                    # These are positions in a possible reading, not new
+                    # declarations. Only moved postings can invalidate a cut.
+                    alternative = [(pos, *run[j][:3]) for pos, j in enumerate(path)]
+                    for pos, j in enumerate(path):
+                        if pos != j:
+                            affected[run[j][0]].append(alternative)
 
 
-def _order_conflicts(case_id, sources):
+def _order_conflicts(case_id):
     """Check every numbered posting, including those outside the requested time interval.
 
     A clock window can exclude a movement only if its position relative to
@@ -941,10 +930,15 @@ def _order_conflicts(case_id, sources):
     from . import db, event_resolution, ledger_navigation, time_precision
 
     field = event_resolution.LEDGER_FIELD
-    records = db.q_raw(f"""with numbered as (
+    profiles = sorted(event_resolution.PROFILES | event_resolution.POSTING_ORDER_PROFILES)
+    records = db.q_raw(f"""with active_sources as (
+            select s.source_id from import_sources s join evidence_sources b
+              on b.case_id=s.case_id and b.source_id=s.source_id and b.active
+            where s.case_id=? and s.parser_version in (select unnest(?::varchar[]))),
+        numbered as (
             select case_id,source_id,member_path,record_no,
                    json_extract_string(details_json,'$.{field}') evidence
-            from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+            from import_records where case_id=? and source_id in (select source_id from active_sources)
               and disposition in ('imported','duplicate') and details_json like '%"{field}"%')
         select r.source_id,r.member_path,r.evidence,f.id,f.trade_time,f.trade_time_utc,
                case when f.self_account=f.payee_account then f.amount
@@ -954,14 +948,15 @@ def _order_conflicts(case_id, sources):
           on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
         join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
         left join resolved_endpoints o on o.case_id=f.case_id and o.flow_id=f.id and o.role='self'
-        where r.evidence is not null""", [case_id, sources])
+        where json_extract_string(r.evidence,'$.posting_scope') <> ''""", [case_id, profiles, case_id])
     groups = defaultdict(list)
     stamps = {}
     for row in records:
         note = event_resolution.validate_ledger(row["evidence"])
         if not note["posting_scope"] or not row["own_account"]:
             continue
-        key = (row["source_id"], row["member_path"], note["posting_scope"], row["own_account"], row["currency"])
+        ledger = row["own_account"], row["currency"]
+        key = (ledger, row["source_id"], row["member_path"], note["posting_scope"])
         stamp = row["trade_time_utc"] or row["trade_time"]
         for column, number in event_resolution.posting_numbers(note).items():
             groups[*key, column].append((number, row["id"], clock(stamp, row["trade_time_utc"] is not None),
@@ -969,7 +964,7 @@ def _order_conflicts(case_id, sources):
         stamps[row["id"]] = stamp
     minutes = time_precision.whole_minutes(case_id, stamps)
     affected = defaultdict(list)
-    partial = {}
+    partial = defaultdict(list)
     seen = set()
     for scope, group in groups.items():
         conflicts = set()
@@ -1007,7 +1002,9 @@ def _order_conflicts(case_id, sources):
         for key in conflicts:
             affected[key].append(group)
         if conflicts:
-            partial[scope] = group
+            # Each map constrains only the observations that co-occurred
+            # in this source, member, area and physical column.
+            partial[scope[0]].append({flow_id: n for n, flow_id, _, _ in group})
     _bridge_conflicts(case_id, partial, affected)
     return affected
 
@@ -1015,13 +1012,13 @@ def _order_conflicts(case_id, sources):
 def checked_orders(case_id, declared):
     """Attach only counterevidence here. Never authorize comparing different books."""
     from . import db
-    sources = sorted({source for note in declared.values() if not note.get("order_basis")
-                      for source in note["source_ids"]})
-    if not sources:
+    if not declared:
         return declared
+    # Neither endpoint of a displaced payment need occur in the excerpt.
+    # Index active declarations once per revision, not by the window's sources.
     state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
-    conflicts = _cached(case_id, state[0]["revision"] if state else None, ("orders", tuple(sources)),
-                        lambda: _order_conflicts(case_id, sources))
+    conflicts = _cached(case_id, state[0]["revision"] if state else None, "orders",
+                        lambda: _order_conflicts(case_id))
     # These references are local to proof evaluation. Never add original
     # rows to the public ledger metadata or to a stored decision.
     return {key: {**note, "disputed_books": conflicts[int(key)]} if int(key) in conflicts else note
