@@ -104,3 +104,45 @@ def test_a_stale_case_cannot_block_the_current_case_or_erase_a_judgment(client, 
     after = graph(client, cid)
     assert not after["trace_stale"] and after["tracked_ids"] == before["tracked_ids"]
     _usable(client, cid, after, 2)
+
+
+@pytest.mark.parametrize("shape", ["raw", "g6"])
+@pytest.mark.usefixtures("former_amount_sign_reading")
+def test_a_source_only_edge_must_belong_to_this_live_canvas(client, make_case, shape):
+    from test_source_ledger import imported as ledger
+    from test_canvas_management import create_canvas
+
+    cid, _, _ = ledger(client, make_case)
+    items = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()["rows"]
+    [negative] = [int(row["id"]) for row in items if row["amount"] == "-5.00"]
+    client.post("/api/track", json={"case_id": cid, "flow_ids": [negative]}).raise_for_status()
+    current = graph(client, cid)
+    [edge] = current["edges"]
+    assert edge["kind"] == "source_ledger" and list(map(int, edge["ids"])) == [negative]
+    if shape == "g6":
+        edge = {"source": edge["source"], "target": edge["target"],
+                "data": {key: edge[key] for key in ("kind", "ids", "source_ledger", "source_ledger_label")}}
+
+    def export(case, canvas, view, relation=edge):
+        body = raw_graph_snapshot(case, {**view, "nodes": current["nodes"]}, [relation])
+        if canvas is None:
+            del body["canvas_id"]
+        else:
+            body["canvas_id"] = canvas
+        return client.post("/api/export/graph.html", json=body)
+
+    live = export(cid, 0, current).raise_for_status()
+    [shown] = models_handed_to_g6(live.text)["edges"]
+    assert shown["data"]["source_ledger"]["records"][0]["amount"] == "-5.00"
+    assert export(cid, None, current).status_code == 200
+    assert export(cid, 0, current, {**edge, "source": edge["target"], "target": edge["source"]}).status_code == 409
+    empty = create_canvas(client, cid, "SYN empty")
+    other = make_case("SYN another")
+    assert export(cid, empty, current).status_code == 409
+    assert export(other, 0, graph(client, other)).status_code == 409
+    client.request("DELETE", "/api/track", json={"case_id": cid, "flow_ids": [negative]}).raise_for_status()
+    assert graph(client, cid)["analysis_revision"] == current["analysis_revision"]
+    assert export(cid, 0, current).status_code == 409
+    assert export(cid, None, current).status_code == 409
+    edge.get("data", edge)["ids"] = []
+    assert export(cid, 0, current).status_code == 409  # the source record itself remains visible

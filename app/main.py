@@ -2424,7 +2424,7 @@ def export_graph_html(body: GraphHtmlIn):
     nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
                                  _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
-                                 membership=body.membership_digest)
+                                 membership=body.membership_digest, edges=edges)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -2750,7 +2750,42 @@ def _snapshot_flow_ids(edges):
     return sorted(found)
 
 
-def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
+def _check_snapshot_edges(case_id, canvas_id, edges):
+    """Every displayed observation must belong to this relation, even when it contributes no money."""
+    refs = set()
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) else None
+        if not isinstance(data, dict):
+            continue
+        source, target = edge.get("source"), edge.get("target")
+        values = data.get("ids")
+        ids = {_record_id(v) for v in values} if isinstance(values, list) else set()
+        ledger = data.get("source_ledger")
+        if isinstance(ledger, dict) and isinstance(ledger.get("records"), list):
+            ids.update(_record_id(row.get("id")) for row in ledger["records"] if isinstance(row, dict))
+        ids.discard(None)
+        if ids:
+            if not isinstance(source, str) or not isinstance(target, str):
+                raise HTTPException(409, "图谱关系的端点已变化，请刷新画布后再导出")
+            refs.update((i, source, target) for i in ids)
+    if not refs:
+        return
+    # One lookup of the exact visible subset, including source postings
+    # excluded from the ordinary financial projection and same-pair note.
+    ids, sources, targets = map(list, zip(*refs))
+    [row] = db.q_raw("""with shown as (
+                select unnest(?::bigint[]) id, unnest(?::varchar[]) src, unnest(?::varchar[]) dst)
+            select count(*) n from shown s
+            where exists (select 1 from tracked_flows t join effective_visible_flows f
+                on f.case_id=t.case_id and f.id=t.flow_id
+                where t.case_id=? and t.canvas_id=? and t.flow_id=s.id
+                  and f.payer_account=s.src and f.payee_account=s.dst)""",
+                     [ids, sources, targets, case_id, canvas_id])
+    if row["n"] != len(refs):
+        raise HTTPException(409, "图谱含当前画布范围外的关系，请刷新画布后再导出")
+
+
+def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None, *, edges=None):
     """Refuse an export whose displayed canvas gained or lost records since.
 
     Tracking on a canvas does not move the case's analysis revision; the digest
@@ -2765,20 +2800,23 @@ def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None):
         raise HTTPException(409, "追踪结果待更新，请在画布更新后重新导出")
     if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
         raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
-    if canvas_id is not None and flow_ids:
+    # Older case-bound snapshots omit canvas_id when they show the default canvas.
+    if edges is not None:
+        _check_snapshot_edges(case_id, canvas_id or 0, edges)
+    elif flow_ids:
         # A refresh can retract a relation without changing the case revision.
         # Legacy clients send only the visible IDs, and a filtered picture
         # legitimately contains a subset. Check each named record in one read.
         ids = sorted(set(flow_ids))
-        [row] = db.q_raw("""select count(*) n from tracked_flows t join effective_flows f
+        [row] = db.q_raw("""select count(*) n from tracked_flows t join effective_visible_flows f
                              on f.case_id=t.case_id and f.id=t.flow_id
                              where t.case_id=? and t.canvas_id=? and t.flow_id in (select unnest(?::bigint[]))""",
-                         [case_id, canvas_id, ids])
+                         [case_id, canvas_id or 0, ids])
         if row["n"] != len(ids):
             raise HTTPException(409, "图谱含当前画布范围外的流水，请刷新画布后再导出")
 
 
-def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
+def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None, edges=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2792,7 +2830,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
-        _check_canvas_membership(case_id, canvas_id, membership, flow_ids)
+        _check_canvas_membership(case_id, canvas_id, membership, flow_ids, edges=edges)
         if not note:
             return ""
         # Two-ledger groups, then same-side groups (D8): both still counted as
