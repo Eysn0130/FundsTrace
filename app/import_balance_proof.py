@@ -9,10 +9,10 @@ region's columns are decided only where exactly one combination closes:
   balance ± movement = balance``, in exact decimals with no tolerance; a row
   whose balance is blank carries its movement to the next written balance;
 - the rows close in physical order or in its reverse, not both;
-- each actual own-account and currency segment closes on its own;
-- where a transaction time column is decided, the times never run against the
-  chain's order; where the chain alone would decide both an income and an
-  expense column, the times must also move forward somewhere (advisor ruling
+- each actual own-account, card and currency segment closes on its own;
+- the final reader's transaction times must be comparable and their source
+  intervals must follow the chain's order; where the chain alone would decide
+  both an income and an expense column, the times must also move forward (advisor ruling
   2026-12-17: a balance before the posting read in reverse with income and
   expense swapped is the same equation as the true reading);
 - at least ``MIN_STEPS`` closing steps, ``MIN_AMOUNTS`` distinct amounts, and
@@ -24,13 +24,15 @@ The functions here are pure: the caller reads the cells, excludes non-book
 balance columns (可用余额 ...) and records the result; nothing is written here.
 """
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from decimal import Decimal, localcontext
+from itertools import pairwise
 from typing import NamedTuple
 
 from . import balance_chain
 
-# v1 attached blanks to the next physical row even when the book ran backwards.
-POLICY = "import-balance-proof-v2"
+# v2 could pool cards and compare wall clocks across offsets. Reprove old choices.
+POLICY = "import-balance-proof-v3"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 
@@ -56,6 +58,12 @@ class Proof(NamedTuple):
     rows: int
     amounts: int
     order: str
+
+
+class PostingTime(NamedTuple):
+    basis: str
+    start: datetime
+    end: datetime
 
 
 def _as_read(value):
@@ -119,15 +127,19 @@ def _segment(rows, combination, money, direction):
 
 
 def _clock(rows, order, when):
-    """Whether the times follow the chain's order: True where they move forward
-    somewhere and never back, False where they run back, None where they cannot tell."""
+    """The final posting intervals must be strictly ordered on one time basis.
+
+    For a caller with only point values, a stationary clock gives no order evidence.
+    """
     times = [stamp for row in rows if (stamp := when(row)) is not None]
     if order == "reverse":
         times.reverse()
-    pairs = list(zip(times, times[1:]))
-    if any(later < earlier for earlier, later in pairs):
+    if times and isinstance(times[0], PostingTime):
+        return len(times) == len(rows) and all(
+            earlier.basis == later.basis and earlier.end < later.start for earlier, later in pairwise(times))
+    if any(later < earlier for earlier, later in pairwise(times)):
         return False
-    return True if len(times) == len(rows) and any(later > earlier for earlier, later in pairs) else None
+    return True if len(times) == len(rows) and any(later > earlier for earlier, later in pairwise(times)) else None
 
 
 def prove(rows: Sequence[Mapping], combinations: Iterable[Combination], *,
@@ -139,7 +151,7 @@ def prove(rows: Sequence[Mapping], combinations: Iterable[Combination], *,
 
     ``rows`` are the region's data rows in physical order, column number ->
     Decimal amounts and in/out flags (or original text with readers supplied).
-    ``segment`` names each row's own account and currency key
+    ``segment`` names each row's own account, card and currency key
     where they are decided; the rows of each key form one chain. ``when`` reads
     a row's decided transaction time (None without one); a combination for which
     ``timed`` holds needs the times to prove its order.

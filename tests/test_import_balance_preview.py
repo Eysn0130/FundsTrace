@@ -66,7 +66,7 @@ def test_gap_belongs_to_the_next_posted_balance(client, make_case, reverse, erro
         [decision] = [item for item in decisions["decisions"] if item["status"] == "frozen"]
         proof = decision["proof"]
         assert (proof["version"], proof["order"], proof["rows"], proof["steps"]) == (
-            "import-balance-proof-v2", "reverse" if reverse else "forward", 22, 20)
+            "import-balance-proof-v3", "reverse" if reverse else "forward", 22, 20)
         read_back(client, case, view, moves, start=1000, blank=1)
 
 
@@ -154,7 +154,8 @@ def test_currency_aliases_and_defaults_share_one_book(client, make_case, split):
     assert frozen(view) == ([] if split else [("balance", 6, "rule_verified", "rule")])
 
 
-@pytest.mark.parametrize("heading", ["交易前余额", "可用余额", "授信余额", "对手方余额", "对方余额", "冻结余额"])
+@pytest.mark.parametrize("heading", ["交易前余额", "可用余额", "授信余额", "对手方余额", "对方余额", "冻结余额",
+                                     "积分余额", "日终余额", "收款账户余额"])
 def test_non_book_copy_does_not_displace_a_valid_book(client, make_case, heading):
     raw = ledger(OPEN_BALANCE + "," + heading, extra=lambda n, a, side, b: [str(b)])
     view = preview(client, make_case(), raw)
@@ -173,7 +174,8 @@ def test_equal_flags_compete_even_if_they_differ_only_inside_a_gap(client, make_
     assert not frozen(view) and not evidence(view, "direction")
 
 
-def test_v1_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch):
+@pytest.mark.parametrize("version", ["import-balance-proof-v1", "import-balance-proof-v2"])
+def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, version):
     from app import db
     from app.services import imports
     from app.services.decisions import import_queue
@@ -190,13 +192,36 @@ def test_v1_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch):
     [item] = db.q_raw("select position, decision_json from import_column_decisions where import_id=?",
                       [view["import_id"]])
     decision = json.loads(item["decision_json"])
-    assert decision["proof"]["version"] == "import-balance-proof-v2"
-    decision["proof"]["version"] = "import-balance-proof-v1"
+    assert decision["proof"]["version"] == "import-balance-proof-v3"
+    decision["proof"]["version"] = version
     db.x("update import_column_decisions set decision_json=? where import_id=? and position=?",
          [json.dumps(decision), view["import_id"], item["position"]])
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": item["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
     assert not frozen(view)
+
+
+def test_frozen_v2_needs_a_fresh_proof_before_commit(client, make_case, monkeypatch):
+    from app import import_balance_proof
+    from test_rule_column_upgrade import _request, _stored
+    from test_signed_amount_direction import _observations
+
+    case = make_case()
+    with monkeypatch.context() as previous:
+        previous.setattr(import_balance_proof, "POLICY", "import-balance-proof-v2")
+        view = preview(client, case, ledger(OPEN_BALANCE))
+    assert frozen(view) == [("balance", 6, "rule_verified", "rule")]
+    task = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+    refused = client.post(task + "/commit", json=_request(view))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "preview_changed"
+    assert not _observations(client, case)
+    fresh = client.post(task + "/preview", json=_request(view)).raise_for_status().json()
+    proof = _stored(fresh)["_column_decision_v1"]
+    [old], [new] = proof["superseded"], proof["decisions"]
+    assert old["decision"]["proof"]["version"] == "import-balance-proof-v2"
+    assert new["decision"]["proof"]["version"] == "import-balance-proof-v3"
+    assert fresh["ready_evidence"]["revision"] != view["ready_evidence"]["revision"]
+    assert complete(client, case, fresh, ready=True)["result"]["ok"] == 24
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -283,3 +308,135 @@ def test_an_explicit_scaled_rival_cannot_be_silently_excluded(client, make_case,
                  extra=lambda i, a, side, b: [str(int(b * 100) + (error if i == 21 else 0))])
     view = preview(client, make_case(), raw)
     assert frozen(view) == ([("balance", 6, "rule_verified", "rule")] if error else [])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("cards", ["交易卡号", "本方卡号"])
+def test_interleaved_cards_cannot_certify_a_pooled_flag(client, make_case, cards, reverse):
+    # Reading these as one book would debit A 50 and credit B 25. On the
+    # separate cards, 1000 -> 1050 and 1100 -> 1075 prove the opposite.
+    header = f"交易时间,交易金额,标记,本方账号,对方账号,本次余额,{cards}"
+    entries = [("A", 10, 1000), ("B", 100, 1100), ("A", -50, 1050), ("B", 25, 1075)]
+    for change in postings():
+        entries.append(("B", change, entries[-1][2] + change))
+    lines = [f"2026-01-01 10:{i:02}:00,{abs(d)},{'收' if d > 0 else '付'},SYN-A,SYN-X,{b},SYN-CARD-{card}"
+             for i, (card, d, b) in enumerate(entries)]
+    view = preview(client, make_case(), statement(header, lines, reverse))
+    assert not frozen(view)
+    assert not evidence(view, "direction") and not evidence(view, "balance")
+
+
+@pytest.mark.parametrize("second", ["SYN-CARD-B", "", "****"])
+def test_a_missing_card_is_not_an_independent_book(client, make_case, second):
+    header = "交易时间,交易金额,收付标志,本方账号,对方账号,本次余额,本方卡号"
+    lines, totals = [], [1000, 5000]
+    for i, move in enumerate(postings()):
+        for j, card in enumerate(("SYN-CARD-A", second)):
+            totals[j] += move
+            lines.append(f"2026-01-01 10:{i:02}:0{j},{abs(move)},{'收' if move > 0 else '付'},"
+                         f"SYN-A,SYN-X,{totals[j]},{card}")
+    view = preview(client, make_case(), statement(header, lines, False))
+    assert frozen(view) == ([("balance", 6, "rule_verified", "rule")] if second == "SYN-CARD-B" else [])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("flag", ["收付标志", "标记"])
+def test_card_balances_survive_commit_and_cold_open(client, make_case, database, reverse, count, flag):
+    check_card_book(client, make_case(), database, reverse, count, "本次余额" if count == 1 else "本笔余额", flag=flag)
+
+
+def check_card_book(client, case, database, reverse, count, heading, scale=1, flag="收付标志"):
+    from test_cross_source_support import cold_reopen
+    from test_signed_amount_direction import _observations
+
+    header = f"交易时间,交易金额,{flag},本方账号,对方账号,{heading},交易卡号"
+    if count == 2:
+        header += ",本次余额"
+    lines, expected = [], {}
+    totals = [1000, 5000]
+    for i, move in enumerate(postings() * count):
+        card = i % count
+        totals[card] += move
+        stamp = f"2026-01-01 10:{i:02}:00"
+        expected[stamp] = (f"{totals[card]}.00", f"{abs(move)}.00", move > 0)
+        lines.append(f"{stamp},{abs(move)},{'收' if move > 0 else '付'},SYN-A,SYN-X,{totals[card] * scale},SYN-CARD-{card}"
+                     + (f",{sum(totals)}" if count == 2 else ""))
+    raw = statement(header, lines, reverse)
+    view = preview(client, case, raw)
+    chosen = [("balance", 6, "rule_verified", "rule")]
+    if flag == "标记":
+        chosen.append(("direction", 3, "rule_verified", "rule"))
+    assert frozen(view) == chosen
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == len(expected)
+    cold_reopen(database)
+    flows = _observations(client, case)
+    assert len(flows) == len(expected)
+    assert {row["trade_time"]: (row["balance"], row["amount"], row["payee_account"] == "SYN-A")
+            for row in flows} == expected
+    assert client.get(f"/api/v1/cases/{case}/sources/{view['import_id']}/file").raise_for_status().content == raw
+    client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": case}).raise_for_status()
+    assert not _observations(client, case)
+
+
+@pytest.mark.parametrize("heading", ["日终余额", "积分余额", "收款账户余额", "交易余额（对户）", "核对值"])
+def test_a_numerical_match_alone_is_not_a_posting_balance(client, make_case, heading):
+    from test_signed_amount_direction import _observations
+
+    raw = ledger(OPEN_BALANCE.replace("本次余额", heading) + ",本次余额",
+                 extra=lambda n, amount, side, b: [str(b + n + 1)])
+    case = make_case()
+    view = preview(client, case, raw)
+    assert not frozen(view)
+    if heading != "交易余额（对户）":
+        assert not evidence(view, "balance")
+    # The ordinary alias reader can recognise 交易余额 with an unreadable unit.
+    # No such cell may supply a posted balance or a rule decision.
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 24
+    flows = _observations(client, case)
+    assert len(flows) == 24 and all(row["balance"] is None for row in flows)
+
+
+@pytest.mark.parametrize("contradiction", [False, True])
+def test_even_the_first_row_must_agree_with_its_own_book_balances(client, make_case, contradiction):
+    # No preceding link can detect a contrary direction on the first posting.
+    def before(i, amount, side, balance):
+        movement = amount if side == "收" else -amount
+        return [str(balance + movement if i == 0 and contradiction else balance - movement)]
+
+    content = ledger(OPEN_BALANCE + ",交易前账面余额", extra=before)
+    view = preview(client, make_case(), content)
+    assert frozen(view) == ([] if contradiction else [("balance", 6, "rule_verified", "rule")])
+
+
+@pytest.mark.parametrize("heading,scale,gap", [
+    ("账后结余", 1, None), ("账后结余(分)", 100, None), ("核对值", 1, None), ("核对值(分)", 100, None),
+    ("账后结余", 1, 3)])
+def test_a_parallel_book_cannot_disappear_because_its_cells_are_large_integers(client, make_case, heading, scale, gap):
+    lines, balance = [], 20000000
+    for i, move in enumerate(postings()):
+        balance += move
+        lines.append(f"2026-01-01 10:{i:02}:00,{abs(move)},{'收' if move > 0 else '付'},SYN-A,SYN-X,"
+                     f"{balance}.00,{'--' if i == gap else balance * scale}")
+    view = preview(client, make_case(), statement(OPEN_BALANCE + "," + heading, lines, False))
+    assert not frozen(view) and not evidence(view, "balance")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("replacement,valid", [
+    ("09:11:00+07:00", True), ("10:11:00+09:00", False), ("11:10:00+09:00", False), ("10:11:00", False)])
+def test_chain_order_uses_posting_instants_with_one_time_basis(client, make_case, reverse, replacement, valid):
+    header, *lines = ledger(OPEN_BALANCE).decode().splitlines()
+    lines = [line.replace(":00,", ":00+08:00,", 1) for line in lines]
+    lines[11] = lines[11].replace("10:11:00+08:00", replacement)
+    view = preview(client, make_case(), statement(header, lines, reverse))
+    assert frozen(view) == ([("balance", 6, "rule_verified", "rule")] if valid else [])
+
+
+@pytest.mark.parametrize("earlier,valid", [
+    ("2026-01-01 10:10:00", True), ("2026-01-01 10:10", False), ("2026-01-01", False)])
+def test_whole_minute_or_day_cannot_prove_order_inside_it(client, make_case, earlier, valid):
+    raw = ledger(OPEN_BALANCE).decode().replace("2026-01-01 10:10:00", earlier).replace("10:11:00", "10:10:35")
+    view = preview(client, make_case(), raw.encode())
+    assert frozen(view) == ([("balance", 6, "rule_verified", "rule")] if valid else [])

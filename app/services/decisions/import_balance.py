@@ -2,8 +2,10 @@
 import json
 import re
 
-from ... import (balance_chain, identity_complement, import_balance_proof, table_amount_sign, table_financial,
-                 table_import, table_movement_units, table_source_roles, table_structure_reading)
+from ... import (balance_chain, identity_complement, import_balance_proof, same_ledger_repeat, source_ledger,
+                 table_amount_sign, table_contracts, table_financial, table_import, table_movement_units,
+                 table_source_roles, table_structure_reading)
+from ..cases import ServiceError
 
 
 _OTHER_BOOK = re.compile(
@@ -12,7 +14,17 @@ _OTHER_BOOK = re.compile(
     r"|手续费|折算|折合|汇总|合计|利息|参考号|流水号|凭证号"
     r"|avl|available|usable|creditlimit|creditline|creditbalance|overdraft|frozen|loan"
     r"|交易前|入账前|记账前|发生前|动账前|上次|上笔|上一|前次|期初|原余额|前余额|before|opening|previous|prior"
+    r"|对户|对侧|[收付]款账[户号]|日终|积分"
 )
+
+
+def _post_book(heading, profile):
+    """Only a stated own posting balance may win. An unnamed amount can still refute uniqueness."""
+    base, factor, _ = table_import._header_parts(heading, profile)
+    # eligible_heading alone strips arbitrary parenthesised text, even a party or credit qualifier.
+    return factor is not None and base.isalpha() and (
+        balance_chain.eligible_heading(base) or base in {"本笔余额", "本笔交易余额", "账后结余", "交易后结余"}
+        or table_import._MODEL_CONFIRM_HEADINGS["balance"].fullmatch(base) is not None)
 
 
 def _flag(text):
@@ -39,12 +51,9 @@ def combinations(region, opened, profile):
         if all(_flag(text) for text in written):
             flags.append(column)
         _, factor, _ = table_import._header_parts(heading, profile)
-        # A named, scaled column can compete even though the current write
-        # entry cannot automatically assign a new column with a stated unit.
-        named_money = any(word in name for word in ("金额", "余额", "发生额", "balance", "amount"))
-        if factor is not None and all(
-                (named_money or not re.fullmatch(r"\d{8,}", table_import._enum(text)))
-                and table_import._balance_money(text, {"factor": factor})[0] is not None for text in written):
+        # A complete integer is not an identifier just because it has eight or more digits.
+        if factor is not None and all(table_import._balance_money(text, {"factor": factor})[1] is None
+                                      for text in written):
             money.append(column)
 
     def choices(field):
@@ -89,21 +98,23 @@ def _rows(region, reading, grid, opened, profile):
     """Resolve the proposed columns by the ordinary reader, preserving all unit scopes."""
     first = region.header_row - 1
     headers = grid[first]
-    binding, rivals = _binding(reading, opened), {}
+    binding, scaled = _binding(reading, opened), {}
     for field, (column, _) in binding.items():
         if field == "direction":
             continue
         heading = headers[column - 1]
         _, factor, unit = table_import._header_parts(heading, profile)
         if unit != "元/默认基础单位":
-            rivals[field] = [{"index": column - 1, "factor": factor, "unit": unit, "source_name": heading,
+            scaled[field] = [{"index": column - 1, "factor": factor, "unit": unit, "source_name": heading,
                               "unit_currency": "CNY" if unit in {"人民币元", "cny"} else ""}]
     candidates, _, _, _, problem, _ = table_import._region(
         headers, None, None, strict=True, profile=profile, region_rows=(grid, first + 1),
-        model_columns={field: item for field, item in binding.items() if field not in rivals})
+        model_columns={field: item for field, item in binding.items() if field not in scaled})
     if problem:
         return None
-    candidates.update(rivals)
+    # Keep even a non-writable scale in the competition. The winner must also
+    # pass the regular binding and unit checks in the session's full parse.
+    candidates.update(scaled)
     claims = table_movement_units.collect(grid, first, candidates, profile, {}, None, single_sheet=True,
                                           signed_contract=None, endpoint_notes={})
     if first:
@@ -116,6 +127,7 @@ def _rows(region, reading, grid, opened, profile):
         return None
     columns.pop("direction", None)
     rows = []
+    has_card = {}
     for number in region.rows:
         cells = grid[number - 1]
         scoped, problem, _ = table_movement_units.apply(claims, region.header_row, number, cells, candidates)
@@ -126,9 +138,16 @@ def _rows(region, reading, grid, opened, profile):
         currency = table_import._field(cells, current, "currency", issues, normalize=table_import._source_currency)
         currency = table_import._source_currency(currency) if currency else "CNY"
         times = table_import._financial_times(cells, current, issues)
-        if issues or not times or not (account or card) or currency not in table_import._ISO_CURRENCIES:
+        zoned, zone_error = table_import._zoned_fields(cells, current, True)
+        if (issues or zone_error or not times or not (account or card) or currency not in table_import._ISO_CURRENCIES
+                or any(value and not table_import._literal_identity(value) for value in (account, card))):
             return None
-        row = {"key": (account or card, currency), "time": times[0]}
+        if account and has_card.setdefault((account, currency), bool(card)) != bool(card):
+            # An unplaced posting can be a missing link of any of this account's cards.
+            return None
+        stamp = zoned.get("trade_time_utc") or times[0]
+        row = {"key": (account, card, currency),
+               "clock": import_balance_proof.PostingTime("utc" if zoned else "wall", stamp, stamp)}
         for field, column in columns.items():
             item = current[field][0]
             text = cells[column - 1]
@@ -140,11 +159,32 @@ def _rows(region, reading, grid, opened, profile):
             row[column] = value
         if reading.direction:
             flag = _flag(cells[reading.direction - 1])
-            if not flag or (number in region.written and region.written[number] != ("up" if flag == "in" else "down")):
+            if not flag:
                 return None
             row[reading.direction] = flag
+        movement = import_balance_proof.movement(row, reading)
+        if number in region.written and (not movement or region.written[number] != ("up" if movement > 0 else "down")):
+            return None
+        # An explicit opening book balance can refute even the first posting
+        # or one following a gap. It never supplies a missing closing balance.
+        for item in current.get("balance_before", ()):
+            if item.get("same_entry_before") and row[reading.balance] is not None:
+                before, error = table_import._balance_money(table_import._value(cells, item), item)
+                if error or (before is not None and row[reading.balance] - before != movement):
+                    return None
         rows.append(row)
-    return rows, bool(rivals)
+    return rows
+
+
+def _matches_card(details, observation, card):
+    """A source's typed card can segment a book even when it is not a case-wide alias."""
+    reported = observation.get("own_card")
+    if reported:
+        return reported == card
+    own = json.loads(details.get(table_import.IDENTITY_CELLS_FIELD) or "{}").get("self", {})
+    stated = {item["value"] for item in (own.get("card"), *own.get("others", ()))
+              if item and item.get("kind", "card") == "card" and item["value"]}
+    return card in stated if card else not stated
 
 
 def _matches_plan(session, profile, region, opened, reading, rows):
@@ -166,6 +206,10 @@ def _matches_plan(session, profile, region, opened, reading, rows):
             parsed = import_column_values._plan(session, request, profile)
     except evidence_import._READ_ERRORS:
         return False
+    except ServiceError as error:
+        if error.code == "column_decision_invalid":
+            return False
+        raise
     try:
         plan = parsed[0].attrs.get("table_plan")
         if not plan:
@@ -180,32 +224,46 @@ def _matches_plan(session, profile, region, opened, reading, rows):
                 return False
             details = record.get("details") or {}
             if (balance_chain.reversal_break(details)
+                    or details.get("balance_basis") == table_contracts.BREAKPOINT_BASIS
                     or details.get(balance_chain.BOOK_KIND_FIELD) == balance_chain.LIABILITY_BOOK):
+                return False
+            account, card, currency = row["key"]
+            observation = json.loads(details.get(source_ledger.FIELD) or "{}")
+            if account and not _matches_card(details, observation, card):
                 return False
             movement = import_balance_proof.movement(row, reading)
             if record["disposition"] == "non_monetary" and movement == 0:
                 key, entry = balance_chain.pending_entry(details.get(balance_chain.PENDING_FIELD), "non_monetary")
-                account, currency = row["key"]
-                if (key != (balance_chain.account_key(account), currency) or entry.movements != (0,)
+                if (key != (balance_chain.account_key(account or card), currency) or entry.movements != (0,)
                         or entry.balance != row[reading.balance]):
                     return False
-                continue
-            actual = booked.get(record["record_no"])
-            if (record["disposition"] != "accepted" or not actual
-                    or (actual["self_account"], actual["currency"]) != row["key"]
-                    or actual["trade_time"] != row["time"] or actual.get("balance") != row[reading.balance]
-                    or table_import._ledger_sign(actual) * actual["amount"] != movement):
+                actual = observation.get("row", {})
+            else:
+                actual = booked.get(record["record_no"])
+                if (record["disposition"] != "accepted" or not actual
+                        or actual["self_account"] != (account or card) or actual["currency"] != currency
+                        or actual.get("balance") != row[reading.balance]
+                        or table_import._ledger_sign(actual) * actual["amount"] != movement):
+                    return False
+            moment = same_ledger_repeat.moment(actual)
+            if moment is None:
                 return False
+            (basis, stamp), day = moment
+            if (basis, stamp) != (row["clock"].basis, row["clock"].start):
+                return False
+            end = (stamp.replace(hour=23, minute=59, second=59, microsecond=999999)
+                   if day else same_ledger_repeat.latest(stamp, details))
+            row["clock"] = import_balance_proof.PostingTime(basis, stamp, end)
         return True
     finally:
         imports._close_staging(parsed)
 
 
 def prove(region, readings, opened, profile, *, session):
-    """A unique reading has to close for all accounts and currencies in the same order."""
+    """A unique reading has to close for all account, card and currency books in the same order."""
     from . import evidence_import
 
-    if (len(region.rows) <= import_balance_proof.MIN_STEPS
+    if (session is None or len(region.rows) <= import_balance_proof.MIN_STEPS
             or len(region.rows) * max(region.headings) > evidence_import.MAX_CELLS):
         return None
     found = None
@@ -213,20 +271,19 @@ def prove(region, readings, opened, profile, *, session):
     with table_structure_reading.reading(True), identity_complement.reading(True):
         for reading in readings:
             try:
-                result = _rows(region, reading, grid, opened, profile)
+                rows = _rows(region, reading, grid, opened, profile)
             except table_import.TableImportError:
                 continue
-            if not result:
+            if not rows:
                 continue
-            rows, rival_only = result
-            proof = import_balance_proof.prove(
-                rows, [reading], segment=lambda row: row["key"], when=lambda row: row["time"],
-                timed=lambda c: c.income is not None and {"income_amt", "expense_amt"} <= opened)
+            proof = import_balance_proof.prove(rows, [reading], segment=lambda row: row["key"],
+                                               when=lambda row: row["clock"])
             if proof:
-                if rival_only or found:
+                if found or not _post_book(region.headings[reading.balance], profile):
                     return None
                 found, proved_rows = proof, rows
-    if found and session is not None and not _matches_plan(session, profile, region, opened,
-                                                          found.combination, proved_rows):
+    if not found or not _matches_plan(session, profile, region, opened, found.combination, proved_rows):
         return None
-    return found
+    # Only the final parse has the original time precision and the actual posting instants.
+    return import_balance_proof.prove(proved_rows, [found.combination], segment=lambda row: row["key"],
+                                      when=lambda row: row["clock"])
