@@ -49,9 +49,21 @@ from .main_account_routes import CaseIdIn, router as main_account_router
 from .money import money_decimal, money_string, money_display
 from .import_coverage import import_coverage
 
+_CASES_WITHOUT_REVISION = """select c.id from cases c where not exists
+    (select 1 from analysis_state a where a.case_id=c.id)"""
+
+
 @asynccontextmanager
 async def application_lifespan(application):
     try:
+        # Even the empty default case can be the first one opened. Initialize only
+        # missing generations before recovery or refresh can take the writer lock.
+        from . import analysis_snapshot
+        from .services import book_scope
+        for row in db.q_raw(_CASES_WITHOUT_REVISION):
+            if book_scope.active is None or row["id"] == book_scope.active.case_id:
+                with db.transaction():
+                    analysis_snapshot.revision(row["id"])
         import_service.recover_interrupted()
     except Exception as error:
         # The startup failure otherwise reaches only stderr, which the desktop discards.
@@ -199,23 +211,26 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # One committed view, as the graph reads it: a write in progress (a background reading of the
-    # ledgers, a re-read, an interrupted import done again) does not keep the first screen waiting.
-    from . import analysis_snapshot
+    # Select the case and read its totals in the same view, including a missing
+    # case's legacy empty response. A newly created case may still need a write.
     try:
         with db.read_snapshot():
-            known = bool(db.q_raw("select 1 from cases where id=?", [case_id]))
-        with analysis_snapshot.case_read_snapshot(case_id) if known else db.read_snapshot():
+            if not db.q_raw(_CASES_WITHOUT_REVISION + " and c.id=?", [case_id]):
+                return _stats(case_id)
+        # Release reader admission before taking the writer lock to initialize.
+        with db.transaction():
             return _stats(case_id)
     except db.duckdb.OutOfMemoryException:
         # The interactive budget is short for this case's projections: borrow the write headroom,
         # which only a writer can (see services.cases.stats), and read under the lock as before.
-        with db.memory_headroom("case_stats"), db._lock:
+        with db.memory_headroom("case_stats"), db.transaction():
             return _stats(case_id)
 
 
 def _stats(case_id):
-    from . import funds_projection
+    from . import analysis_snapshot, event_resolution, funds_projection
+    # Missing generations initialize the source index before any facts are read.
+    revision = analysis_snapshot.revision(case_id) if db.q_raw("select 1 from cases where id=?", [case_id]) else None
     # Accounts are counted below (account_count); the facts need only these columns.
     result = db.q(funds_projection.cte(
         "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
@@ -225,11 +240,10 @@ def _stats(case_id):
           (select count(*) from batches where case_id = ?) as batches
     """, [case_id, case_id])[0]
     result["import_coverage"] = import_coverage(case_id)
-    if not db.q_raw("select 1 from cases where id=?", [case_id]):
+    if revision is None:
         return result  # Preserve the legacy empty response for a missing case.
-    from . import event_resolution, analysis_snapshot
     result["event_summary"] = event_resolution.summary(case_id)
-    result["analysis_revision"] = analysis_snapshot.revision(case_id)
+    result["analysis_revision"] = revision
     current_resolution = evidence_resolution.summary(case_id)
     if current_resolution:
         result["resolution"] = current_resolution
@@ -1132,11 +1146,12 @@ def canvases_list(case_id: int = 1):
     """画布列表（不含快照体，避免大响应）"""
     from .services import book_scope
 
-    if books := book_scope.active:
-        return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
-                    [case_id, books.canvas_id])
-    return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
-                [case_id])
+    with db.read_snapshot():
+        if books := book_scope.active:
+            return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
+                        [case_id, books.canvas_id])
+        return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
+                    [case_id])
 
 
 @app.post("/api/canvases/save")
@@ -1199,8 +1214,9 @@ def canvas_from_flows(body: CanvasFromFlowsIn):
 @app.get("/api/canvases/{canvas_id}")
 def canvas_load(canvas_id: int, case_id: int = 1):
     """调阅画布：返回快照 JSON"""
-    row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
-               [canvas_id, case_id])
+    with db.read_snapshot():
+        row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
+                   [canvas_id, case_id])
     if not row:
         raise HTTPException(404, "画布不存在")
     return {"id": row[0]["id"], "name": row[0]["name"],
