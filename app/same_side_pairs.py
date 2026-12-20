@@ -186,7 +186,7 @@ def _rows(case_id, flow_ids):
     # First select narrow active links, then stream the journal against them.
     for row in db.q_raw(f"""
             with links as materialized (
-                select fs.case_id,fs.flow_id,fs.source_id,fs.source_row
+                select fs.case_id,fs.flow_id,fs.source_id,fs.source_row,fs.disposition link_disposition
                 from flow_sources fs
                 join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
                 where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
@@ -194,7 +194,8 @@ def _rows(case_id, flow_ids):
                 select k.*,fl.trade_no flow_trade_no from flows fl join links k
                   on k.case_id=fl.case_id and k.flow_id=fl.id where fl.case_id=?
             )
-            select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
+            select fs.flow_id,fs.source_id,fs.link_disposition,r.record_no,r.member_path,r.source_row,
+                   m.sha256 member_sha256,m.size_bytes member_size,
                    fs.flow_trade_no,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,

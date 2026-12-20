@@ -18,6 +18,7 @@ import re
 import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
+from .. import duplicate_support
 from ..cases import ServiceError
 from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
 from .queue import Evidence, Pending, for_app, runtime_revision
@@ -236,10 +237,12 @@ def _bound_revision(session):
     if session["stage"] not in _LIVE_STAGES:
         return None
     # An imported source withdrawn or replaced since takes no late answers.
-    if session["stage"] == "done" and not db.q_raw(
-            """select 1 from import_source_operations where case_id=? and source_id=? and active""",
-            [session["case_id"], session["import_id"]]):
-        return None
+    if session["stage"] == "done":
+        if not db.q_raw("select 1 from import_source_operations where case_id=? and source_id=? and active",
+                        [session["case_id"], session["import_id"]]):
+            return None
+        if session["import_id"] in duplicate_support.retired_sources(session["case_id"]):
+            return None
     return request.get(COMMITTED_REVISION)
 
 
@@ -1245,8 +1248,9 @@ def _prune(case_id):
             with _plans_lock:
                 if _skipped.get(import_id, (None, None))[1] == bound:
                     del _skipped[import_id]
+    history = duplicate_support.retired_sources(case_id)
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
-        if not _live(case_id, row["import_id"], row["preview_revision"]):
+        if row["import_id"] not in history and not _live(case_id, row["import_id"], row["preview_revision"]):
             db.x("delete from import_column_decisions where import_id=? and preview_revision=?",
                  [row["import_id"], row["preview_revision"]])

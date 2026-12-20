@@ -4983,10 +4983,30 @@ def intake(case_id, import_id, *, allow_trial=True):
         available = _source_available(session)
         base = f"/api/v1/cases/{session['case_id']}"
         items = []
+        # The frozen intake still describes the original receipt. Only a
+        # currently registered region can have lost duplicate support since.
+        retired = {}
+        if stage in ("done", "withdrawn"):
+            for row in db.q_raw("""select r.member_path,r.source_row,r.reason_code
+                    from retired_duplicate_support h join import_records r using(case_id,source_id,record_no)
+                    where h.case_id=? and h.source_id=? and r.disposition='unresolved'""",
+                    [session["case_id"], import_id]):
+                retired.setdefault(row["member_path"], []).append(row)
         for item in request.get(_INTAKE_ITEMS, ()):
+            if retired and stage == "done" and item["accepted"]:
+                held = [row for row in retired.get(item["member_path"], ())
+                        if (item.get("header_row") or 0) < row["source_row"]
+                        and (not item.get("last_row") or row["source_row"] <= item["last_row"])]
+                if held:
+                    item = {**item, "accepted": item["accepted"] - len(held),
+                            "unresolved": item["unresolved"] + len(held),
+                            "reason": item["reason"] if item["unresolved"] else held[0]["reason_code"]}
             status, next_action = _intake_outcome(item, stage, available)
             if stage == "withdrawn":
                 status = "withdrawn"
+                if retired:
+                    item = {**item, "accepted": 0, "unresolved": 0, "reason": None}
+                    next_action = "review_original"
             if stage == "error":
                 status, next_action = "error", "retry_import"
             if not available:
@@ -5602,6 +5622,7 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    from . import duplicate_support
     from .decisions.import_queue import COMMITTED_REVISION
 
     _report_committed(wait=False)
@@ -5613,6 +5634,7 @@ def list_sessions(case_id, limit=100, import_id=None):
     else:
         rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
     items = []
+    retired = duplicate_support.retired_sources(cid)
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
         if request.get(UPGRADE_REREAD_KEY) and row["stage"] != "done":
@@ -5622,9 +5644,12 @@ def list_sessions(case_id, limit=100, import_id=None):
         replacing = request.get(REREAD_REPLACES_KEY) if row["stage"] in ("ready", "error") else None
         if replacing and saved and row["stage"] == "ready":
             saved["ready_revision"] = (request.get(import_ready_evidence._KEY) or {}).get("revision")
-        if saved and row["stage"] == "done" and row["surface"] == "v1" and request.get(COMMITTED_REVISION):
+        if saved and row["stage"] == "done" and row["surface"] == "v1":
             # Reopen late column suggestions for the exact revision this session imported.
-            saved["ready_revision"] = request[COMMITTED_REVISION]
+            if row["import_id"] in retired:
+                saved.pop("ready_revision", None)
+            elif request.get(COMMITTED_REVISION):
+                saved["ready_revision"] = request[COMMITTED_REVISION]
         items.append({"case_id": str(cid), "import_id": row["import_id"], "surface": row["surface"],
                       "filename": row["filename"], "mode": row["mode"], "mapping": json.loads(row["mapping_json"]),
                       "stage": row["stage"], "source_state": row["source_state"],

@@ -804,6 +804,13 @@ create table if not exists flow_sources (
     primary key (case_id, source_id, source_row)
 );
 
+-- Local provenance only. Never use this history to select or own a flow.
+create table if not exists retired_duplicate_support (
+    case_id integer not null, source_id varchar not null, record_no bigint not null,
+    flow_id bigint not null, reason_code varchar not null, details_json varchar not null,
+    primary key (case_id,source_id,record_no)
+);
+
 create table if not exists import_members (
     case_id integer not null,
     source_id varchar not null,
@@ -1676,7 +1683,9 @@ def con():
                 # normal transaction API. Only stale derived projections replay;
                 # immutable earlier revisions and source facts stay untouched.
                 from . import evidence_resolution, event_resolution
+                from .services import duplicate_support
                 account_identity.retire_obsolete()
+                duplicate_support.ensure()
                 evidence_resolution.ensure_card_projection()
                 event_resolution.ensure_bank_projection()
                 from . import mirror_pairs, same_side_pairs

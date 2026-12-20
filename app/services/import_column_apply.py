@@ -59,7 +59,7 @@ def _old(case_id, import_id):
         if frozen.get(imports.GENERATION_KEY, 0) < upgrade_reread.REREAD_GENERATION or any(
                 row["import_id"] == import_id for row in upgrade_reread._eligible(int(case_id))):
             raise ServiceError(409, "column_apply_reread_first", "这份原件要先按新版本重读，再采用模型映射")
-        revision = frozen.get(import_queue.COMMITTED_REVISION)
+        revision = import_queue._bound_revision(old)
         if revision is None:
             raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
         return old, frozen, revision
