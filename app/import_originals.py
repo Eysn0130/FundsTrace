@@ -22,6 +22,7 @@ from itertools import islice, pairwise
 from . import feedback_import, rar_archive, source_column_use, table_archive, table_import
 
 
+ARCHIVE_SUFFIXES = frozenset({".zip", ".rar", ".7z"})
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 MAX_CELL_CHARS = 16384
 
@@ -144,43 +145,59 @@ def _layout_csv_delimiter(wrapper):
 @contextmanager
 def _member(source, path, depth=0):
     """Follow only the registered exact member, including closed nested archives."""
+    with member_reader(source, depth) as read, read(path) as payload:
+        yield payload
+
+
+@contextmanager
+def member_reader(source, depth=0):
+    """Keep one bounded archive open for a series of exact lookups, including solid 7z."""
     if depth > table_archive.MAX_DEPTH:
         raise ValueError('归档层级超出来源阅览范围')
     with rar_archive.open_archive(source) as archive:
         infos = archive.infolist()
         if len(infos) > table_archive.EVIDENCE_MAX_MEMBERS:
             raise ValueError('归档成员数超出来源阅览范围')
-        seen, matches = set(), []
+        seen, files = set(), {}
         for info in infos:
             name = table_archive._path(info.orig_filename)
             if name in seen or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
                 raise ValueError('归档来源位置无法唯一核实')
             seen.add(name)
-            if not info.is_dir() and (path == name or path.startswith(name + '/')):
-                matches.append((name, info))
-        if len(matches) != 1:
-            raise ValueError('无法定位已登记的原始成员')
-        name, info = matches[0]
-        if not 0 <= info.file_size <= table_archive.MAX_MEMBER_BYTES:
-            raise ValueError('归档成员超出来源阅览范围')
-        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b') as payload:
-            size = 0
-            with archive.open(info) as stream:
-                while block := stream.read(min(1024 * 1024, table_archive.MAX_MEMBER_BYTES - size + 1)):
-                    size += len(block)
-                    if size > table_archive.MAX_MEMBER_BYTES:
-                        raise ValueError('归档成员超出来源阅览范围')
-                    payload.write(block)
-            if size != info.file_size:
-                raise ValueError('原始成员大小校验失败')
-            payload.seek(0)
-            if path == name:
-                yield payload
-            elif name.lower().endswith(('.zip', '.rar', '.7z')):
-                with _member(payload, path[len(name) + 1:], depth + 1) as nested:
-                    yield nested
-            else:
+            if not info.is_dir():
+                files[name] = info
+
+        @contextmanager
+        def read(path):
+            # A file and a nested archive prefix cannot both identify the same path.
+            matches = [path[:i] for i, ch in enumerate(path) if ch == '/' and path[:i] in files]
+            if path in files:
+                matches.append(path)
+            if len(matches) != 1:
                 raise ValueError('无法定位已登记的原始成员')
+            name = matches[0]
+            info = files[name]
+            if not 0 <= info.file_size <= table_archive.MAX_MEMBER_BYTES:
+                raise ValueError('归档成员超出来源阅览范围')
+            with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode='w+b') as payload:
+                size = 0
+                with archive.open(info) as stream:
+                    while block := stream.read(min(1024 * 1024, table_archive.MAX_MEMBER_BYTES - size + 1)):
+                        size += len(block)
+                        if size > table_archive.MAX_MEMBER_BYTES:
+                            raise ValueError('归档成员超出来源阅览范围')
+                        payload.write(block)
+                if size != info.file_size:
+                    raise ValueError('原始成员大小校验失败')
+                payload.seek(0)
+                if path == name:
+                    yield payload
+                elif posixpath.splitext(name)[1].lower() in ARCHIVE_SUFFIXES:
+                    with _member(payload, path[len(name) + 1:], depth + 1) as nested:
+                        yield nested
+                else:
+                    raise ValueError('无法定位已登记的原始成员')
+        yield read
 
 
 @contextmanager
@@ -496,7 +513,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             return reader(stream, int(match[1]), document.get('sheet', ''), wanted, account_formats=account_formats)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             rows, kinds = read(stream)
     else:
@@ -733,7 +750,7 @@ def iter_region_rows(source, suffix, member, document, profile, first, last, *,
                             raise ValueError('原始列数超出来源阅览范围')
                         yield number, {column: ('text', value) for column, value in enumerate(values, 1)}
 
-    if suffix in {'.zip', '.rar', '.7z'}:
+    if suffix in ARCHIVE_SUFFIXES:
         with _member(source, physical) as stream:
             yield from rows(stream)
     else:
