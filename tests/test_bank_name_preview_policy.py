@@ -55,3 +55,52 @@ def test_unmarked_legacy_bank_use_needs_a_bound_repreview(client, make_case):
     assert client.post(api + "/commit", json=body).status_code == 409
     assert client.post(api + "/commit", json={"mode": new["mode"], "mapping": new["mapping"]}).status_code == 409
     assert complete(client, case, new, ready=True)["result"]["ok"] == 2
+
+
+@pytest.mark.parametrize("role", ["counter_bank", "payer_bank", "payee_bank", "counter_account", "self_account",
+                                  "counter_card", "counter_name", "amount"])
+def test_unknown_bank_label_cannot_take_another_physical_role(client, make_case, role):
+    cid = make_case()
+    view = preview(client, cid, _source("对手行名"), "synthetic.tsv")
+    api = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    wrong = {"mode": view["mode"], "mapping": {**view["mapping"], role: "对手行名"},
+             "ready_revision": view["ready_evidence"]["revision"]}
+    response = client.post(api + "/preview", json=wrong)
+    assert response.status_code == 422 and response.json()["error"]["code"] == "invalid_mapping"
+    assert client.post(api + "/commit", json=wrong).status_code in (409, 422)
+    assert not _observations(client, cid)
+    assert complete(client, cid, view, ready=True)["result"]["ok"] == 2
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_retained_bank_label_cannot_replace_an_account_after_repreview(client, make_case, marked):
+    cid = make_case()
+    blob = _source("对手行名\t对方开户行\t自选说明").replace(
+        "合成机构".encode(), "合成机构\t合成开户行\t自选摘要".encode())
+    view = preview(client, cid, blob, "synthetic.tsv")
+    api = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    view = client.post(api + "/preview", json={"mode": view["mode"], "mapping": {
+        **view["mapping"], "summary": "自选说明"}}).raise_for_status().json()
+    assert view["mapping"]["counter_bank"] == "对方开户行"
+    chosen = {**view["mapping"], "counter_account": "对手行名"}
+    [row] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(row["request_json"])
+    request["mapping"] = chosen
+    if not marked:
+        request.pop(table_import.COUNTER_BANK_NAME_POLICY_KEY)
+    db.x("update import_sessions set request_json=?, mapping_json=? where import_id=?",
+         [json.dumps(request), json.dumps(chosen), view["import_id"]])
+    import_preview_cache.discard(view["import_id"])
+    stale = {"mode": view["mode"], "mapping": chosen, "ready_revision": view["ready_evidence"]["revision"]}
+    refused = client.post(api + "/commit", json=stale)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "preview_changed"
+    assert not _observations(client, cid)
+    renewed = client.post(api + "/preview", json=stale).raise_for_status().json()
+    assert renewed["mapping"] == view["mapping"]
+    assert client.post(api + "/commit", json=stale).status_code == 409
+    import_preview_cache.discard(view["import_id"])
+    assert complete(client, cid, renewed, ready=True)["result"]["ok"] == 2
+    rows = sorted(_observations(client, cid), key=lambda f: f["trade_time"])
+    assert [(r["payer_account"], r["payee_account"], r["summary"]) for r in rows] == [
+        ("SYN-B", "SYN-A", "自选摘要"), ("SYN-A", "SYN-C", "自选摘要")]
+    assert rows[0]["payer_bank"] == rows[1]["payee_bank"] == "合成开户行"

@@ -1914,15 +1914,25 @@ def _reject_nonposting_amount_mapping(columns, mapping, profile):
         raise ServiceError(422, "invalid_mapping", "折算或转入转出相关金额原列不能用作原报金额、余额或来源币种")
 
 
-def _table_mapping(mode, mapping, columns, *, profile, reject_nonposting_amounts=False):
+def _bank_name_conflicts(mapping, columns, profile):
+    """A complete physical label keeps its role even if it nominated no bank candidate."""
+    if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
+        return set()
+    reserved = table_import.stored_counter_bank_name_columns(columns, profile)
+    return {role for role, label in mapping.items() if role != "counter_bank_name" and label in reserved}
+
+
+def _table_mapping(mode, mapping, columns, *, profile, check_column_roles=False):
     fields = table_import.mapping_fields(profile)
     if (mode not in ("A", "B") or not isinstance(mapping, dict)
             or any(key not in fields or not isinstance(value, str)
                    or not value or value not in columns for key, value in mapping.items())):
         raise ServiceError(422, "invalid_mapping", "表格映射字段不存在或不明确，请重新预览")
     _reject_document_number_mapping(mapping)
-    if reject_nonposting_amounts:
+    if check_column_roles:
         _reject_nonposting_amount_mapping(columns, mapping, profile)
+        if _bank_name_conflicts(mapping, columns, profile):
+            raise ServiceError(422, "invalid_mapping", "原报对方银行名称不能改作开户行或其他字段")
     return dict(mapping)
 
 
@@ -2919,12 +2929,11 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             directions, amounts = table_import.stored_direction_alternative_labels(columns, profile)
             chosen_mapping = {field: column for field, column in chosen_mapping.items()
                               if not (column in directions and field != "direction" or field == "direction" and column in amounts)}
-        if (chosen_mapping is not None and profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
-                and not _stored_bank_name_policy(request) and body.mapping == frozen_mapping
-                and chosen_mapping.get("counter_bank") in table_import.stored_counter_bank_name_columns(columns, profile)):
-            # Refresh a retained old selection on the same physical column.
-            # Only the proved bank name is kept; other manual choices survive.
-            chosen_mapping = {field: column for field, column in chosen_mapping.items() if field != "counter_bank"}
+        if chosen_mapping is not None and body.mapping == frozen_mapping:
+            # Rebuild only an unsafe retained role from the original columns.
+            # A bank policy marker alone does not prove the user's prior choice.
+            conflicts = _bank_name_conflicts(chosen_mapping, columns, profile)
+            chosen_mapping = {field: column for field, column in chosen_mapping.items() if field not in conflicts}
         refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
         if refresh_tab_bank_role:
             profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
@@ -2946,7 +2955,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
                                                      or body.mapping != frozen_mapping)
             if is_table and not layout:
-                _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                _table_mapping(body.mode, chosen_mapping, columns, profile=profile, check_column_roles=True)
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY
@@ -3966,7 +3975,7 @@ def _check_saved_layout_amount_roles(session, manifest, layout, profile):
             if any(not 1 <= column <= len(columns) for column in region["mapping"].values()):
                 raise ServiceError(409, "preview_changed", "已核证表区的物理范围已失效，请重新预览")
             mapping = {field: columns[column - 1] for field, column in region["mapping"].items()}
-            _table_mapping(region["mode"], mapping, columns, profile=profile, reject_nonposting_amounts=True)
+            _table_mapping(region["mode"], mapping, columns, profile=profile, check_column_roles=True)
 
 
 def _previous_ordinary_money(session, stored, profile):
@@ -4045,14 +4054,13 @@ def _bank_name_mapping_present(plan):
 
 def _remember_bank_name_policy(request, plan):
     key = table_import.COUNTER_BANK_NAME_POLICY_KEY
-    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
-        request.pop(key)
+    request.pop(key, None)
     profile = plan["profile"]
     if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
         return
     if _bank_name_mapping_present(plan):
         request[key] = table_import.COUNTER_BANK_NAME_POLICY
-    elif key not in request and table_import.stored_counter_bank_name_columns(plan["columns"], profile):
+    elif table_import.stored_counter_bank_name_columns(plan["columns"], profile):
         # The current reader also checks short bank labels that are not
         # opening-bank candidates. Record the check even if other fields
         # already suffice to post transactions. An entirely source-only
@@ -4114,7 +4122,9 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
         _close_staging(parsed)
 
 
-def _old_bank_name_ready_changed(session, stored, profile, columns):
+def _old_bank_name_ready_changed(session, stored, profile, columns, mapping):
+    if _bank_name_conflicts(mapping, columns, profile):
+        return True
     if (_stored_bank_name_policy(stored) or profile == table_import.COUNTER_BANK_NAME_TAB_PROFILE
             or profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES):
         return False
@@ -4354,7 +4364,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 if (_old_direction_alternatives_changed(session, stored, profile, columns)
                         or _stored_direction_alternatives(stored) and revision is None):
                     raise ServiceError(409, "preview_changed", "请按同一原件的当前预览核对收付标志和交易金额")
-                if _old_bank_name_ready_changed(session, stored, profile, columns):
+                if _old_bank_name_ready_changed(session, stored, profile, columns, mapping):
                     raise ServiceError(409, "preview_changed", "请用同一原件重新核对对方银行名称的用途")
                 if (surface == "v1" and _stored_bank_name_policy(stored) and stored.get(import_ready_evidence._KEY)
                         and revision is None):
