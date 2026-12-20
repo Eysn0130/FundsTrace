@@ -2,7 +2,7 @@ import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, Imp
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
-import type { RereadStatus } from '../../../contracts/api-v1';
+import type { RereadRevertRequest, RereadStatus } from '../../../contracts/api-v1';
 
 export class ApiError extends Error {
   constructor(public code: string, message: string, public status?: number, public failureKind?: string) { super(message); }
@@ -157,7 +157,10 @@ export const api = {
     download(`${reportPath(id, source.sourceId)}/document?${reportQuery(source, 20)}`, source.filename, signal),
   cleanup: (id: string, dryRun = true, signal?: AbortSignal) => request<CleanupResult>(`${casePath(id)}/imports/cleanup`, { ...json({ dry_run: dryRun }), signal }),
   reread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread`, { signal }),
-  revertReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/revert`, { method: 'POST', signal }),
+  revertReread: (id: string, expectedRevision: string, signal?: AbortSignal) =>
+    request<RereadStatus>(`${casePath(id)}/reread/revert`, {
+      ...json({ expected_revision: expectedRevision } satisfies RereadRevertRequest), signal,
+    }),
   applyReread: (id: string, signal?: AbortSignal, options?: { forceLarge?: boolean }) =>
     request<RereadStatus>(`${casePath(id)}/reread/apply`, { ...json({ force_large: options?.forceLarge === true }), signal }),
   reviewRereadSource: (id: string, sourceId: string, signal?: AbortSignal) =>

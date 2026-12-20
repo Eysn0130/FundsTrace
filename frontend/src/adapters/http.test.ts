@@ -24,7 +24,7 @@ describe('case-bound HTTP adapter', () => {
     expect(client.revertReread).toBeUndefined();
     expect(client.applyReread).toBeUndefined();
     expect(client.withdrawImportSource).toBeUndefined();
-    for (const result of [revertReread!(), applyReread!(), withdrawImportSource!('source', '1'),
+    for (const result of [revertReread!('a'.repeat(32)), applyReread!(), withdrawImportSource!('source', '1'),
       client.preview(new File(['synthetic'], 'synthetic.csv')), client.cleanup(false)]) {
       await expect(result).rejects.toThrow('不可编辑');
     }

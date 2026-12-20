@@ -187,7 +187,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
           throw error;
         }
       }),
-      revertReread: revertReread && ((...args) => reportReread(args[0], revertReread(...args))),
+      revertReread: revertReread && ((id, revision) => reportReread(id, revertReread(id, revision))),
       applyReread: applyReread && ((id, _signal, options) => reportReread(id, applyReread(id, undefined, options))),
       withdrawImportSource: withdrawImportSource ? async (caseId, sourceId, batchId, signal) => {
         const result = await withdrawImportSource(caseId, sourceId, batchId, signal);

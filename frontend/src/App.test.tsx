@@ -1047,7 +1047,7 @@ it('retires a pending revert on current host invalidation while keeping the case
   const revert = vi.fn();
   api.revertReread = revert;
   api.reread = async id => ({ case_id: id, state: 'current', generation: 26, message: null,
-    progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null });
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null });
   try {
     render(<App api={api} embedded />); h.bind();
     await screen.findByRole('button', { name: '核对流水 SYN-1' });
@@ -1076,7 +1076,7 @@ it('withdraws a previously offered confirmation on status failure without retryi
   api.reread = async id => {
     if (++reads > 1) throw new Error('合成状态读取失败');
     return { case_id: id, state: 'current', generation: 26, message: null, restoring: true,
-      progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null };
+      progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null };
   };
   try {
     render(<App api={api} embedded />); h.bind();
@@ -1094,7 +1094,7 @@ it('withdraws a previously offered confirmation on status failure without retryi
 it('passes the original revert request through and notifies its original case after a rebind', async () => {
   const h = embeddedHost(), api = fakeApi(), post = vi.fn();
   const result = { case_id: '1', state: 'current' as const, generation: 26, message: null,
-    progress: null, summary: null, needs_review: [], revert_available: true, revert_blocked: null };
+    progress: null, summary: null, needs_review: [], revert_available: true, revert_revision: '8'.repeat(32), revert_blocked: null };
   const pending = deferred<typeof result>();
   const revert = api.revertReread = vi.fn(() => pending.promise);
   api.reread = async () => result;
@@ -1104,7 +1104,7 @@ it('passes the original revert request through and notifies its original case af
     fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
     fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
     fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
-    expect(revert).toHaveBeenCalledWith('1', expect.any(AbortSignal));
+    expect(revert).toHaveBeenCalledWith('1', '8'.repeat(32));
     h.bind({ caseId: '2', name: '合成案件乙', generation: 2 });
     expect(screen.queryByRole('dialog', { name: '导入记录' })).toBeNull();
     await act(async () => pending.resolve(result));

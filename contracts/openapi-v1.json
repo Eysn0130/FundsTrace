@@ -10641,6 +10641,22 @@
         "title": "RereadProgress",
         "type": "object"
       },
+      "RereadRevertRequest": {
+        "additionalProperties": false,
+        "description": "The particular P5 write the user reviewed, including any appended re-read.",
+        "properties": {
+          "expected_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Expected Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "RereadRevertRequest",
+        "type": "object"
+      },
       "RereadRow": {
         "additionalProperties": false,
         "description": "One original row the re-read changed, named by its original (file, member, digest prefix, row).",
@@ -10827,6 +10843,18 @@
               }
             ],
             "title": "Revert Blocked"
+          },
+          "revert_revision": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revert Revision"
           },
           "state": {
             "enum": [
@@ -19159,6 +19187,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RereadRevertRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

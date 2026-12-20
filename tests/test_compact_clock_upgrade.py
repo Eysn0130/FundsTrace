@@ -5,6 +5,7 @@ import pytest
 
 from app import db, same_ledger_repeat as repeat, time_precision
 from app.services import imports, upgrade_reread
+from test_upgrade_reread import revert_current
 from test_cross_source_support import cold_reopen
 from test_identity_dedup_p0 import _commit, _flows, _send
 from test_mirror_pending_groups import export_import
@@ -95,7 +96,7 @@ def test_v2_receipt_survives_package_reread_and_revert(client, make_case, monkey
     records = _records(cid, active["source_id"])
     assert [records[n]["disposition"] for n in (4, 8)] == ["duplicate", "duplicate"]
     assert saved_receipt(client, cid, source) == receipt
-    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status().json()
+    reverted = revert_current(client, cid).raise_for_status().json()
     assert reverted["state"] == "reverted"
     assert _paid(client, cid) == (7, "1550.00", [])
     assert _records(cid, source) == before
@@ -166,7 +167,7 @@ def test_cross_generation_copies_rebind_each_physical_row_and_revert(
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     for view, receipt in (original, copy):
         assert saved_receipt(client, cid, view["import_id"]) == receipt
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     assert _registrations(cid) == before
     assert _paid(client, cid) == ((4, "1250.00", []) if interior else (3, "250.00", []))
 
@@ -204,7 +205,7 @@ def test_other_support_can_keep_both_credits_after_the_copies_are_reread(client,
     assert upgrade_reread.run_pending() == {"reread": int(manual), "skipped": 0}
     assert _paid(client, cid) == (2, "150.00", [])
     if manual:
-        client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+        revert_current(client, cid).raise_for_status()
         assert name not in _registrations(cid)  # never resurrect the user's withdrawal
 
 

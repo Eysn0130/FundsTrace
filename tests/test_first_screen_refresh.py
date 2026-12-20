@@ -6,7 +6,7 @@ import subprocess
 from app.services import upgrade_reread
 from test_canvas_management import create_canvas
 from test_export_integrity import imported
-from test_upgrade_reread import counted, old_case, upgrade
+from test_upgrade_reread import revert_current, counted, old_case, upgrade
 
 
 def named_swap(client, make_case):
@@ -91,7 +91,7 @@ def test_opening_joins_current_graph_table_and_projections(
     assert counted(client, cid) == (3, "150.00")
     assert len(after["graph"]["tracked_ids"]) == len(after["flows"]["rows"]) == 3
     assert set(before["graph"]["tracked_ids"]).isdisjoint(after["graph"]["tracked_ids"])
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status().json()["state"] == "reverted"
+    assert revert_current(client, cid).raise_for_status().json()["state"] == "reverted"
     reverted = read()
     assert counted(client, cid) == (2, "130.00")
     removed = next(row["id"] for row in reverted["flows"]["rows"] if row["amount"] == "30.00")
