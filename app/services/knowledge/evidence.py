@@ -182,7 +182,7 @@ def attributed_statements(text):
                 continue
             # Keep a trailing qualification with the assertion it modifies.
             row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
-            for clause in re.split(r"[，,]|但是|然而|实际上", row):
+            for clause in amount_binding.payment_clauses(row):
                 explicit = subjects(clause)
                 previous |= explicit
                 owners = explicit or owners
@@ -206,14 +206,17 @@ def asserts_paid(text):
 
 _RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|收到(?:了)?(?:该笔|这笔|此笔)?(?:{EXTENT})?"
             r"(?:退款|款项|货款|款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))")
+_STATUS = r"(?:已经?|(?<=未)|(?<=没有)|(?<=不曾)|(?<=并非))"
+_FUNDS = rf"(?:了)?(?:[该这此]笔|上述)?(?:{EXTENT})?(?:退还的)?(?:预付款|退款|货款|款项)"
+_PAPER = r"(?!申请|通知|回单|凭证|材料|单据|证明|信息)"
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
-    r"|(?P<refund>已(?:经|成功|完成)?退款(?![到入]账)|退款(?:已)?(?:完成|成功))"
-    rf"|(?P<performance>(?:已经?|实际|未)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还))"
-    rf"|(?:退还|返还|支付)了|已经?(?:{EXTENT})退款|已经?转账"
-    r"|(?:收取|收到)了?(?:退还的)?(?:预付款|退款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))"
-    r"|(?P<investment>退款(?:不?属于|并非|系|为)投资收益)"
-    rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
+    rf"|(?P<refund>{_STATUS}(?:成功|完成|{EXTENT})?退款(?![到入]账)|退款(?:已|未)?(?:完成|成功))"
+    rf"|(?P<performance>(?:{_STATUS}|实际)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还)"
+    rf"|[把将]{_FUNDS}(?:退还?|返还)|退清|转账|汇入|存入)"
+    rf"|(?:退还|返还|支付)了|(?:收取|收到){_FUNDS}{_PAPER})"
+    r"|(?P<investment>退款(?:并非|并?不?(?:属于|是|系|为))投资收益)"
+    rf"|(?P<payment>{_STATUS}{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
     r"|支付(?:已)?(?:完成|成功)|实付(?=\s*(?:金额|[（(:：]|\d)))"
     r"|(?P<settled>已经?结清|结清了)"
     r"|(?P<fee>已(?:经|完成)?缴费|完成缴费|缴费(?:已)?(?:完成|成功))"
@@ -221,6 +224,7 @@ _RESULT = re.compile(
     rf"|{_RECEIPT}(?:了|(?:已)?(?:完成|成功))|(?:款项|退款|货款)已经?收到|已经?(?:{EXTENT})收到(?=[了\s]|$)"
     r"|实际[到入]账(?:金额)?(?:为|是)(?=[ ¥￥]*\d))"
     r"|(?P<missing>(?:未|没有)(?:记载|注明|列明)(?:该)?金额|没有金额)"
+    r"|(?P<custody>(?:保管|存放|寄存|封存)(?:在|于|地点[为是:：])[^，,。；;]+)"
     r"|(?P<signing>(?:在|于)[^，,。；;]{1,32}?(?:签署|签订)|(?:签署|签订)(?:(?:于|地(?:点)?[为是:：])[^，,。；;]{1,32})?)")
 _UNCERTAIN = re.compile(r"无法|不能|是否|能否|不(?:能|代表|证明|等于|表示|足以|确定)|未(?:能|知|确认|核实|证明)|待核|难以|假如|如果|拟|计划|可能|尚无证据|无证据")
 _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不曾|无证据|不$")
@@ -229,9 +233,10 @@ _DENIED = re.compile(r"未|并非|否认|尚无|没有|并无|不是|不予|不�
 class PaymentDetail(NamedTuple):
     extent: str
     when: str
+    parties: frozenset
 
     @classmethod
-    def read(cls, before, phrase):
+    def read(cls, facts, before, phrase):
         modifier = re.search(rf"(?:{EXTENT}|{WHEN})$", before)
         text = (modifier[0] if modifier else "") + phrase
         extent = re.search(EXTENT, text)
@@ -239,11 +244,13 @@ class PaymentDetail(NamedTuple):
         extent = extent[0] if extent else ""
         if extent in ("全部", "足额", "悉数", "全数"):
             extent = "全额"
-        return cls(extent, when[0] if when else "")
+        parties = frozenset(party for fact in facts for party in fact.parties)
+        return cls(extent, when[0] if when else "", parties)
 
 
 def results(text):
     for clause, codes in attributed_statements(text):
+        facts = None
         for match in _RESULT.finditer(clause):
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
@@ -251,8 +258,19 @@ def results(text):
                     or (match[0].startswith("确认") and before.endswith(("未", "待")))):
                 continue
             place = ""
-            if match.lastgroup in ("arrival", "payment"):
-                place = PaymentDetail.read(before, match[0])
+            if match.lastgroup in ("arrival", "payment", "refund"):
+                if facts is None:
+                    facts = amount_binding.action_facts(clause)
+                # A separately quantified unpaid balance does not deny that
+                # another instalment was paid. Its amount has its own role.
+                if (match.lastgroup == "payment" and before.endswith("未")
+                        and any(f.role == "未付" and f.value is not None for f in facts)):
+                    continue
+                place = PaymentDetail.read(facts, before, match[0])
+            elif match.lastgroup == "custody":
+                if not codes:
+                    continue
+                place = match[0]
             elif match.lastgroup == "performance":
                 # A statement about carrying out a return needs its own
                 # evidence. It cannot serve as a bank receipt or vice versa.
@@ -261,9 +279,9 @@ def results(text):
                 place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
             if match.lastgroup == "investment":
-                positive = positive and not match[0].startswith(("退款不", "退款并非"))
-            elif match.lastgroup == "performance":
-                positive = positive and not match[0].startswith("未")
+                positive = positive and not re.match("退款并?[不非]", match[0])
+            elif match.lastgroup == "refund":
+                positive = positive and "未" not in match[0]
             yield (match.lastgroup, positive, codes, place), match[0]
 
 
@@ -311,6 +329,8 @@ def unsupported_result(text, found, question=""):
             if not target and refs and kind in ("arrival", "missing", "performance", "investment"):
                 continue
             if isinstance(place, PaymentDetail):
+                if place.parties and not place.parties.issubset(location.parties):
+                    continue
                 if polarity != positive:
                     return phrase
                 if place.extent and location.extent and place.extent != location.extent:
@@ -345,15 +365,20 @@ def record_risk(text, records, question="", *, named=False):
         return "result"
     if claims and not amount_binding.supported(claims, records.amounts, question):
         return "amount"
-    # An unqualified "this sum arrived" cannot silently replace a smaller,
-    # separately itemised receipt. An explicit receipt amount is checked above.
-    for owners in _arrivals(text) if claims else ():
-        target = owners or subjects(question)
-        if any(f.role == "到账" and f.owners == owners for f in claims):
+    # A detached result cannot silently promote an application or contract
+    # price to a larger transfer. An explicit result amount is checked above.
+    transfers = {"payment": "支付", "arrival": "到账", "refund": "退款"}
+    for (kind, positive, owners, _), _phrase in results(text) if claims else ():
+        if not positive or kind not in transfers:
             continue
-        receipts = [f for f in records.amounts if f.role == "到账" and same_subject(target, f.owners)]
+        role = transfers[kind]
+        target = owners or subjects(question)
+        if any(f.role == role and f.value is not None and f.owners == owners for f in claims):
+            continue
+        receipts = [f for f in records.amounts if f.role == role and f.value is not None
+                    and same_subject(target, f.owners) and f.revision != "更正前"]
         for claim in claims:
-            if claim.value is not None and not claim.role and same_subject(target, claim.owners) and any(
+            if claim.value is not None and claim.role in ("", "申请", "应付", "应收", "总额") and same_subject(target, claim.owners) and any(
                     r.uncertain or (r.currency, r.value) != (claim.currency, claim.value) for r in receipts):
                 return "amount"
     # In a multi-file answer the entire question must be grounded, but each
