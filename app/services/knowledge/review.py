@@ -154,8 +154,58 @@ def link_view(view, *, allow_helper=True):
             "resolved_links":resolved}
 
 
-def project(view, folder, *, allow_helper=True):
+def page_base(page, view):
+    """Bind user text to a specific native page, its source sections and originals."""
+    refs = {r.partition("|")[0] for r in page.get("source_refs") or []}
+    sources = [(doc["id"], doc["sha256"], part["id"], part.get("engine_sha256"), part.get("positions"))
+               for doc in view["documents"]
+               for part in doc.get("parts") or [doc] if part["id"] in refs]
+    return decision_key(page, [page["slug"], page["title"], page["page_type"], sources])
+
+
+def _edited_links(pages, graph, outgoing):
+    """Replace only body links. A native summary association survives removal of a link."""
+    by_slug = {p["slug"]: p for p in pages}
+    edges = {(e["source"], e["target"]) for e in graph["edges"]}
+    nodes = {n["slug"]: n for n in graph["nodes"]}
+    removed, added = set(), []
+    for source, targets in outgoing.items():
+        page = by_slug[source]
+        for slug in set(page.get("out_links") or []) - set(targets):
+            dest = by_slug.get(slug)
+            if not dest:
+                continue
+            dest["in_links"] = [k for k in dest.get("in_links") or [] if k != source]
+            if page["page_type"] != "summary" or not set(page["source_refs"]).intersection(dest.get("source_refs") or []):
+                removed.add((source, slug))
+        page["out_links"] = targets
+        for slug in targets:
+            dest = by_slug[slug]
+            dest["in_links"] = list(dict.fromkeys([*(dest.get("in_links") or []), source]))
+            for key in (source, slug):
+                nodes.setdefault(key, {"slug": key, "title": by_slug[key]["title"]})
+            if (source, slug) not in edges:
+                added.append({"source": source, "target": slug})
+    kept = [e for e in graph["edges"] if (e["source"], e["target"]) not in removed]
+    return {**graph, "nodes": list(nodes.values()), "edges": kept + added}
+
+
+def project(view, folder, *, allow_helper=True, workspace=False):
     """Return a reader/export projection, never overwrite the raw semantic fingerprint."""
+    # Agent and background lookup use the default, native-only projection. Never hand
+    # out the private overlay map, even to the desk (it may contain obsolete links).
+    view = dict(view)
+    edits = view.pop("page_edits", {})
+    if workspace:
+        view["pages"] = [p for p in view["pages"] if p.get("status") == "published"]
+        raw = {p["id"]: p for p in view["pages"]}
+        visible_slugs = {p["slug"] for p in view["pages"]}
+        if (len(raw) != len(view["pages"]) or len(visible_slugs) != len(raw)
+                or not isinstance(edits, dict) or edits.keys() - raw.keys()):
+            raise ValueError("无法确认修订所属的页面。")
+        graph = view["graph"]
+        view["graph"] = {**graph, "nodes": [n for n in graph["nodes"] if n["slug"] in visible_slugs],
+                         "edges": [e for e in graph["edges"] if e["source"] in visible_slugs and e["target"] in visible_slugs]}
     check_citations(view)
     view = link_view(view, allow_helper=allow_helper)
     docs, visible, decisions = {}, [], {}
@@ -245,11 +295,41 @@ def project(view, folder, *, allow_helper=True):
                 result[field] = [neutral.get(x, x) for x in row[field]]
         return result
 
-    pages = []
+    pages, outgoing = [], {}
     safe = [replace_keys(p) for p in view["pages"]]
     by_slug = {p["slug"]: p for p in safe}
     safe_by_id = {p.get("id"): p for p in safe}
+
+    def apply_revision(page, edit, sources, origin):
+        if not isinstance(edit, dict):
+            raise ValueError("无法读取页面修订。")
+        if (edit["base"] != page_base(raw[page["id"]], view)
+                or type(edit["version"]) is not int or edit["version"] <= page["version"]):
+            raise ValueError("提炼原稿或来源已变化。")
+        page.update(version=edit["version"], updated_at=edit["updated_at"])
+        if edit["content"] is None:
+            return
+        targets = {}
+
+        def label(match):
+            key, _, alias = match[1].partition("|")
+            if key == page["slug"] or key not in by_slug or not alias or "|" in alias:
+                raise ValueError("修订中的双链目标无效。")
+            targets[key] = by_slug[key]["id"]
+            return alias
+
+        text = rewrite(edit["content"], label, allow_helper=allow_helper)
+        if targets != edit["targets"]:
+            raise ValueError("修订中的双链目标已改变。")
+        if risk(text, origin) or misattributed_amount(text, named_facts(sources)):
+            raise ValueError("修订含原件未能证实的内容，请核对原文后再保存。")
+        outgoing[page["slug"]] = list(targets)
+        page.update(content=edit["content"], summary="", edited=True)
+
     for p in safe:
+        if workspace:
+            p.pop("editable", None)
+            p.pop("edited", None)
         sources = cited(p)
         if p.get("id") in notes:
             pages.append({**p, "manual": True, "content": rewrite(p["content"], manual_link, allow_helper=allow_helper)})
@@ -291,7 +371,12 @@ def project(view, folder, *, allow_helper=True):
             pages.append({**p, "content": excerpt, "draft": p["content"], "summary": "", "risk": reason, "riskText":risk_text(reason,plain,origin),
                           "pending": not resolved, "excerpt": True, "reviewed": resolved})
         else:
-            pages.append({**p, "content": rewrite(p["content"], link, allow_helper=allow_helper)})
+            p["content"] = rewrite(p["content"], link, allow_helper=allow_helper)
+            if workspace:
+                p["editable"] = True
+                if p["id"] in edits:
+                    apply_revision(p, edits[p["id"]], sources, origin)
+            pages.append(p)
     graph = view.get("graph", {"nodes": [], "edges": []})
     if neutral:
         nodes = [replace_keys(n) for n in graph["nodes"]]
@@ -300,6 +385,10 @@ def project(view, folder, *, allow_helper=True):
     for page in pages:
         if page.get("navigation"):
             page["source_refs"] = list(anchors(page))
+    if workspace and edits:
+        if edits.keys() - {p["id"] for p in pages if p.get("editable")}:
+            raise ValueError("无法在待核页、摘录或导航页上应用修订。")
+        graph = _edited_links(pages, graph, outgoing)
     return {**view, "pages": pages, "graph": graph, "documents": visible, "source_projection": True, "_decision_keys": decisions}
 
 

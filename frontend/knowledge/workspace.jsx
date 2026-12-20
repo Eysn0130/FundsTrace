@@ -272,6 +272,10 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     }
     edit(noteSeed(page,text,'',book))
   }
+  function editWiki(){
+    if(!page?.editable)return
+    edit({wiki:true,id:page.id,version:page.version,title:page.title,aliases:[],content:readable(page.content,book)})
+  }
   async function writeDraft(value){
     const stamp=++b.stamp
     lastStamp.current=stamp
@@ -320,7 +324,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   function cancel(){
     if(task.run)apiCall('cancel',{run:task.run})
   }
+  const writeLabel=page?.editable?'编辑提炼页':page?.manual?'编辑笔记':'新建关联笔记'
   const pageCommands=page?[
+      ...page.editable?[{name:writeLabel,icon:PencilLine,action:editWiki}]:[],
       {name:page.manual?'编辑笔记':'新建关联笔记',icon:PencilSimple,action:()=>writeNote()},
       {name:favorite?'取消收藏':'收藏当前条目',icon:Star,action:toggleStar,shortcut:'Ctrl D'},
       {name:desk.organized.includes(id)?'放回收件箱':'标记为已整理',icon:CheckCircle,action:()=>batch('organized',!desk.organized.includes(id),[id]),shortcut:'Ctrl E'},
@@ -431,9 +437,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
         {page&&<>
           <IconButton icon={Star} active={favorite} className={favorite?'favorite':''} weight={favorite?'fill':'regular'}
             label={favorite?'取消收藏　Ctrl D':'收藏　Ctrl D'} onClick={toggleStar}/>
-          <button type="button" data-related="" className="paper-write" aria-label={page.manual?'编辑笔记':'新建关联笔记'} title={page.manual?'编辑这篇笔记':'新建关联笔记'} disabled={busy} onClick={()=>writeNote()}>
-            {page.manual?<PencilLine size={16} aria-hidden/>:<NotePencil size={17} aria-hidden/>}
-            <span>{page.manual?'编辑':'关联笔记'}</span></button>
+          <button type="button" data-related="" className="paper-write" aria-label={writeLabel} title={writeLabel} disabled={busy} onClick={page.editable?editWiki:()=>writeNote()}>
+            {page.manual||page.editable?<PencilLine size={16} aria-hidden/>:<NotePencil size={17} aria-hidden/>}
+            <span>{page.manual||page.editable?'编辑':'关联笔记'}</span></button>
           {raw&&<IconButton icon={KnowledgeBookIcon} label="返回阅读" active onClick={()=>setRaw(false)}/>}
           <PageMenu heading={title} commands={[
             ...pageCommands.map(c=>({label:c.name,icon:c.icon,key:c.shortcut,run:c.action,separator:c.separator})),

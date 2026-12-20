@@ -70,9 +70,9 @@ function Library({b,initial}){
     const version=data.seq
     if(!valid(b)||version!==seq.current)throw Error('当前版本已失效。')
     const base={case:String(b.context.caseId||''),session:initial.session,seq:version}
-    if(path==='source'){
+    if(['source','draft','note','versions'].includes(path)){
       value={...value,scope:b.scope,page_binding:initial.page_binding}
-      if(b.cite&&version===initial.seq&&value.id===initial.source)value.citation=b.cite.locator
+      if(path==='source'&&b.cite&&version===initial.seq&&value.id===initial.source)value.citation=b.cite.locator
     }
     if(value instanceof FormData){
       for(const [k,v] of Object.entries(base))value.set(k,String(v))
@@ -93,6 +93,7 @@ function Library({b,initial}){
   }
   b.notice=say
   b.seq=data.seq
+  b.draftContext=data.draft_context
   b.saved=()=>{if(waitingDraft(b))interrupted=null}
   function publish(manifest,change){
     warnIfUnlogged(manifest)
@@ -109,6 +110,7 @@ function Library({b,initial}){
         if(report){
           const change=current.change?.kind
           say(change==='exclude'?'已保留原文摘录，生成草稿未采用。':change==='reconsider'?'已放回待核对。':
+            change==='wiki_edit'?'页面修订已保存，提炼原稿已保留。':change==='wiki_restore'?'已恢复此页，其他页面保持原样。':
             current.change?'笔记已保存。':current.mode==='index'?'已建立原文索引。可在主页查证，或从原文继续提炼。':
             '原文、Wiki 和图谱已重开核对。')
         }
@@ -118,7 +120,7 @@ function Library({b,initial}){
       if(current.busy)clock.current=setTimeout(()=>inspect(op),current.action==='note'?520:1650)
       else if(current.event==='failed'&&report){
         const reasons={capacity:'没有足够的空间留存上一版。',stale:'核对对象已改变。',source:'原件或定位信息已改变。',
-          protected_note:'提炼会改变已有笔记，已停止。',model_budget:'模型未能处理完整内容，请拆分文档或切换模型。',
+          protected_note:'提炼会改变已有笔记或页面修订，已停止。',model_budget:'模型未能处理完整内容，请拆分文档或切换模型。',
           missing_wiki:'有片段没有生成可回查的 Wiki，请拆分文档后重试。',no_evidence:'没有查到可核实的原文。',
           length:'文件超过提炼范围。',model_failed:'本机模型处理这份资料时连续 3 次异常退出，可稍后重试或拆分资料。',dangling_link:'未能建立准确的反向链接。',shutdown:'未能安全关闭本机引擎。'}
         say((reasons[current.reason]||'处理未完成。')+'已保留上一版本。','error')
@@ -179,18 +181,19 @@ function Library({b,initial}){
 // this window until a new, authorized binding to the exact case and revision.
 let settled=Promise.resolve(true), interrupted=null
 function waitingDraft(b){
-  return b?.session && interrupted?.caseId===b.context.caseId && interrupted?.scope===b.scope && interrupted?.seq===b.seq ? interrupted:null
+  return b?.draftContext && interrupted?.context===b.draftContext ? interrupted:null
 }
 async function settle(b,detaching=false){
   const pending=b?.capture?.()||waitingDraft(b)
   if(!pending)return true
-  const payload={case:String(b.context.caseId||''),draft:pending.draft,seq:pending.seq,session:b.session,request:b.request,stamp:++b.stamp}
+  const payload={case:String(b.context.caseId||''),draft:pending.draft,seq:pending.seq,session:b.session,request:b.request,
+    scope:b.scope,page_binding:b.pageBinding,stamp:++b.stamp}
   try{
     await post('draft',payload)
     if(waitingDraft(b))interrupted=null
     return true
   }catch{
-    if(detaching)interrupted={caseId:b.context.caseId,scope:b.scope,seq:pending.seq,draft:pending.draft}
+    if(detaching)interrupted={context:b.draftContext,seq:pending.seq,draft:pending.draft}
     else if(b===binding){
       const reason='草稿还没有保存，请检查文字长度和磁盘空间。'
       if(b.onError)b.onError(reason)
@@ -214,10 +217,10 @@ function bind(){
   const context=caseContext()
   if(generation!==context.generation)selectedScope='case'
   const b=binding={context, request:++requestId,stamp:0,cite:citation,session:null,seq:null,
-    scope:citation?.scope||selectedScope,notice:null,
+    scope:citation?.scope||selectedScope,notice:null,pageBinding:null,draftContext:null,
     switchLibrary(){
       if(!valid(b))return
-      if(interrupted?.scope===b.scope)return b.notice?.('请先保存未写入的草稿。','warning')
+      if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')
       selectedScope=b.scope==='general'?'case':'general'
       bind()
     }
@@ -239,6 +242,8 @@ function bind(){
       if(payload.scope!==b.scope)return waiting('知识库范围已改变，请重新打开。')
       selectedScope=b.scope
       b.session=payload.session
+      b.pageBinding=payload.page_binding
+      b.draftContext=payload.draft_context
       b.seq=payload.seq
       const held=waitingDraft(b)
       if(held){payload.recovered=true;payload.draft=held.draft}

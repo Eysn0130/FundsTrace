@@ -76,14 +76,17 @@ def export(root, version, view, desk=None):
         origins = [refs[ref.partition("|")[0]] for ref in p.get("source_refs") or []]
         title = display[p["slug"]].replace("\n", " ")
         lines = ["---", "type: " + TYPES[p["page_type"]][0], "aliases: " + json.dumps([title, *(p.get("aliases") or [] if p.get("manual") else [])], ensure_ascii=False),
-                 f"revision: {version}", "status: " + ("manual" if p.get("manual") else "source-excerpt" if p.get("excerpt") or p.get("pending") else "navigation" if p.get("navigation") else "generated"),
+                 f"revision: {version}", "status: " + ("manual" if p.get("manual") else "user-revised" if p.get("edited") else "source-excerpt" if p.get("excerpt") or p.get("pending") else "navigation" if p.get("navigation") else "generated"),
                  "---", "", "# " + title, "",
                  "> " + ("人工笔记。请沿链接回查原件，笔记内容不作为原始依据。" if p.get("manual") else
+                         "模型提炼 · 用户修订。正文仅供整理，原稿出处不为修订内容作证。" if p.get("edited") else
                          "此页仅供导航。" if p.get("navigation") else
                          "本机图像识别稿。务必对照原图，不可作为原文凭证。" if p.get("risk") == "scan" else
                          "已决定只保留原文摘录，生成草稿未采用。" if p.get("reviewed") else
                          "待核。本页仅导出原文摘录和关联，未附生成草稿。" if p.get("pending")
                          else "本页由模型提炼，核对事实请以对应原件为准。"), ""]
+        if p.get("editable"):
+            lines.insert(3, f'page_version: {p["version"]}')
         if desk:
             key = p["id"]
             tags = desk["tags"].get(key, [])
@@ -115,7 +118,7 @@ def export(root, version, view, desk=None):
             raise ValueError("Nonportable link")
         lines += [content, ""]
         if origins:
-            lines += ["## 原文索引", ""]
+            lines += ["## 提炼原稿出处" if p.get("edited") else "## 原文索引", ""]
             for item in origins:
                 lines.append(f'- {item["name"]}　SHA-256　`{item["sha256"]}`')
         name = names[p["slug"]] + ".md"

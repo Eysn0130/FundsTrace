@@ -366,9 +366,24 @@ class KnowledgeService:
 
     def checked(self, body):
         version = self.session(body)
-        if version["sequence"] != body.get("seq"):
+        if type(body.get("seq")) is not int or version["sequence"] != body.get("seq"):
             raise HTTPException(409, "版本已更新，请重新打开本页。")
         return version, library.snapshot(self.root, version["head"])
+
+    def checked_page(self, body, *, draft=False):
+        version, view = self.checked(body)
+        # Native note clients predate page bindings. A Wiki revision, including
+        # clearing its draft, always needs the binding returned by the desk.
+        item = body.get("draft") if draft else body
+        if item is None:
+            item = organize.draft(self.root, version) or {}
+        if (isinstance(item, dict) and "page_binding" not in body and "scope" not in body and not item.get("wiki")
+                and (item.get("id") is None or item["id"] in view.get("note_ids", []))):
+            return version, view
+        if (body.get("scope") != self.active["scope"] or not body.get("page_binding")
+                or body["page_binding"] != self.active["page_binding"]):
+            raise HTTPException(409, CHANGED)
+        return version, view
 
     def nine(self):
         return "9b" in self.models.chat_models()
@@ -378,8 +393,8 @@ class KnowledgeService:
         view = library.snapshot(root, version["head"])
         if version["head"]:
             try:
-                view = review.project(view, root / version["head"])
-            except (OSError, ValueError):
+                view = review.project(view, root / version["head"], workspace=True)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
                 raise HTTPException(409, "原件校验未通过，已停止显示该版本。")
         view.pop("_decision_keys", None)
         history = []
@@ -390,7 +405,7 @@ class KnowledgeService:
                             "mode": item.get("generation", {}).get("mode"),
                             "target": next((d["name"] for d in item["documents"]
                                             if d["id"] == item.get("generation", {}).get("target")), None),
-                            "edges": len(review.link_view(item)["graph"]["edges"])})
+                            "edges": item["desk_edges"] if "desk_edges" in item else len(review.link_view(item)["graph"]["edges"])})
         branches = []
         for branch in reversed(version.get("branches", [])):
             chain = branch["lineage"]
@@ -404,6 +419,8 @@ class KnowledgeService:
                 branches.append({"number": branch["number"], "unavailable": True})
         nine = self.nine()
         return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
+                "draft_context": _seal(self.home_key, "draft", self.active["case"], self.active["scope"],
+                                       version["head"], version["sequence"]),
                 "diagnostics_unavailable": self.journal_failed, "branches": branches,
                 "desk": organize.visible(organize.load(root), view["pages"]),
                 "reading": organize.reading(self.workspaces["general"], nine),
@@ -759,7 +776,7 @@ class KnowledgeService:
 
     def save_draft(self, body):
         with self.lock:
-            version, view = self.checked(body)
+            version, view = self.checked_page(body, draft=True)
             stamp = body.get("stamp")
             task = self.task
             if (type(stamp) is not int or stamp <= self.active["draft_stamp"]
@@ -770,6 +787,8 @@ class KnowledgeService:
                 organize.save_draft(self.root, version, view, body["draft"])
             except ValueError as error:
                 raise HTTPException(400, str(error))
+            except (KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                raise HTTPException(409, "无法核对当前页面，草稿未保存。") from None
             except OSError:
                 raise HTTPException(409, "草稿写入失败，请检查可用空间和目录。")
             self.active["draft_stamp"] = stamp
@@ -777,21 +796,27 @@ class KnowledgeService:
 
     def note(self, body):
         with self.lock:
-            version, _ = self.checked(body)
+            version, _ = self.checked_page(body)
+            draft = organize.draft(self.root, version)
+            if draft and (body.get("restore") is not None or draft.get("id") != body.get("id")
+                          or draft.get("wiki") and any(body.get(k) != v for k, v in draft.items())):
+                raise HTTPException(409, "请先处理当前草稿，再保存或恢复其他内容。")
             try:
                 note = notes.prepare(self.root, version, body)
             except ValueError as error:
                 raise HTTPException(400, str(error))
+            except (KeyError, OSError, TypeError, RuntimeError, subprocess.SubprocessError):
+                raise HTTPException(409, "页面或原件核验未通过。") from None
             return self.begin(body["session"], version["sequence"], "note", None, note=note)
 
     def versions(self, body):
         with self.lock:
-            version, view = self.checked(body)
-            if not any(p["id"] == body.get("id") for p in view["pages"]):
+            version, view = self.checked_page(body)
+            if not any(p["id"] == body.get("id") and p.get("status") == "published" for p in view["pages"]):
                 raise HTTPException(404, "当前版本中没有此页。")
             try:
                 records = notes.versions(self.root, version, body["id"])
-            except (KeyError, OSError, ValueError):
+            except (KeyError, OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
                 raise HTTPException(409, "往期原文核验失败，未能显示历史。")
             self.record("viewed_history", revisions=len(records), seq=version["sequence"])
             return {"versions": records}
@@ -803,7 +828,7 @@ class KnowledgeService:
             if not version["head"] or self.task["busy"]:
                 raise HTTPException(409, "请等待当前版本完成。")
             try:
-                projected = review.project(view, root / version["head"])
+                projected = review.project(view, root / version["head"], workspace=True)
                 desk = organize.visible(organize.load(root), projected["pages"])
                 if body.get("reader") is True:
                     previews = body.get("previews") is True
@@ -817,7 +842,7 @@ class KnowledgeService:
                 links = json.loads((target / "manifest.json").read_text("utf8"))
             except offline.SnapshotTooLarge:
                 raise HTTPException(409, "快照超过离线阅读容量，请取消图片预览或改用 Markdown 导出。")
-            except (ValueError, OSError, KeyError):
+            except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
                 raise HTTPException(409, "导出核验未通过，请检查文件引用。")
             self.record("exported", seq=version["sequence"], files=len(view["pages"]), types=len(links["types"]),
                         resolved=links["resolved"], unlinked=links["unlinked"])

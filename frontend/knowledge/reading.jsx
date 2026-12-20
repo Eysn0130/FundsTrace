@@ -29,7 +29,7 @@ const previewLinks='interestForElement' in HTMLButtonElement.prototype&&
   'popover' in HTMLElement.prototype&&CSS.supports('position-area: block-end')
 function WikiTarget({page,choose,children}){
   const id=useId()
-  const caption=page.pending?'待核对 · 原文摘录':page.reviewed?'仅保留摘录':page.manual?'人工笔记':kind(page)
+  const caption=page.pending?'待核对 · 原文摘录':page.reviewed?'仅保留摘录':page.manual?'人工笔记':page.edited?'用户修订':kind(page)
   const detail=page.summary.slice(0,116)
   return <>
     <button type="button" className="wikilink"
@@ -224,7 +224,7 @@ function IndexContent({book,choose}){
         <h3><Type p={items[0]} size={16}/><small>{items.length}</small></h3>
         {items.map(p=><button type="button" key={p.id} onClick={()=>choose(p)}>
           <span>{p.label}</span>{p.pending&&<ReviewPendingIcon className="warn" size={14} role="img" aria-label="待核对"/>}
-          <span className="grow"/><small>{p.refs.length?p.refs.length+' 份原文':'人工笔记'}</small>
+          <span className="grow"/><small>{p.edited?'用户修订':p.refs.length?p.refs.length+' 份原文':'人工笔记'}</small>
           <ArrowUpRight size={13} aria-hidden/></button>)}
       </section>
     })}
@@ -269,12 +269,13 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
         <div className="byline">
           {page.manual?<><NotePencil size={15} aria-hidden/>人工笔记</>:page.navigation?<><TextAlignLeft size={15} aria-hidden/>本库索引</>:
             page.excerpt||page.pending?<><QuoteCiteIcon size={15} aria-hidden weight="fill"/>{page.risk==='scan'?'本机识别稿':'原文摘录'}</>:
-            <><Sparkle size={15} aria-hidden weight="duotone"/>自动提炼</>}
+            <><Sparkle size={15} aria-hidden weight="duotone"/>模型提炼{page.edited?' · 用户修订':''}</>}
           {!!page.updated_at&&<time title={page.updated_at}>{shortDate(page.updated_at)}更新</time>}
           {!!page.refs.length&&<button type="button" onClick={()=>page.refs.length===1?open(page.refs[0]):
-            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.refs.length} 份来源</button>}
+            article.current?.querySelector('.origins')?.scrollIntoView({block:'nearest'})}><SourceTraceIcon size={15} aria-hidden/>{page.edited?'原稿':''}{page.refs.length} 份来源</button>}
         </div>
       </header>
+      {page.edited&&<p className="prose-hint">正文由用户修订。原稿出处仅供回查，不能证明修订内容。</p>}
       {(page.pending||page.reviewed)&&<div className={'review-notice'+(page.reviewed?' resolved':'')}>
         {page.reviewed?<CheckCircle size={19} aria-hidden weight="duotone"/>:<ReviewPendingIcon size={19} weight="duotone" aria-hidden/>}
         <div>
@@ -291,7 +292,7 @@ export function Reader({page, book, choose, open, edit=null, query, raw, article
           excerpt={!page.manual&&edit?content=>edit(content):null}
           onTask={page.manual&&edit?(line,checked)=>edit('',{line,checked}):null}/>}
       {page.refs.length>0 && (!page.excerpt||page.refs.length>1||showSources) && <section className="origins">
-        <h3>引用来源</h3>
+        <h3>{page.edited?'提炼原稿出处':'引用来源'}</h3>
         {page.refs.map(d=>{
           const places=passages(page,d)
           const caption=places.length>1?places[0].where+' 等 '+places.length+' 处':places[0]?.where

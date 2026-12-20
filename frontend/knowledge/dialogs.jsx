@@ -23,7 +23,7 @@ export function Palette({book, close, commands, desk, choose, original, searchOn
   const rows=[
     ...(searchOnly?[]:commands.filter(c=>mentions(c.name,query))),
     ...pages.sort((a,b)=>score(b)-score(a)).map(p=>({
-      name:p.label, entry:p, detail:summary(p.label,p.summary), action:()=>choose(p,searchOnly?query.trim():''), shortcut:desk.archived.includes(p.id)?'归档':p.pending?'待核对':kind(p)
+      name:p.label, entry:p, detail:summary(p.label,p.summary), action:()=>choose(p,searchOnly?query.trim():''), shortcut:p.edited?'用户修订':desk.archived.includes(p.id)?'归档':p.pending?'待核对':kind(p)
     })),
     ...book.documents.map(doc=>({doc,content:doc.locations.map(c=>passageText(c,query)).join('\n')}))
       .filter(({doc,content})=>mentions(doc.name+' '+content,query))
@@ -112,7 +112,7 @@ export function Timeline({data, run, close, busy, draft, api}) {
       {!redo&&<p>撤回后会保留 {previous?.names.length || 0} 份原文、{previous?.pages||0} 个条目和 {previous?.edges||0} 条有向链接。</p>}
       {!redo&&outgoing.length>0&&<div className="undo-list"><b>将从当前库移出 {outgoing.length} 份原文</b>
         <ul>{outgoing.map((name,i)=><li key={i}>{name}</li>)}</ul></div>}
-      {!redo&&changedNotes>0&&<p>另含 {changedNotes} 次个人笔记变更，可在整库历史中按顺序恢复。</p>}
+      {!redo&&changedNotes>0&&<p>另含 {changedNotes} 次笔记或页面修订，可在整库历史中按顺序恢复。</p>}
       {!redo&&changedReviews>0&&<p>同时撤回 {changedReviews} 次草稿核对决定。</p>}
       <p>原件、笔记、Wiki、关系图和检索范围将一起切换。独立导出、收藏和标签不会被改写。</p>
       {!redo && <p>撤回的内容可以依次恢复。撤回后再编辑，原有的后续内容可在「保留的历史」找回。</p>}
@@ -131,7 +131,7 @@ export function Timeline({data, run, close, busy, draft, api}) {
       <ol>{history.map((item,i)=>{
         const incoming=item.names.slice(history[i-1]?.names.length || 0)
         const change=item.change
-        const summary=change?{create:'新建笔记',edit:'编辑笔记',revert:'单页恢复',exclude:'已改用原文',reconsider:'放回待核对'}[change.kind]:item.mode==='index'?'建立原文索引':item.mode==='compile'?'提炼 Wiki':'添加文档'
+        const summary=change?{create:'新建笔记',edit:'编辑笔记',revert:'单页恢复',wiki_edit:'修订提炼页',wiki_restore:'恢复提炼页',exclude:'已改用原文',reconsider:'放回待核对'}[change.kind]:item.mode==='index'?'建立原文索引':item.mode==='compile'?'提炼 Wiki':'添加文档'
         const label=change?change.title:item.target||incoming.join('、')
         const newest=i===history.length-1
         return <li key={i} aria-current={newest?'step':undefined}>
@@ -159,31 +159,32 @@ export function Revisions({page,book,api,run,close,busy,draft,copy}){
   const comparison=useMemo(()=>selected?revisionLines(readable(selected.content,book),readable(current.content,book)):null,
     [selected,current,book])
   async function restore(){
-    try{await run('note',{id:page.id,version:page.version,restore:selected.version})}catch(e){setError(e.message)}
+    try{await run('note',{id:page.id,version:page.version,restore:selected.version,...(page.editable?{wiki:true}:{})})}
+    catch(e){setError(e.message);setConfirm(false)}
   }
   function column(entry,lines,changes,label){
     const aliases=(entry.aliases||[]).join('、')
     const renamed=selected.title!==current.title
     const changedAlias=(selected.aliases||[]).join('、')!==(current.aliases||[]).join('、')
-    return <section><h4>{label}　·　第 {entry.version} 版</h4>
+    return <section><h4>{label}　·　第 {entry.version} 版{entry.edited?' · 用户修订':entry.restorable!=null?' · 提炼原稿':''}</h4>
       <b className={renamed?'changed':''}>{entry.title}</b>
       {(aliases||changedAlias)&&<small className={changedAlias?'changed':''}>别名　{aliases||'无'}</small>}
       <pre>{lines.map((line,i)=><span key={i} className={changes.has(i)?'changed':''}>{line+'\n'}</span>)}</pre>
     </section>
   }
   return <Modal title="页面历史" icon={VersionHistoryIcon} wide="revision" close={close} actions={<>
-    <span className="muted">{draft?'请先处理笔记草稿':confirm?'将新建一版，保留当前内容的历史记录。':!comparison?'':comparison.coarse?'变动范围较大，已标出两端相同内容之间的整段。':
+    <span className="muted">{draft?'请先处理草稿':confirm?'只恢复本页，当前内容保留在历史中。':!comparison?'':comparison.coarse?'变动范围较大，已标出两端相同内容之间的整段。':
         comparison.removed.size||comparison.added.size?'正文移除 '+comparison.removed.size+' 行，新增 '+comparison.added.size+' 行。':'正文一致，标题与别名单独对照。'}</span>
     <span className="grow"/>
     <button className="outline" type="button" onClick={()=>confirm?setConfirm(false):close()}>{confirm?'取消':'关闭'}</button>
-    {selected&&(page.manual?
+    {selected&&(page.manual||page.editable&&selected.restorable?
       <button className="primary" type="button" disabled={busy||!!draft} onClick={()=>confirm?restore():setConfirm(true)}>
         {busy?'核验中…':confirm?'确认恢复':'恢复此版'}</button>:
       <button className="primary" type="button" disabled={busy||!!draft} onClick={()=>copy(selected)}>另存为笔记</button>)}
   </>}>
     {error&&<p role="alert" className="error">{error}</p>}
     {!entries.length&&!error&&<p role="status">正在核对已发布的页面版本…</p>}
-    {entries.length===1&&<p>本库只发布过当前页面的一个版本。{page.manual?'再次编辑保存后可对比和恢复。':'可以新建关联笔记补充说明。'}</p>}
+    {entries.length===1&&<p>本库只发布过当前页面的一个版本。{page.manual||page.editable?'编辑保存后可对比和恢复。':'可以新建关联笔记补充说明。'}</p>}
     {selected&&<><div className="pair"><select aria-label="选择历史修订" value={index} disabled={confirm}
       onChange={e=>setIndex(Number(e.target.value))}>{entries.slice(1).map((x,i)=>
         <option key={x.version} value={i+1}>第 {x.version} 版　{fullDate(x.updated_at)}</option>)}</select>

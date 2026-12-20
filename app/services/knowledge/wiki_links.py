@@ -10,7 +10,12 @@ _PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 
 def links(text, *, allow_helper=True):
     matches = list(_PATTERN.finditer(text))
-    if not matches or not any(x in text for x in ("\x60", "~~~", "\t", "    ", "\\[[")):
+    # Code after the final link (e.g. an exported digest) cannot enclose it.
+    # Parse the full input if a fence could precede a candidate.
+    if not matches:
+        return matches
+    prefix = text[:matches[-1].end()] if allow_helper else text
+    if not any(x in prefix for x in ("\x60", "~~~", "\t", "    ", "\\[[")):
         return matches
     if not allow_helper:
         raise ValueError("Code-aware link parsing requires the reader")

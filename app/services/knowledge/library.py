@@ -12,7 +12,7 @@ import re
 from . import paths
 from .evidence import check_citations
 from .materials import carriers, reread, save_original, read_original
-from .review import folded_slug
+from .review import folded_slug, page_base, project
 from .engine import WeKnora, read, write, port
 
 
@@ -221,6 +221,19 @@ def preserve_notes(old, next_view, except_id=None):
             raise ValueError("Manual note would change without an explicit edit")
     if old.get("resolutions"):
         next_view["resolutions"] = dict(old["resolutions"])
+    for key, edit in old.get("page_edits", {}).items():
+        native = actual.get(key)
+        if not native or native.get("status") != "published":
+            raise ValueError("Manual note would change: missing Wiki original")
+        base = page_base(native, next_view)
+        if base != edit["base"]:
+            if edit["content"] is not None:
+                raise ValueError("Manual note would change: regenerated Wiki original")
+            # After a return to the original the engine may generate a fresh
+            # page. Keep desk version numbers monotonic across native changes.
+            edit = dict(edit, version=max(edit["version"], native["version"]) + 1,
+                        base=base, updated_at=native.get("updated_at"))
+        next_view.setdefault("page_edits", {})[key] = edit
     if expected:
         # A new lowercase address must not steal an older mixed-case reference.
         # Never change the stored page or choose a target by title to disambiguate.
@@ -347,6 +360,8 @@ def add(root, inputs, provider, progress, base=None, publish=True, *, engine, em
         previous = view
         view = consistent_view(store, docs)
         preserve_notes(previous, view)
+        if view.get("page_edits"):
+            view["desk_edges"] = len(project(view, folder, workspace=True)["graph"]["edges"])
         if index_only and integrity(view) != integrity(previous):
             raise ValueError("An index-only operation changed the Wiki")
         counts = dict(pages=len(view["pages"]), nodes=len(view["graph"]["nodes"]),
@@ -406,12 +421,11 @@ def verify_candidate(root, head, view, *, engine):
 
 def resolve_page(root, before, page_id, resolved, progress, *, engine, operation=None):
     """Record an explicit decision to use only source excerpts. Never promote a generated claim."""
-    from .review import project
     if not before["head"] or before != state(root) or type(resolved) is not bool:
         raise ValueError("Stale review")
     old = before["head"]
     raw = snapshot(root, old)
-    visible = project(raw, root / old)
+    visible = project(raw, root / old, workspace=True)
     selected = next((p for p in visible["pages"] if p.get("id") == page_id), None)
     if not selected or not selected.get("excerpt") or selected["pending"] != resolved:
         raise ValueError("Stale review")
@@ -426,7 +440,7 @@ def resolve_page(root, before, page_id, resolved, progress, *, engine, operation
               "version":selected["version"]}
     result = {**raw, "change":change, "resolutions":decisions}
     write(folder / "view.json", result)
-    verification = project(result, folder)
+    verification = project(result, folder, workspace=True)
     match = next(p for p in verification["pages"] if p["id"] == page_id)
     if match.get("reviewed") != resolved or match["content"] != selected["content"]:
         raise ValueError("Review projection changed")
@@ -443,8 +457,7 @@ def verify_snapshot(root, head, *, engine):
     try:
         check_citations(current)
         verify_candidate(root, head, current, engine=engine)
-        from .review import project
-        project(current, root / head)
+        project(current, root / head, workspace=True)
     except Exception as error:
         raise ValueError("Previous edition cannot be re-opened safely") from error
     return current
@@ -488,7 +501,7 @@ def select_branch(root, before, number, *, engine):
 def integrity(view):
     """Full semantic content, references, page versions and directed edges."""
     graph = view["graph"]
-    pages = [{k: p.get(k) for k in ("slug", "title", "content", "summary", "page_type", "version",
+    pages = [{k: p.get(k) for k in ("id", "slug", "title", "content", "summary", "page_type", "version",
                                      "status", "source_refs", "chunk_refs", "in_links", "out_links")}
              for p in view["pages"]]
     return (sorted(pages, key=lambda p: p["slug"]),
