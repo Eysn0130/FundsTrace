@@ -223,6 +223,8 @@ def test_empty_prefix_never_proves_a_column_is_empty(client, make_case, models):
 @pytest.mark.parametrize("heading", [
     "IP 地址（来源）", "MAC地址", "终端网络地址", "交易机构名称", "交易网点名", "开户机构名称",
     "客户联系地址", "预留手机号", "设备识别号", "电子邮箱", "交易终端IP", "device_id",
+    "地址", "住址", "终端物理地址", "单位地址（原文）", "IPV6地址", "设备MAC地址", "联系地址1",
+    "通讯住址", "付款人开户人", "经办人联系电话", "收款方联系地址", "家庭详细住址",
 ])
 def test_contact_device_and_institution_columns_are_outside_both_grants(heading):
     cols = [import_columns.Column(1, "标记", ("J",), None),

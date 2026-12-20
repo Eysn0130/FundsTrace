@@ -29,7 +29,7 @@ FINAL_REASONING = 0
 # A different reviewer must get a fresh attempt, even when the host
 # reports no weight metadata. Earlier decisions keep the recorded model.
 # The three allowances are part of the name: an answer reasoned with another allowance is another reviewer's.
-REVIEW_VERSION = ("review-agent-v9-qwen35-9b-reasoning-"
+REVIEW_VERSION = ("review-agent-v10-qwen35-9b-reasoning-"
                   f"{BLIND_REASONING}-{TOOL_TURN_REASONING}-{FINAL_REASONING}-cited-review")
 RECHECK = "qwen35-9b"
 
