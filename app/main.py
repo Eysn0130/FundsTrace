@@ -2442,10 +2442,16 @@ def export_graph_html(body: GraphHtmlIn):
     # behind its relations, as for PNG and PDF.
     nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
     direction_edges = _snapshot_direction_edges(edges)
-    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
-                                 _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
+    unposted = any(edge.records for edge in direction_edges)
+    if unposted and body.case_id is None:
+        raise HTTPException(422, "导出方向待核原行必须指定案件")
+    # Old case-bound snapshots omit the default canvas. Never fall back
+    # to case-wide questions for a relation without a selectable flow.
+    canvas_id = 0 if unposted and body.canvas_id is None else body.canvas_id
+    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, canvas_id,
+                                 _snapshot_flow_ids(edges) if canvas_id is not None else None,
                                  direction_edges=direction_edges, window=body.view.time_window if body.view else None,
-                                 membership=body.membership_digest)
+                                 membership=body.membership_digest, require_originals=unposted)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -2772,15 +2778,22 @@ def _snapshot_direction_edges(edges):
         if not isinstance(data, dict):
             continue
         question = data.pop("direction_question", None)
-        if not (question or data.get("source_ledger") or data.get("kind") == "source_ledger"):
-            continue
         ids = data.get("ids")
+        # Dropping both the marker and the locator cannot turn a zero-count
+        # source edge into an ordinary financial relation.
+        unposted = ids == [] and data.get("cnt") == 0 and data.get("total") is None
+        if not (unposted or question or data.get("source_ledger") or data.get("kind") == "source_ledger"):
+            continue
         try:
-            result.append(DirectionEdge(source=edge.get("source"), target=edge.get("target"),
+            relation = DirectionEdge(source=edge.get("source"), target=edge.get("target"),
                 ids=[i for value in ids if (i := _record_id(value)) is not None] if isinstance(ids, list) else [],
-                records=question.get("records", []) if isinstance(question, dict) else []))
+                records=question.get("records", []) if isinstance(question, dict) else [])
         except ValueError as error:
             raise HTTPException(422, "方向待核原行定位无效") from error
+        if not relation.ids and (not relation.records or data.get("cnt") not in (None, 0)
+                                 or data.get("total") is not None or data.get("amount_totals")):
+            raise HTTPException(409, "来源关系缺少可核实的原行，请刷新画布后再导出")
+        result.append(relation)
     return result
 
 
@@ -2807,7 +2820,7 @@ def _check_canvas_membership(case_id, canvas_id, membership):
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
-                  direction_edges=None, window=None):
+                  direction_edges=None, window=None, require_originals=False):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2819,23 +2832,28 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         return ""
     from . import analysis_snapshot, mirror_pairs, same_side_pairs, source_ledger
     with db._lock:
-        if expected is not None:
+        if expected is not None or require_originals:
             analysis_snapshot.revision(case_id, expected)
+        if require_originals:
+            _require_canvas(case_id, canvas_id)
         _check_canvas_membership(case_id, canvas_id, membership)
         if not note:
             return ""
         view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id,
                     start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)
                 if window is not None and canvas_id is not None else None)
+        try:
+            direction_count = source_ledger.direction_question_count(
+                case_id, canvas_id, flow_ids, edges=direction_edges, view=view, require_originals=require_originals)
+        except source_ledger.StaleOriginal as error:
+            raise HTTPException(409, "方向待核原行已不在当前画布范围内，请刷新后再导出") from error
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
-            source_ledger.direction_question_export_note(
-                source_ledger.direction_question_count(case_id, canvas_id, flow_ids, edges=direction_edges, view=view),
-                source_ledger.question_counts(case_id))) if text)
+            source_ledger.direction_question_export_note(direction_count, source_ledger.question_counts(case_id))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:

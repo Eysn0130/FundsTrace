@@ -979,7 +979,11 @@ def direction_questions(case_id, flow_ids):
           and {active_support_sql('p')}""", [case_id, ids])}
 
 
-def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None):
+class StaleOriginal(ValueError):
+    """A requested HTML source relation no longer has the cited support."""
+
+
+def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None, require_originals=False):
     """Count the displayed questions, never a client-supplied count. A
     legacy image names only flow IDs: only the complete canvas identifies
     its unposted rows without an explicit selection of original records.
@@ -993,6 +997,8 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=No
     tracked = {r["flow_id"] for r in db.q_raw(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
     if not tracked:
+        if require_originals:
+            raise StaleOriginal()
         return 0
     if edges is None:
         selected = tracked if flow_ids is None else {int(value) for value in flow_ids}
@@ -1011,11 +1017,16 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=No
                    (row["payer_account"], row["payee_account"], str(row["id"])) in pairs}
     count = len(linked)
     if whole or originals:
-        for row in _inverted_relations(case_id, canvas_id, view):
+        for row in _inverted_relations(case_id, canvas_id, view, verify_member=require_originals):
             r = row["question_record"]
-            if whole or (row["payer_account"], row["payee_account"],
-                         r["source_id"], r["record_no"], r["record_key"]) in originals:
+            key = (row["payer_account"], row["payee_account"], r["source_id"], r["record_no"], r["record_key"])
+            if whole or key in originals:
+                originals.discard(key)
                 count += 1
+    # Unlike a bitmap's note, HTML will actually render the submitted
+    # relations. Every locator must match, including on a mixed money edge.
+    if require_originals and originals:
+        raise StaleOriginal()
     return count
 
 
@@ -1145,12 +1156,12 @@ def has_zoned_question(case_id, canvas_id, view):
         case_id, canvas_id, view.model_copy(update={"start": None, "end": None, "until": None})))
 
 
-def _inverted_relations(case_id, canvas_id, view):
+def _inverted_relations(case_id, canvas_id, view, *, verify_member=False):
     """An unposted row has no selectable ID. Only a fully tracked nonempty
     source member can bring its questions onto a canvas. Narrow that set by
     the question's own time and directed pair, never by a neighbouring flow.
     """
-    from . import account_keys, counterparty, table_amount_sign, transaction_time
+    from . import account_keys, counterparty, table_amount_sign, table_import, transaction_time
     from .services import book_scope
     if book_scope.active is not None or not has_inverted_questions(case_id):
         return
@@ -1170,7 +1181,7 @@ def _inverted_relations(case_id, canvas_id, view):
             from import_records r join complete using(source_id,member_path)
             where r.case_id=? and r.disposition in ('review','unresolved')
         )
-        select r.source_id,r.member_path,r.source_row,r.record_no,r.record_key,i.issue_index,
+        select r.source_id,r.member_path,r.member_sha256,r.source_row,r.record_no,r.record_key,i.issue_index,
                r.ledger_evidence,json_extract_string(r.details_json,'$.{table_amount_sign.QUESTION}') question
         from source_ledger_records r join issues i using(source_id,record_no)
         where r.case_id=? and r.disposition='unresolved' and r.reason_code=?
@@ -1180,6 +1191,9 @@ def _inverted_relations(case_id, canvas_id, view):
         [canvas_id, case_id, case_id, case_id, table_amount_sign.FLAG_INVERTED])
     shown = _shown(view) if view else None
     for record in records:
+        digest = record.pop("member_sha256")
+        if verify_member and table_import.record_key(record["member_path"], digest, record["source_row"]) != record["record_key"]:
+            continue
         evidence = validate(record.pop("ledger_evidence"))
         encoded = record.pop("question")
         if (evidence["kind"] != "context" or table_amount_sign.FLAG_INVERTED not in evidence["issues"]
