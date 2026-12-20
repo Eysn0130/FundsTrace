@@ -630,6 +630,20 @@ function graphImageExportFlowIds() {
   }
   return [...ids];
 }
+// Copy only the displayed question identities. Neither money IDs alone
+// nor a case-wide count identifies a filtered set of unposted originals.
+function graphExportDirectionEdges() {
+  const edges = [];
+  for (const item of state.graph.getEdges()) {
+    const model = item.getModel(), data = model.data || model, question = data.direction_question;
+    if (!question) continue;
+    const shown = new Set((data.ids || []).map(String));
+    edges.push({source: model.source, target: model.target,
+      ids: (question.ids || []).map(String).filter(id => shown.has(id)),
+      records: (question.records || []).map(({source_id, record_no, record_key}) => ({source_id, record_no, record_key}))});
+  }
+  return edges;
+}
 function newGraphView(labelMode) {
   const requested = labelMode || new URLSearchParams(window.location.search).get('label_mode');
   // Historic snapshots use labelMode. "all" also enabled every arrow.
@@ -2132,6 +2146,10 @@ function initGraph() {
       const asked = drawn.find(question);
       if (hits.length) requestMirrorJudgment('dot', hits);
       else if (anchor) void openContext(String(anchor.anchor)).catch(() => {});
+      else if (asked?.records) {
+        if (state.graph === graph && !ev.item.destroyed && state.graphView.edgeItems.get(edgeKey(ev.item.getModel())) === ev.item)
+          void showEdgeDrawer(ev.item.getModel(), ev.item, true);
+      }
       else if (asked) void openDirectionQuestion(String(asked.anchor)).catch(() => {});
       return;
     }
@@ -3009,7 +3027,8 @@ function syncMirrorDot(item,key,model,placed) {
   const box=placed?.bbox, view=state.graphView, hits=view.mirrorDotEdges?.get(key);
   // A source relation without money has no amount label: its direction
   // question's dot sits on the line's midpoint instead.
-  const middle=hits?.some(hit=>hit.kind==='direction_question')&&(model.data||model).kind==='source_ledger'
+  const middle=hits?.some(hit=>hit.kind==='direction_question'
+    && ((model.data||model).kind==='source_ledger'||(hit.records && !box)))
     ?item.getKeyShape?.()?.getPoint?.(.5):null;
   if(middle&&!view.exportDepth&&Number.isFinite(middle.x)&&Number.isFinite(middle.y)){
     const attrs=[{x:middle.x,y:middle.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x:middle.x,y:middle.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
@@ -6066,6 +6085,7 @@ function closeEdgeMenu(restoreFocus = false) {
 
 function disposeEdgeWorkspace() {
   closeEdgeMenu(false);
+  edgeWorkspace?.questionRequest?.abort();
   if (edgeWorkspace) { edgeWorkspace.closed = true; edgeWorkspace.scroll?.destroy(); }
   edgeWorkspace = null;
 }
@@ -6124,6 +6144,12 @@ function renderEdgeRows(workspace) {
 
 async function loadEdgeWorkspace(workspace = edgeWorkspace) {
   if (!edgeWorkspaceIsCurrent(workspace) || workspace.phase === 'removing') return;
+  if (!workspace.ids.length) {
+    workspace.phase = 'ready'; workspace.total = 0;
+    if ($('#edgeTbody')) renderEdgeRows(workspace);
+    else syncEdgeWorkspaceControls(workspace);
+    return;
+  }
   const request = ++workspace.readSequence;
   closeEdgeMenu(false); workspace.phase = 'loading'; workspace.rows = [];
   $('#edgeStatus').textContent = '';
@@ -6151,11 +6177,136 @@ async function loadEdgeWorkspace(workspace = edgeWorkspace) {
   }
 }
 
-async function showEdgeDrawer(model, item) {
+function directionReviewPath(caseId, record) {
+  // Do not follow URLs from the graph, a saved canvas or a source cell.
+  if (!Number.isSafeInteger(caseId) || caseId < 1
+    || typeof record.source_id !== 'string' || !/^[a-f0-9]{12,32}$/.test(record.source_id)
+    || typeof record.record_key !== 'string' || !/^[a-f0-9]{64}$/.test(record.record_key)
+    || typeof record.member_path !== 'string' || !record.member_path || record.member_path.length > 4096
+    || ![record.issue_index, record.record_no, record.header_row, record.source_row].every(n => Number.isSafeInteger(n) && n > 0)
+    || record.header_row >= record.source_row) throw new Error();
+  const query = new URLSearchParams({member_path: record.member_path, view: 'review', issue_index: record.issue_index, page_size: 1});
+  return `/api/v1/cases/${caseId}/imports/${record.source_id}/review?${query}`;
+}
+
+function directionOriginal(page, record, workspace) {
+  const row = page?.items?.[0], issue = page?.issue;
+  if (page?.case_id !== String(workspace.context.caseId) || page.source_id !== record.source_id
+    || page.member_path !== record.member_path || page.view !== 'review' || page.original_error
+    || page.items?.length !== 1 || issue?.index !== record.issue_index || issue.record_no !== record.record_no
+    || issue.source_row !== record.source_row || row.record_no !== record.record_no || row.source_row !== record.source_row
+    || row.member_path !== record.member_path || row.record_key !== record.record_key || row.flow_id !== null
+    || row.disposition !== 'unresolved' || row.reason_code !== 'flag_contrary_to_balance_chain'
+    || issue.reason_code !== row.reason_code || !Array.isArray(row.original)
+    || !row.original.every((cell, i) => cell.column === i + 1 && typeof cell.value === 'string'
+      && typeof cell.header === 'string' && (cell.header_row == null || cell.header_row === record.header_row))) throw new Error();
+  const evidence = JSON.parse(row.details.source_ledger_evidence);
+  const question = JSON.parse(row.details.amount_sign_question);
+  if (evidence.kind !== 'context' || evidence.header_scope !== record.header_row
+    || evidence.row.payer_account !== workspace.source || evidence.row.payee_account !== workspace.target
+    || question.policy !== 'amount-sign-question-v1' || question.field !== 'direction'
+    || typeof question.reason !== 'string' || !question.reason
+    || !Array.isArray(question.cells) || !question.cells.some(c => c.role === 'flag' && c.raw)
+    || !question.cells.some(c => c.role === 'amount' && c.raw)
+    || !question.cells.every(c => {
+      const cell = row.original[c.column - 1];
+      return cell?.column === c.column && cell.value.trim() === c.raw && (!c.raw || cell.present !== false)
+        && (!c.heading || cell.header.trim() === c.heading.trim());
+    })) throw new Error();
+  // Check explicit account cells where present. A missing value may have
+  // been supplied by the registered card or header, never infer it here.
+  for (const side of ['self', 'counter']) {
+    const account = side === 'self' ? evidence.row.self_account
+      : evidence.direction === 'in' ? workspace.source : workspace.target;
+    const cells = row.original.filter(c => c.fields.includes(side + '_account') && c.value.trim());
+    if (cells.length && !cells.some(c => c.value.trim() === account)
+      && !row.original.some(c => c.fields.includes(side + '_card') && c.value.trim() === account)) throw new Error();
+  }
+  return { cells: row.original, reason: question.reason };
+}
+
+function bindDirectionRecords(workspace, item, records, fromDot) {
+  const { context, view, key, source, target } = workspace;
+  const graph = state.graph, full = state.lastGraph;
+  const { analysis_revision, membership_digest } = full;
+  const section = document.createElement('section');
+  section.className = 'edge-direction';
+  section.innerHTML = `<h3>收付方向待核</h3>
+    <label>原行<select aria-label="待核原行">${records.map((r, i) =>
+      `<option value="${i}">${i + 1} / ${records.length} · ${esc(r.member_path)} · 第 ${esc(r.source_row)} 行</option>`).join('')}</select></label>
+    <button type="button" class="btn small">查看原行</button>
+    <p role="status"></p><div class="edge-original"></div>`;
+  $('#drawerBody').querySelector('.edge-parties').after(section);
+  const select = section.querySelector('select'), button = section.querySelector('button');
+  const note = section.querySelector('p'), original = section.querySelector('.edge-original');
+  select.value = '0';
+  const current = () => edgeWorkspaceIsCurrent(workspace) && section.isConnected && !state.graphLoading
+    && state.graph === graph && state.lastGraph === full && !item.destroyed && view.edgeItems.get(key) === item
+    && view.index?.edgeByKey?.get(key)?.direction_question?.records === records
+    && full.analysis_revision === analysis_revision && full.membership_digest === membership_digest;
+  async function open() {
+    if (!current()) return;
+    workspace.questionRequest?.abort();
+    const controller = workspace.questionRequest = new AbortController();
+    const position = select.value, record = { ...records[position] };
+    const sameRecord = r => ['source_id','member_path','record_key','header_row','source_row','record_no','issue_index']
+      .every(field => r?.[field] === record[field]);
+    const live = () => current() && !controller.signal.aborted && workspace.questionRequest === controller
+      && select.value === position && sameRecord(records[position]);
+    const options = {signal: controller.signal, cache: 'no-store', redirect: 'error'};
+    // Check both sides of the original read. A source may have been
+    // withdrawn or the last tracked row removed in another window.
+    async function confirmPair() {
+      const scoped = await api('/api/graph/view', { ...options, method: 'POST', ...jsonOpts({
+        case_id: context.caseId, canvas_id: context.canvasId, scope: 'visible',
+        visible_accounts: [source, target], visible_edges: [{source, target}],
+      }) });
+      if (!live() || scoped.analysis_revision !== analysis_revision || scoped.membership_digest !== membership_digest
+        || !scoped.edges.some(edge => edge.source === source && edge.target === target
+          && edge.direction_question?.records?.some(sameRecord))) throw new Error();
+    }
+    original.replaceChildren();
+    note.textContent = '正在核对原行…';
+    try {
+      const path = directionReviewPath(context.caseId, record);
+      if (!/^[a-f0-9]{32}$/.test(analysis_revision) || !/^[a-f0-9]{64}$/.test(membership_digest)) throw new Error();
+      await confirmPair();
+      if (!live()) return;
+      const page = await api(path, options);
+      if (!live()) return;
+      const {cells, reason} = directionOriginal(page, record, workspace);
+      await confirmPair();
+      if (!live()) return;
+      note.textContent = `${reason}，本行缺少能证明收付方向的余额变化，未计入资金统计。`;
+      original.innerHTML = `<dl>${cells.map(cell =>
+        `<dt>第 ${cell.column} 列 · ${esc(cell.header)}</dt><dd>${cell.value === '' ? '<span>空白</span>' : esc(cell.value)}</dd>`).join('')}</dl>`;
+    } catch (_) {
+      if (live()) note.textContent = '无法核对当前画布与原行，请刷新图谱后重试。';
+    }
+  }
+  button.onclick = open;
+  select.onchange = open;
+  for (const id of workspace.data.direction_question.ids || []) {
+    const entry = workspace.data.source_ledger?.records?.find(r => String(r.id) === String(id));
+    if (!entry) continue;
+    const linked = document.createElement('button');
+    linked.type = 'button'; linked.className = 'btn small';
+    linked.textContent = `核对来源观察 · 第 ${entry.source_row} 行`;
+    linked.onclick = () => { if (current()) void openDirectionQuestion(String(id)).catch(() => {}); };
+    section.appendChild(linked);
+  }
+  if (fromDot) select.focus();
+  if (fromDot || !workspace.ids.length) return open();
+}
+
+async function showEdgeDrawer(model, item, fromDirectionDot = false) {
   disposeNodeWorkspace();
   for (const draft of nodeDrafts.values()) draft.focusIntent = null;
   disposeEdgeWorkspace(); selectItem(item);
-  const view = state.graphView, data = model.data || model;
+  const view = state.graphView, visible = view.index?.edgeByKey?.get(edgeKey(model));
+  const records = visible?.direction_question?.records;
+  const hasQuestions = Array.isArray(records) && records.length > 0;
+  const data = hasQuestions ? visible : model.data || model;
   const hasSource = data.source_ledger?.count > 0;
   const displayAccount = account => (state.lastGraph?.nodes || []).find(node => String(node.account) === String(account))?.display_account || account;
   const start = fmtTime(data.tmin), end = fmtTime(data.tmax);
@@ -6163,7 +6314,7 @@ async function showEdgeDrawer(model, item) {
   const amountBasis = data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '';
   const totals = `${amountBasis}<span>${fundsTotalHtml(data.funds, data.amount_totals, data.total, data.currencies?.[0])}</span>`;
   const workspace = edgeWorkspace = { context: caseContext(), sequence: ++drawerSequence, view,
-    revision: view.revision, key: edgeKey(model), data, ids: [...(model.ids || data.ids || [])],
+    revision: view.revision, key: edgeKey(model), data, ids: [...((hasQuestions ? data.ids : model.ids || data.ids) || [])],
     source: String(model.source), target: String(model.target),
     rows: [], total: data.cnt || 0, readSequence: 0, phase: 'loading', menu: null, closed: false };
   $('#drawerTitle').textContent = data.kind === 'source_ledger' ? '来源记账关系' : '资金流向';
@@ -6180,13 +6331,20 @@ async function showEdgeDrawer(model, item) {
     ${data.counted_elsewhere > 0 ? `<p class="source-ledger-note">${esc(countedElsewhereText(data))}</p>` : ''}
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
-      ${hasSource ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
+      ${hasSource && !(data.direction_question && data.kind !== 'source_ledger') ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
       <div class="edge-table-scroll" id="edgeTableScroll" tabindex="0" role="region" aria-label="资金流向已追踪流水，可水平滚动"><table class="tbl" id="edgeTable"><thead><tr><th scope="col">时间</th><th scope="col" class="amt">金额</th><th scope="col">摘要</th><th scope="col">操作</th></tr></thead><tbody id="edgeTbody"></tbody></table></div>
       <div class="flow-horizontal-scroll edge-horizontal-scroll" role="group" aria-label="资金流向表格水平滚动"><button class="btn small" id="edgeScrollLeft" type="button" aria-label="资金流向向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="edgeHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="资金流向水平位置" aria-controls="edgeTableScroll"><button class="btn small" id="edgeScrollRight" type="button" aria-label="资金流向向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div>
     </section><p class="workflow-status" id="edgeStatus" role="status" aria-live="polite"></p><footer class="edge-footer"><span id="edgeDisplayed"></span><span>仅当前图谱</span></footer>`;
-  workspace.scroll = bindTableHorizontalScroll({ viewport: $('#edgeTableScroll'), range: $('#edgeHorizontalPosition'),
-    left: $('#edgeScrollLeft'), right: $('#edgeScrollRight'), table: $('#edgeTable') });
-  await loadEdgeWorkspace(workspace);
+  const onlyQuestions = hasQuestions && !workspace.ids.length;
+  if (onlyQuestions) {
+    const body = $('#drawerBody');
+    body.replaceChildren(body.querySelector('.edge-parties'));
+  } else {
+    workspace.scroll = bindTableHorizontalScroll({ viewport: $('#edgeTableScroll'), range: $('#edgeHorizontalPosition'),
+      left: $('#edgeScrollLeft'), right: $('#edgeScrollRight'), table: $('#edgeTable') });
+  }
+  const question = hasQuestions && bindDirectionRecords(workspace, item, records, fromDirectionDot);
+  await Promise.all([loadEdgeWorkspace(workspace), question]);
 }
 
 /* Where an edge's records are counted when their payment is counted on
@@ -6425,12 +6583,19 @@ function sameSideDotEdgeHits(edges, pending) {
 function directionQuestionDotHits(edges) {
   const hits = new Map();
   for (const edge of edges || []) {
-    const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
-    if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    const ids = (edge?.direction_question?.ids || []).map(String).filter(id => edge.kind === 'source_ledger'
+      || edge.source_ledger?.records?.some(row => String(row.id) === id));
     // A money relation holding a pair the strict reversal pairing refused:
     // both rows count by their proven directions; the dot opens why.
     const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
     if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
+    // A mixed drawer opens both the original records and linked observations.
+    const records = edge?.direction_question?.records;
+    if (ids.length || Array.isArray(records) && records.length) {
+      const key = edgeKey(edge);
+      hits.set(key, [...(hits.get(key) || []), { kind: 'direction_question',
+        ...(ids.length ? {anchor:ids[0], ids} : {}), ...(records?.length ? {records} : {}) }]);
+    }
   }
   return hits;
 }
@@ -6450,8 +6615,11 @@ function traceDotEdgeHits(edges, pending) {
 }
 
 async function openDirectionQuestion(id) {
-  await openContext(id);
-  if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
+  const view = state.graphView, revision = view.revision;
+  const opening = openContext(id), selection = state.ctx;
+  await opening;
+  if (state.ctx === selection && !selection?.closed && state.graphView === view && view.revision === revision
+    && selection?.data?.review?.token && String(selection.flowId) === String(id)) await openContextRecord(id, null);
 }
 
 function mergeDotHits(...maps) {
@@ -9692,6 +9860,14 @@ function bindUI() {
     const projectionMetadata = metadata(projection, ['analysis_revision', 'statistics_policy', 'transaction_count']);
     if (projection.funds) Object.assign(projectionMetadata, { source_funds: metadata(projection, ['funds']).funds,
       source_funds_scope: scope === 'visible' && window.FundsInvestigation?.active?.() ? 'time_window_selection' : 'tracked_selection' });
+    if (projectionMetadata.source_funds_scope === 'time_window_selection') {
+      // displayGraph overlays the time result on the full canvas. Its
+      // inherited count is for all dates. The time service partitions its
+      // selected transactions once by directed pair, before neighborhood
+      // filtering. Use those counts, never the length of the observed IDs.
+      projectionMetadata.transaction_count = projection.edges.every(edge => Number.isSafeInteger(edge.cnt))
+        ? projection.edges.reduce((total, edge) => total + edge.cnt, 0) : null;
+    }
     const liveNodes = g.getNodes(), liveEdges = g.getEdges();
     const nodeItems=new Map(liveNodes.map(item=>[item.getModel().id,item]));
     const edgeItems = new Map(liveEdges.map(item => [edgeKey(item.getModel()), item]));
@@ -9819,11 +9995,17 @@ function bindUI() {
     const assertGraph = () => { if (task.isCurrent() && !current()) throw new Error('图谱已变化，请重新导出'); return current(); };
     const suffix = view.visibleIds ? `_邻域${graph.getNodes().length}-${state.lastGraph.nodes.length}` : '';
     const filename = `资金图谱_案件${context.caseId}${suffix}`;
+    const directionEdges = graphExportDirectionEdges();
     if (format === 'html') {
       task.setPhase('generating');
       const snapshot = await window.__collectSnapshot();
       if (!assertGraph()) return;
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
+      const questions = new Map(directionEdges.map(edge => [edgeKey(edge), edge]));
+      for (const edge of snapshot.edges) {
+        const question = questions.get(edgeKey(edge));
+        if (question) edge.direction_question = question;
+      }
       const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0,
         ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
       const blob = await exportResponse(response, current);
@@ -9832,11 +10014,13 @@ function bindUI() {
       return;
     }
     const description = graphImageExportLines().join('\n'), flowIds = graphImageExportFlowIds();
+    const timeWindow = window.FundsInvestigation?.exportWindow?.();
     const url = await exportHiResPng(format === 'pdf' ? 3 : 2, current);
     if (!assertGraph()) return;
     if (!url?.startsWith('data:image/png')) throw new Error('未获得图像数据，请重试');
     task.setPhase('generating');
     const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, canvas_id:context.canvasId || 0, flow_ids:flowIds,
+      direction_edges:directionEdges, time_window:timeWindow,
       expected_revision:state.lastGraph.analysis_revision, ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
     const blob = await exportResponse(response, current);
     if (!assertGraph()) return;

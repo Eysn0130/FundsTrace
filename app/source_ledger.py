@@ -979,16 +979,44 @@ def direction_questions(case_id, flow_ids):
           and {active_support_sql('p')}""", [case_id, ids])}
 
 
-def direction_question_count(case_id, canvas_id=None, flow_ids=None):
-    """Rows with an undecided direction an export shows: among its records, on its canvas, or case-wide."""
-    if flow_ids is not None:
-        ids = flow_ids
-    elif canvas_id is not None:
-        ids = [row["flow_id"] for row in db.q_raw(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+def direction_question_count(case_id, canvas_id=None, flow_ids=None, *, edges=None, view=None):
+    """Count the displayed questions, never a client-supplied count. A
+    legacy image names only flow IDs: only the complete canvas identifies
+    its unposted rows without an explicit selection of original records.
+    """
+    if canvas_id is None:
+        if flow_ids is None:
+            return question_counts(case_id)["direction"]
+        return len(direction_questions(case_id, flow_ids))
+    if edges == []:
+        return 0
+    tracked = {r["flow_id"] for r in db.q_raw(
+        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+    if not tracked:
+        return 0
+    if edges is None:
+        selected = tracked if flow_ids is None else {int(value) for value in flow_ids}
+        linked = direction_questions(case_id, tracked & selected)
+        whole = selected == tracked
+        originals = set()
     else:
-        ids = [row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=?", [case_id])]
-    return len(direction_questions(case_id, ids))
+        whole = False
+        linked = direction_questions(case_id, tracked.intersection(i for edge in edges for i in edge.ids))
+        pairs = {(edge.source, edge.target, str(i)) for edge in edges for i in edge.ids}
+        originals = {(edge.source, edge.target, r.source_id, r.record_no, r.record_key)
+                     for edge in edges for r in edge.records}
+    if linked and (edges is not None or view is not None):
+        rows, _ = frame_rows(case_id, canvas_id, view, selected_rows(case_id, canvas_id=canvas_id))
+        linked &= {str(row["id"]) for row in rows if edges is None or
+                   (row["payer_account"], row["payee_account"], str(row["id"])) in pairs}
+    count = len(linked)
+    if whole or originals:
+        for row in _inverted_relations(case_id, canvas_id, view):
+            r = row["question_record"]
+            if whole or (row["payer_account"], row["payee_account"],
+                         r["source_id"], r["record_no"], r["record_key"]) in originals:
+                count += 1
+    return count
 
 
 def reversal_suspects(case_id, flow_ids):
@@ -1111,6 +1139,12 @@ def has_inverted_questions(case_id):
         and disposition='unresolved' and reason_code=? limit 1""", [case_id, FLAG_INVERTED]))
 
 
+def has_zoned_question(case_id, canvas_id, view):
+    """Compare clock domains before applying the requested time bounds."""
+    return any(row["trade_time_utc"] is not None for row in _inverted_relations(
+        case_id, canvas_id, view.model_copy(update={"start": None, "end": None, "until": None})))
+
+
 def _inverted_relations(case_id, canvas_id, view):
     """An unposted row has no selectable ID. Only a fully tracked nonempty
     source member can bring its questions onto a canvas. Narrow that set by
@@ -1162,17 +1196,26 @@ def _inverted_relations(case_id, canvas_id, view):
         if view and view.until and (not transaction_time.not_after(row, view.until)
                                     or transaction_time.clock(row) in transaction_time.open_days(view.end, view.until)):
             continue
+        record["header_row"] = evidence["header_scope"]
         query = urlencode({"member_path": record["member_path"], "view": "review",
-                           "issue_index": record.pop("issue_index"), "page_size": 1})
+                           "issue_index": record["issue_index"], "page_size": 1})
         record["review_url"] = f"/api/v1/cases/{case_id}/imports/{record['source_id']}/review?{query}"
         row["question_record"] = record
         yield row
 
 
-def attach_graph(case_id, canvas_id, result, view=None):
+def attach_graph(case_id, canvas_id, result, view=None, *, questions_only=False):
     """Attach source relationships without modifying existing money edges."""
-    rows = selected_rows(case_id, canvas_id=canvas_id)
-    held = list(_inverted_relations(case_id, canvas_id, view)) if result.get("tracked_ids") else []
+    if questions_only:
+        ids = [row["flow_id"] for row in db.q_raw("""select t.flow_id from tracked_flows t
+            join source_ledger_index l using(case_id,flow_id) where t.case_id=? and t.canvas_id=?""",
+            [case_id, canvas_id])]
+        questions = direction_questions(case_id, ids)
+        rows = ([row for row in selected_rows(case_id, canvas_id=canvas_id) if str(row["id"]) in questions]
+                if questions else [])
+    else:
+        rows = selected_rows(case_id, canvas_id=canvas_id)
+    held = list(_inverted_relations(case_id, canvas_id, view)) if result.get("tracked_ids", True) else []
     if not rows and not held:
         return result
     rows, _ = frame_rows(case_id, canvas_id, view, rows)
@@ -1227,13 +1270,14 @@ def attach_graph(case_id, canvas_id, result, view=None):
         edge["source_ledger"]["count"] += 1
         edge["source_ledger"]["records"].append({"id": str(row["id"]), "amount": format(money_decimal(row["amount"]), ".2f"),
             "currency": row["currency"] or "", "summary": row["summary"] or "", **row["source_ledger"]})
-        edge["ids"] = list(dict.fromkeys([*edge["ids"], int(row["id"])]))
-    questions = direction_questions(case_id, [row["id"] for row in rows])
+        edge["ids"] = list(dict.fromkeys([*edge["ids"], str(row["id"]) if questions_only else int(row["id"])]))
+    if not questions_only:
+        questions = direction_questions(case_id, [row["id"] for row in rows])
     for edge in result["edges"]:
         if "source_ledger" in edge:
             records = edge["source_ledger"]["records"]
             pending = [item["id"] for item in records if item["id"] in questions]
-            if pending and edge.get("kind") == "source_ledger":
+            if pending:
                 # The yellow dot of a row the rules and 2+1 left undecided.
                 dot = edge.setdefault("direction_question", {"count": 0})
                 dot["ids"] = pending

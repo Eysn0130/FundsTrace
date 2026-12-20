@@ -484,3 +484,162 @@ test('rows state their own reported name when the relation carries conflicting n
   const plain = harness(); await opened(plain);
   assert.equal(plain.rows().some(row => row.querySelector('.edge-row-names')), false);
 });
+
+// Public graph/view and original-cell responses supplied by test_flag_inverted_dots.py.
+if (process.env.FT_DIRECTION_ORIGINAL) {
+  function directionDrawer() {
+    const data = JSON.parse(process.env.FT_DIRECTION_ORIGINAL);
+    const {edge, pages, case_id, canvas_id, analysis_revision, membership_digest} = data;
+    const h = harness(), env = h.run('globalThis'), view = h.state.graphView;
+    const key = edge.source + '=>' + edge.target;
+    const item = {getModel: () => ({source: edge.source, target: edge.target, data: edge})};
+    let clicked;
+    const graph = {setItemState() {}, clear() { view.edgeItems.clear(); },
+      on(name, listener) { if (name === 'edge:click') clicked = listener; }};
+    Object.assign(env, {graph, AbortController, URLSearchParams, layoutJob: null, MIRROR_DOT_SHAPES: ['funds-mirror-dot'],
+      graphInteractionEdgeStyle: () => ({}), effectiveGraphLabelStyle: () => ({}), jsonOpts: body => ({body: JSON.stringify(body)})});
+    Object.assign(h.state, {caseId: case_id, canvasId: canvas_id, graph,
+      lastGraph: {nodes: [], edges: [edge], analysis_revision, membership_digest}});
+    view.index = {edgeByKey: new Map([[key, edge]])};
+    view.edgeItems.set(key, item);
+    h.run(section('function directionQuestionDotHits(', 'function mirrorJudgmentBinding('));
+    h.run(section("graph.on('edge:click', ev => {", '// G6 emits raw drag events'));
+    view.mirrorDotEdges = env.directionQuestionDotHits([edge]);
+    const click = () => clicked({target: {get: () => 'funds-mirror-dot'}, item});
+    const respond = (path, options) => {
+      if (path === '/api/graph/view') {
+        assert.deepEqual(JSON.parse(options.body), {case_id, canvas_id, scope:'visible',
+          visible_accounts:[edge.source,edge.target], visible_edges:[{source:edge.source,target:edge.target}]});
+        return {edges: [edge], analysis_revision, membership_digest};
+      }
+      const index = edge.direction_question.records.findIndex(r => r.review_url === path);
+      assert.ok(index >= 0, 'request must be bound to the original');
+      return pages[index];
+    };
+    h.network(respond);
+    return {h, edge, pages, click, respond, item, text: () => h.element('drawerBody').textContent};
+  }
+
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  test('direction original rejects invalid locators locally and does not use detached buttons', async () => {
+    for (const invalid of [{source_id:'../other'}, {issue_index:0}, {source_row:1}, {record_key:'bad'}]) {
+      const {h, edge, click, text} = directionDrawer();
+      Object.assign(edge.direction_question.records[0], invalid);
+      click(); await settle();
+      assert.equal(h.requests.length, 0);
+      assert.match(text(), /无法核对/);
+    }
+    const {h, click, item} = directionDrawer();
+    click(); await settle();
+    const button = h.document.querySelector('.edge-direction button'), reads = h.requests.length;
+    await h.close();
+    item.destroyed = true;
+    click(); await button.click(); await settle();
+    assert.equal(h.requests.length, reads);
+    assert.equal(h.element('drawer').classList.contains('open'), false);
+  });
+
+  test('direction original preserves a shared money edge, its trace action and existing reversal dot', async () => {
+    const {h, edge, click, respond, text} = directionDrawer();
+    Object.assign(edge, {ids:[17], cnt:1, total:'3.00', amount_totals:[{currency:'CNY', amount:'3.00'}]});
+    delete edge.kind;
+    const env = h.run('globalThis');
+    let review;
+    env.openContext = (id, scope) => { review = scope || id; return Promise.resolve(); };
+    h.network((path, options) => path.startsWith('/api/flows?') ? {rows:[flow(17, {amount:'3.00'})], total:1}
+      : respond(path, options));
+    click(); await settle();
+    assert.match(text(), /未计入资金统计/);
+    assert.ok(h.row(17));
+    assert.match(h.document.querySelector('.edge-facts').textContent, /1 笔.*3\.00/);
+    await h.element('edgeReview').click();
+    assert.deepEqual([...review.forward_ids], ['17']);
+    assert.equal(review.analysis_revision, h.state.lastGraph.analysis_revision);
+    edge.possible_reversal = {ids:['17'], count:1};
+    h.state.graphView.mirrorDotEdges = env.directionQuestionDotHits([edge]);
+    click(); await settle();
+    assert.equal(review, '17');
+  });
+
+  test('direction original opens on the actual dot and selects each physical row without a flow query', async () => {
+    const {h, edge, pages, click, respond, text} = directionDrawer();
+    const paths = edge.direction_question.records.map(r => r.review_url);
+    for (const r of edge.direction_question.records) r.review_url = 'https://invalid.example/other';
+    h.network((path, options) => path === '/api/graph/view' ? respond(path, options) : pages[paths.indexOf(path)]);
+    click(); await settle();
+    assert.deepEqual(h.requests.map(r => r.path), ['/api/graph/view', paths[0], '/api/graph/view']);
+    assert.match(text(), /标志与余额链整段相反.*未计入资金统计/);
+    assert.equal(h.element('edgeTable'), null);
+    const cells = () => h.document.querySelectorAll('.edge-original dd').map(node => node.textContent);
+    assert.deepEqual(cells(), ['2026-01-01 10:00:00', '100.25', '出', '1100.25', 'SYN-A', 'SYN-P0']);
+    const select = h.document.querySelector('.edge-direction select');
+    select.value = '1'; await select.fire('change').completion;
+    assert.deepEqual(cells(), ['2026-01-01 10:10:00', '3.00', '出', '空白', 'SYN-A', 'SYN-P0']);
+    assert.equal(h.requests[4].path, paths[1]);
+    assert.ok(h.requests.every(r => r.options.redirect === 'error' && r.options.cache === 'no-store'));
+  });
+
+  test('direction original refuses mismatched bindings before and after reading, wrong cells and revoked sources', async () => {
+    for (const change of ['preflight', 'membership', 'withdraw', 'case', 'member', 'key', 'row', 'cell', 'side', 'original',
+      'heading', 'account', 'header_row']) {
+      const {h, click, respond, text} = directionDrawer();
+      h.network((path, options) => {
+        const value = structuredClone(respond(path, options));
+        if (path === '/api/graph/view') {
+          if (change === 'preflight') value.analysis_revision = 'a'.repeat(32);
+          if (h.requests.length === 3 && change === 'membership') value.membership_digest = 'b'.repeat(64);
+          if (h.requests.length === 3 && change === 'withdraw') value.edges = [];
+        } else {
+          const row = value.items[0];
+          if (change === 'case') value.case_id = '999';
+          if (change === 'member') value.member_path = 'other.csv';
+          if (change === 'key') row.record_key = 'a'.repeat(64);
+          if (change === 'row') row.source_row++;
+          if (change === 'cell') row.original[2].value = '进';
+          if (change === 'heading') row.original[2].header = '摘要';
+          if (change === 'account') row.original[5].value = 'SYN-OTHER';
+          if (change === 'header_row') row.original[2].header_row = 77;
+          if (change === 'side') row.details.source_ledger_evidence = '{}';
+          if (change === 'original') value.original_error = 'unavailable';
+        }
+        return value;
+      });
+      click(); await settle();
+      assert.doesNotMatch(text(), /1100.25/, change);
+      assert.match(text(), /无法核对/, change);
+      if (change === 'preflight') assert.equal(h.requests.length, 1);
+    }
+  });
+
+  test('direction original ignores a late read after another row, drawer, case or canvas generation', async () => {
+    for (const change of ['row', 'drawer', 'case', 'canvas', 'revision', 'source']) {
+      const {h, edge, click, respond, pages, text} = directionDrawer(), pending = deferred();
+      h.network((path, options) => h.requests.length === 2 ? pending.promise : respond(path, options));
+      click(); await settle();
+      assert.equal(h.requests.length, 2);
+      if (change === 'row') {
+        const select = h.document.querySelector('.edge-direction select');
+        select.value = '1'; await select.fire('change').completion;
+      }
+      if (change === 'drawer') { await h.close(); click(); await settle(); }
+      if (change === 'case') {
+        const original = h.state.caseId;
+        h.selectCase(99); h.selectCase(original);
+      }
+      if (change === 'canvas') {
+        const original = h.state.canvasId;
+        h.state.canvasId = 99; h.state.canvasGeneration++;
+        h.state.canvasId = original; h.state.canvasGeneration++;
+      }
+      if (change === 'revision') h.state.graphView.revision++;
+      if (change === 'source') edge.direction_question.records[0].record_key = 'f'.repeat(64);
+      const count = h.requests.length;
+      pending.resolve(pages[0]); await settle();
+      assert.equal(h.requests.length, count);
+      if (change === 'drawer') assert.match(text(), /1100.25/);
+      else assert.doesNotMatch(text(), /1100.25/);
+      if (change === 'row') assert.match(text(), /10:10:00/);
+    }
+  });
+}

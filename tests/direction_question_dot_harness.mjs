@@ -73,3 +73,47 @@ test('clicking the dot opens the row and its detail, never a direction choice', 
   await h.openDirectionQuestion('7');
   assert.deepEqual(JSON.parse(JSON.stringify(h.opened)), [['context', '7'], ['record', '7']]);
 });
+
+test('a late dot cannot reuse a fresh review of the same flow ID', async () => {
+  const h = harness();
+  const pending = Promise.withResolvers();
+  h.openContext = id => {
+    h.state.ctx = {flowId:id, data:null};
+    return pending.promise;
+  };
+  const late = h.openDirectionQuestion('7');
+  h.state.ctx = {flowId:'7', data:{review:{token:'new'}}};
+  pending.resolve();
+  await late;
+  assert.deepEqual(h.opened, []);
+});
+
+test('visible direction export keeps both question kinds without copying amounts or review links', () => {
+  const record = {source_id:'a'.repeat(32), record_no:3, record_key:'b'.repeat(64), review_url:'not exported'};
+  const source = {source:'A', target:'B', kind:'source_ledger', ids:[], cnt:0,
+    direction_question:{count:1, ids:[], records:[record]}};
+  const shared = {source:'A', target:'C', ids:[5,7], cnt:1, total:'3.00', source_ledger:{records:[{id:'7'}]},
+    direction_question:{count:2, ids:['7'], records:[record]}};
+  const h = harness();
+  assert.equal(h.directionQuestionDotHits([source]).get('A=>B')[0].records[0].record_no, 3);
+  const [hit] = h.directionQuestionDotHits([shared]).get('A=>C');
+  assert.equal(hit.anchor, '7');
+  assert.equal(hit.records.length, 1);
+  const copy = slice('function graphExportDirectionEdges()', 'function newGraphView(');
+  for (const [edges, count] of [[[source],0], [[shared],1], [[],0], [[{...shared,cnt:null}],null]]) {
+    const state = { graph: {getEdges: () => edges.map(data => ({getModel: () => ({...data, data})}))} };
+    const selected = vm.runInNewContext(copy + ';graphExportDirectionEdges()', {state});
+    assert.equal(selected.length, edges.length);
+    if (edges.length) {
+      assert.deepEqual([...selected[0].ids], edges[0].direction_question.ids);
+      assert.deepEqual(Object.keys(selected[0].records[0]).sort(), ['record_key', 'record_no', 'source_id']);
+      assert.equal(selected[0].total, undefined);
+    }
+    const model = {transaction_count:23, funds:{observation_count:edges.length}, edges};
+    const metadata = vm.runInNewContext(slice('    const projection = scope ===', '    const liveNodes = g.getNodes()')
+      + ';projectionMetadata', {scope:'visible', state:{lastGraph:{}},
+        metadata:(source, keys) => Object.fromEntries(keys.map(k => [k,source[k]])),
+        window:{FundsInvestigation:{displayGraph: () => model, active: () => true}}});
+    assert.equal(metadata.transaction_count, count);
+  }
+});
