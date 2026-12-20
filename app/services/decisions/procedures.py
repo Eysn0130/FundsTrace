@@ -25,6 +25,7 @@ END = "【调查规程结束】"
 FOLDER = "resources/review-skills"
 # Every procedure the review may deliver, by name: the digest of the whole file.
 REGISTRY = {
+    "import-column": "3548f72eae6e5d2902728c7376ac41b53cedf28d23ddf87816059a44183fb6f3",
     "trace-counterparty": "b91d8811208e5b03ace59e84275a6291218fb69e07d82fb66b4da5f62299d6cd",
 }
 # The only front matter a procedure carries. The flag keeps it out of any

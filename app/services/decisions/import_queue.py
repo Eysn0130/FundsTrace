@@ -21,11 +21,13 @@ import threading
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
 from . import gates, import_agreement, import_columns, import_identity, import_proofs, investigate, registry, review
+from . import procedures
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
 _log = logging.getLogger(__name__)
 DOMAIN = "import"
+COLUMN_PROCEDURE = "import-column"
 # A preview of a directory can hold many regions; past this many questions the
 # rest stay with the rules and the user (each preview asks the same first ones).
 MAX_ITEMS = 256
@@ -519,7 +521,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         from . import evidence_import
         # The same first packet may be answerable under a new investigation
         # protocol. A prior refusal is still history, not a binding for it.
-        binding.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION)
+        binding.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
+                       procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
 
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
@@ -538,7 +541,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if isinstance(asked, str):
             return asked
         if ("investigation" in binding and (binding["investigation"] != investigate.VERSION
-                                            or binding["column_tools"] != evidence_import.VERSION)):
+                                            or binding["column_tools"] != evidence_import.VERSION
+                                            or binding["procedure"] != procedures.REGISTRY.get(COLUMN_PROCEDURE)
+                                            or binding["delivery"] != procedures.DELIVERY)):
             return "stale"
         if summary_gate and import_agreement.summary_gate(runtime_revision(runtime())) != summary_gate:
             return "stale"
@@ -610,8 +615,12 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             if omitted := asked.review_columns - asked.shown_columns:
                 tools["column_samples"] = _column_tool(target, omitted, active, samples=scope["sample_rows"])
                 schemas["column_samples"] = tools["column_samples"].target_schema
-            result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
-                                       tools, schemas, target, active)
+            try:
+                procedure = procedures.block(COLUMN_PROCEDURE)
+            except procedures.ProcedureMismatch:
+                return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
+            result = investigate.agent(provider, decision, asked.text + "\n" + procedure, asked.question,
+                                       asked.options, tools, schemas, target, active)
             if not active():
                 return "stale"
             reason = result.reason

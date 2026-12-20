@@ -277,6 +277,7 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
             if not kwargs.get("tools"):
                 self.blind = prompt
                 return {"choice": "direction"}
+            self.inquiry = prompt
             self.bound = binding
             self.tools = {tool.name: tool for tool in kwargs["tools"]}
             return agent_review(self, [calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})],
@@ -292,6 +293,10 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
             "2026-01-01 10:04:00,4.00, 000X ,SYN-A,SYN-T\n")
     view = preview(client, case, data.encode())
     assert import_queue.settle(client.app, 15)
+    from app.services.decisions import procedures
+    assert procedures.BEGIN not in provider.blind
+    assert provider.inquiry.count(procedures.block("import-column")) == 1
+    assert procedures.block("trace-counterparty") not in provider.inquiry
     tool = provider.tools["column_cell"]
     assert "000X" not in provider.blind and "000X" not in repr(provider.turns[0])
     assert "SYN-" not in repr(provider.turns)
@@ -315,3 +320,24 @@ def test_reviewer_can_check_last_marker_by_physical_row_without_exposing_its_nei
                 json={"mode": view["mode"], "mapping": {**view["mapping"], "direction": "标记"}}).raise_for_status()
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         tool.run({"column": 3, "row": 6})
+
+
+def test_corrupt_column_procedure_does_not_send_investigation(client, make_case, runtime, monkeypatch):
+    from app.services.decisions import procedures
+
+    class Inspector(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
+            self.calls.append(bool(kwargs.get("tools")))
+            return {"choice": "NONE"}
+
+    provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
+    provider.calls = []
+    runtime(provider)
+    case = make_case()
+    monkeypatch.setitem(procedures.REGISTRY, "import-column", "0" * 64)
+    view = preview(client, case, _wide())
+    assert import_queue.settle(client.app, 15)
+    assert provider.calls == [False]
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert db.q_raw("select reason from model_attempts where case_id=? and position like '%:c3'", [case]) == [
+        {"reason": "investigation_tool_failed"}]

@@ -12,6 +12,11 @@ from app.services.decisions import evidence_trace, procedures
 SKILLS = paths.ROOT / procedures.FOLDER
 # What each procedure may name: its question's tools, rival codes and answer values.
 DOMAINS = {
+    "import-column": {
+        "tools": {"column_profile", "column_cell", "compare_columns", "direction_balance"},
+        "rivals": set(),
+        "answers": set(),
+    },
     "trace-counterparty": {
         "tools": set(evidence_trace.COUNTERPARTY_TOOLS) | {wire.SUBMIT},
         "rivals": {"own:self", "number:N"},
