@@ -428,7 +428,8 @@ def _registered_readings(session):
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
-                   readings=None, unreadable=None, joined=None, merged=None, require_complete=False, legacy_citations=False):
+                   readings=None, unreadable=None, joined=None, merged=None, require_complete=False, legacy_citations=False,
+                   index_secondary=False):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
@@ -563,7 +564,11 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                             if first not in citations:
                                 stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                                citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns},
+                                identifiers = {ref, *voucher_columns}
+                                if index_secondary:
+                                    identifiers.update(i for i, name in _heading_plan(headings, recognized)[0]
+                                                       if _issued(name) and number_role(name) == OWN)
+                                citations[first] = _RegionCitations(rows, first + 1, stop, identifiers,
                                                                     legacy_citations=legacy_citations)
                             vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
                             # (status, (region index, reference column, reference literal)) for group decisions.
@@ -1604,6 +1609,26 @@ def citation_status(original):
     return original[8]
 
 
+def _independent_numbers(original, number, trade_no):
+    """Own numbers that can identify this row without borrowing another row's evidence.
+
+    A repeated serial still needs the group proof. A second value in an
+    account cell cannot double as an independent identifier, but does not
+    invalidate a separately provable primary serial either.
+    """
+    if citation_status(original) != "exclusive" or original[3][1].strip(" \t") != trade_no:
+        return set()
+    region = original[9][0]
+    cells, _ = _named_cells(original, frozenset())
+    eligible = set()
+    for name, reading in own_readings(_issued_numbers(cells)).items():
+        column, literal = cells[name]
+        if (region.positions.get((column, literal)) == [number]
+                and region.status(number, original[11], column, [(column, literal)]) == "exclusive"):
+            eligible.add((name, reading))
+    return eligible
+
+
 def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False, legacy_citations=False):
     """Decide whether this row independently supports one existing flow.
 
@@ -2343,7 +2368,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
-              legacy_citations=False, legacy_support=False):
+              legacy_citations=False, legacy_support=False, legacy_number_bypass=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2353,8 +2378,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_citations``: reproduce the former one-sided citation reading
     only for historical comparison, never selected by a competitor's age.
     ``legacy_support``: retain the v13 multi-description gate for comparison.
+    ``legacy_number_bypass``: reproduce the former single-row number exemption for comparison.
     """
     check_support = not (legacy_citations or legacy_support)
+    index_secondary = check_support and not legacy_number_bypass
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
@@ -2521,7 +2548,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan), require_complete=commit and archived,
-                            legacy_citations=legacy_citations)
+                            legacy_citations=legacy_citations, index_secondary=index_secondary)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = set()
@@ -2546,7 +2573,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         if saved[0]["source_state"] == "retained":
             old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
                                       readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
-                                      merged=source_merged_columns(case, src), legacy_citations=legacy_citations)
+                                      merged=source_merged_columns(case, src), legacy_citations=legacy_citations,
+                                      index_secondary=index_secondary)
         # A missing member's receipt can identify a second number column,
         # never its value. Keep this veto local to the row's header region.
         for path, numbers in positions.items():
@@ -2995,17 +3023,27 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             [entries] = candidates.values()
             return not any((e[2], e[3], e[5]) in other_number_columns for e in entries)
 
-        def needs_serial(item, original, numbers):
+        def needs_serial(item, original, numbers, counterparts):
             # The ordinary number-vector match can have its own independent
             # issued number. Do not turn that proof, or an unnumbered match,
             # into a claim based on the mapped serial.
             if not check_support or not original or not original[3] or not stated_trade_no(item):
                 return False
-            # The same serial in a second role is itself a citation. Only
-            # an independently distinguishable own number can replace it.
             serial = _number_reading(item["trade_no"])
-            return not any(_reading_relation(serial, value) == "distinct"
-                           for value in own_readings(numbers).values())
+            distinct = {(name, value) for name, value in own_readings(numbers).items()
+                        if _reading_relation(serial, value) == "distinct"}
+            if legacy_number_bypass or not distinct:
+                return not distinct
+            # B1 already compared the number vectors. Keep that correspondence
+            # only if the same own number is independently usable in every
+            # physical region. Otherwise require the ordinary serial proof.
+            number = collision_records[item["_source_row"]].number
+            distinct &= _independent_numbers(original, number, item["trade_no"])
+            for other, other_number in counterparts:
+                if not distinct:
+                    break
+                distinct &= _independent_numbers(other, other_number, item["trade_no"])
+            return not distinct
 
         # Replaying the row which originated a posting is conclusive. A
         # duplicate of different bytes, however, can repeat a former bad
@@ -3027,8 +3065,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     candidates[entry[0]].append(entry)
             # A physical copy of a dependent excerpt only replays the
             # excerpt. Its link to a different original must still be proved.
-            if needs_serial(item, original, numbers) and any(
-                    e[4] != members[member] for e in candidates.get(fid, ())):
+            others = [(old.get(src, {}).get((path, row)), row)
+                      for _, _, src, path, sha, row, _ in candidates.get(fid, ()) if sha != members[member]]
+            if others and needs_serial(item, original, numbers, others):
                 held.add(pos)
                 plan.get("_card_existing_postings", {}).pop(pos, None)
                 copied_rows.discard(pos)
@@ -3363,8 +3402,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             # A new posting shared across members has no database ID yet.
             # Keep its proposed leader until both regions have been checked.
             leader = archive_alias.get(pos)
-            local_support = (leader is not None and member != place_of[leader["_source_row"]][1]
-                             and needs_serial(item, original, _issued_numbers(_unmapped_cells(original, mapped) or {})))
+            local_support = False
+            if leader is not None and member != place_of[leader["_source_row"]][1]:
+                target = leader["_source_row"]
+                local_support = needs_serial(item, original, _issued_numbers(_unmapped_cells(original, mapped) or {}),
+                                             [(original_of[target], place_of[target][2])])
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else peers_of(item, original):
                 unreadable_member = archived and (original is None or other is None)
                 # Fact-equal rows of one standalone table: the cells no field
@@ -3741,7 +3783,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     # preserve B1 separations and physical origin replays.
                     if not (by_numbers or archive_join.get(pos) == fid):
                         continue
-                    if not needs_serial(item, original, own_all):
+                    if not needs_serial(item, original, own_all, [(other, old_number)]):
                         continue
                     if other is None and src not in old and not original[4]:
                         # M5: no retained original and no description columns.
