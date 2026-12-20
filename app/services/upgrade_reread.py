@@ -1933,7 +1933,11 @@ def revert(case_id):
                                 "(select unnest(?::varchar[]))", [case_id, summary.get("sessions", [])]):
             request = {**json.loads(session["request_json"]), imports.UPGRADE_REVERTED_KEY: True}
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
-        analysis_snapshot.invalidate(case_id)
+        # Restoring a revision restores its historical links too. Check
+        # their present support before any new reader can see the case.
+        from . import duplicate_support
+        if not duplicate_support.recheck(case_id):
+            analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,
              mapping_file=None)

@@ -215,3 +215,24 @@ def test_missing_member_of_another_payment_does_not_retire_a_supported_copy(
     cold_reopen(database)
     assert sorted(_facts(client, cid, audit=0).values()) == [["one/a.csv", "table.csv"], ["two/b.csv"]]
     assert graph(client, cid)["analysis_revision"] == before
+
+
+def test_revert_revalidates_duplicate_support_before_returning(client, database, make_case, monkeypatch):
+    from app.services import upgrade_reread
+
+    case = make_case()
+    _, a, b, excerpt, receipt = _old_claim(client, database, case)
+    url = f"/api/v1/cases/{case}"
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    assert upgrade_reread.reread_case(case) == "current"
+    assert sorted(_facts(client, case, audit=0).values()) == [["one/a.csv", "selection.csv"], ["two/b.csv"]]
+    _unreadable_b(monkeypatch)
+    assert client.post(url + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+    # The reverted version is visible without another boot. Its old
+    # duplicate cannot become proof again while the key original is missing.
+    assert _facts(client, case, audit=1) == {a: ["one/a.csv"], b: ["two/b.csv"]}
+    source = excerpt["import_id"]
+    assert client.get(url + "/imports/" + source).json()["result"] == receipt
+    [row] = source_records(client, case, source)
+    assert (row["disposition"], row["reason_code"], row["flow_id"]) == (
+        "unresolved", "overlap_number_unknown", None)
