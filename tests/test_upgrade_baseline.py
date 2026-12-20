@@ -1,7 +1,10 @@
 """Fail closed when release-pair inputs or installed evidence drift."""
 from copy import deepcopy
+from functools import cache
+import hashlib
 import json
 import os
+import tempfile
 import textwrap
 from pathlib import Path
 import subprocess
@@ -10,6 +13,8 @@ import sys
 import pytest
 
 from scripts import upgrade_baseline
+from test_candidate_recheck import published_upgrade
+from test_release_evidence import candidate as release_candidate
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -174,3 +179,375 @@ def test_workflow_rejects_mixed_or_incomplete_manual_modes_before_windows_jobs(i
     result = subprocess.run([sys.executable, "-c", textwrap.dedent(validation)], env=environment,
                             text=True, capture_output=True)
     assert (result.returncode == 0) is accepted
+
+
+def startup_evidence(app):
+    """Complete the shared current_reports journey, leaving capture declarations intact."""
+    if "workspaceEntry" in app:
+        return
+    app["checks"].update(installedReactWorkspaceOpened=True, installedEmbeddedAnalysisCaseLinked=True,
+                         reactEmptyCaseImportEntry=True, installedMinimumWorkspaceToolsAndSingleTableScroll=True)
+    app["workspaceEntry"] = dict(publicRedirectPreservedCase=True, embeddedCasesSurface=True, caseSelectionLinked=True)
+    app["titlebar"]["embeddedAnalysis"] = dict(sameCase=True, returnedToGraph=True)
+    app["titlebar"]["analysis"] = dict(
+        nativeClose=dict(schemaVersion=1, status="passed", failedCheck=None, processBound=True,
+                         interaction=dict(CloseButtonClicked=True, WindowClosedObserved=True)),
+        lifetimeCoupling=dict(analysisBodyGone=True, analysisCaptionGone=True, primaryBodyAlive=True,
+                              primaryCaptionAlive=True))
+    startup = app["startup"]
+    native = startup["nativeWindows"]
+
+    def window(width, height):
+        # 125% DPI, with the invisible resize frame outside the Electron bounds.
+        bounds = dict(x=10, y=0, width=width * 5 // 4, height=height * 5 // 4)
+        return dict(schemaVersion=1, status="passed", failedCheck=None, processBound=True,
+                    scaleFactor=1.25, dpi=120, minimized=False, maximized=False, normalizationAvailable=True,
+                    workArea=dict(x=0, y=0, width=2400, height=1300),
+                    window=dict(x=0, y=0, width=bounds["width"] + 20, height=bounds["height"] + 10),
+                    frameInsets=dict(left=10, top=0, right=10, bottom=10),
+                    minTrack=dict(width=1620, height=910), electronMinTrack=dict(width=1600, height=900),
+                    client=bounds.copy(), electronWindow=bounds)
+
+    normal = dict(width=1440, height=808, dpr=1.25)
+    small = dict(width=1280, height=720, dpr=1.25)
+    native.update(initial=window(1440, 808), minimum=window(1280, 720), restored=window(1440, 808),
+                  initialClient=normal.copy(), minimumClient=small.copy(), expectedInitialSource="saved",
+                  expectedInitialDip=dict(width=1440, height=808, minWidth=1280, minHeight=720),
+                  expectedInitialMaximized=False, clientChromeInsetDip=0,
+                  clientMeasurements=[normal.copy(), small, normal])
+    for name in ("minimum", "restored"):
+        measurement = native[name]
+        measurement["readback"] = {key: deepcopy(value) for key, value in measurement.items()
+                                   if key not in ("schemaVersion", "status", "failedCheck", "processBound")}
+    # The CDP stream appends the handoff to the last waiting observation. Keep
+    # sample 2 as the midpoint for the shared mutation tests.
+    obs = startup["completion"]["observation"]
+    obs["installedAt"] = 500
+    frames = obs["samples"]
+    frames[:2] = [dict(frames[0], time=2200, phase="waiting", progress=.5), frames[0]]
+    frames.insert(-1, dict(frames[-1], time=4420, exitOpacity=.7))
+    startup["waiting"]["waiting"] = dict(initialOpaqueObserved=True, initialOpaqueCoverage="early-attach",
+                                         finalBackdropOpacity=1, finalProgress=.5, reducedMotion=False)
+
+
+@cache
+def _generated_receipt(platform=None):
+    # As in test-windows-installer.ps1, run the generator in a fresh interpreter.
+    # Importing app here would change openpyxl's XML writer via OPENPYXL_LXML.
+    env = {key: value for key, value in os.environ.items() if key != "OPENPYXL_LXML"}
+    env.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    command = [sys.executable, "scripts/windows_import_fixtures.py"]
+    if platform:
+        # Change only zipfile's choice of the central-directory host byte.
+        command = [sys.executable, "-c", """
+import sys, types, zipfile
+from scripts.windows_import_fixtures import main
+zipfile.sys = types.SimpleNamespace(platform=sys.argv.pop(1))
+main()
+""", platform]
+    with tempfile.TemporaryDirectory() as folder:
+        subprocess.run([*command, "--output-dir", folder], cwd=ROOT, env=env, capture_output=True, check=True)
+        receipt = json.loads((Path(folder) / "fixture-receipt.json").read_bytes())
+        generator = (ROOT / "scripts/windows_import_fixtures.py").read_bytes()
+        lock = (ROOT / "requirements-dev.lock").read_bytes()
+        assert receipt["generatorSha256"] == hashlib.sha256(generator).hexdigest()
+        assert receipt["developmentLockSha256"] == hashlib.sha256(lock).hexdigest()
+        for name, version in receipt["versions"].items():
+            assert f"\n{name}=={version} ".encode() in lock
+        assert len(receipt["files"]) == 12
+        for item in receipt["files"]:
+            data = (Path(folder) / item["name"]).read_bytes()
+            assert (item["bytes"], item["sha256"]) == (len(data), hashlib.sha256(data).hexdigest())
+    return receipt
+
+
+def format_fixture_evidence(platform=None):
+    """Use the actual 12 inputs without carrying local paths into the synthetic report."""
+    receipt = deepcopy(_generated_receipt(platform))
+    return dict(fixtureVersions=receipt["versions"], fixtureFiles=receipt["files"],
+                developmentLockSha256=receipt["developmentLockSha256"])
+
+
+def _observed_reports(*args, **kwargs):
+    from test_candidate_recheck import current_reports, json_bytes
+    reports = current_reports(*args, **kwargs)
+    for prefix in ("", "standard-user/", "fresh-standard-user/"):
+        key = prefix + "native-installed-app-smoke.json"
+        app = json.loads(reports[key])
+        startup_evidence(app)
+        reports[key] = json_bytes(app)
+    key = "fresh-standard-user/installed-formats-smoke.json"
+    reports[key] = json_bytes({**json.loads(reports[key]), **format_fixture_evidence()})
+    return reports
+
+
+@pytest.fixture
+def installed_reports():
+    from test_candidate_recheck import synthetic_baseline
+    baseline = synthetic_baseline("0.2.1")
+    reports = _observed_reports(baseline, CURRENT_SHA256, 1234, "b" * 64)
+    values = {key: json.loads(data) for key, data in reports.items() if key.endswith(".json")}
+    formats = values["fresh-standard-user/installed-formats-smoke.json"]
+    backend = {name: formats[name] for name in ("backendExecutableSha256", "backendManifestSha256")}
+
+    def verify(prefix=""):
+        def read(name):
+            return values[prefix + name]
+
+        if prefix == "fresh-standard-user/":
+            return upgrade_baseline.validate_fresh_account(read, baseline, CURRENT_SHA256, 1234, backend=backend)
+        return upgrade_baseline.validate_upgrade_account(read, baseline, CURRENT_SHA256, 1234,
+                                                        standard=bool(prefix), private_update=False)
+
+    return values, verify
+
+
+def test_format_generator_receipts(installed_reports):
+    values, verify = installed_reports
+    report = values["fresh-standard-user/installed-formats-smoke.json"]
+    lock = (ROOT / "requirements-dev.lock").read_bytes().replace(b"\r\n", b"\n")
+    for platform, data in (("win32", lock.replace(b"\n", b"\r\n")), ("linux", lock)):
+        receipt = format_fixture_evidence(platform)
+        report.update(receipt, generatorSha256=_generated_receipt(platform)["generatorSha256"],
+                      developmentLockSha256=hashlib.sha256(data).hexdigest())
+        report["fixtureFiles"].reverse()
+        verify("fresh-standard-user/")
+    def archive(files):
+        return next(item for item in files if item["name"] == "formats.zip")
+
+    archive(report["fixtureFiles"]).update(archive(format_fixture_evidence("win32")["fixtureFiles"]))
+    with pytest.raises(ValueError, match="fixtureFiles"):
+        verify("fresh-standard-user/")
+
+
+@pytest.mark.parametrize("field,wrong", [
+    ("brandPresent", False), ("brandVisible", False), ("captionOpacity", 0), ("waitOpacity", .4),
+    ("brandOpacity", .8), ("brand.x", 528), ("mark.y", 305), ("mark.width", 127),
+    ("caption.x", 602), ("wait.y", 605), ("time", 3700),
+])
+def test_handoff_replays_installed_renderer_assertions(installed_reports, field, wrong):
+    from test_candidate_recheck import change_report
+    values, verify = installed_reports
+    _, app = verify()
+    obs = app["startup"]["completion"]["observation"]
+    change_report(obs["samples"][2], field, wrong)
+    # Run the actual JS producer's assertion on both the reference and the counterexample.
+    script = """
+    const {assertHandoffObservation} = require('./desktop/tests/installed-startup-journey.cjs');
+    const [ok, bad] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    assertHandoffObservation(ok, {targetGone:true});
+    require('node:assert/strict').throws(() => assertHandoffObservation(bad, {targetGone:true}), /STARTUP_HANDOFF/);
+    """
+    good = values["standard-user/native-installed-app-smoke.json"]["startup"]["completion"]["observation"]
+    subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps([good, obs]), text=True, check=True)
+    with pytest.raises(ValueError):
+        verify()
+
+
+@pytest.mark.parametrize("field,wrong", [
+    ("workspaceEntry.caseSelectionLinked", False), ("workspaceEntry.publicRedirectPreservedCase", 1),
+    ("workspaceEntry.embeddedCasesSurface", None), ("checks.installedReactWorkspaceOpened", None),
+    ("checks.installedEmbeddedAnalysisCaseLinked", None), ("titlebar.embeddedAnalysis.sameCase", False),
+    ("startup.nativeWindows.initial.status", "failed"), ("startup.nativeWindows.minimum.processBound", False),
+    ("startup.nativeWindows.minimum.failedCheck", "nativeWindowResize"),
+    ("startup.nativeWindows.minimum.readback.client.width", 1601),
+    ("startup.nativeWindows.restored.status", "unavailable"), ("startup.nativeWindows.minimum", None),
+    ("startup.nativeWindows.minimum.electronWindow.width", 1595),
+    ("startup.nativeWindows.clientMeasurements.2.dpr", 1.5),
+    ("startup.nativeWindows.initial.fallback", True), ("titlebar.nativeClose.fallback", "window.close"),
+    ("titlebar.analysis.nativeClose.status", "failed"), ("titlebar.analysis.lifetimeCoupling.primaryBodyAlive", False),
+    ("startup.completion.observation.samples.0.brandVisible", False),
+    ("startup.completion.observation.samples.0.progress", .1),
+    ("startup.waiting.waiting.finalProgress", .6),
+])
+def test_startup_evidence_cannot_contradict_passed_checks(installed_reports, field, wrong):
+    from test_candidate_recheck import change_report
+    _, verify = installed_reports
+    for prefix in ("standard-user/", "fresh-standard-user/"):
+        _, app = verify(prefix)
+        change_report(app, field, wrong)
+        with pytest.raises(ValueError):
+            verify(prefix)
+
+
+@pytest.mark.parametrize("field,wrong", [
+    ("fixtureVersions.duckdb", "1.5.6"), ("fixtureVersions.openpyxl", None), ("fixtureVersions.xlwt", "1.2.0"),
+    ("developmentLockSha256", "0" * 64), ("fixtureFiles", []), ("fixtureFiles.0.bytes", 0),
+    ("fixtureFiles.1.bytes", 704), ("fixtureFiles.0.name", "chain.csv"), ("fixtureFiles.6.sha256", "a" * 64),
+    ("fixtureFiles.11.name", "../typed-controls.xls"), ("generatorSha256", "0" * 64),
+])
+def test_fresh_requires_exact_generator_inputs(installed_reports, field, wrong):
+    from test_candidate_recheck import change_report
+    values, verify = installed_reports
+    verify("fresh-standard-user/")
+    change_report(values["fresh-standard-user/installed-formats-smoke.json"], field, wrong)
+    with pytest.raises(ValueError):
+        verify("fresh-standard-user/")
+
+
+def test_handoff_uses_raf_clock_and_preserves_legal_fallbacks(installed_reports):
+    _, verify = installed_reports
+    _, app = verify()
+    startup = app["startup"]
+    completion = startup["completion"]
+    waiting, *frames = completion["observation"]["samples"]
+    # No complete frame, the callback ran late and the child uses brand opacity.
+    for frame in frames[1:]:
+        frame.pop("contentOpacity")
+        frame.update(source="raf", rafTime=frame["time"], time=frame["time"] + 420)
+    verify()
+    # Reduced motion fades the parent. A disposed final group is allowed only
+    # after the handoff, and the reduced path does not use a veil mask.
+    waiting["motion"] = "reduce"
+    startup["waiting"]["waiting"]["reducedMotion"] = True
+    completion["observation"]["samples"] = [waiting] + [
+        dict(frames[0], time=3000 + ms, motion="reduce", exitOpacity=opacity, veilMasked=False,
+             phase="complete" if ms == 140 else "handoff", brandVisible=ms < 140)
+        for ms, opacity in [(0, 1), (35, .917), (70, .5), (105, .083), (140, 0)]
+    ]
+    completion["handoff"].update(reducedMotion=True, expectedDurationMs=140, observedSpanMs=140,
+                                  lastObservedOpacity=0, completePhaseObserved=True)
+    verify()
+    completion["observation"]["samples"][2]["exitOpacity"] = .6
+    with pytest.raises(ValueError, match="curve"):
+        verify()
+
+
+def test_saved_maximized_startup_restores_before_resizing(installed_reports):
+    _, verify = installed_reports
+    _, app = verify()
+    native = app["startup"]["nativeWindows"]
+    restored = native["initial"]
+    restored["interaction"] = app["presentationMemory"]["restored"]["nativeRestore"]
+    initial = dict(restored, maximized=True, normalizationAvailable=False, frameInsets=None,
+                   electronWindow=None, electronMinTrack=None, client=restored["workArea"],
+                   window=dict(x=-10, y=0, width=2420, height=1310))
+    initial.pop("interaction")
+    viewport = dict(width=1920, height=1040, dpr=1.25)
+    native.update(expectedInitialMaximized=True, initial=initial, normalRestored=restored,
+                  normalRestoredClient=native["initialClient"], initialClient=viewport)
+    native["clientMeasurements"].insert(0, viewport)
+    native["clientMeasurements"][-1]["width"] += 2
+    verify()
+    native["normalRestored"]["status"] = "unavailable"
+    with pytest.raises(ValueError, match="normalRestored"):
+        verify()
+
+
+def test_only_analysis_close_can_use_the_declared_fallback(installed_reports):
+    _, verify = installed_reports
+    _, app = verify()
+    reason = "INPUT_DESKTOP_UNAVAILABLE"
+    close = dict(schemaVersion=1, status="unavailable", failedCheck="nativeCaptionInteraction",
+                 processBound=True, failureCode=reason, reason=reason,
+                 fallback="window.close-on-owning-local-shell; not a native button click")
+    app["titlebar"]["analysis"]["nativeClose"] = close
+    verify()
+    app["titlebar"]["nativeClose"] = close
+    with pytest.raises(ValueError, match="native close"):
+        verify()
+    close["reason"] = "OWNED_WINDOW_COUNT"
+    with pytest.raises(ValueError, match="analysis close fallback"):
+        verify()
+
+
+@pytest.fixture
+def current_lifecycle(tmp_path):
+    from scripts import candidate_recheck
+    from test_candidate_recheck import COMMIT, make_artifact, rebind_original, verify
+    from test_release_evidence import bind_llama
+
+    artifact = make_artifact(tmp_path, "0.2.1")
+    root, out = artifact["base"], tmp_path / "recheck"
+    manifest, _, _ = bind_llama(root)
+    app_name = "native-installed-app-smoke.json"
+    for folder, run, attempt in ((root, "123", "1"), (out, "999", "2")):
+        reports = _observed_reports(artifact["baseline"], artifact["sha"], artifact["bytes"],
+                                    manifest["nativeManifestSha256"], run=run, attempt=attempt)
+        for name, content in reports.items():
+            target = folder / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+    manifest["installedAppReportSha256"] = candidate_recheck.digest(root / app_name)
+    rebind_original(root, manifest)
+    source = verify(artifact, "0.2.1")
+    source.update(sourceRun="123", sourceAttempt="1", sourceCommit=COMMIT,
+                  testRun="999", testAttempt="2", testCommit=COMMIT)
+    return out, source
+
+
+def test_recheck_replays_before_accepting_fresh_and_upgrade_reports(current_lifecycle):
+    from scripts import candidate_recheck
+    from test_candidate_recheck import change_report, rebind_original
+
+    out, source = current_lifecycle
+    root = Path(source["evidenceRoot"])
+    manifest = candidate_recheck.read_json(root / "windows-candidate.json")
+    app_name = "native-installed-app-smoke.json"
+    formats = root / "fresh-standard-user/installed-formats-smoke.json"
+    assert candidate_recheck.collect_reports(out, source)
+    for path, key, wrong, reason in (
+        (root / "standard-user" / app_name, "workspaceEntry.caseSelectionLinked", False, "caseSelectionLinked"),
+        (root / "standard-user" / app_name, "startup.nativeWindows.minimum.status", "failed", "minimum"),
+        (formats, "fixtureVersions.duckdb", "1.5.6", "fixtureVersions"),
+        (formats, "fixtureFiles.0.bytes", 0, "fixtureFiles"),
+    ):
+        second = out / path.relative_to(root)
+        originals = {item: item.read_bytes() for item in (path, second)}
+        for item, data in originals.items():
+            changed = json.loads(data)
+            change_report(changed, key, wrong)
+            item.write_text(json.dumps(changed))
+        rebind_original(root, manifest)
+        with pytest.raises(ValueError, match=reason):
+            candidate_recheck.verify_artifact(root, "0.2.1", source["targetSha256"], source["targetBytes"],
+                                              source["upgradeBaseline"], origin=source)
+        with pytest.raises(ValueError, match=reason):
+            candidate_recheck.collect_reports(out, source)
+        for item, data in originals.items():
+            item.write_bytes(data)
+
+
+def test_published_upgrade_checks_workbench_after_update(published_upgrade):
+    from scripts import candidate_recheck
+    root, baseline, digest, size = published_upgrade
+
+    def verify():
+        candidate_recheck.verify_upgrade_reports(root, baseline, digest, size, production_update=True)
+
+    verify()
+    path = root / "standard-user/native-installed-app-smoke.json"
+    app = candidate_recheck.read_json(path)
+    del app["checks"]["installedReactWorkspaceOpened"]
+    path.write_text(json.dumps(app))
+    with pytest.raises(ValueError, match="installedReactWorkspaceOpened"):
+        verify()
+
+
+@pytest.mark.parametrize("fault,reason", [
+    (None, None),
+    (("standard", "native-installed-app-smoke.json", "startup.completion.observation.samples.2.brandVisible", False),
+     "child fade"),
+    (("main", "native-installed-app-smoke.json", "workspaceEntry.caseSelectionLinked", False), "caseSelectionLinked"),
+    (("fresh", "installed-formats-smoke.json", "developmentLockSha256", "0" * 64), "development lock"),
+    (("fresh", "installed-formats-smoke.json", "fixtureFiles", []), "fixtureFiles"),
+])
+def test_private_update_and_fresh_archive_recheck_inputs(release_candidate, tmp_path, monkeypatch, fault, reason):
+    import test_fresh_release_evidence as fixtures
+    from scripts import release_evidence
+    from test_release_evidence import RUN, SOURCE, bind_llama
+
+    # Supply complete synthetic measurements before the fixture injects a
+    # fault and recomputes its ZIP and candidate checksums.
+    with monkeypatch.context() as inputs:
+        inputs.setattr(fixtures, "current_reports", _observed_reports)
+        base, installer, _ = fixtures.fresh_candidate(release_candidate, version="0.2.1", update=True, fault=fault)
+    bind_llama(base)
+    output = tmp_path / "archive"
+    args = dict(tag="v0.2.1", source_commit=SOURCE, source_run=RUN, source_attempt="1", installer=installer)
+    if fault:
+        with pytest.raises(ValueError, match=reason):
+            release_evidence.prepare_evidence(base, output, **args)
+    else:
+        manifest = release_evidence.prepare_evidence(base, output, **args)
+        assert release_evidence.verify_evidence(output) == manifest

@@ -202,7 +202,7 @@ def valid_native_close(caption):
     interaction = caption.get("interaction")
     return (type(caption.get("schemaVersion")) is int and caption["schemaVersion"] == 1
             and caption.get("processBound") is True
-            and not {"failureCode", "failureDetail", "reason"}.intersection(caption)
+            and not {"failureCode", "failureDetail", "reason", "fallback"}.intersection(caption)
             and isinstance(interaction, dict) and interaction.get("CloseButtonClicked") is True
             and interaction.get("WindowClosedObserved") is True)
 
@@ -350,6 +350,93 @@ def _number(value):
     return (type(value) is int and abs(value) < 2**53) or (type(value) is float and math.isfinite(value))
 
 
+def _near(value, expected, tolerance):
+    return _number(value) and abs(value - expected) <= tolerance
+
+
+def _validate_waiting(startup, observation, frames):
+    # observeCompletion appends the CDP handoff stream to the last waiting snapshot.
+    stage = startup.get("waiting")
+    summary = stage.get("waiting") if isinstance(stage, dict) else None
+    require(frames and isinstance(summary, dict) and _number(observation.get("installedAt")),
+            "Missing installed startup waiting observation")
+    progress = 0
+    for frame in frames:
+        require(frame["phase"] == "waiting" and _near(frame["exitOpacity"], 1, .0001)
+                and _near(frame["backdropOpacity"], 1, .001)
+                and frame.get("brandPresent") is True and frame.get("brandVisible") is True
+                and _number(frame.get("progress")) and 0 <= frame["progress"] < 1
+                and frame["progress"] >= progress - .001, "Invalid installed startup waiting frame")
+        progress = frame["progress"]
+    last = frames[-1]
+    reduced = last.get("motion") == "reduce"
+    coverage = "early-attach" if observation["installedAt"] <= 1200 else "late-attach"
+    require(last["time"] >= 2000 and (reduced or .195 <= progress < .96)
+            and summary.get("initialOpaqueObserved") is True and summary.get("initialOpaqueCoverage") == coverage
+            and summary.get("reducedMotion") is reduced and _near(summary.get("finalProgress"), progress, 0)
+            and _near(summary.get("finalBackdropOpacity"), last["backdropOpacity"], 0),
+            "Contradictory installed startup waiting observation")
+
+
+def _handoff_geometry(frame):
+    width = frame.get("width")
+    require(_number(width) and width > 0, "Missing installed startup width")
+    for key in ("brand", "mark", "caption", "wait"):
+        box = frame.get(key)
+        require(isinstance(box, dict) and _number(box.get("width")) and box["width"] > 0
+                and _number(box.get("x")) and _near(box["x"] + box["width"] / 2, width / 2, .8)
+                and (key == "caption" or _number(box.get("y"))), "Invalid installed startup alignment")
+    mark, brand = frame["mark"], frame["brand"]
+    require(_number(mark.get("height")) and mark["height"] > 0
+            and _near(mark["width"] / brand["width"], 132 / 380, .002), "Invalid installed startup geometry")
+    return mark["y"] + mark["height"] / 2, (frame["wait"]["y"] - brand["y"]) / brand["width"]
+
+
+def _animation_time(frame):
+    return frame["rafTime"] if frame.get("source") == "raf" and _number(frame.get("rafTime")) else frame["time"]
+
+
+def _validate_fade(frames, reduced, duration):
+    """Replay assertHandoffObservation, including the renderer's animation clock."""
+    first = frames[0]
+    center, offset = _handoff_geometry(first)
+    previous = previous_exit = 1
+    midpoint = masked = False
+    for frame in frames:
+        content = frame.get("contentOpacity")
+        if content is None:
+            content = frame.get("brandOpacity")
+        require(_number(content) and 0 <= content <= 1 and content <= previous + .001
+                and (frame is not first or content >= .9)
+                and frame["exitOpacity"] <= previous_exit + .001
+                and frame.get("motion") == first["motion"]
+                and _near(frame["backdropOpacity"], first["backdropOpacity"], .001),
+                "Invalid installed startup fade")
+        if frame["phase"] == "handoff":
+            require(frame.get("brandPresent") is True and frame.get("brandVisible") is True
+                    and _near(frame.get("brandOpacity"), 1 if reduced else content, .005)
+                    and _near(frame.get("captionOpacity"), 1, .001) and _number(first.get("waitOpacity"))
+                    and _near(frame.get("waitOpacity"), first["waitOpacity"], .001),
+                    "Invalid installed startup group or child fade")
+            if frame is not first:
+                current_center, current_offset = _handoff_geometry(frame)
+                require(_near(current_center, center, .8) and _near(current_offset, offset, .004),
+                        "Installed startup geometry changed")
+        elapsed = _animation_time(frame) - first["time"]
+        if reduced:
+            progress = (elapsed / duration - .04) / .92
+        else:
+            progress = ((elapsed - 180) / (duration - 180) - .26) / .6
+        x = max(0, min(1, progress))
+        active = frame["exitOpacity"] if reduced else content
+        require(_near(active, 1 - x * x * x * (x * (x * 6 - 15) + 10), .1 if reduced else .12),
+                "Invalid installed startup handoff curve")
+        midpoint |= .2 <= active <= .8
+        masked |= frame.get("veilMasked") is True
+        previous, previous_exit = content, frame["exitOpacity"]
+    require(midpoint and (reduced or masked), "Incomplete installed startup fade")
+
+
 def _validate_startup(app):
     startup = app.get("startup")
     times = startup.get("agent") if isinstance(startup, dict) else None
@@ -370,26 +457,21 @@ def _validate_startup(app):
             and all(_number(sample.get(key)) and 0 <= sample[key] <= 1 for key in ("exitOpacity", "backdropOpacity"))
             for sample in samples) and all(a["time"] <= b["time"] for a, b in zip(samples, samples[1:])),
             "Invalid installed startup samples")
-    frames = [sample for sample in samples if sample["phase"] != "waiting"]
+    split = next((i for i, sample in enumerate(samples) if sample["phase"] != "waiting"), len(samples))
+    _validate_waiting(startup, observation, samples[:split])
+    frames = samples[split:]
     require(len(frames) >= 4 and frames[0]["phase"] == "handoff" and frames[0]["exitOpacity"] >= .9
+            and frames[0].get("motion") in ("full", "reduce")
+            and all(frame["phase"] != "waiting" for frame in frames)
             and isinstance(handoff, dict) and handoff.get("targetDisposed") is True,
             "Incomplete installed startup handoff")
     # The CDP target can disappear before the final 'complete' frame. Use the
     # same animation clock and last observed opacity as assertHandoffObservation.
     first, last = frames[0], frames[-1]
-    end = last.get("rafTime") if last.get("source") == "raf" else None
-    span = (end if _number(end) else last["time"]) - first["time"]
+    span = _animation_time(last) - first["time"]
     reduced = first.get("motion") == "reduce"
     duration = 140 if reduced else 1650
-    fade = [frame["exitOpacity"] if reduced else frame.get("contentOpacity", frame.get("brandOpacity"))
-            for frame in frames]
-    require(all(_number(value) for value in fade) and fade[0] >= .9 and any(.2 <= value <= .8 for value in fade)
-            and (reduced or any(frame.get("veilMasked") is True for frame in frames))
-            and all(frame.get("motion") == first.get("motion")
-                    and abs(frame["backdropOpacity"] - first["backdropOpacity"]) <= .001 for frame in frames)
-            and all(b <= a + .001 for a, b in zip(fade, fade[1:]))
-            and all(b["exitOpacity"] <= a["exitOpacity"] + .001 for a, b in zip(frames, frames[1:])),
-            "Invalid installed startup fade")
+    _validate_fade(frames, reduced, duration)
     require(handoff.get("reducedMotion") is reduced and handoff.get("expectedDurationMs") == duration
             and _number(handoff.get("observedSpanMs")) and abs(handoff["observedSpanMs"] - span) < .001
             and duration * .7 <= span <= duration + 300 and last["exitOpacity"] < .2
@@ -399,6 +481,7 @@ def _validate_startup(app):
     native = startup.get("nativeWindows")
     require(isinstance(native, dict) and native.get("step") == "completed" and app.get("workspaceGraphStep") == "complete",
             "Installed window or workspace journey incomplete")
+    _validate_native_startup(native)
 
 
 def _rectangle(value):
@@ -412,6 +495,83 @@ def _scale(record):
     scale = record.get("scaleFactor")
     require(_number(scale) and scale > 0, "Invalid installed window scale")
     return scale
+
+
+def _validate_startup_bounds(record, expected, minimum):
+    """Normal HWND measurements are physical pixels. Electron expectations are DIP."""
+    raw, logical, area = (_rectangle(record.get(key)) for key in ("window", "electronWindow", "workArea"))
+    insets = record.get("frameInsets")
+    track, smallest = record.get("minTrack"), record.get("electronMinTrack")
+    require(record.get("maximized") is False and record.get("normalizationAvailable") is True
+            and isinstance(track, dict) and isinstance(smallest, dict) and isinstance(insets, dict)
+            and all(type(insets.get(key)) is int and 0 <= insets[key] <= 256
+                    for key in ("left", "right", "top", "bottom")), "Missing native startup frame measurements")
+    for pos, size, low, high in (("x", "width", "left", "right"), ("y", "height", "top", "bottom")):
+        border = insets[low] + insets[high]
+        limit = expected.get("min" + size.capitalize())
+        target = limit if minimum else expected.get(size)
+        scale = record["scaleFactor"]
+        require(_near(logical[pos], raw[pos] + insets[low], 1) and _near(logical[size], raw[size] - border, 1)
+                and logical[pos] >= area[pos] - 1 and logical[pos] + logical[size] <= area[pos] + area[size] + 1
+                and _number(track.get(size)) and _near(smallest.get(size), track[size] - border, 1)
+                and _near(target, logical[size] / scale, 2) and _near(limit, smallest[size] / scale, 2),
+                f"Invalid native startup bounds: {size}")
+
+
+def _validate_native_startup(native):
+    # Inspect, Restore and Resize must succeed. Only the separate screen captures
+    # may be unavailable (their declarations and files are checked by release_evidence).
+    maximized = native.get("expectedInitialMaximized")
+    expected, clients = native.get("expectedInitialDip"), native.get("clientMeasurements")
+    require(native.get("status", "passed") == "passed" and native.get("failedCheck") is None
+            and not {"failureCode", "failureDetail", "fallback"}.intersection(native)
+            and type(maximized) is bool and native.get("expectedInitialSource") in ("saved", "default")
+            and (not maximized or native["expectedInitialSource"] == "saved")
+            and isinstance(expected, dict) and isinstance(clients, list)
+            and ("normalRestored" in native) is maximized and ("normalRestoredClient" in native) is maximized,
+            "Incomplete native startup window sequence")
+    steps = ["initial", "normalRestored", "minimum", "restored"] if maximized else ["initial", "minimum", "restored"]
+    require(len(clients) == len(steps), "Missing native startup client measurements")
+    inset = None
+    for key, viewport in zip(steps, clients):
+        record = native.get(key)
+        require(isinstance(record, dict) and same_identity(record.get("schemaVersion"), 1)
+                and record.get("status") == "passed" and record.get("processBound") is True
+                and "failedCheck" in record and record["failedCheck"] is None and record.get("minimized") is False
+                and not {"failureCode", "failureDetail", "reason", "fallback"}.intersection(record),
+                f"Failed native startup measurement: {key}")
+        scale = _scale(record)
+        require(type(record.get("dpi")) is int and record["dpi"] / 96 == scale, "Native startup DPI differs")
+        if key in ("minimum", "restored"):
+            # Resize emits the same Convert-Evidence result twice, once under
+            # readback and once at top level. No DPI tolerance between copies.
+            fields = ("window", "client", "workArea", "dpi", "scaleFactor", "maximized", "minimized",
+                      "minTrack", "normalizationAvailable", "electronWindow", "electronMinTrack", "frameInsets")
+            readback = record.get("readback")
+            require(isinstance(readback, dict) and all(name in readback and same_identity(readback[name], record.get(name))
+                    for name in fields) and "status" not in readback and "failedCheck" not in readback,
+                    f"Contradictory native startup readback: {key}")
+        if key == "initial":
+            area = _rectangle(record.get("workArea"))
+            require(_near(expected.get("minWidth"), min(1280, area["width"] / scale), .001)
+                    and _near(expected.get("minHeight"), min(720, area["height"] / scale), .001),
+                    "Native startup minimum differs from work area")
+        if key == "initial" and maximized:
+            _validate_maximized({"native": record})
+        else:
+            _validate_startup_bounds(record, expected, key == "minimum")
+            if key == "normalRestored":
+                _validate_caption_change(record.get("interaction"), False)
+        client = _rectangle(record.get("client"))
+        require(isinstance(viewport, dict) and _near(viewport.get("dpr"), scale, .01)
+                and _near(viewport.get("width"), client["width"] / scale, 2)
+                and _near(viewport.get("height"), client["height"] / scale, 2) and viewport["height"] > 0
+                and (key == "restored" or same_identity(native.get(key + "Client"), viewport)),
+                f"Native startup viewport differs: {key}")
+        measured = client["height"] / scale - viewport["height"]
+        require(inset is None or _near(measured, inset, 2), "Native startup client inset changed")
+        inset = measured
+    require(_near(native.get("clientChromeInsetDip"), inset, .001), "Native startup client inset differs")
 
 
 def _validate_maximized(record):
@@ -475,6 +635,26 @@ def _validate_presentation(memory):
             and abs(restored["sidebarWidth"] - width) <= 1, "Restored sidebar width differs")
 
 
+def _validate_analysis_close(analysis):
+    # Only the separate analysis shell may use window.close when native input
+    # is unavailable. It must still leave the primary shell and body alive.
+    close = analysis.get("nativeClose") if isinstance(analysis, dict) else None
+    require(isinstance(close, dict), "Missing analysis close")
+    if close.get("status") == "unavailable":
+        reason = close.get("reason")
+        require(same_identity(close.get("schemaVersion"), 1) and close.get("processBound") is True
+                and close.get("failedCheck") == "nativeCaptionInteraction"
+                and reason in ("INPUT_DESKTOP_UNAVAILABLE", "INPUT_FOREGROUND_UNAVAILABLE",
+                               "INPUT_KEYS_ALREADY_PRESSED", "INPUT_INJECTION_FAILED", "INPUT_CURSOR_UNAVAILABLE")
+                and close.get("failureCode") == reason and "interaction" not in close
+                and close.get("fallback") == "window.close-on-owning-local-shell; not a native button click",
+                "Invalid analysis close fallback")
+    else:
+        require(valid_native_close(close), "Invalid native analysis close")
+    require_true(analysis.get("lifetimeCoupling"), ("analysisBodyGone", "analysisCaptionGone",
+                                                  "primaryBodyAlive", "primaryCaptionAlive"), "analysis close")
+
+
 def _validate_installed_application(installer, app, private_update):
     checks = installer["checks"]
     require("mode" not in app, "Startup helper cannot prove installed application lifecycle")
@@ -485,11 +665,20 @@ def _validate_installed_application(installer, app, private_update):
         "installedStartupAnimationAndBounds", "installedPersistentCaptionStartup",
         "installedPersistentCaptionZoomReloadAndNativeControls", "installedPersistentCaptionNavigation",
         "installedAnalysisCaptionBoundToWindow", "installedWorkspaceWindowIcon", "installedAnalysisWindowIcon",
-        "minimalCssViewportScreenshot", "installedGraphScreenshot", "workspaceGraphLinkOpened", *GRAPH_CHECKS,
+        "minimalCssViewportScreenshot", "installedGraphScreenshot", "workspaceGraphLinkOpened",
+        "installedReactWorkspaceOpened", "reactEmptyCaseImportEntry", "installedEmbeddedAnalysisCaseLinked",
+        "installedMinimumWorkspaceToolsAndSingleTableScroll", *GRAPH_CHECKS,
     ), "installed application")
+    require_true(app.get("workspaceEntry"), ("publicRedirectPreservedCase", "embeddedCasesSurface",
+                                            "caseSelectionLinked"), "workspaceEntry")
+    titlebar = app.get("titlebar")
+    require(isinstance(titlebar, dict), "Missing installed application titlebar")
+    require_true(titlebar.get("embeddedAnalysis"), ("sameCase", "returnedToGraph"), "embeddedAnalysis")
+    _validate_analysis_close(titlebar.get("analysis"))
     _validate_startup(app)
     if private_update:
         require("installedMaximizedWindowRecovery" not in checks and "presentationMemory" not in app
+                and "nativeClose" not in titlebar
                 and not any(key.startswith("installedPresentation") for key in app["checks"]),
                 "Private update cannot also prove a normal maximized restart")
     else:
@@ -507,8 +696,7 @@ def _validate_installed_application(installer, app, private_update):
                     "source": "SendInput-native-resize-edge", "userResizeObserved": True,
                 }), "Installed presentation diagnostics differ")
         _validate_presentation(memory)
-        titlebar = app.get("titlebar")
-        close = titlebar.get("nativeClose") if isinstance(titlebar, dict) else None
+        close = titlebar.get("nativeClose")
         require(valid_native_close(close),
                 "Installed native close not bound to installed process")
         before = close["interaction"].get("Before")
@@ -694,11 +882,37 @@ def format_backend(candidate, sums):
     return result
 
 
+def _validate_format_inputs(report):
+    # Transfer has only stdlib, and archive verification must still work after
+    # the checkout changes. test_format_generator_receipts replays the real
+    # generator against both checkout newlines and both ZIP host systems.
+    require(report.get("developmentLockSha256") in (
+        "048f252e56d8dea05e0efee5ff5772995a40e962bcd6f81d75359cf5e80fb894",  # requirements-dev.lock LF
+        "3f411a3d8a9f7b69ce7be65796ac57057fc11a83f0b116980563ec4e3db703e4",  # CRLF
+    ), "Installed formats development lock differs")
+    # The original JS helper checks the generator digest before import but
+    # forwards only versions and files. Bind these to the generator here too.
+    source = "4b49a82d52c082d0bfff2b8f368f1a3223bc531024c77521400b2ceb9abcebe2"
+    require(report.get("generatorSha256", source) == source, "Installed formats generator differs")
+    files = report.get("fixtureFiles")
+    require(isinstance(files, list) and len(files) == 12
+            and all(isinstance(item, dict) and isinstance(item.get("name"), str) for item in files),
+            "Incomplete installed formats fixtureFiles")
+    receipt = {"generatorSha256": source, "versions": report.get("fixtureVersions"),
+               "files": sorted(files, key=lambda item: item["name"])}
+    digest = hashlib.sha256(json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    require(digest in {
+        "8e3b9cefd3fca0378b91e05555261f09298dc4086c85c36280ffc99e76838454",  # Windows
+        "36ae475fa6521d0d755c6b7a4b582f2c945ab81f3cf038aa06a130c3e78f76ec",  # Unix
+    }, f"Installed formats generator, fixtureVersions or fixtureFiles differ: {digest}")
+
+
 def _validate_formats(report, backend):
     for key in ("backendManifestSha256", "backendExecutableSha256"):
         require(isinstance(backend, dict) and isinstance(backend.get(key), str)
                 and re.fullmatch(r"[0-9a-f]{64}", backend[key]) and report.get(key) == backend[key],
                 f"Installed formats backend differs: {key}")
+    _validate_format_inputs(report)
     # installed-formats-smoke.cjs exports each case, then restores and reimports it.
     # The offsetting source rows survive in the raw packages of both chains.
     expected = {
