@@ -23,6 +23,7 @@ import time
 import uuid
 
 from .. import analysis_snapshot, db, diagnostics
+from . import reread_flow_changes
 from .cases import ServiceError
 
 # The interpretation generation. Every change to how a registered original is
@@ -605,7 +606,7 @@ _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
 _TEMP = ("reread_sources", "reread_before", "reread_after", "reread_before_src", "reread_after_src",
          "reread_bflows", "reread_aflows", "reread_unmatched", "reread_keys", "reread_pairs", "reread_records",
-         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges")
+         "reread_tracked", "reread_elsewhere", "reread_owned", "reread_edges", "reread_counted")
 
 
 def _hold(case_id, replacing):
@@ -797,21 +798,7 @@ def _diff():
     sheet, parser, row kind, members, number-cell coverage, label) changed.
     An original registered more than once counts each of its flows once.
     """
-    from decimal import Decimal
-    # Counted flows no counted flow of equal business facts answers, ranked within their row.
-    for index, predicate in _row_partitions():
-        write = "create temp table reread_unmatched as" if index == 0 else "insert into reread_unmatched"
-        db.x(f"""{write}
-            with b as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_bflows where counted and {predicate}),
-                 a as (select *, row_number() over (partition by {_K}, fact_digest order by flow_id) n from reread_aflows where counted and {predicate}),
-                 ub as (select b.* from b anti join a using ({_K}, fact_digest, n)),
-                 ua as (select a.* from a anti join b using ({_K}, fact_digest, n)),
-                 both_sides as (select 'b' side, * from ub union all select 'a' side, * from ua),
-                 ranked as (select *, row_number() over (partition by {_K}, side order by fact_digest, flow_id) rank from both_sides),
-                 sizes as (select {_K}, count(*) filter (where side='b') ub, count(*) filter (where side='a') ua
-                           from both_sides group by {_K})
-            select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
-            from ranked join sizes using ({_K})""")
+    reread_flow_changes.match(_K, _row_partitions)
     # Per original row, fixed-size fingerprints instead of lists (lists of every flow and record per
     # row exceed the engine's 1 GiB budget on a million rows, measured, and cannot spill): the count
     # and the sums of both 64-bit halves of each element's MD5 over its canonical JSON, apart for
@@ -838,12 +825,10 @@ def _diff():
              compared as (select keys.*, money.is_content, fb.fi bfi, fa.fi afi, fb.di bdi, fa.di adi, rb.ri bri, ra.ri ari
                           from keys left join money using ({_K}) left join fb using ({_K}) left join fa using ({_K})
                           left join rb using ({_K}) left join ra using ({_K}))
-        select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
+        select {_K}, coalesce(bfi.n, 0) <> coalesce(afi.n, 0) link_changed,
+               case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
         from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
-    counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
-            count(distinct flow_id) filter (where kind='removed' and side='b') removed,
-            count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
@@ -851,82 +836,8 @@ def _diff():
             count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
-    # A re-read can fold repeated prints or separate genuine movements a
-    # former balance shortcut merged (I7). Each row still has a flow of the
-    # same facts, so none is unmatched above. Count the net change over each
-    # connected set of before/after flows. One-to-one pairs need no adjustment.
-    # A flow may occur under several physical keys, including keys
-    # in different buckets. Only the two IDs need to survive the join.
-    # Classify globally, counting duplicate edges just once.
-    for index, predicate in _row_partitions():
-        write = "create temp table reread_edges as" if index == 0 else "insert into reread_edges"
-        db.x(f"""{write}
-            select distinct b.flow_id bid, a.flow_id aid
-            from (select * from reread_bflows where counted and {predicate}) b
-            join (select * from reread_aflows where counted and {predicate}) a using ({_K})
-            where b.fact_digest is not distinct from a.fact_digest""")
-    pairs = db.q_raw("""with bd as (select bid from reread_edges group by bid having min(aid) <> max(aid)),
-            ad as (select aid from reread_edges group by aid having min(bid) <> max(bid)),
-            changed as (select distinct bid, aid from reread_edges
-                        where bid in (select bid from bd) or aid in (select aid from ad))
-        select distinct bid, aid, coalesce(b.currency,'') currency,
-               cast(cast(b.amount as decimal(38,2)) as varchar) amount
-        from reread_bflows b join changed on b.flow_id=changed.bid where b.counted""")
-    db.x("drop table reread_edges")
-    if pairs:
-        # A different original can still support a payment after the
-        # re-read copies move off it. Its identity edge keeps that counted
-        # payment on both sides of the same connected component.
-        prior = {pair["bid"]: pair for pair in pairs}
-        kept = db.q_raw("""select id from source_effective_flows
-            where case_id=(select case_id from reread_sources limit 1)
-              and id in (select unnest(?::bigint[]))""", [list(prior)])
-        pairs.extend({**prior[row["id"]], "aid": row["id"]} for row in kept)
-    parent = {}
-
-    def find(node):
-        while parent.setdefault(node, node) != node:
-            parent[node] = parent[parent[node]]
-            node = parent[node]
-        return node
-
-    for pair in pairs:
-        left, right = find(("b", pair["bid"])), find(("a", pair["aid"]))
-        if left != right:
-            parent[left] = right
-    components = {}
-    for pair in pairs:
-        entry = components.setdefault(find(("b", pair["bid"])), {"b": set(), "a": set(), "currency": pair["currency"],
-                                                                "amount": Decimal(pair["amount"])})
-        entry["b"].add(pair["bid"])
-        entry["a"].add(pair["aid"])
-    adjustments = []
-    for entry in components.values():
-        delta = len(entry["a"]) - len(entry["b"])
-        if delta:
-            kind = "added" if delta > 0 else "removed"
-            counts[kind] += abs(delta)
-            adjustments.append((entry["currency"], kind, abs(delta), abs(delta) * entry["amount"]))
-    summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
-               "display": rows["display"], "other": rows["other"] + elsewhere, "sources": sources["n"],
-               "_read": sources["reread_by_reading"]}
-    summary["total"] = summary["added"] + summary["removed"] + summary["changed"]
-    by_currency = {}
-    for row in db.q_raw("""select coalesce(currency,'') currency, kind, count(distinct flow_id) n,
-            cast(sum(cast(amount as decimal(38,2))) as varchar) total
-        from (select distinct flow_id, currency, amount, kind from reread_unmatched
-              where (kind='added' and side='a') or (kind='removed' and side='b') or (kind='changed' and side='a'))
-        group by all order by all"""):
-        entry = by_currency.setdefault(row["currency"], {"currency": row["currency"], "added": 0, "removed": 0, "changed": 0,
-                                                         "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[row["kind"]] += row["n"]
-        if row["kind"] in ("added", "removed"):
-            entry[f"{row['kind']}_amount"] += Decimal(row["total"])
-    for currency, kind, count, amount in adjustments:
-        entry = by_currency.setdefault(currency, {"currency": currency, "added": 0, "removed": 0, "changed": 0,
-                                                  "added_amount": Decimal("0.00"), "removed_amount": Decimal("0.00")})
-        entry[kind] += count
-        entry[f"{kind}_amount"] += amount
+    summary = {**reread_flow_changes.totals(_K), "display": rows["display"], "other": rows["other"] + elsewhere,
+               "sources": sources["n"], "_read": sources["reread_by_reading"]}
     samples = []
     for key in db.q_raw(f"select * from reread_keys order by kind='display', kind='other', {_K} limit {_SAMPLES}"):
         match = " and ".join(f"{column} is not distinct from ?" for column in _KEY)
@@ -945,9 +856,7 @@ def _diff():
             current = afters[index] if index < len(afters) else None
             samples.append({**identity, "change": (current or previous)["kind"], "before": _fact_of(previous),
                             "after": _fact_of(current)})
-    currencies = [{**entry, "added_amount": format(entry["added_amount"], ".2f"),
-                   "removed_amount": format(entry["removed_amount"], ".2f")} for _, entry in sorted(by_currency.items())]
-    return {**summary, "by_currency": currencies, "rows": samples[:_SAMPLES]}
+    return {**summary, "rows": samples[:_SAMPLES]}
 
 
 def _changed(summary):
@@ -1586,6 +1495,7 @@ def reread_case(case_id):
                 _check_registration(old)
             try:
                 _hold(case_id, dict(zip(old_ids, new_ids)))
+                reread_flow_changes.remember_counted(case_id)
                 if not appending:
                     _snapshot(case_id, staging)
                 # An appended mapping lives in the previous snapshot directory.
