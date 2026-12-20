@@ -125,6 +125,13 @@ def status(client, cid):
     return response.json()
 
 
+def revert_current(client, cid):
+    """An immediate confirmation of the displayed revision, without retries."""
+    current = status(client, cid)
+    assert current["revert_available"] and current["revert_revision"]
+    return client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": current["revert_revision"]})
+
+
 def counted(client, cid):
     """The counted transfers: an unresolved row stays an observation outside them."""
     funds = client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["funds"]
@@ -176,7 +183,7 @@ def test_an_upgrade_rereads_the_case_and_the_previous_revision_is_inspectable_an
     sessions = imports.list_sessions(str(cid))["items"]
     assert [item["upgrade_reread"] for item in sessions].count(True) == 1
 
-    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    reverted = revert_current(client, cid)
     assert reverted.status_code == 200, reverted.text
     assert reverted.json()["state"] == "reverted"
     assert facts(database, cid) == before
@@ -195,11 +202,12 @@ def test_a_case_written_after_the_reread_cannot_be_reverted(client, database, ol
     cid = old_case
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
+    confirmed = status(client, cid)["revert_revision"]
     load(client, cid, HEADER + "2026-03-02 09:00:00,000101,000505,7.00,支,CNY\n", "later.csv")
     current = status(client, cid)
     assert current["revert_available"] is False and current["revert_blocked"] == BLOCKED
     written = facts(database, cid)
-    refused = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    refused = client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": confirmed})
     assert refused.status_code == 409
     assert refused.json()["error"] == {"code": "reread_revert_blocked", "message": BLOCKED}
     assert facts(database, cid) == written
@@ -257,9 +265,10 @@ def test_rereads_and_reverts_stay_within_their_case(client, database, make_case,
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
     assert facts(database, other) == untouched
-    assert client.post(f"/api/v1/cases/{other}/reread/revert").status_code == 409
+    confirmation = {"expected_revision": status(client, cid)["revert_revision"]}
+    assert client.post(f"/api/v1/cases/{other}/reread/revert", json=confirmation).status_code == 409
     assert status(client, cid)["state"] == "current"
-    assert client.post("/api/v1/cases/999999/reread/revert").status_code == 404
+    assert client.post("/api/v1/cases/999999/reread/revert", json=confirmation).status_code == 404
 
 
 def test_a_package_carries_the_current_revision_and_its_restored_case_is_not_reread(
@@ -357,10 +366,11 @@ def test_after_a_further_update_the_previous_revision_is_not_restored(client, da
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
     written = facts(database, cid)
+    confirmed = status(client, cid)["revert_revision"]
     monkeypatch.setattr(imports, "_code_identity", "synthetic-later-version")
     current = status(client, cid)
     assert current["revert_available"] is False and current["revert_blocked"] == UPDATED_AGAIN
-    refused = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    refused = client.post(f"/api/v1/cases/{cid}/reread/revert", json={"expected_revision": confirmed})
     assert refused.status_code == 409
     assert refused.json()["error"] == {"code": "reread_revert_blocked", "message": UPDATED_AGAIN}
     assert facts(database, cid) == written
@@ -422,7 +432,7 @@ def test_a_verdict_on_a_changed_fact_goes_back_to_the_user(client, database, mak
     assert current["summary"]["verdicts_to_confirm"] == 2
     assert "其中 2 笔原有认定需重新确认" in current["message"]
     assert pending(client, cid) == 1
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert pending(client, cid) == 0
 
 
@@ -700,7 +710,7 @@ def test_a_new_reading_of_any_persisted_fact_is_a_revision(client, database, mak
     assert [row["change"] for row in summary["rows"]] == [kind]
     if kind == "display":
         assert summary["by_currency"] == [] and "1 个原行仅显示信息变化" in current["message"]
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert facts(database, cid) == before
 
 
@@ -798,7 +808,7 @@ def test_apply_starts_only_where_a_reread_may_start_and_says_when_it_is_queued(c
     upgrade_reread.run_pending()
     refused = client.post(f"/api/v1/cases/{cid}/reread/apply")  # current: revert first
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "reread_apply_unavailable"
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     busy = threading.Event()
     blocker = threading.Thread(target=busy.wait, args=(10,))
     monkeypatch.setattr(upgrade_reread, "_running", blocker)
@@ -833,7 +843,7 @@ def test_a_revert_writes_no_reference_onto_a_canvas_deleted_since(client, databa
     database.x("delete from canvases where case_id=? and id=?", [cid, canvas])
     database.x("delete from tracked_flows where case_id=? and canvas_id=?", [cid, canvas])
     database.x("update case_rereads set tracked_digest=? where case_id=?", [upgrade_reread._tracked_digest(cid), cid])
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert database.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [cid, canvas])[0]["n"] == 0
 
 
@@ -1030,7 +1040,7 @@ def test_an_original_registered_twice_whose_pair_facts_change_sends_the_verdict_
     assert current["state"] == "current", current
     assert current["summary"]["verdicts_to_confirm"] == 2
     assert pending(client, cid) == 1
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert pending(client, cid) == 0
 
 
@@ -1421,7 +1431,7 @@ def test_apply_with_no_original_left_to_read_settles_at_once(client, database, o
     cid = old_case
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     session = retained(database, cid)
     imports._path(session["import_id"], session["suffix"]).unlink()
     database.x("update import_sessions set source_state='cleaned' where import_id=?", [session["import_id"]])
@@ -1436,7 +1446,7 @@ def test_an_original_unreadable_for_now_is_listed_and_read_once_it_is_back(clien
     cid = old_case
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     session = retained(database, cid)
     path = imports._path(session["import_id"], session["suffix"])
     moved = path.with_name(path.name + ".moved")
@@ -1543,7 +1553,7 @@ def test_a_revert_made_while_an_original_was_unreadable_is_kept_when_it_is_back(
     current = status(client, cid)
     assert current["state"] == "current" and [(item["source_id"], item["reason"]) for item in current["needs_review"]] == [
         (later, "source_missing")]
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     reverted = facts(database, cid)
     put_back()
     assert upgrade_reread._due() == [] and upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
@@ -1688,6 +1698,7 @@ def test_a_read_of_an_original_back_joins_the_revision_and_a_revert_undoes_both(
     path.rename(path.with_name(path.name + ".moved"))
     upgrade(monkeypatch)
     assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    initial = status(client, cid)
     path.with_name(path.name + ".moved").rename(path)
     assert start(monkeypatch) == {"reread": 1, "skipped": 0}
     current = status(client, cid)
@@ -1695,7 +1706,14 @@ def test_a_read_of_an_original_back_joins_the_revision_and_a_revert_undoes_both(
     assert current["summary"]["restored"] is True and current["summary"]["added"] == 2
     assert "含恢复原件后的补读" in current["message"]
     assert counted(client, cid) == (4, "155.00")
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert current["generation"] == initial["generation"]
+    assert current["revert_revision"] != initial["revert_revision"]
+    written = facts(database, cid), tracked(database, cid)
+    refused = client.post(f"/api/v1/cases/{cid}/reread/revert",
+                          json={"expected_revision": initial["revert_revision"]})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "reread_revision_changed"
+    assert (facts(database, cid), tracked(database, cid)) == written
+    assert revert_current(client, cid).status_code == 200
     # Both reads of this generation are undone, and the canvas references come back.
     assert facts(database, cid) == before and tracked(database, cid) == references
     assert counted(client, cid) == (2, "130.00")
@@ -1708,7 +1726,7 @@ def test_a_revert_while_originals_are_read_back_wins(client, database, make_case
     put_back()
     upgrade_reread._mark_due()
     # The panel's revert works while the read back is due.
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     reverted = facts(database, cid)
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     assert status(client, cid)["state"] == "reverted" and facts(database, cid) == reverted
@@ -1823,7 +1841,7 @@ def test_under_the_amount_sign_reading_a_reread_is_reverted_exactly(client, data
     assert counted(client, cid) == (3, "151.00")
     current = status(client, cid)
     assert current["state"] == "current" and current["revert_available"] is True
-    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    reverted = revert_current(client, cid)
     assert reverted.status_code == 200, reverted.text
     assert reverted.json()["state"] == "reverted"
     assert facts(database, cid) == before and counted(client, cid) == (3, "150.00")
@@ -1992,7 +2010,7 @@ def test_generation_nine_reads_6_7_and_8_together_without_rewriting_their_receip
     assert all(item["unit_statement"] == unit_statement_reading.POLICY for item in labels.values())
     for source, result in originals.values():
         assert receipt(client, cid, source) == result
-    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    reverted = revert_current(client, cid)
     assert reverted.status_code == 200 and reverted.json()["state"] == "reverted", reverted.text
     assert funds(client, cid) == (7, [{"currency": "CNY", "amount": "1273.08"}])
     for source, result in originals.values():
@@ -2045,7 +2063,7 @@ def test_memory_failure_keeps_the_case_and_retries_one_original_at_a_time(
     assert prepared == [True, False] and threads == [3, 1]
     assert database.q_raw("select current_setting('threads') n") == [{"n": 3}]
     assert counted(client, cid) == (3, "150.00")
-    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert revert_current(client, cid).status_code == 200
     assert facts(database, cid) == before
 
 
@@ -2074,7 +2092,7 @@ def test_replacement_withdrawals_share_one_rebuild_only_without_canvas_state(
     assert sizes == ([1, 0, 1, 2] if marked else [0, 1, 2])
     assert counted(client, cid) == (6, "300.00")
     assert database.q_raw("select count(*) n from effective_flows where case_id=?", [cid]) == [{"n": 6}]
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     assert facts(database, cid) == before
     assert counted(client, cid) == (4, "260.00")
 
@@ -2105,7 +2123,7 @@ def test_coalesced_withdrawals_preserve_shared_rows_of_a_retained_third_batch(
     assert sorted(row["importing"][0] for row in owned if row["links"] == 2) == [
         "SYN-carrier.csv:2", "SYN-carrier.csv:4"]
     assert counted(client, cid) == (6, "300.00")
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     assert facts(database, cid) == before
 
 
@@ -2175,7 +2193,7 @@ def test_serial_replacement_projects_final_events_inside_transaction(
         receipt = database.q_raw("select result_json from import_sessions where import_id=?", [session])[0]
         assert json.loads(receipt["result_json"])["resolution"] == expected
     monkeypatch.setattr(event_resolution, "rebuild", rebuild)
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     assert facts(database, cid) == before
 
 
@@ -2209,7 +2227,7 @@ def test_serial_replacement_keeps_unreplaced_reciprocal_bank_evidence(
     assert len(sessions) == 2
     receipt, = database.q_raw("select result_json from import_sessions where import_id=?", [sessions[-1]])
     assert json.loads(receipt["result_json"])["resolution"] == evidence_resolution.summary(cid)
-    client.post(f"/api/v1/cases/{cid}/reread/revert").raise_for_status()
+    revert_current(client, cid).raise_for_status()
     assert counted(client, cid) == (7, "299.41")
     assert facts(database, cid) == old
     assert database.q_raw("select evidence_json from resolved_events where case_id=?", [cid]) == [proof]
@@ -2303,9 +2321,10 @@ def test_a_reread_and_its_revert_tell_the_2_plus_1_queue_after_they_committed(cl
     assert status(client, old_case)["state"] == "current"
     # The imports the re-read runs inside its own transaction tell nothing; the committed re-read tells once.
     assert told == [(old_case, 0)]
-    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 200
+    confirmation = {"expected_revision": status(client, old_case)["revert_revision"]}
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert", json=confirmation).status_code == 200
     assert told == [(old_case, 0), (old_case, 0)]
     # A revert that is refused tells nothing.
-    assert client.post(f"/api/v1/cases/{old_case}/reread/revert").status_code == 409
+    assert client.post(f"/api/v1/cases/{old_case}/reread/revert", json=confirmation).status_code == 409
     assert len(told) == 2
     decision_queue._queues.discard(queue)

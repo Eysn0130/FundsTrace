@@ -20,7 +20,7 @@ const summary = {
 const status = (overrides: Partial<RereadStatus> = {}): RereadStatus => ({
   case_id: '7', generation: 1, state: 'current', progress: null, summary,
   message: '本次升级改了 2 笔：新增 1，移除 0，金额变化 1；其中 1 笔原有认定需重新确认。',
-  revert_available: true, revert_blocked: null, needs_review: [], ...overrides });
+  revert_available: true, revert_revision: 'a'.repeat(32), revert_blocked: null, needs_review: [], ...overrides });
 const client = (methods: Partial<FundsCaseClientV1>) => methods as FundsCaseClientV1;
 
 describe('the case revision an upgrade re-read wrote', () => {
@@ -39,6 +39,7 @@ describe('the case revision an upgrade re-read wrote', () => {
     expect(revertReread).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
     await waitFor(() => expect(revertReread).toHaveBeenCalledOnce());
+    expect(revertReread).toHaveBeenCalledWith('a'.repeat(32), expect.any(AbortSignal));
     expect(await screen.findByText(/已退回升级前的修订/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新应用升级' })).toBeTruthy();
     expect(changed).toHaveBeenCalled();
@@ -77,6 +78,48 @@ describe('the case revision an upgrade re-read wrote', () => {
 });
 
 describe('a read of originals that came back', () => {
+  it('drops an obsolete confirmation without carrying it over to the new write', async () => {
+    let settle!: (s: RereadStatus) => void;
+    const delayed = new Promise<RereadStatus>(resolve => { settle = resolve; });
+    const read = vi.fn().mockResolvedValueOnce(status({ restoring: true })).mockReturnValueOnce(delayed);
+    const revert = vi.fn().mockResolvedValue(status({ state: 'reverted', revert_available: false }));
+    render(<UpgradeRereadPanel client={client({ reread: read, revertReread: revert })} caseId="7"
+      scopeSignal={new AbortController().signal} interval={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    const stale = screen.getByRole('button', { name: '确认退回' });
+    settle(status({ revert_revision: 'b'.repeat(32) }));
+    await waitFor(() => expect(stale.isConnected).toBe(false));
+    fireEvent.click(stale);
+    expect(revert).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '退回上一修订' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
+    await waitFor(() => expect(revert).toHaveBeenCalledExactlyOnceWith('b'.repeat(32), expect.any(AbortSignal)));
+  });
+
+  it('does not automatically retry a conflict against the next revision', async () => {
+    const read = vi.fn().mockResolvedValueOnce(status()).mockResolvedValueOnce(status({ revert_revision: 'c'.repeat(32) }));
+    const revert = vi.fn().mockRejectedValue(new Error('重读修订已变化'));
+    render(<UpgradeRereadPanel client={client({ reread: read, revertReread: revert })} caseId="7"
+      scopeSignal={new AbortController().signal} />);
+    fireEvent.click(await screen.findByRole('button', { name: '退回上一修订' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认退回' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('重读修订已变化');
+    expect(read).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取重读状态' }));
+    await screen.findByRole('button', { name: '退回上一修订' });
+    expect(screen.queryByRole('button', { name: '确认退回' })).toBeNull();
+    expect(revert).toHaveBeenCalledExactlyOnceWith('a'.repeat(32), expect.any(AbortSignal));
+  });
+
+  it('does not submit an unbound request from an older status response', async () => {
+    const revert = vi.fn();
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ revert_revision: null }),
+      revertReread: revert })} caseId="7" scopeSignal={new AbortController().signal} />);
+    expect(await screen.findByText(/缺少退回所需的修订信息/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '退回上一修订' })).toBeNull();
+    expect(revert).not.toHaveBeenCalled();
+  });
+
   it('keeps the revert while it runs and refreshes the records when it ends', async () => {
     let calls = 0;
     const reread = vi.fn(async () => ++calls < 2 ? status({ restoring: true }) : status({

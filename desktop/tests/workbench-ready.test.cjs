@@ -18,21 +18,35 @@ function workbench() {
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../static/app.js'), 'utf8'), context);
   for (const name of ['initWatermark', 'bindUI', 'installNeighborhood', 'installNodeFinder', 'initGraph', 'installAnnotationDialog',
-    'loadCases', 'refreshStats', 'loadGraph', 'applyPendingFocusEdge', 'refreshCanvasList', 'doSearch']) {
+    'refreshStats', 'loadGraph', 'applyPendingFocusEdge', 'refreshCanvasList']) {
     vm.runInContext(`${name} = async () => {}`, context);
   }
+  vm.runInContext(`
+    loadCases = async () => {
+      state.caseId = 1; state.caseGeneration++; state.canvasGeneration++;
+      return caseContext();
+    };
+    window.FundsTableDrafts = { openingCurrent: () => isCurrentCase(state.firstScreen.context)
+      && state.firstScreen.graph === state.lastGraph && state.firstScreen.stats === state.stats };
+    window.FundsInvestigation = { waitForOpeningProjection: () => projection.promise };
+  `, context);
   return { context, signals, start: listeners.get('DOMContentLoaded') };
 }
 
 test('workbench readiness waits for the first query instead of DOM or backend health alone', async () => {
   const harness = workbench();
-  let resolve;
-  harness.context.initialSearch = new Promise(yes => { resolve = yes; });
-  vm.runInContext('doSearch = () => initialSearch', harness.context);
+  const search = harness.context.search = Promise.withResolvers();
+  const projection = harness.context.projection = Promise.withResolvers();
+  vm.runInContext(`doSearch = () => state.firstScreen.follow(search.promise.then(() => {
+    state.firstScreen.graph = state.lastGraph; state.firstScreen.stats = state.stats;
+    return true;
+  }))`, harness.context);
   const starting = harness.start();
   await new Promise(yes => setImmediate(yes));
   assert.deepEqual(harness.signals, []);
-  resolve(); await starting;
+  search.resolve(); await new Promise(yes => setImmediate(yes));
+  assert.deepEqual(harness.signals, []);
+  projection.resolve(); await starting;
   assert.deepEqual(harness.signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
 });
 

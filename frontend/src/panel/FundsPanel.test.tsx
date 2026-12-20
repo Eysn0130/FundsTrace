@@ -582,3 +582,46 @@ describe('settlement hint lifetime', () => {
     view.unmount();
   });
 });
+
+describe('one revision per ledger query', () => {
+  it.each(['stats', 'flows'])('rereads both results when %s arrives from an earlier revision', async first => {
+    const summary = deferred<CaseStats>(), details = deferred<FlowPage>();
+    const readStats = vi.fn<FundsCaseClientV1['stats']>(async () => ({ ...stats('1'), analysis_revision: 'fresh' })).mockImplementationOnce(() => summary.promise);
+    const empty = { ...page('1'), total: 0, items: [], analysis_revision: 'fresh' };
+    const flows = vi.fn<FundsCaseClientV1['flows']>(async () => empty).mockImplementationOnce(() => details.promise);
+    const bound = session('1', 'split', 1, { stats: readStats, flows });
+    const filters = { account: 'APPLIED', kw: '', page: 1 };
+    render(<FundsPanel host={host(bound.value)} workspace={{ initialDraft: { account: 'APPLIED', keyword: '', filters } }} />);
+    await waitFor(() => expect(flows).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByLabelText('账号筛选'), { target: { value: 'DRAFT' } });
+    if (first === 'stats') {
+      await act(async () => summary.resolve({ ...stats('1'), flows: 7, analysis_revision: 'old' }));
+      await act(async () => details.resolve(empty));
+    } else {
+      await act(async () => details.resolve({ ...page('1', 'OLD'), analysis_revision: 'old' }));
+      await act(async () => summary.resolve({ ...stats('1'), analysis_revision: 'fresh' }));
+    }
+    expect(readStats).toHaveBeenCalledTimes(2);
+    expect(flows).toHaveBeenCalledTimes(2);
+    expect(flows).toHaveBeenLastCalledWith(filters, expect.any(AbortSignal));
+    expect(screen.getByLabelText<HTMLInputElement>('账号筛选').value).toBe('DRAFT');
+    expect(screen.getByText('没有符合筛选条件的流水')).toBeTruthy();
+    expect(document.querySelector('.case-facts')?.textContent).toContain('1 笔');
+    expect(screen.queryByText('OLD')).toBeNull();
+  });
+
+  it('stops on persistent disagreement and retries the whole pair on request', async () => {
+    let consistent = false;
+    const bound = session('1', 'split', 1, {
+      stats: async () => ({ ...stats('1'), analysis_revision: 'fresh' }),
+      flows: async () => ({ ...page('1'), analysis_revision: consistent ? 'fresh' : 'old' }),
+    });
+    render(<FundsPanel host={host(bound.value)} />);
+    const retry = await screen.findByRole('button', { name: '重新加载' });
+    expect(document.querySelector('.case-facts')?.textContent).not.toContain('1 笔');
+    expect(screen.queryByText('HOST-1')).toBeNull();
+    consistent = true;
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+  });
+});

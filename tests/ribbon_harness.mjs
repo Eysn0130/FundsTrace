@@ -567,3 +567,49 @@ test('unavailable commands in named menus describe the missing selection and can
   assert.equal(button.getAttribute('aria-disabled'),'false');button.click();
   assert.deepEqual(h.events.map(e=>e.detail.command),['createGroup']);
 });
+
+test('a failed refresh replaces progress and disables commands until the retry settles', () => {
+  const h = harness();
+  const command = name => h.doc.querySelectorAll('[data-ribbon-command="' + name + '"]');
+  const selection = h.node('ribbonSelectionStatus');
+  const reason = '刷新失败，请点击“查询”重试';
+  // The adapter owns the two-node minimum, the ribbon owns its explanation.
+  h.api.setCommandEnabled('alignLeft', false);
+  h.api.setStatus({ selectionCount: 1, busy: true, cameraReady: true });
+  assert.match(selection.textContent, /正在更新/);
+  assert.equal(command('zoomIn')[0].getAttribute('aria-disabled'), 'false');
+  h.api.setStatus({ busy: false, retryReason: reason, cameraReady: false });
+  assert.equal(selection.textContent, '等待重试');
+  assert.equal(selection.title, reason);
+  assert.equal(h.node('btnCanvasSave').getAttribute('aria-description'), reason);
+  for (const collapsed of [true, false]) {
+    h.api.setCollapsed(collapsed);
+    for (const node of command('inspectSelection')) {
+      assert.equal(node.disabled, true);
+      assert.equal(node.title, reason);
+      node.fire('click');
+    }
+    for (const name of ['selectAll', 'alignLeft', 'zoomIn']) {
+      for (const node of command(name)) {
+        assert.ok(node.disabled || node.getAttribute('aria-disabled') === 'true');
+        assert.equal(node.getAttribute('aria-description'), reason);
+        node.fire('click');
+      }
+    }
+    assert.equal(h.node('btnWorkspaceView').disabled, false);
+    assert.equal(command('toggleSidebar')[0].disabled, false);
+    assert.equal(h.events.length, 0);
+  }
+  h.api.setStatus({ busy: true, retryReason: '' });
+  assert.match(selection.textContent, /正在更新/);
+  assert.equal(command('inspectSelection')[0].disabled, true);
+  h.api.setStatus({ busy: false, cameraReady: true });
+  assert.equal(selection.textContent, '已选 1 个节点');
+  assert.equal(selection.title, selection.textContent);
+  assert.equal(h.node('btnCanvasSave').getAttribute('aria-description'), '');
+  assert.equal(command('inspectSelection')[0].disabled, false);
+  assert.match(command('inspectSelection')[0].title, /Enter/);
+  assert.equal(command('zoomIn')[0].getAttribute('aria-disabled'), 'false');
+  assert.doesNotMatch(command('zoomIn')[0].getAttribute('aria-description') || '', /重试/);
+  assert.equal(command('alignLeft')[0].getAttribute('aria-description'), '至少选择两个账户');
+});

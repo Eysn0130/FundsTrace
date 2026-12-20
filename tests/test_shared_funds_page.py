@@ -48,6 +48,7 @@ def test_legacy_narrow_count_matches_wide_count_for_complete_filtered_pages(clie
     flow(database, other, 8, '999.99')
     event(database, cid, 'SYN-COUNT-MIRROR', [1, 2], '100.03')
     database.x("update flows set trade_no='SYN-ONE-SIDE' where id=1")
+    database.x("insert into canvases(id,case_id,name) values (7,?,'SYN tracked')", [cid])
     for number in [1, 2, 4]:
         database.x('insert into tracked_flows(case_id,canvas_id,flow_id) values (?,?,?)', [cid, 7, number])
     selections = [({}, [7,6,5,4,3,2,1], [7,6,5,4,3,1]),

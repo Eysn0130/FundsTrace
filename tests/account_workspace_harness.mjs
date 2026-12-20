@@ -231,7 +231,7 @@ function harness() {
     refreshStats: async () => {}, refreshCanvasList: async () => {}, loadBatches() {},
     promptText: async title => { prompts.push(title); return prompt(title); }, applyCanvasSnapshot: value => canvasSnapshots.push(value),
     bindTableHorizontalScroll(parts) { for (const node of Object.values(parts)) assert.ok(node); return { sync() {}, destroy() { scrollDisposals += 1; } }; },
-    setTimeout: callback => { callback(); return 0; }, clearTimeout() {}, requestAnimationFrame: callback => { callback(); return 0; },
+    setTimeout: setImmediate, clearTimeout: clearImmediate, requestAnimationFrame: callback => { callback(); return 0; },
   });
   vm.runInContext(money, context);
   vm.runInContext(readFileSync(new URL('../static/principal-analysis.js', import.meta.url), 'utf8'), context);
@@ -249,6 +249,14 @@ function harness() {
   vm.runInContext(section('function applyGraphEdgeDetail(', 'let graphLabelMeasure = null;'), context);
   vm.runInContext(section('let _selItem = null;', '/* ---------------- 交易上下文'), context);
   vm.runInContext(section('async function loadOpeningGraph(', 'let graphRequestSequence = 0;'), context);
+  vm.runInContext(section('async function settleFirstScreen(', 'async function refreshAll('), context);
+  const query = context.doSearch;
+  context.doSearch = (...args) => {
+    query(...args);
+    const result = Promise.resolve(true);
+    return state.firstScreen?.follow ? state.firstScreen.follow(result) : result;
+  };
+  window.FundsTableDrafts = { openingCurrent: () => context.isCurrentCase(state.firstScreen.context) };
   vm.runInContext(section("  $('#btnCloseDrawer').onclick = () => {", '  // 上下文弹窗'), context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), context);
   vm.runInContext(section('async function caseRequest(', 'let managedCaseListRequest = 0;'), context);
@@ -644,6 +652,44 @@ test('an account main-role button opens the shared manager at the exact-account 
   assert.equal(h.element('ndStatus').textContent, '', 'opening the manager cannot claim a saved account setting');
 });
 
+for (const change of ['failure', 'revision', 'case round trip']) test(
+  'an unsent focus change checks the binding after preflight: ' + change, async () => {
+    const h = harness(), gate = deferred(); await ready(h);
+    h.state.lastGraph.analysis_revision = 'a'.repeat(32);
+    h.run('window').FundsImportWorkflow = { canWrite: () => gate.promise };
+    await h.edit('ndFocusScale', '2');
+    const saving = h.element('ndFocusApply').onclick();
+    assert.equal(h.element('ndFocusScale').disabled, true);
+    if (change === 'failure') h.state.screenFailed = true;
+    if (change === 'revision') h.state.lastGraph.analysis_revision = 'b'.repeat(32);
+    if (change === 'case round trip') { h.selectCase(2); h.selectCase(1); }
+    gate.resolve(true); await saving;
+    assert.deepEqual(writes(h), []);
+  });
+
+test('a failed opening keeps detail writes and a pending main-account confirmation read-only', async () => {
+  const h = harness(); await ready(h);
+  const manager = h.run('window.FundsMainAccountsActions = installMainAccounts()');
+  await h.element('ndToggleMain').click(); await flush();
+  assert.equal(manager.status().confirmation.action, 'remove');
+  const check = deferred();
+  h.run('window').FundsImportWorkflow = { canWrite: () => check.promise };
+  const confirming = manager.submit();
+  assert.equal(manager.status().phase, 'preflight');
+  h.state.screenFailed = true;
+  check.resolve(true);
+  assert.equal(await confirming, false);
+  manager.close(); await h.open();
+  for (const id of ['ndToggleMain', 'ndIdInput', 'ndPhotoUp', 'ndFocusScale', 'ndFocusApply', 'ndRemove']) {
+    assert.equal(h.element(id).disabled, true, id);
+  }
+  assert.equal(h.element('ndBrowse').disabled, false);
+  assert.equal(manager.open(h.element('btnMainActions')), false);
+  await h.edit('ndFocusScale', '2');
+  await h.element('ndFocusApply').onclick();
+  assert.deepEqual(writes(h), []);
+});
+
 test('main-account preflight preserves an unsaved account draft and refuses the business write', async () => {
   const h = harness(); await ready(h); await h.edit('ndIdInput', 'SYN-UNSAVED-MAIN-DRAFT');
   const actions = h.run('window.FundsMainAccountsActions = installMainAccounts()');
@@ -813,6 +859,14 @@ test('rename acknowledgement survives a failed canvas-list refresh and a later s
 
 test('recovered deletion keeps a missing-canvas placeholder and prevents writes until explicitly selecting a surviving canvas', async () => {
   const h = harness(); h.state.canvasId = 7; h.state.canvasName = '合成删除目标';
+  h.run(section('function withdrawFirstScreen(', 'async function reconcileReread('));
+  h.run('let graphRequestSequence = 0, latestGraphRead;' + section('function revokeGraphReads()', 'async function readGraphData('));
+  // The account fixture has no table. Include the table adapter's binding
+  // invalidation before each real activateCanvas, and observe withdrawal.
+  const table = readFileSync(new URL('../static/table-workspace.js', import.meta.url), 'utf8');
+  const invalidate = table.slice(table.indexOf('  function invalidate() {'), table.indexOf('    hideFlowValue(); activeRowId'));
+  h.run(invalidate + '} const activate = activateCanvas; activateCanvas = id => { invalidate(); activate(id); };');
+  h.run('window.FundsTableDrafts.withdrawOpening = error => { state.withdrawnMessage = error.message; };');
   const select = h.element('canvasSel'); select.innerHTML = '<option value="0">默认画布</option><option value="7">合成删除目标</option><option value="9">合成保留画布</option>'; select.value = '7';
   const actions = h.run('window.FundsCanvasActions');
   h.network((path, options) => {
@@ -822,8 +876,13 @@ test('recovered deletion keeps a missing-canvas placeholder and prevents writes 
     if (path === '/api/canvases/save') return { canvas_id: 9, name: '合成保留画布' };
     throw new Error('Unexpected synthetic request ' + path);
   });
+  await h.element('btnCanvasDel').click();
+  assert.equal(canvasRequests(h).filter(isWrite).length, 0, 'an incomplete graph cannot authorize deletion');
+  Object.assign(h.state.lastGraph, { analysis_revision:'a'.repeat(32), membership_digest:'b'.repeat(64) });
   await h.element('btnCanvasDel').click(); assert.equal(actions.status().unknown, true);
   assert.equal((await actions.reconcile()).length, 1); assert.equal(actions.acknowledge(), true);
+  assert.match(h.state.withdrawnMessage, /画布已删除/);
+  assert.equal(h.state.graphLoading, true);
   assert.equal(h.state.canvasId, 7); assert.equal(select.value, '7'); assert.equal(select.selectedOptions.length, 1);
   assert.equal(select.selectedOptions[0].disabled, true); assert.match(select.selectedOptions[0].textContent, /已删除.*选择其他/);
   const before = canvasRequests(h).length;

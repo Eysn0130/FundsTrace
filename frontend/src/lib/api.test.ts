@@ -85,3 +85,16 @@ describe('HTTP failure status', () => {
   });
 
 });
+
+it('binds a revert to the exact revision from the confirmed case', async () => {
+  const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  vi.stubGlobal('fetch', fetcher);
+  const revision = '0123456789abcdef'.repeat(2);
+  const bound = createHttpFundsSession({ context: { caseId: '1', name: 'Synthetic' },
+    scopeKey: 'reread-confirmation', generation: 7, transport: api });
+  try {
+    await bound.session.client.revertReread!(revision);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('/api/v1/cases/1/reread/revert',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ expected_revision: revision }) }));
+  } finally { bound.revoke(); }
+});

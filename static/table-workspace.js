@@ -115,6 +115,7 @@
   }
   function updateMembership(status = member()) {
     if (!mounted) return;
+    const blocked = state.screenFailed || state.firstScreen || window.FundsInvestigation?.projectionReady?.() === false;
     const desired = membershipLookup(status.desiredIds), pending = new Set(status.pendingIds.map(id));
     const confirmed = membershipLookup(status.confirmedIds);
     for (const tr of $$('#flowTbody tr[data-id]')) {
@@ -122,21 +123,23 @@
       const ids = flowObservationIds(tr).map(id), included = ids.some(value => desired.has(value)), waiting = ids.some(value => pending.has(value));
       if (!box) continue;
       if (open) {
-        box.checked = included; box.indeterminate = false; box.disabled = !status.available;
+        box.checked = included; box.indeterminate = false; box.disabled = !!blocked || !status.available;
         box.setAttribute('aria-label', `${box.checked ? '从当前画布移除' : '加入当前画布'}，流水 ${key}`);
       } else {
         const selected = ids.filter(value => anchors.has(value)).length;
-        box.checked = selected === ids.length; box.indeterminate = selected > 0 && selected < ids.length; box.disabled = false;
+        box.checked = selected === ids.length; box.indeterminate = selected > 0 && selected < ids.length; box.disabled = !!state.screenFailed;
         box.setAttribute('aria-label', `选为追踪锚点，流水 ${key}`);
       }
       const error = ids.map(value => status.failures[value]).find(Boolean);
       const confirmedCount = ids.filter(value => confirmed.has(value)).length;
       tr.dataset.membership = confirmedCount === ids.length ? 'all' : confirmedCount ? 'partial' : 'none';
       const action = tr.querySelector('.act-track');
+      const context = tr.querySelector('.act-ctx');
+      if (context) context.disabled = !!blocked || !!state.graphLoading;
       if (action) {
         action.textContent = waiting ? '处理中' : confirmedCount ? (confirmedCount < ids.length ? '部分·移出' : '移出') : '上图';
         action.classList.toggle('primary', !confirmedCount);
-        action.disabled = waiting || !status.available;
+        action.disabled = !!blocked || waiting || !status.available;
         action.setAttribute('aria-pressed', confirmedCount === ids.length ? 'true' : confirmedCount ? 'mixed' : 'false');
         action.setAttribute('aria-label', `${confirmedCount ? '从当前画布移出' : '加入当前画布'}，流水 ${key}`);
         action.title = error || (confirmedCount ? '从当前画布移出本行的上图记录，保留原始流水；可撤销' : '将本行流水加入当前画布；可撤销');
@@ -154,7 +157,7 @@
     const count = rows.filter(row => flowObservationIds(row).some(value => desired.has(id(value)))).length;
     all.checked = rows.length > 0 && count === rows.length;
     all.indeterminate = count > 0 && count < rows.length;
-    all.disabled = !rows.length || !status.available;
+    all.disabled = !!blocked || !rows.length || !status.available;
     const failCount = Object.keys(status.failures).length;
     $('#overviewMembershipStatus').textContent = pending.size ? `${pending.size} 条记录处理中，可继续选择` : failCount ? `${failCount} 条记录操作失败，已回退；勾选可重试` : `当前显示 ${count}/${rows.length} 条记录已上图`;
     const history = window.FundsCanvasEditor?.history.status();
@@ -632,7 +635,61 @@
   }
   function resultStatus(value) {
     if (!value) return;
-    status('');
+    status(state.screenFailed ? '当前只读，编辑请重新打开' : '');
+  }
+  function screenMatches(result, filters) {
+    const graph = state.lastGraph, stats = state.stats;
+    const bound = value => (value?.case_id == null || id(value.case_id) === id(state.caseId))
+      && (value?.canvas_id == null || id(value.canvas_id) === id(state.canvasId || 0));
+    if (!bound(stats) || !bound(graph) || !bound(result)) return false;
+    // Legacy unversioned queries do not carry canvas membership. Current
+    // receipts must agree even for a successful, empty result.
+    const revision = result.analysis_revision;
+    if ((revision != null || graph?.membership_digest) && (!revision || !result.membership_digest
+        || result.case_id == null || result.canvas_id == null)) return false;
+    if (stats?.analysis_revision !== revision || graph?.analysis_revision !== revision) return false;
+    if (result.membership_digest !== graph?.membership_digest) return false;
+    if (!graph?.tracked_ids) return revision == null;
+    if (graph.tracked_ids.length !== state.tracked.size || !graph.tracked_ids.every(value => state.tracked.has(value))) return false;
+    if (!filters.tracked) return true;
+    const members = new Set(graph.tracked_ids.map(id));
+    return result.rows.every(row => flowObservationIds(row).every(value => members.has(id(value))));
+  }
+  function screenChanged() {
+    const screen = state.firstScreen;
+    if (screen && isCurrentCase(screen.context)) { screen.dirty = true; return false; }
+    return refreshChangedScreen({ retry: true });
+  }
+  // A superseded page cannot supply rows, but its full canvas digest can
+  // still retire the graph against which it was requested. A local write
+  // keeps ownership of its receipt, graph readback and latest query refresh.
+  async function readPage(parameters, page, owner, live) {
+    const graph = state.lastGraph;
+    const ownsGraph = () => owner.binding === binding && isCurrentCase(owner.context) && graph === state.lastGraph;
+    let result;
+    try {
+      result = checkedResult(await api('/api/flows?' + parameters), page);
+    } catch (error) {
+      if (error.status === 404 && ownsGraph() && !live()) await reconcileCanvasError(error, owner.context);
+      throw error;
+    }
+    if (!ownsGraph() || id(result.case_id) !== id(owner.context.caseId)
+        || id(result.canvas_id) !== id(owner.context.canvasId || 0)) return result;
+    const complete = graph?.analysis_revision && graph.membership_digest
+      && /^[0-9a-f]{32}$/.test(result.analysis_revision) && /^[0-9a-f]{64}$/.test(result.membership_digest);
+    if (result.analysis_revision !== graph?.analysis_revision) {
+      // A member command never changes the case revision.
+      if (complete && !live()) await screenChanged();
+    } else if (result.membership_digest !== graph?.membership_digest) {
+      const editor = window.FundsCanvasEditor?.membership;
+      const write = editor?.observeMembershipChange?.(result.membership_digest);
+      if (write && live()) await Promise.allSettled([write]);
+      else if (complete && !live() && !write && !editor?.awaitingGraph) await screenChanged();
+    }
+    return result;
+  }
+  function supersededPage(flight, result) {
+    return flight.membershipChanged && result.analysis_revision === state.lastGraph.analysis_revision;
   }
   function checkedResult(result, wanted) {
     if (!result || !Array.isArray(result.rows) || !Number.isSafeInteger(result.page) || result.page < 1
@@ -688,23 +745,44 @@
     try { if (options?.locate === true && Object.values(preview).some(Boolean)) previewBinding = locator?.capture?.(); } catch (_) { /* Preview availability cannot reject a transaction query. */ }
     if (!context.caseId) return false;
     const flight = { context, binding: generation, sequence, page, parameters: new URLSearchParams(parameters),
-      filters, resolution: state.lastGraph?.resolution_revision ?? null, position };
+      filters, resolution: state.lastGraph?.resolution_revision ?? null, membership: state.lastGraph?.membership_digest, position };
     const live = () => generation === binding && sequence === request && isCurrentCase(context) && validResolution(flight);
     pendingQuery = flight;
+    if (window.FundsCanvasEditor?.membership?.awaitingGraph) {
+      flight.membershipChanged = true;
+      status('正在更新画布，稍后查询…');
+      return false;
+    }
     if (mounted) { $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('查询中…'); }
     try {
-      let result = checkedResult(await api('/api/flows?' + parameters), page), clampedReads = 0;
-      if (!live()) return false;
-      // Deleting a batch may shrink a restored or refreshed deep position.
-      // Re-read only the new last page, in this same query epoch and binding.
-      while (result.page > Math.max(1, Math.ceil(result.total / result.size))) {
+      let result, clampedReads = 0;
+      for (;;) {
+        result = await readPage(parameters, page, flight, live);
+        if (!live() || supersededPage(flight, result)) return false;
+        if (!screenMatches(result, filters)) return screenChanged();
+        // Deleting a batch may shrink a restored or refreshed deep position.
+        // Re-read only the new last page, in this same query epoch and binding.
+        const last = Math.max(1, Math.ceil(result.total / result.size));
+        if (result.page <= last) break;
         if (++clampedReads > 2) throw new Error('流水范围持续变化，请重试查询');
-        page = Math.max(1, Math.ceil(result.total / result.size)); parameters.set('page', String(page));
-        result = checkedResult(await api('/api/flows?' + parameters), page);
+        page = last; parameters.set('page', String(page));
+      }
+      const screen = state.firstScreen;
+      if (screen?.checkReread && isCurrentCase(screen.context)) {
+        // A pending P5 can commit while a consistent old page is in flight.
+        // Check the latest committed snapshot without waiting for the writer.
+        const stats = await api('/api/stats?case_id=' + context.caseId);
         if (!live()) return false;
+        if (!stats.analysis_revision || stats.analysis_revision !== result.analysis_revision ||
+            (stats.case_id != null && id(stats.case_id) !== id(context.caseId))) return screenChanged();
+      }
+      if (screen?.follow && isCurrentCase(screen.context)) {
+        screen.graph = state.lastGraph;
+        screen.stats = state.stats;
       }
       rememberAnchors(); parameters.set('size', String(result.size));
       query = { context, binding: generation, sequence, parameters, filters, resolution: flight.resolution,
+        revision: result.analysis_revision, membership: result.membership_digest,
         size: result.size, total: result.total, pages: new Map([[result.page, result.rows]]), loading: null, failedPage: null,
         widths: options.refresh && previous && !restoring ? previous.widths : new Map(),
         horizontal: options.refresh && previous && !restoring ? previous.horizontal : new Map() };
@@ -715,6 +793,7 @@
       return true;
     } catch (error) {
       if (!live()) return false;
+      if (rejectedScreenRead(error, context)) return false;
       // A failed new query keeps the old readable result, with a fresh epoch so
       // its retired scroll request can never append into that retained result.
       if (previous && isCurrentCase(previous.context)) query = { ...previous, sequence, loading: null, failedPage: null };
@@ -726,29 +805,46 @@
     } finally {
       // After a failed first read there is no result window to retain the submitted
       // filters. Refresh and case capture must still use them, never the editable draft.
-      if (pendingQuery === flight && query && validResolution(flight)) pendingQuery = null;
+      if (pendingQuery === flight && query?.sequence === sequence && validResolution(flight)) pendingQuery = null;
       if (generation === binding && sequence === request && mounted) $('#flowTableScroll').setAttribute('aria-busy', 'false');
     }
   }
-  doSearch = search;
+  doSearch = function (...args) {
+    const pending = window.FundsUnifiedImport?.pendingWithdrawal?.();
+    if (pending && !args[1]?.refresh) {
+      // A query can retry the original check, never publish an earlier
+      // committed page. A successful verification starts its own refresh.
+      return window.FundsUnifiedImport.retryWithdrawal(caseContext(), pending).then(() => false);
+    }
+    if (state.screenRefreshRequired && !state.firstScreen) return refreshChangedScreen({ retry: true });
+    const task = search(...args), opening = state.firstScreen;
+    return opening?.follow && isCurrentCase(opening.context) && !state.graphLoading ? opening.follow(task) : task;
+  };
 
   async function loadNeighbor(direction, force = false) {
     const value = query;
-    if (!currentQuery(value)) return false;
+    if (!currentQuery(value) || window.FundsCanvasEditor?.membership?.awaitingGraph) return false;
+    // Publication replaces the tracked Set before layout finishes. The
+    // command still owns the table refresh; don't extend its old page.
+    if (value.membership !== state.lastGraph?.membership_digest && window.FundsCanvasEditor?.history?.status().busy) return false;
     const pages = pageNumbers(value), page = direction < 0 ? pages[0] - 1 : pages.at(-1) + 1;
     if (page < 1 || page > Math.ceil(value.total / value.size)) return false;
     if (value.loading) return value.loading.page === page ? value.loading.promise : false;
     if (!force && value.failedPage === page) return false;
     const parameters = new URLSearchParams(value.parameters); parameters.set('page', String(page));
+    const opening = state.firstScreen;
+    const joining = opening?.follow && isCurrentCase(opening.context);
     const flight = { page, promise: null };
     value.loading = flight; value.failedPage = null;
     $('#flowTableScroll').setAttribute('aria-busy', 'true'); status('正在读取…');
     flight.promise = (async () => {
       try {
-        const result = checkedResult(await api('/api/flows?' + parameters), page);
-        if (!currentQuery(value)) return false;
+        const result = await readPage(parameters, page, value, () => currentQuery(value));
+        if (!currentQuery(value) || supersededPage(flight, result)) return false;
+        if (!screenMatches(result, value.filters) || result.analysis_revision !== value.revision
+            || result.membership_digest !== value.membership) return screenChanged();
         if (result.size !== value.size) throw new Error('流水查询范围已变化，请重新查询');
-        if (result.total !== value.total) return search(state.search.page || pages[0], { refresh: true });
+        if (result.total !== value.total) return doSearch(state.search.page || pages[0], { refresh: true });
         const existing = new Set(rows.map(row => id(row.id)));
         if (result.rows.some(row => existing.has(id(row.id)))) throw new Error('流水顺序已更新，请重新查询');
         const position = capturePosition();
@@ -767,6 +863,7 @@
         return true;
       } catch (error) {
         if (!currentQuery(value)) return false;
+        if (rejectedScreenRead(error, value.context)) return false;
         value.failedPage = page;
         status('续载失败', () => loadNeighbor(direction, true), direction);
         $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);
@@ -776,6 +873,9 @@
         if (currentQuery(value)) $('#flowTableScroll').setAttribute('aria-busy', 'false');
       }
     })();
+    // Scrolling while a saved projection is pending can fetch another page
+    // before ready. A discarded prefetch still leaves the current page valid.
+    if (joining) opening.follow(flight.promise.then(() => !opening.dirty && value.failedPage == null));
     return flight.promise;
   }
   function scroll() {
@@ -878,6 +978,10 @@
     decorate(); syncFlowTableScroll();
   }
   function invalidate() {
+    state.firstScreen?.cancel?.();
+    delete state.screenFailed;
+    delete state.screenRefreshRequired;
+    delete state.pendingCanvasRestore;
     hideFlowValue(); activeRowId = null; resizingColumn = null;
     entityPickers.forEach(picker => picker.invalidate());
     for (const key of ['fAccount', 'fCounter']) bindFlowAccount($('#' + key), null);
@@ -908,8 +1012,16 @@
   }
   const originalLoadGraph = loadGraph;
   loadGraph = async function (retry = true, context = caseContext(), { tableQuery = 'binding' } = {}) {
+    // A background graph-only update can also retire a pending projection.
+    // During startup let the opener own the replacement reads as a unit.
+    const opening = state.firstScreen;
+    if (tableQuery === 'binding' && opening?.refresh && isCurrentCase(opening.context) && isCurrentCase(context)) {
+      await opening.refresh(retry);
+      return;
+    }
     // Imports and identity edits also reload this graph without changing case.
     entityPickers.forEach(picker => picker.invalidate());
+    const revision = state.lastGraph?.analysis_revision;
     const result = await originalLoadGraph.call(this, retry, context);
     if (isCurrentCase(context)) {
       for (const field of [$('#fAccount'), $('#fCounter')]) {
@@ -927,12 +1039,58 @@
       if (tableQuery !== 'caller') await doSearch(1, { refresh: true });
     } else if (tableQuery !== 'caller' && isCurrentCase(context) && !state.graphLoading) {
       const selected = pendingQuery || query;
-      if (selected && !validResolution(selected)) await search(state.search.page || 1, {refresh:true});
+      // A graph-only refresh can retire the displayed rows too. In-place
+      // judgments already own their statistics and table refresh.
+      if (selected && revision && revision !== state.lastGraph.analysis_revision && !state.ctx?.mirrorSubmitting) {
+        await refreshChangedScreen();
+      } else if (selected && (selected.membershipChanged || !validResolution(selected))) {
+        await search(state.search.page || 1, { refresh: true });
+      }
     }
     return result;
   };
 
   window.FundsTableDrafts = Object.freeze({
+    openingCurrent: () => currentQuery(query) && state.firstScreen?.graph === state.lastGraph && state.firstScreen?.stats === state.stats,
+    get membershipChanged() { return pendingQuery?.membershipChanged; },
+    withdrawMembership(digest) {
+      // A local receipt also retires reads that started before it. Their
+      // responses can arrive even after publication, before refreshRows.
+      if (digest === null) {
+        if (pendingQuery) pendingQuery.membershipChanged = true;
+        if (query?.loading) query.loading.membershipChanged = true;
+      }
+      // A visible subset, amount or row count cannot identify the full
+      // membership. Retire a tracked result before new row actions publish.
+      const stale = value => value?.filters.tracked && (digest == null || value.membership !== digest);
+      if (!stale(query) && !stale(pendingQuery)) return;
+      this.withdrawOpening(null, { membershipChanged: true });
+    },
+    withdrawOpening(error, { membershipChanged = false } = {}) {
+      // Retire the window and its continuation without submitting the editable
+      // fields. The next refresh reuses even a still-pending first query.
+      const frozen = pendingQuery || (query && { context: query.context, binding, filters: query.filters, resolution: query.resolution,
+        parameters: query.parameters, page: state.search.page, position: capturePosition() });
+      request++;
+      pendingQuery = frozen && { ...frozen, sequence: request, membershipChanged };
+      hideFlowValue();
+      query = null; activeRowId = null; state.search.total = 0;
+      renderFlows([]);
+      const empty = $('#flowTbody')?.querySelector('.flow-empty span');
+      if (empty) empty.textContent = error ? '流水暂时无法读取' : '正在重新读取流水…';
+      if (!membershipChanged) anchors.clear();
+      anchorStatus();
+      $('#flowTableScroll').setAttribute('aria-busy', 'false');
+      const context = caseContext(), pending = window.FundsUnifiedImport?.pendingWithdrawal?.(context);
+      if (pending) {
+        status('撤回结果待核对 · 请重试', () => window.FundsUnifiedImport.retryWithdrawal(context, pending));
+      } else if (error) {
+        const detail = retry ? $('#resultInfo').title : error.message;
+        status(state.screenFailed ? '查询失败 · 只读重试，编辑请重新打开' : '刷新失败 · 请重试',
+          () => refreshChangedScreen({ retry: true }));
+        $('#resultInfo').title += '：' + detail;
+      } else status('正在刷新画布…');
+    },
     captureQueryIntent() {
       const sequence = request, revision = inputRevision;
       return () => sequence === request && revision === inputRevision;
