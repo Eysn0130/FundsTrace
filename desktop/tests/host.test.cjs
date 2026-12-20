@@ -485,7 +485,8 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     };
     return localSession;
   };
-  const electron = { app, nativeTheme, ipcMain: new EventEmitter(), BrowserWindow: Window, WebContentsView: StartView, session: { fromPartition }, screen, platform,
+  state.trashed = [];
+  const electron = { shell: { trashItem: async file => { state.trashed.push(file); } }, app, nativeTheme, ipcMain: new EventEmitter(), BrowserWindow: Window, WebContentsView: StartView, session: { fromPartition }, screen, platform,
     setTimer(callback, milliseconds) { const timer = { callback, milliseconds, unref() {} }; state.timers.push(timer); return timer; },
     clearTimer(timer) { if (timer) timer.cleared = true; },
     Menu: { buildFromTemplate: template => ({ template, popup: options => state.menuPopups.push({ template, options }) }),
@@ -494,7 +495,14 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
   state.ipcHandlers = new Map();
   electron.ipcMain.handle = (name, handler) => { state.ipcHandlers.set(name, handler); if (name === 'funds-trace:updates') state.updateRequest = handler; };
   const policy = { ...require('../host-policy.cjs'), launchConfig: input => input };
-  const filesystem = { mkdir, mkdtemp: async () => path.join(os.tmpdir(), 'FundsTrace owned temporary'),
+  // Main watches knowledge/removed as soon as the backend starts. Keep
+  // both its startup scan and later events local to this simulated Main.
+  const filesystem = { mkdir,
+    readdir: async folder => {
+      assert.equal(folder, state.knowledgeWatch.folder);
+      return state.knowledgeWatch.files.splice(0);
+    },
+    mkdtemp: async () => path.join(os.tmpdir(), 'FundsTrace owned temporary'),
     rm: async root => { state.removed.push(root); } };
   const source = fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8');
   vm.runInNewContext(source, { require: name => {
@@ -526,6 +534,12 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
       setItem: (key, value) => { assert.equal(require('../preferences.cjs').validPreference(key, value), true); preferenceValues.set(key, value); return true; },
       removeItem: key => preferenceValues.delete(key),
     }) };
+    if (name === 'node:fs') return { ...fs,
+      watch(folder, changed) {
+        state.knowledgeWatch = { folder, changed, files: [] };
+        return { unref() { return this; } };
+      },
+    };
     if (name === 'node:fs/promises') return filesystem;
     if (name === './backend.cjs') return { startBackend: (_config, options) => {
       state.backendStarts++; state.backendOptions = options;
@@ -542,6 +556,22 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, totalMemory = 
     process: { uptime: () => 1.234, argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : []), ...(recovery ? ['--no-agent'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
+
+test('the removed-library watcher reads only its own synthetic directory', async () => {
+  const harness = mainHarness();
+  await harness.flush();
+  harness.ready.resolve({ origin, token: 'synthetic-never-log' });
+  await harness.flush();
+  const { knowledgeWatch, trashed } = harness.state;
+  const folder = path.join(harness.app.getPath('userData'), 'data-v2', 'knowledge', 'removed');
+  assert.equal(knowledgeWatch.folder, folder);
+  assert.deepEqual(trashed, []);
+  knowledgeWatch.files.push('synthetic-library');
+  knowledgeWatch.changed();
+  await harness.flush();
+  assert.deepEqual(trashed, [path.join(folder, 'synthetic-library')]);
+  harness.app.quit(); await harness.flush();
+});
 
 test('only the first window on the 16 GB tier receives optional startup work, with numeric timing only', async () => {
   for (const gb of [8, 13, 14, 16]) {
