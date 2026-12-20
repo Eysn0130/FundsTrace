@@ -13,7 +13,7 @@ _OTHER_BOOK = re.compile(
     r"|可用|可支|可使|可提|可取|可动用|可转|可消费|可支付|冻结|止付|圈存|透支|授信|额度|贷款|欠款|应还|保证金|未达"
     r"|手续费|折算|折合|汇总|合计|利息|参考号|流水号|凭证号"
     r"|avl|available|usable|creditlimit|creditline|creditbalance|overdraft|frozen|loan"
-    r"|交易前|入账前|记账前|发生前|动账前|上次|上笔|上一|前次|期初|原余额|前余额|before|opening|previous|prior"
+    r"|交易前|入账前|记账前|发生前|动账前|上次|上笔|上一|前次|期初|原余额|(?<!当)前余额|before|opening|previous|prior"
     r"|对户|对侧|[收付]款账[户号]|日终|积分"
 )
 
@@ -42,7 +42,7 @@ def combinations(region, opened, profile):
     money, flags = [], []
     for column, cells in region.cells.items():
         heading = region.headings[column]
-        name = table_import._norm(heading)
+        name = table_import._norm(table_import._money_label(heading))
         if column in region.decided or _OTHER_BOOK.search(name) or table_source_roles.query_condition(heading):
             continue
         written = [text for text in cells if text and text.strip()]
@@ -52,8 +52,10 @@ def combinations(region, opened, profile):
             flags.append(column)
         _, factor, _ = table_import._proof_money_parts(heading, profile)
         # A complete integer is not an identifier just because it has eight or more digits.
-        if factor is not None and all(table_import._balance_money(text, {"factor": factor})[1] is None
-                                      for text in written):
+        # A separate unit column can make a sub-cent raw value exact (e.g. 万元).
+        # _rows checks the precise amount after applying every declaration.
+        if factor is not None and all(table_import._balance_money(text, {"factor": factor})[1]
+                                      in (None, "amount_precision", "amount_overflow") for text in written):
             money.append(column)
 
     def choices(field):
@@ -62,7 +64,7 @@ def combinations(region, opened, profile):
     flags = columns.get("direction", flags)
     readings = []
     for balance in choices("balance"):
-        if _OTHER_BOOK.search(table_import._norm(region.headings[balance])):
+        if _OTHER_BOOK.search(table_import._norm(table_import._money_label(region.headings[balance]))):
             continue
         for amount in choices("amount"):
             if amount != balance:
@@ -115,6 +117,8 @@ def _rows(region, reading, grid, opened, profile):
     # Keep even a non-writable scale in the competition. The winner must also
     # pass the regular binding and unit checks in the session's full parse.
     candidates.update(scaled)
+    if scaled:
+        table_import._bind_balance_units(headers, candidates)
     claims = table_movement_units.collect(grid, first, candidates, profile, {}, None, single_sheet=True,
                                           signed_contract=None, endpoint_notes={})
     if first:

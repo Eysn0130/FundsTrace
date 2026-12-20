@@ -31,8 +31,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-# v3 could miss a scaled rival or compare the original movement with posting balances.
-POLICY = "import-balance-proof-v4"
+# v4 could omit a current balance or miss a rival's scale and book currency.
+POLICY = "import-balance-proof-v5"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 
