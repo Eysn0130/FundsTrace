@@ -19,7 +19,8 @@ export function folderBatches(files) {
 // readable on the imported revision, but can never trigger a second write.
 const COLUMN_WAIT_MS = 30_000;
 const readyRevision = preview => preview?.ready_evidence?.revision ?? preview?.layout_review?.revision;
-const obsolete = failure => ['reread_source_changed', 'ready_evidence_stale', 'ready_evidence_unavailable'].includes(failure?.code);
+const obsolete = failure => ['reread_source_changed', 'ready_evidence_stale', 'ready_evidence_unavailable',
+  'source_changed', 'source_missing'].includes(failure?.code);
 const revisionFor = item => readyRevision(item.preview) ?? item.resume?.request?.ready_revision;
 const clearedColumns = { columnDecisions: undefined, columnQuestions: undefined, columnsPending: 0,
   columnError: '', checkedColumns: [], autoHeld: false, autoSubmit: false };
@@ -102,10 +103,12 @@ export function createImportWorkflow(options) {
       void watchColumns(item);
     }
   }
-  function retirePreview(item) {
+  function retirePreview(item, failure) {
     columnWatches.delete(item);
     update(item, { ...clearedColumns, phase: 'failed', preview: null, resume: null, replacement: undefined,
-      mapping: {}, dirty: false, referenceReview: undefined, error: '原批次或预览已变化，请刷新导入记录后重新核对。' });
+      mapping: {}, dirty: false, referenceReview: undefined,
+      error: ['source_changed', 'source_missing'].includes(failure?.code) ? '原件已变化或无法读取，请核对原件后重新预览。'
+        : '原批次或预览已变化，请刷新导入记录后重新核对。' });
   }
   async function watchColumns(item, retry) {
     const revision = revisionFor(item), importId = item.importId;
@@ -172,7 +175,7 @@ export function createImportWorkflow(options) {
       }
     } catch (failure) {
       if (!valid()) return;
-      if (obsolete(failure) && item.phase === 'ready') return retirePreview(item);
+      if (obsolete(failure) && item.phase === 'ready') return retirePreview(item, failure);
       // A column read must not settle an in-flight write. Keep the historical receipt.
       if (obsolete(failure) && item.phase === 'done') item.job = { ...item.job, source_available: false };
       update(item, { ...clearedColumns, columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });

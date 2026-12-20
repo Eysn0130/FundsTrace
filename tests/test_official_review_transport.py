@@ -129,7 +129,9 @@ def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make
         assert seen.tokenized == tokenized_before_change
         assert len(seen) == 2 and "R6C3=" not in repr(seen)
         assert provider.official_review_receipt is None
-        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+        obsolete = staged(client, case, view)
+        assert obsolete.status_code == 409 and obsolete.json()["error"]["code"] == "source_changed"
+        assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
 
 @pytest.mark.parametrize("failure", ["missing", "legacy", "schema"])

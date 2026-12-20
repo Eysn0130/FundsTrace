@@ -435,7 +435,8 @@ test.each(['v3', 'v4'])('a historical %s suggestion has no automatic authority',
   } finally { flow.dispose(); }
 });
 
-test.each(['preview', 'commit', 'poll'])('a definite source conflict during %s retires the old controls', async step => {
+test.each([['preview'], ['commit'], ['poll'], ['poll', 'source_changed'], ['poll', 'source_missing']])(
+  'a definite source conflict during %s (%s) retires the old controls', async (step, reason = 'ready_evidence_stale') => {
   const resume = { ...preview('old'), surface: 'v1', stage: 'ready', source_available: true, replaces_source_id: 'original',
     request: { ready_revision: revision, mode: 'B', mapping: {} } };
   const calls = [];
@@ -449,7 +450,7 @@ test.each(['preview', 'commit', 'poll'])('a definite source conflict during %s r
         if (step === 'preview') conflict('ready_evidence_stale');
         return preview(id, { column_questions: step === 'poll' ? 1 : 0 });
       },
-      columnDecisions: async () => { calls.push('poll'); conflict('ready_evidence_stale'); },
+      columnDecisions: async () => { calls.push('poll'); conflict(reason); },
       commit: async () => { calls.push('commit'); conflict('reread_source_changed'); },
     } });
   try {
