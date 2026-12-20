@@ -39,8 +39,8 @@ def test_own_card_on_a_different_account(client, database, make_case, short, sta
     _round_trip(client, database, cid, cells, batch, waiting, count, amounts, initial=initial)
 
 
-@pytest.mark.parametrize("missing", ["blank", "absent", "explicit"])
-def test_two_possible_receipt_currencies(client, database, make_case, missing):
+@pytest.mark.parametrize("source", ["blank", "absent", "explicit", "other_accounts"])
+def test_two_possible_receipt_currencies(client, database, make_case, source):
     cid = make_case()
     # One run with only B closed, one 120-second pair. Each side has eight
     # bookends of 1 and three postings of 300. Keep both receipt books intact.
@@ -48,15 +48,26 @@ def test_two_possible_receipt_currencies(client, database, make_case, missing):
     files = _render(cells)
     receipts = files["B-closed-side.csv"]
     register(client, cid, ("receipts.csv", receipts))
-    header, *dollars = csv.reader(receipts.decode().splitlines())
+    header, *original = csv.reader(receipts.decode().splitlines())
+    dollars = [r.copy() for r in original]
     for row in dollars:
-        row[8], row[9] = "USD", "USD-" + row[9]
+        row[8], row[9] = "USD", row[9].replace("SYN-00", "USD-00")
+        if source == "other_accounts":
+            for position in (1, 3):
+                row[position] = row[position].replace("SYN-00", "USD-00")
+    # The account numbers have the same prefix as the serial. A global
+    # replacement produces a different ledger, not another receipt.
+    for position in (1, 3):
+        cny = {r[position] for r in original if r[position]}
+        usd = {r[position] for r in dollars if r[position]}
+        assert cny and usd
+        assert cny.isdisjoint(usd) if source == "other_accounts" else cny == usd
     register(client, cid, book("dollars.csv", dollars, head=header))
     head, *rows = csv.reader(files["A-closed-side.csv"].decode().splitlines())
-    if missing == "absent":
+    if source == "absent":
         for row in [head, *rows]:
             row.pop(8)
-    elif missing == "blank":
+    elif source != "explicit":
         for row in rows:
             row[8] = ""
     batch = register(client, cid, book("payments.csv", rows, head=head))
@@ -64,7 +75,7 @@ def test_two_possible_receipt_currencies(client, database, make_case, missing):
     for cold in (False, True):
         if cold:
             _reopen(database)
-        if missing == "explicit":
+        if source in ("explicit", "other_accounts"):
             _check(client, cid, cells, set(), 30, {"CNY": "916.00", "USD": "908.00"})
         else:
             _check(client, cid, cells, {820, 821}, 33, {"CNY": "1816.00", "USD": "908.00"})

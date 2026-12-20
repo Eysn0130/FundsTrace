@@ -37,7 +37,8 @@ BATCH_STEP_LIMIT = 10
 # v17: unposted rivals, all feasible orders, and the actual traced ledger of a mirrored entry.
 # v18: every automatic route checks ambiguous posting order and the original rival accounts.
 # v19: recheck original currency gaps, separate card columns and two-entry order disputes.
-TRACE_POLICY = "trace-window-v19"
+# v20: compare full printed runs and refresh historical steps after late card evidence.
+TRACE_POLICY = "trace-window-v20"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
