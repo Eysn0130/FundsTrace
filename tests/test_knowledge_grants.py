@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from app.services.knowledge import library, lookup, paths, service
-from test_knowledge_service import P, bind, home_ticket, kb, opened, plan, wait
+from app.services.knowledge import library, lookup, organize, paths, service
+from test_knowledge_service import P, bind, home_ticket, kb, open_page, opened, plan, wait
 from test_knowledge_wiki_edit import change, desk, post, publish, row
 
 
@@ -179,3 +179,70 @@ def test_submitted_revision_settles_only_in_its_original_case(desk, monkeypatch,
     recovered = bind(client, window, generation=3, request=5).json()
     assert recovered["seq"] == 2 and row(recovered)["version"] == 2
     assert post(client, old, "note", **change(old)).status_code == 409
+
+
+def test_window_order_survives_peer_takeover_and_case_roundtrip(desk):
+    client, first, old, _ = desk
+    second = open_page(client)
+    away = bind(client, first, "8", generation=1, request=3).json()
+    current = bind(client, first, generation=2, request=5).json()
+    peer = bind(client, second, generation=0, request=1).json()
+    grant = lookup.bind("7")
+    for generation, request in [(1, 9), (2, 4), (2, 5)]:
+        assert bind(client, first, "8", generation=generation, request=request).status_code == 409
+        assert post(client, peer, "status").status_code == 200
+        assert lookup.bind("7") == grant
+    assert post(client, away, "status", case="8").status_code == 409
+    settings = client.post(P + "/reading", json=dict(case="7", window=first, page_binding=current["page_binding"],
+                                                     patch={"font": 18}))
+    assert settings.status_code == 409 and settings.headers["X-FTKB-Binding"] == "expired"
+    for retired in (old, current):
+        assert post(client, retired, "draft", draft=change(old), request=1, stamp=1).status_code == 409
+    returned = bind(client, first, generation=2, request=6).json()
+    assert post(client, returned, "status").status_code == 200 and not returned["draft"]
+    assert post(client, peer, "status").status_code == 409
+    with pytest.raises(lookup.Unavailable):
+        lookup.wiki_page("7", "guide", binding=grant)
+
+
+def test_background_navigation_retires_older_binds_without_revoking_active_peer(kb):
+    first, _ = opened(kb)
+    _, peer = opened(kb)
+    response = kb.post(P + "/bind", json=dict(window=first, generation=2, request=3, case="7", background=True))
+    assert response.json() == {"allowed": False, "busy": True}
+    assert bind(kb, first, "8", generation=1, request=2).status_code == 409
+    for _ in range(31):
+        open_page(kb)
+    assert bind(kb, first, generation=3, request=4).json()["detail"] == "原页面已关闭。"
+    assert post(kb, peer, "status").status_code == 200
+
+
+def test_draft_recovery_compares_the_shown_revision_before_writing(desk):
+    client, first, original, _ = desk
+    local, newer = change(original, "本窗改动"), change(original, "另窗暂存")
+    second, peer = opened(client)
+    saved = post(client, peer, "draft", request=1, stamp=1, draft=newer).json()
+    again = bind(client, first, request=3).json()
+    assert again["draft_context"] == original["draft_context"]
+    assert again["draft_revision"] == saved["draft_revision"] != original["draft_revision"]
+    assert again["draft"] == newer
+    root = paths.case_root("7")
+    for value in (local, None):
+        refused = post(client, again, "draft", request=3, stamp=1, draft=value,
+                       draft_revision=original["draft_revision"])
+        assert refused.status_code == 409
+        assert organize.draft(root, library.state(root)) == newer
+    # The decision itself may have been delayed while another window took over.
+    peer = bind(client, second, request=2).json()
+    assert post(client, again, "draft", request=3, stamp=2, draft=local,
+                draft_revision=again["draft_revision"]).status_code == 409
+    assert post(client, peer, "draft", request=2, stamp=1, draft=None).status_code == 200
+    cleared = bind(client, first, request=4).json()
+    assert cleared["draft"] is None and cleared["draft_revision"] != original["draft_revision"]
+    assert post(client, cleared, "draft", request=4, stamp=1, draft=local,
+                draft_revision=original["draft_revision"]).status_code == 409
+    accepted = post(client, cleared, "draft", request=4, stamp=2, draft=local,
+                    draft_revision=cleared["draft_revision"]).json()
+    final = bind(client, first, request=5).json()
+    assert final["draft"] == local and final["draft_revision"] == accepted["draft_revision"]
+    assert row(final) == row(original)

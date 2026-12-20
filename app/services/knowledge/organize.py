@@ -106,13 +106,16 @@ def save_draft(root, version, view, value):
                 or not isinstance(value.get("content"), str) or len(value["content"]) > 30000):
             raise ValueError("请检查页面草稿。")
         path.parent.mkdir(exist_ok=True)
-        write(path, dict(wiki=True, id=key, version=page["version"], title=page["title"],
-                         aliases=[], content=value["content"]))
-        return
+        saved = dict(wiki=True, id=key, version=page["version"], title=page["title"],
+                     aliases=[], content=value["content"])
+        write(path, saved)
+        return saved
     old = next((p for p in view["pages"] if p["id"] == key), None)
     if key is not None and (not old or old["version"] != value.get("version")
                             or key not in view.get("note_ids", [])):
         raise ValueError("笔记版本已变化。")
     doc = notes.fields(value, draft=True)
     path.parent.mkdir(exist_ok=True)
-    write(path, dict(doc, id=key, version=old["version"] if old else None))
+    saved = dict(doc, id=key, version=old["version"] if old else None)
+    write(path, saved)
+    return saved

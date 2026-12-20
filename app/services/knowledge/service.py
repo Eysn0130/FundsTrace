@@ -209,7 +209,9 @@ class KnowledgeService:
         self.recovered = {"general": staging_files.reconcile(general)}
         self.root = None
         # Window tokens of pages that loaded the entry script, newest last; only these can bind.
-        self.issued = collections.deque(maxlen=32)
+        self.issued = collections.OrderedDict()
+        # A draft can change (including save then discard) without a publication.
+        self.draft_changes = collections.Counter()
         self.home_key = secrets.token_bytes(32)
         self.lock = threading.RLock()
         self.active = {"generation": -1, "session": "", "request": 0, "window": None, "scope": "case",
@@ -270,7 +272,9 @@ class KnowledgeService:
             raise RuntimeError("The knowledge entry needs exactly one window binding")
         with self.lock:
             window = secrets.token_hex(16)
-            self.issued.append(window)
+            self.issued[window] = (-1, -1)
+            if len(self.issued) > 32:
+                self.issued.popitem(last=False)
         return source.replace("__FTKB_WINDOW__", window)
 
     # -- case binding
@@ -457,6 +461,10 @@ class KnowledgeService:
     def nine(self):
         return "9b" in self.models.chat_models()
 
+    def draft_revision(self, version, draft):
+        return _seal(self.home_key, "draft_revision", self.active["case"], self.active["scope"],
+                     version["head"], version["sequence"], self.draft_changes[self.root], draft)
+
     def manifest(self, version):
         root = self.root
         failures = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
@@ -491,13 +499,14 @@ class KnowledgeService:
                              "names": item["names"], "edges": item["edges"],
                              "title": (item["change"] or {}).get("title") or item["target"]})
         nine = self.nine()
+        draft = organize.draft(root, version)
         return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
                 "draft_context": _seal(self.home_key, "draft", self.active["case"], self.active["scope"],
                                        version["head"], version["sequence"]),
                 "diagnostics_unavailable": self.journal_failed, "branches": branches,
                 "desk": organize.visible(organize.load(root), view["pages"]),
                 "reading": organize.reading(self.workspaces["general"], nine),
-                "draft": organize.draft(root, version),
+                "draft": draft, "draft_revision": self.draft_revision(version, draft),
                 "restorable": len(undone), "redo": bool(undone), "restore_preview": preview(undone[0]) if undone else None,
                 "nine": nine, "choice": False,
                 "batch": self.models.batch_ready(), "embedding": bool(self.models.embedding_model_id)}
@@ -509,8 +518,11 @@ class KnowledgeService:
             window = body.get("window")
             if not isinstance(window, str) or window not in self.issued:
                 raise HTTPException(409, "原页面已关闭。")
-            if type(generation) is not int or type(seq) is not int or generation < 0:
+            if type(generation) is not int or type(seq) is not int or generation < 0 or seq < 0:
                 raise HTTPException(400, "无效会话")
+            # A peer takeover must not reset the previous window's ordering.
+            if (generation, seq) <= self.issued[window]:
+                raise HTTPException(409, "旧会话已失效")
             if "citation" in body:
                 # A link carries a position, never a right to take over another page or switch cases.
                 self.same_case(body)
@@ -533,17 +545,17 @@ class KnowledgeService:
                 # a page has bound. A running task is never taken from a page that still follows it; once that
                 # page has gone quiet, a page for the same library can take over the task.
                 if body.get("background") is True and self.active["session"]:
+                    self.issued[window] = (generation, seq)
                     return {"allowed": False, "busy": True}
                 if self.task["busy"]:
                     quiet = time.monotonic() - self.active["seen"] > PAGE_SILENT_SECONDS
                     same = valid and self.active["case"] == case and requested == self.active["scope"]
                     if not (quiet and same):
                         raise HTTPException(409, OTHER_WINDOW_BUSY)
-            elif (generation, seq) <= (self.active["generation"], self.active["request"]):
-                raise HTTPException(409, "旧会话已失效")
             elif (valid and generation == self.active["generation"] and case == self.active["case"]
                     and requested != self.active["scope"] and self.task["busy"]):
                 raise HTTPException(409, "当前任务尚未结束，请稍后再切换知识库。")
+            self.issued[window] = (generation, seq)
             self.invalidate()
             self.active.update(window=window, generation=generation, request=seq, draft_stamp=-1, scope=requested)
             if not valid:
@@ -834,7 +846,7 @@ class KnowledgeService:
     def reading(self, body):
         with self.lock:
             if not self.active["window"] or body.get("window") != self.active["window"]:
-                raise HTTPException(409, "原窗口已关闭，请重新打开设置。")
+                raise _expired()
             self.same_case(body)
             if (not body.get("page_binding") or body["page_binding"] != self.active.get("page_binding")
                     or not self.valid()):
@@ -865,11 +877,18 @@ class KnowledgeService:
             stamp = body.get("stamp")
             task = self.task
             if (type(stamp) is not int or stamp <= self.active["draft_stamp"]
-                    or body.get("request") != self.active["request"] or "draft" not in body
+                    or type(body.get("request")) is not int or body["request"] != self.active["request"]
+                    or "draft" not in body
                     or task["busy"] and task["action"] != "ask"):
                 raise HTTPException(409, "草稿版本已更新。")
             try:
-                organize.save_draft(self.root, version, view, body["draft"])
+                # Recovery compares the exact draft that was shown, under the same
+                # lock as the write. Ordinary editor writes are ordered by stamp.
+                if "draft_revision" in body:
+                    current = self.draft_revision(version, organize.draft(self.root, version))
+                    if body["draft_revision"] != current:
+                        raise HTTPException(409, "草稿已改变，请重新打开知识库核对。")
+                saved = organize.save_draft(self.root, version, view, body["draft"])
             except ValueError as error:
                 raise HTTPException(400, str(error))
             except (KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
@@ -877,7 +896,8 @@ class KnowledgeService:
             except OSError:
                 raise HTTPException(409, "草稿写入失败，请检查可用空间和目录。")
             self.active["draft_stamp"] = stamp
-            return {"saved": True}
+            self.draft_changes[self.root] += 1
+            return {"saved": True, "draft_revision": self.draft_revision(version, saved)}
 
     def note(self, body):
         with self.lock:
