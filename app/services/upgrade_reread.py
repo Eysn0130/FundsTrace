@@ -1323,6 +1323,29 @@ def _withdraw_originals(case_id, batches, *, serial=False):
     return defer_events
 
 
+def _recheck_support(case_id):
+    # The registered files may have changed since the first screen.
+    # Use the still-active sources inside the writer, never the probe's
+    # replacement IDs or the list captured by the background reader.
+    from . import duplicate_support
+    return duplicate_support.recheck(case_id)
+
+
+def _notify_support_change(case_id):
+    from .decisions import queue
+    queue.source_changed(case_id)
+
+
+@contextlib.contextmanager
+def _settlement(case_id, *, recheck=True):
+    """A failed or empty re-read may still have to retire an old link."""
+    with db.transaction():
+        changed = recheck and _recheck_support(case_id)
+        yield
+    if changed:
+        _notify_support_change(case_id)
+
+
 def reread_case(case_id):
     """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
 
@@ -1442,6 +1465,8 @@ def reread_case(case_id):
                 # including corrected links, must participate before publish.
                 from .. import event_resolution
                 event_resolution.rebuild(case_id, force_full=True)
+            if skipped:
+                _recheck_support(case_id)
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
             if appending:
@@ -1462,8 +1487,8 @@ def reread_case(case_id):
     except _Unchanged as unchanged:
         # The cells file lives in the staging folder _discard queues for deletion: read it first.
         cells = unchanged.args[1] if len(unchanged.args) > 1 else None
-        with db.transaction():
-            # Nothing persisted changes: the generation is recorded, any earlier revision stays as it was.
+        with _settlement(case_id, recheck=bool(skipped)):
+            # No replacement was committed. Keep any earlier revision.
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
             _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else (), cells)
@@ -1479,7 +1504,7 @@ def reread_case(case_id):
         return "unchanged"
     except _NeedsReview as reasons:
         _discard(prepared, staging)
-        with db.transaction():
+        with _settlement(case_id):
             # Not one source of the case is written: the user reviews before any new reading applies.
             if appending:
                 _set(case_id, restore_due=False, review_json=json.dumps([*skipped, *reasons.args[0]], ensure_ascii=False))
@@ -1491,7 +1516,9 @@ def reread_case(case_id):
         return "review"
     except _Moved:
         _discard(prepared, staging)
-        with db.transaction():
+        # Even with all probes prepared, one registration can go
+        # missing before the writer takes its final snapshot.
+        with _settlement(case_id):
             if restoring:
                 _set(case_id, restore_due=False)
             else:
@@ -1500,7 +1527,7 @@ def reread_case(case_id):
     except Exception as error:
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
-        with db.transaction():
+        with _settlement(case_id, recheck=bool(skipped)):
             if appending:
                 # The revision of this generation and its revert stay; the originals that came back are
                 # listed as not read again, and are not retried at every start.
@@ -1704,16 +1731,21 @@ def _settle(case_id, missing, **fields):
     them once they are back (``_due``)."""
     _set(case_id, generation=REREAD_GENERATION, state="none", progress_done=0, progress_total=0,
          review_json=json.dumps([_review_item(old, MISSING) for old in missing], ensure_ascii=False), **fields)
+    return bool(missing) and _recheck_support(case_id)
 
 
 def _settle_pending():
     """A case left pending with nothing readable to read again any more is settled, so its
     panel never waits for a run that will not come."""
-    with db.transaction():
-        for row in db.q_raw("select case_id from case_rereads where state='pending'"):
-            sources, missing = _candidates(row["case_id"])
-            if not sources:
-                _settle(row["case_id"], missing)
+    for row in db.q_raw("select case_id from case_rereads where state='pending'"):
+        case_id = row["case_id"]
+        with db.transaction():
+            if (_row(case_id) or {}).get("state") != "pending":
+                continue
+            sources, missing = _candidates(case_id)
+            changed = not sources and _settle(case_id, missing)
+        if changed:
+            _notify_support_change(case_id)
 
 
 def run_pending():
@@ -1935,8 +1967,7 @@ def revert(case_id):
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
         # Restoring a revision restores its historical links too. Check
         # their present support before any new reader can see the case.
-        from . import duplicate_support
-        if not duplicate_support.recheck(case_id):
+        if not _recheck_support(case_id):
             analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
         _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,
@@ -1975,7 +2006,7 @@ def apply(case_id, force_large=False):
             # Nothing to read again now, never left pending (review 中3). Without a registered
             # original left to read, the case is read as this generation reads it; an original
             # registered but unreadable now is listed and read at a start once it is back.
-            _settle(case_id, missing, declined_generation=0, attempts=0, forced=False)
+            changed = _settle(case_id, missing, declined_generation=0, attempts=0, forced=False)
         else:
             large = _large(case_id)
             if large and not force_large:
@@ -1983,6 +2014,8 @@ def apply(case_id, force_large=False):
             _set(case_id, declined_generation=0, generation=0, state="pending", attempts=0, forced=large,
                  progress_done=0, progress_total=len(sources))
     if not sources:
+        if changed:
+            _notify_support_change(case_id)
         return {**status(case_id), "queued": False}
     with _worker_lock:
         _requeued.add(case_id)

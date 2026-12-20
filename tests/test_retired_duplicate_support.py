@@ -236,3 +236,62 @@ def test_revert_revalidates_duplicate_support_before_returning(client, database,
     [row] = source_records(client, case, source)
     assert (row["disposition"], row["reason_code"], row["flow_id"]) == (
         "unresolved", "overlap_number_unknown", None)
+
+
+@pytest.mark.parametrize("absent", ["owner", "both", "after_previews"])
+def test_loss_after_startup_is_settled_even_without_a_writable_batch(
+        client, database, make_case, monkeypatch, tmp_path, absent):
+    from app import analysis_snapshot
+    from app.services import upgrade_reread
+    from app.services.decisions import queue
+
+    case = make_case()
+    owner, a, b, view, receipt = _old_claim(client, database, case, incomplete=False)
+    sid = view["import_id"]
+    # The old archive could be read at opening, but its independent
+    # transaction numbers were not yet in the register.
+    for table in ("source_number_cells", "source_number_members", "source_number_unnamed"):
+        database.x(f"delete from {table} where source_id=?", [owner])
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    upgrade_reread._mark_due()
+    assert upgrade_reread.status(case)["state"] == "pending"
+    assert _facts(client, case, audit=0) == {a: ["one/a.csv", "selection.csv"], b: ["two/b.csv"]}
+    revision = analysis_snapshot.revision(int(case))
+    def move(source):
+        path = database.DATA_DIR / "uploads" / (source + ".zip")
+        path.rename(tmp_path / path.name)
+
+    if absent == "after_previews":
+        prepare = upgrade_reread._prepare
+        prepared = []
+
+        def remove_before_write(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            prepared.append(result[0])
+            if len(prepared) == 2:
+                move(owner)
+            return result
+
+        monkeypatch.setattr(upgrade_reread, "_prepare", remove_before_write)
+    else:
+        move(owner)
+        if absent == "both":
+            move(sid)
+    notices = []
+    changed = queue.source_changed
+
+    def delivered(cid):
+        notices.append((int(cid), getattr(database._transaction_state, "depth", 0)))
+        changed(cid)
+
+    monkeypatch.setattr(queue, "source_changed", delivered)
+    upgrade_reread.run_pending()
+    if absent == "after_previews":
+        assert len(prepared) == 2 and upgrade_reread.status(case)["state"] == "waiting"
+    assert _facts(client, case, audit=1) == {a: ["one/a.csv"], b: ["two/b.csv"]}
+    assert analysis_snapshot.revision(int(case)) != revision and notices == [(int(case), 0)]
+    base = f"/api/v1/cases/{case}/imports/{sid}"
+    assert client.get(base).raise_for_status().json()["result"] == receipt
+    assert client.get(base + "/column-decisions", params={"revision": view["ready_evidence"]["revision"]}).status_code == 409
+    upgrade_reread.run_pending()
+    assert notices == [(int(case), 0)]
