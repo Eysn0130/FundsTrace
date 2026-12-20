@@ -112,3 +112,15 @@ def test_standard_user_passes_fresh_flag_and_checks_installer_bound_receipt():
     assert "'FT兼容' + $RunId.Substring(0, 10)" in source
     assert 'Remove-LocalUser -SID $User.SID' in source
     assert 'if ($Profile.Loaded)' in source
+
+
+def test_standard_user_reports_the_network_scope_of_the_actual_journey():
+    from scripts.upgrade_baseline import OFFLINE_NETWORK, OFFICIAL_UPDATE_NETWORK
+    source = (ROOT / "scripts/test-windows-standard-user.ps1").read_text()
+    assert f"networkIsolation = '{OFFLINE_NETWORK}'" in source
+    published = source.split("if ($PublishedInAppUpdate) {", 1)[1].split("}", 1)[0]
+    assert f"$Report.limits.networkIsolation = '{OFFICIAL_UPDATE_NETWORK}'" in published
+    assert "if (-not $PublishedInAppUpdate) { $BlockedPrograms +=" in source
+    success = source.split("if ($Failed) { exit 1 }", 1)[1]
+    assert "$($Report.limits.networkIsolation)" in success
+    assert "offline installed startup" not in success

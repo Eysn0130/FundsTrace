@@ -13,12 +13,16 @@ import zipfile
 import pytest
 
 from scripts import candidate_recheck as checks
-from test_release_evidence import bind_llama
+from test_release_evidence import bind_llama, startup_report
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = "a" * 40
 VERSION = "0.1.13"
 BACKEND_EXE = b"MZ synthetic packaged backend"
+APPLICATION_EXE = b"MZ synthetic installed EXE"
+OFFLINE = "installed Electron and backend outbound firewall block; loopback retained"
+ONLINE = "installed backend outbound block; Electron online for official update feed"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 def json_bytes(value):
@@ -27,6 +31,17 @@ def json_bytes(value):
 
 def sha(value):
     return hashlib.sha256(value).hexdigest()
+
+
+def executable_icon(digest):
+    return dict(schemaVersion=1, status="passed", selection="default-icon-index-0",
+                executableSha256=digest, expectedIcoSha256=sha((ROOT / "desktop/assets/icon.ico").read_bytes()),
+                verifiedLanguageVariants=1, frames=[dict(width=32, height=32, bitCount=32, bytes=4, sha256=sha(b"icon"))])
+
+
+def icon_report(installer_sha):
+    return dict(schemaVersion=1, status="passed", application=executable_icon(sha(APPLICATION_EXE)),
+                installer=executable_icon(installer_sha))
 
 
 @pytest.fixture
@@ -62,7 +77,7 @@ def make_artifact(tmp_path, version):
     prior = baseline["prior"]["version"]
     installer = b"MZ synthetic original EXE"
     native = json_bytes({"platform": "win32", "arch": "x64", "protocol": 1})
-    payload = {"FundsTrace.exe": b"MZ synthetic installed EXE",
+    payload = {"FundsTrace.exe": APPLICATION_EXE,
                "resources/backend/build-manifest.json": native,
                "locales/zh-CN.pak": b"synthetic locale"}
     if version == "0.2.1":
@@ -84,6 +99,9 @@ def make_artifact(tmp_path, version):
     if version == "0.2.1":
         files.update(current_reports(baseline, sha(installer), len(installer), sha(native)))
         files["native-backend-smoke.json"] = json_bytes(BACKEND_OK)
+        files["native-icon-resources.json"] = json_bytes(icon_report(sha(installer)))
+        candidate["checks"]["nativeIconResources"] = "passed"
+        candidate["iconResourcesReportSha256"] = sha(files["native-icon-resources.json"])
         candidate["checks"]["nativeBackendSmoke"] = "passed"
         candidate.update(inAppUpdateFixture=False, installerReportSha256=sha(files["native-installer-smoke.json"]),
                          smokeReportSha256=sha(files["native-backend-smoke.json"]),
@@ -174,7 +192,9 @@ def presentation(area=(1920, 1040), before=(1360, 725), after=(1440, 730), scale
         return dict(InputSource="SendInput-on-bound-visible-caption", PointerInputInjected=True,
                     MaximizeButtonClicked=maximized, MaximizedObserved=maximized,
                     RestoreButtonClicked=not maximized, RestoredObserved=not maximized,
-                    Before=dict(Maximized=not maximized, Minimized=False), After=dict(Maximized=maximized, Minimized=False))
+                    Before=dict(Maximized=not maximized, Minimized=False),
+                    After=dict(Maximized=maximized, Minimized=False, Dpi=round(scale * 96),
+                               ElectronWindow=None if maximized else {k.capitalize(): v for k, v in rect(after).items()}))
 
     client = rect(area)
     maximized = dict(status="passed", processBound=True, maximized=True, minimized=False,
@@ -191,12 +211,27 @@ def presentation(area=(1920, 1040), before=(1360, 725), after=(1440, 730), scale
                               nativeRestore=caption(False), sidebarWidth=340, persistedNormalBoundsUnchanged=True))
 
 
-def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1", commit=None):
+def startup_completion():
+    # The overlay disappears before the last 'complete' frame can be captured.
+    samples = []
+    for ms, opacity, content in ((0, 1, 1), (480, 1, 1), (1000, 1, .5), (1580, .04, 0)):
+        samples.append(dict(time=3000 + ms, phase="handoff", motion="full", exitOpacity=opacity,
+            backdropOpacity=1, contentOpacity=content, veilMasked=ms >= 480, brandPresent=True,
+            brandVisible=True, brandOpacity=content, captionOpacity=1, waitOpacity=1, width=1440,
+            brand=dict(x=530, y=300, width=380), mark=dict(x=654, y=300, width=132, height=132),
+            caption=dict(x=600, width=240), wait=dict(x=560, y=600, width=320)))
+    return dict(observation=dict(resourceErrors=0, scriptErrors=0, cspViolations=0, samples=samples),
+                handoff=dict(reducedMotion=False, expectedDurationMs=1650, observedSpanMs=1580,
+                             targetDisposed=True, lastObservedOpacity=.04, completePhaseObserved=False))
+
+
+def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1", commit=None, taskbar=False):
     """Synthetic successful reports, following the installer and the two different startup helpers."""
     version, prior = baseline["targetVersion"], baseline["prior"]
     identity = dict(schemaVersion=1, status="passed", failedCheck=None, targetVersion=version,
                     currentInstallerSha256=digest, currentInstallerBytes=size)
-    wrapper = dict(schemaVersion=1, status="passed", failedCheck=None, checks=dict.fromkeys((
+    wrapper = dict(schemaVersion=1, status="passed", failedCheck=None, limits=dict(networkIsolation=OFFLINE),
+                   checks=dict.fromkeys((
         "standardAccount", "firewallProfilesEnabled", "offlineRules", "standardUserLifecycle", "firewallRulesRemoved",
         "firewallProfilesRestored", "testProcessClosed", "testProfileRemoved", "testAccountRemoved",
         "testTemporaryRemoved", "cleanup"), True))
@@ -215,7 +250,18 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         "sameVersionReinstalled", "reinstalledResourceIntegrity", "reinstalledDataFilesUnchanged",
         "reinstalledExistingCaseData", "reinstalledPresentationPreferences", "presentationPreferencesRetained",
         "installedMaximizedWindowRecovery", "syntheticDataRetained", "cleanup"), "passed")
+    icon_checks = dict(inputBinding="passed", nativeIconReader="passed")
+    matched = dict(Matched=True, ActualSha256=sha(b"pixels"), ExpectedSha256=sha(b"pixels"))
+    shortcuts = ("desktopShortcut", "startMenuShortcut")
+    shortcut = dict(schemaVersion=1, status="passed", mode="shortcuts",
+                    pathBindings={key: dict(targetFileMatch=True) for key in shortcuts},
+                    iconComparisons=[dict(matched, Source=f"{key}/shell-{size}")
+                                     for key in shortcuts for size in ("large", "small")],
+                    checks=dict(icon_checks, desktopShortcut="passed", startMenuShortcut="passed"))
     lifecycle = dict(identity, currentVersion=version, upgradeBaseline=baseline, startupCloseChecks=startup_close,
+                     iconResources={"FundsTrace.exe": executable_icon(sha(APPLICATION_EXE)),
+                                    "Uninstall FundsTrace.exe": executable_icon(sha(b"synthetic uninstaller"))},
+                     shortcutIcons=shortcut,
                      reviewTracesAfterCleanup=dict(container=False, crashExclusion=False, crashDumps=False),
                      agentProcessChecks=dict(first=dict(directBeforeClose=0, remaining=0),
                                              later=dict(directBeforeClose=1, remaining=0)),
@@ -234,9 +280,22 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         "upgradedExistingCaseData", "legacyCasePackageCompatible", "upgradedAnalysisAndAtomicCanvas",
         "priorLibraryRetained"), "passed")}
     native_close = {"schemaVersion": 1, "status": "passed", "failedCheck": None, "processBound": True,
-                    "interaction": {"CloseButtonClicked": True, "WindowClosedObserved": True}}
+                    "interaction": {"CloseButtonClicked": True, "WindowClosedObserved": True,
+                                    "Before": {"Maximized": True, "Minimized": False}}}
+    window = dict(schemaVersion=1, status="passed", mode="visibleWindowIcons",
+                  visibleWindowCount=2, iconComparisons=[matched, matched],
+                  checks=dict(icon_checks, installedProcessBinding="passed", visibleWindowIcons="passed"))
+    taskbar_capture = (dict(status="captured", width=1, height=1, sha256=sha(PNG), reviewed=False)
+                       if taskbar else dict(status="unavailable", reason="SHELL_TASKBAR_UNAVAILABLE"))
+    startup = startup_report()
+    for capture in startup["nativeWindows"].values():
+        capture.update(status="unavailable", failedCheck="nativeWindowCapture", processBound=True)
+    startup["nativeWindows"]["step"] = "completed"
     app = {**APP_OK, "titlebar": {"nativeClose": native_close},
-           "startup": {"agent": {"workbench-ready": 2000, "session-bound": 2500, "input-ready": 3250, "entered": 3500}},
+           "startup": {**startup, "completion": startup_completion(),
+                       "agent": {"workbench-ready": 2000, "session-bound": 2500, "input-ready": 3250, "entered": 3500}},
+           "workspaceWindowIcons": dict(window, taskbarCapture=taskbar_capture), "analysisWindowIcons": window,
+           "workspaceGraphStep": "complete",
            "presentationMemory": presentation(),
            "checks": dict.fromkeys((
         "ciSyntheticUser", "installedWindowReady", "isolatedPresentationPreferencesRestored",
@@ -244,6 +303,7 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         "installedPersistentCaptionStartup", "installedPersistentCaptionZoomReloadAndNativeControls",
         "installedPersistentCaptionNavigation", "installedAnalysisCaptionBoundToWindow",
         "installedWorkspaceWindowIcon", "installedAnalysisWindowIcon", "installedGraphScreenshot",
+        "minimalCssViewportScreenshot", "workspaceGraphLinkOpened",
         "installedGraphModulesLoaded", "installedCsvPreviewMapping", "installedCsvCommittedExact",
         "installedQueryExact", "installedFirstTrackExact", "installedSecondTrackVisible",
         "installedAutomaticNodeLabelRecovery", "installedPartialViewportNodeLabels", "installedAnnotationDialogSave",
@@ -261,7 +321,8 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         files[prefix + "native-import-recovery-smoke.json"] = json_bytes({
             "schemaVersion": 1, "status": "passed", "failedCheck": None, "checks": dict.fromkeys(RECOVERY_FLAGS, True),
             "synthetic": {"inputRows": 20003, "uniqueRows": 20000, "duplicateRows": 3, "expectedAmount": "1240000.00"},
-            "limits": {"installedBackendPublicHttp": True, "automaticResumeAfterRestart": True,
+            "limits": {"windowsActionsNativeBackendOnly": True, "recoveredImportRequestMaxMs": 15000,
+                       "recoveredImportTimeoutMs": 180000, "installedBackendPublicHttp": True, "automaticResumeAfterRestart": True,
                        "defaultUserDataTouched": False, "recoveryUiInteraction": False}})
         if prefix:
             files[prefix + "standard-user-environment.json"] = json_bytes(environment)
@@ -300,6 +361,11 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         binding = dict(testRun=run, testAttempt=attempt, testCommit=commit or COMMIT,
                        accountRole=role, targetSha256=digest)
         bound[name] = json_bytes({**json.loads(data), "lifecycle": binding})
+    for prefix in ("", "standard-user/", "fresh-standard-user/"):
+        for suffix in ("", ".graph", ".startup-normal", ".startup-minimum", ".startup-small"):
+            bound[prefix + "native-installed-app" + suffix + ".png"] = PNG
+        if taskbar:
+            bound[prefix + "native-installed-app.taskbar.png"] = PNG
     return bound
 
 
@@ -759,12 +825,15 @@ def receipt_command(current_lifecycle, monkeypatch):
         "source", "rebuilt", "sourceCommit", "sourceRun", "sourceAttempt", "artifactId", "artifactName", "targetVersion",
         "targetSha256", "targetBytes", "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")}
     preparation.update(status="passed", schemaVersion=1, testCommit=COMMIT, testRun="999", testAttempt="2",
-                       extractedApplicationSha256=sha(b"MZ synthetic installed EXE"))
+                       extractedApplicationSha256=sha(APPLICATION_EXE), applicationIcon=executable_icon(sha(APPLICATION_EXE)),
+                       installerIcon=executable_icon(source["targetSha256"]))
     checks.write_json(root / "preparation.json", preparation)
     return root, source, output
 
 
 @pytest.mark.parametrize("key,wrong", [
+    ("applicationIcon", {"schemaVersion": 1, "status": "failed"}), ("installerIcon", None),
+    ("applicationIcon", executable_icon("4" * 64)),
     ("testAttempt", "1"), ("sourceAttempt", "2"),
     ("artifactId", 999), ("sourceRun", "555"), ("testRun", "555"), ("testCommit", "b" * 40),
     ("rebuilt", 0), ("targetSha256", "c" * 64), ("extractedApplicationSha256", "f" * 64),
@@ -785,6 +854,7 @@ def test_current_receipt_cannot_drop_account_reports_or_rebind_recovery(receipt_
     _, source, output = receipt_command
     checks.main()
     receipt = checks.read_json(output)
+    assert sum(name.endswith(".png") for name in receipt["reports"]) == 15
     for key in receipt["reports"]:
         incomplete = {**receipt, "reports": receipt["reports"].copy()}
         del incomplete["reports"][key]
@@ -797,6 +867,48 @@ def test_current_receipt_cannot_drop_account_reports_or_rebind_recovery(receipt_
     with pytest.raises(ValueError, match="digest differs: native-import-recovery"):
         checks.verify_artifact(base, "0.2.1", source["targetSha256"], source["targetBytes"], source["upgradeBaseline"],
                                origin=source)
+
+
+def check_missing_images(folder, verify):
+    for image in sorted(folder.glob("*.png")):
+        data = image.read_bytes()
+        image.unlink()
+        with pytest.raises(ValueError, match="screenshots"):
+            verify()
+        image.write_bytes(data)
+
+
+def test_recheck_requires_actual_account_screenshots_and_declared_capture_digests(receipt_command):
+    root, _, output = receipt_command
+    for folder in (root, root / "standard-user", root / "fresh-standard-user"):
+        check_missing_images(folder, checks.main)
+    path = root / "standard-user/native-installed-app-smoke.json"
+    app = checks.read_json(path)
+    app["workspaceWindowIcons"]["taskbarCapture"] = dict(
+        status="captured", width=1, height=1, sha256=sha(PNG), reviewed=False)
+    capture = app["startup"]["nativeWindows"]["initialCapture"]
+    capture.update(status="passed", failedCheck=None)
+    capture["screenshot"].update(captured=True, width=1, height=1, sha256=sha(PNG))
+    path.write_bytes(json_bytes(app))
+    for name in ("native-installed-app.taskbar.png", "native-installed-app.startup-native-default.png"):
+        with pytest.raises(ValueError, match="screenshots"):
+            checks.main()
+        (path.parent / name).write_bytes(PNG)
+    for name in ("native-installed-app.taskbar.png", "native-installed-app.startup-native-default.png"):
+        image = path.parent / name
+        image.write_bytes(PNG + b"changed")
+        with pytest.raises(ValueError, match="checksum"):
+            checks.main()
+        image.write_bytes(PNG)
+    image = path.parent / "native-installed-app.graph.png"
+    image.write_bytes(b"not an image")
+    with pytest.raises(ValueError, match="PNG"):
+        checks.main()
+    image.write_bytes(PNG)
+    assert not output.exists()
+    checks.main()
+    receipt = checks.read_json(output)
+    assert sum(name.endswith(".png") for name in receipt["reports"]) == 17
 
 
 def test_receipt_rejects_replays_but_accepts_identical_results_from_the_new_attempt(receipt_command):
@@ -887,6 +999,7 @@ def test_fresh_and_upgrade_keep_native_dpi_tolerances(receipt_command, area, sca
         memory = app["presentationMemory"] = presentation(area, before, after, scale)
         memory["savedNormalBounds"]["x"] = -2
         memory["restored"]["native"]["y"] = int(2 * scale)
+        memory["restored"]["nativeRestore"]["After"]["ElectronWindow"]["Y"] = int(2 * scale)
         # Agent initialization need not wait for workbench readiness.
         app["startup"]["agent"] = {"session-bound": 100, "input-ready": 200, "workbench-ready": 300, "entered": 300}
         path.write_bytes(json_bytes(app))
@@ -911,6 +1024,26 @@ def change_report(report, field, value):
 
 
 UPGRADE_FAULTS = [
+    ("standard-user", "compatibility.json", "limits.networkIsolation", None),
+    ("standard-user", "native-import-recovery-smoke.json", "synthetic", None),
+    ("", "native-import-recovery-smoke.json", "limits", None),
+    ("", "native-import-recovery-smoke.json", "limits.defaultUserDataTouched", True),
+    ("standard-user", "native-import-recovery-smoke.json", "limits.windowsActionsNativeBackendOnly", False),
+    ("standard-user", "native-installer-smoke.json", "shortcutIcons.status", "failed"),
+    ("", "native-installer-smoke.json", "shortcutIcons.pathBindings.desktopShortcut.targetFileMatch", False),
+    ("standard-user", "native-installed-app-smoke.json", "analysisWindowIcons.visibleWindowCount", 1),
+    ("", "native-installed-app-smoke.json", "workspaceWindowIcons.iconComparisons.0.Matched", False),
+    ("", "native-installed-app-smoke.json", "analysisWindowIcons.status", "failed"),
+    ("standard-user", "native-installed-app-smoke.json", "workspaceWindowIcons.checks.visibleWindowIcons", "failed"),
+    ("standard-user", "native-installed-app-smoke.json", "startup.completion.observation.scriptErrors", 1),
+    ("", "native-installed-app-smoke.json", "startup.completion.observation.resourceErrors", False),
+    ("", "native-installed-app-smoke.json", "startup.completion.observation.cspViolations", 1),
+    ("", "native-installed-app-smoke.json", "startup.completion.handoff.targetDisposed", False),
+    ("standard-user", "native-installed-app-smoke.json", "startup.completion", None),
+    ("standard-user", "native-installed-app-smoke.json", "startup.completion.handoff.observedSpanMs", 200),
+    ("", "native-installed-app-smoke.json", "startup.completion.observation.samples.2.contentOpacity", 1),
+    ("standard-user", "native-installed-app-smoke.json", "workspaceGraphStep", "wait-ready"),
+    ("", "native-installed-app-smoke.json", "startup.waiting.screenshots.1.path", "native-installed-app.png"),
     ("", "native-installer-smoke.json", "lifecycle.testCommit", "b" * 40),
     ("standard-user", "native-installed-app-smoke.json", "lifecycle.accountRole", "main"),
     ("", "native-import-recovery-smoke.json", "lifecycle.targetSha256", "f" * 64),
@@ -946,6 +1079,10 @@ UPGRADE_FAULTS = [
           "uninstallRegistrationRemoved", "installedExecutableRemoved", "reviewTracesRemoved")],
 ]
 FRESH_FAULTS = [
+    ("fresh-standard-user", "compatibility.json", "limits.networkIsolation", ONLINE),
+    ("fresh-standard-user", "native-installer-smoke.json", "iconResources", None),
+    ("fresh-standard-user", "native-installed-app-smoke.json", "titlebar.nativeClose.interaction.Before.Minimized", True),
+    ("fresh-standard-user", "native-installed-app-smoke.json", "startup.nativeWindows.initialCapture.status", "failed"),
     ("fresh-standard-user", "installed-formats-smoke.json", "lifecycle", None),
     ("fresh-standard-user", "fresh-startup-smoke.json", "lifecycle.accountRole", "standard-user"),
     ("fresh-standard-user", "compatibility.json", "lifecycle.testRun", "4321"),
@@ -980,11 +1117,15 @@ FRESH_FAULTS = [
 
 @pytest.mark.parametrize("account,name,field,value", [
     *UPGRADE_FAULTS, *FRESH_FAULTS,
+    ("standard-user", "compatibility.json", "limits.networkIsolation", ONLINE),
+    ("", "native-installed-app-smoke.json", "titlebar.nativeClose.interaction.Before.Maximized", False),
+    ("standard-user", "native-installed-app-smoke.json", "titlebar.nativeClose.interaction.Before", None),
     *[("standard-user", "native-installed-app-smoke.json", "presentationMemory." + key, wrong) for key, wrong in (
         ("before", dict(x=12, y=5, width=1440, height=730)), ("savedNormalBounds.x", 3),
         ("maximizedAfterRelaunch.native.maximized", False), ("maximizedBeforeClose.native.client.width", 1918),
         ("maximizedBeforeClose.native.interaction.After.Maximized", False),
         ("restored.nativeRestore.RestoredObserved", False), ("maximizedAfterRelaunch.native.dpi", 120),
+        ("restored.nativeRestore.After.ElectronWindow.Height", 810), ("restored.nativeRestore", None),
         ("restored.native.y", -3), ("restored.sameUserRestart", False), ("scaleFactor", True),
     )],
     ("", "native-installer-smoke.json", "priorUiPresentationBaseline", None),
@@ -1045,9 +1186,15 @@ def published_upgrade(current_lifecycle):
     root, source = current_lifecycle
     inputs = {key: source[key] for key in ("upgradeBaseline", "targetVersion", "targetSha256", "targetBytes")}
     inputs.update(source="published GitHub Release installer", rebuilt=False, productionInAppUpdate=True,
+                  schemaVersion=1, extractedApplicationSha256=sha(APPLICATION_EXE),
+                  applicationIcon=executable_icon(sha(APPLICATION_EXE)), installerIcon=executable_icon(source["targetSha256"]),
                   targetReleaseTag="v0.2.1", testCommit=COMMIT, testRun="999", testAttempt="2")
     checks.write_json(root / "published-upgrade-inputs.json", inputs)
+    wrapper = root / "standard-user/compatibility.json"
+    wrapper.write_bytes(json_bytes({**checks.read_json(wrapper), "limits": dict(networkIsolation=ONLINE)}))
     for folder in (root, root / "standard-user"):
+        for phase in ("available", "ready", "downloading"):
+            (folder / f"native-production-update.update-{phase}.png").write_bytes(PNG)
         path = folder / "native-installer-smoke.json"
         installer = checks.read_json(path)
         installer["checks"].update(dict.fromkeys(("productionUpdateOfficialFeedConfigured",
@@ -1103,7 +1250,11 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
     record.update(schemaVersion=1, productionInAppUpdate=in_app, extractedApplicationSha256=checks.digest(app))
     inputs.write_bytes(json_bytes(record))
     if not in_app:
+        wrapper = root / "standard-user/compatibility.json"
+        wrapper.write_bytes(json_bytes({**checks.read_json(wrapper), "limits": dict(networkIsolation=OFFLINE)}))
         for folder in (root, root / "standard-user"):
+            for image in folder.glob("native-production-update.update-*.png"):
+                image.unlink()
             (folder / "native-prior-presentation-baseline.json").unlink()
             (folder / "native-production-update.json").unlink()
             path = folder / "native-installer-smoke.json"
@@ -1118,6 +1269,14 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
             "--test-run", "999", "--test-attempt", "2", "--mode", "in-app" if in_app else "overwrite"]
     monkeypatch.setattr(sys, "argv", args)
     checks.main()
+    for folder in (root, root / "standard-user"):
+        check_missing_images(folder, checks.main)
+    wrapper = root / "standard-user/compatibility.json"
+    original = wrapper.read_bytes()
+    wrapper.write_bytes(json_bytes({**json.loads(original), "limits": dict(networkIsolation=OFFLINE if in_app else ONLINE)}))
+    with pytest.raises(ValueError, match="network isolation"):
+        checks.main()
+    wrapper.write_bytes(original)
     for account, name, field, value in UPGRADE_FAULTS:
         path = root / account / name
         original = path.read_bytes()
@@ -1134,7 +1293,9 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
         with pytest.raises(ValueError):
             checks.main()
         file.write_bytes(original)
-    for key, wrong in (("testCommit", "b" * 40), ("testRun", "123"), ("testAttempt", "1"),
+    for key, wrong in (("applicationIcon", {"schemaVersion": 1, "status": "failed"}),
+                       ("installerIcon", executable_icon("1" * 64)), ("applicationIcon", None),
+                       ("testCommit", "b" * 40), ("testRun", "123"), ("testAttempt", "1"),
                        ("schemaVersion", True), ("productionInAppUpdate", not in_app)):
         inputs.write_bytes(json_bytes({**record, key: wrong}))
         with pytest.raises(ValueError):
@@ -1150,6 +1311,15 @@ def test_published_command_verifies_the_bytes_and_both_account_journeys(
             checks.main()
         report.write_bytes(original)
     if in_app:
+        report = root / "standard-user/native-installer-smoke.json"
+        original = report.read_bytes()
+        for field in ("afterTimeout", "capture"):
+            failed = json.loads(original)
+            failed["productionUpdateClose"][field] = dict(processAlive=True, directOwnedBackendCount=1)
+            report.write_bytes(json_bytes(failed))
+            with pytest.raises(ValueError, match="close timeout"):
+                checks.main()
+        report.write_bytes(original)
         for name in ("native-prior-presentation-baseline.json", "native-production-update.json"):
             other = root / "standard-user" / name
             original = other.read_bytes()
@@ -1172,6 +1342,7 @@ def test_production_download_allows_only_one_supported_retry_with_matching_obser
     original = path.read_bytes()
     ready = dict(phase="ready", durationMs=1250, errorCode=None)
     failed = dict(phase="error", durationMs=80, errorCode="ERR_CONNECTION_RESET")
+    (path.parent / "native-production-update.update-downloading.png").unlink()
 
     def verify(attempts, *, retried=False, observed=None, elapsed=1250):
         report = json.loads(original)
@@ -1185,13 +1356,20 @@ def test_production_download_allows_only_one_supported_retry_with_matching_obser
         checks.verify_upgrade_reports(*published_upgrade, production_update=True)
 
     verify([ready])
+    with pytest.raises(ValueError, match="screenshots"):
+        verify([failed, ready], retried=True)
+    retry_image = path.parent / "native-production-update.update-error.png"
+    retry_image.write_bytes(PNG)
     verify([failed, ready], retried=True)
     verify([dict(failed, errorCode="UNKNOWN"), ready], retried=True)
+    retry_image.unlink()
     for attempts, options in (
         ([failed], {}), ([ready], {"observed": [failed]}), ([ready], {"elapsed": 1249}),
         ([failed, ready], {}), ([failed, failed, ready], {"retried": True}),
         ([dict(failed, errorCode="ERR_SHA512_CHECKSUM_MISMATCH"), ready], {"retried": True}),
     ):
+        if len(attempts) > 1:
+            retry_image.write_bytes(PNG)
         with pytest.raises(ValueError):
             verify(attempts, **options)
 

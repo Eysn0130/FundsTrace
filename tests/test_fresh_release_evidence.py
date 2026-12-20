@@ -7,7 +7,10 @@ import pytest
 
 from scripts import release_evidence as evidence
 from scripts.transfer_windows_candidate import standard_archive
-from test_candidate_recheck import BACKEND_EXE, BACKEND_OK, CLOSE_FLAGS, change_report, current_reports, synthetic_baseline
+from test_candidate_recheck import (
+    APPLICATION_EXE, BACKEND_EXE, BACKEND_OK, CLOSE_FLAGS, ONLINE, PNG, change_report,
+    current_reports, icon_report, synthetic_baseline,
+)
 from test_release_evidence import (
     SOURCE, RUN, candidate, sha, write_json, startup_candidate,
     rebind_candidate, standard_contents, write_standard, bind_llama,
@@ -49,8 +52,10 @@ def current_account(files, reports, prefix, *, update=False):
         app["updateRelaunchClose"] = dict.fromkeys(CLOSE_FLAGS, True)
         app["updateCycle"] = {"currentVersion": "0.2.1", "nextVersion": "0.2.2", "privateFixtureOnly": True,
                               "productionFeedModified": False, "tlsVerificationDisabled": False, "installerSha256": "d" * 64,
-                              "requests": dict(manifest=5, truncate=1, corrupt=1, valid=1, transferredBytes=500000,
+                              "requests": dict(manifest=5, truncate=1, corrupt=1, valid=1, transferredBytes=5505024,
                                                rejected=0, tlsFailures=0, corruptCompleted=1, validCompleted=1)}
+        for name in evidence.UPDATE_SCREENSHOTS:
+            files[name] = PNG
         files["native-installer-smoke.json"] = json.dumps(installer).encode()
         files["native-installed-app-smoke.json"] = json.dumps(app).encode()
 
@@ -65,7 +70,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
         baseline = baseline or synthetic_baseline(version)
         manifest = (base / "backend/funds-trace-backend/build-manifest.json").read_bytes()
         reports = current_reports(baseline, installer["sha256"], installer["bytes"], sha(manifest),
-                                  run=run, commit=SOURCE)
+                                  run=run, commit=SOURCE, taskbar=True)
+        write_json(base / "native-icon-resources.json", icon_report(installer["sha256"]))
         main = {name: (base / name).read_bytes() for name in reports if "/" not in name}
         main["native-backend-smoke.json"] = json.dumps(BACKEND_OK).encode()
         standard = standard_contents(base)
@@ -109,6 +115,8 @@ def fresh_candidate(candidate, *, version="0.1.13", baseline=None, update=True, 
     standard_archive(folder, base / evidence.FRESH_ARCHIVE, fresh)
     value = json.loads((base / "windows-candidate.json").read_text())
     if baseline:
+        value["files"].append(dict(path="build/desktop/electron/win-unpacked/FundsTrace.exe",
+                                   bytes=len(APPLICATION_EXE), sha256=sha(APPLICATION_EXE)))
         value["checks"]["nativeBackendSmoke"] = "passed"
         value.update(upgradeBaseline=baseline, installerUpgradeFrom=baseline["prior"]["version"])
         for name, data in (("build-manifest.json", manifest), ("funds-trace-backend.exe", BACKEND_EXE)):
@@ -157,6 +165,15 @@ def test_v021_requires_llama_receipt_alongside_existing_fresh_evidence(candidate
 
 
 @pytest.mark.parametrize("fault,reason", [
+    (("standard", "compatibility.json", "limits.networkIsolation", ONLINE), "network isolation"),
+    (("main", "native-installed-app-smoke.json", "updateCycle.requests.manifest", 1), "manifest rechecks"),
+    (("standard", "native-installed-app-smoke.json", "updateFixtureDiagnostics", {"lastPhase": "error"}), "Application error"),
+    (("main", "native-installed-app-smoke.json", "startup.completion.handoff.targetDisposed", False), "handoff"),
+    (("fresh", "native-installed-app-smoke.json", "startup.completion.observation.scriptErrors", 1), "observation"),
+    (("fresh", "native-installed-app-smoke.json", "titlebar.nativeClose.interaction.Before.Maximized", False), "maximized"),
+    (("standard", "native-import-recovery-smoke.json", "synthetic", None), "synthetic inputs"),
+    (("fresh", "native-import-recovery-smoke.json", "limits", None), "import recovery"),
+    (("standard", "native-installer-smoke.json", "shortcutIcons.status", "failed"), "icon report"),
     (("main", "native-installer-smoke.json", "lifecycle.testRun", "999"), "Lifecycle identity"),
     (("standard", "native-import-recovery-smoke.json", "lifecycle.accountRole", "main"), "Lifecycle identity"),
     (("fresh", "standard-user-environment.json", "lifecycle.testAttempt", "2"), "Lifecycle identity"),

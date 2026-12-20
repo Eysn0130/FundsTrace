@@ -28,6 +28,8 @@ UPDATE_CLOSE_CHECKS = (
     "windowPresent", "workspaceTitle", "windowEnabled", "windowVisible", "responding",
     "requestSent", "exited", "processExitedZero", "backendReleased",
 )
+OFFLINE_NETWORK = "installed Electron and backend outbound firewall block; loopback retained"
+OFFICIAL_UPDATE_NETWORK = "installed backend outbound block; Electron online for official update feed"
 GRAPH_CHECKS = (
     "installedGraphModulesLoaded", "installedCsvPreviewMapping", "installedCsvCommittedExact",
     "installedQueryExact", "installedFirstTrackExact", "installedSecondTrackVisible",
@@ -212,7 +214,8 @@ def _clean_application(report):
             and all(report.get(key) is None for key in ("wrapperFailedCheck", "failureType", "failureLine", "failureId"))
             and not {"startupNativeFailure", "failure", "failureDetail", "startupFailure", "productionFailure",
                      "startupLayoutFailure", "startupObservationFailure", "titlebarFailure",
-                     "nativeWindowIconFailure"}.intersection(report)
+                     "nativeWindowIconFailure", "updateFixtureDiagnostics", "workspaceGraphDiagnostic",
+                     "workspaceGraphEventDiagnostic"}.intersection(report)
             and isinstance(markers, dict) and markers.keys() >= {
                 "objectDestroyed", "javascriptErrorInMainProcess", "uncaughtException"}
             and all(value is False for value in markers.values()))
@@ -271,12 +274,16 @@ def validate_packaged_backend(candidate, backend):
     ), "packaged backend")
 
 
-def _validate_standard_user(wrapper, environment):
+def _validate_standard_user(wrapper, environment, *, production_update=False):
     require_true(wrapper["checks"], (
         "standardAccount", "standardUserLifecycle", "firewallProfilesEnabled", "offlineRules",
         "firewallRulesRemoved", "firewallProfilesRestored", "testProcessClosed", "testProfileRemoved",
         "testAccountRemoved", "testTemporaryRemoved", "cleanup",
     ), "standard-user")
+    limits = wrapper.get("limits")
+    expected = OFFICIAL_UPDATE_NETWORK if production_update else OFFLINE_NETWORK
+    require(isinstance(limits, dict) and limits.get("networkIsolation") == expected,
+            "Standard-user network isolation differs from the selected journey")
     # The token probe itself has no status or checks envelope.
     require_true(environment, ("standardToken", "unicodeProfile", "ownAppData", "ownLocalAppData",
                                "localCacheBaseWritable", "ownTemporaryRemoved"), "standard-user environment")
@@ -327,15 +334,16 @@ def _validate_import_recovery(recovery):
         "exactMoneyDedupAndProvenance", "completedBackendClosed", "completedReceiptReopened",
         "doneReceiptNeverReplayed", "finalOwnedBackendClosed",
     ), "installed import recovery")
-    if "synthetic" in recovery:
-        require(same_identity(recovery["synthetic"], {
-            "inputRows": 20003, "uniqueRows": 20000, "duplicateRows": 3, "expectedAmount": "1240000.00",
-        }), "Import recovery synthetic inputs differ")
-    if "limits" in recovery:
-        limits = recovery["limits"]
-        require_true(limits, ("installedBackendPublicHttp", "automaticResumeAfterRestart"), "import recovery")
-        require(limits.get("defaultUserDataTouched") is False and limits.get("recoveryUiInteraction") is False,
-                "Import recovery scope differs")
+    require(same_identity(recovery.get("synthetic"), {
+        "inputRows": 20003, "uniqueRows": 20000, "duplicateRows": 3, "expectedAmount": "1240000.00",
+    }), "Import recovery synthetic inputs differ")
+    limits = recovery.get("limits")
+    require_true(limits, ("windowsActionsNativeBackendOnly", "installedBackendPublicHttp",
+                          "automaticResumeAfterRestart"), "import recovery")
+    require(limits.get("defaultUserDataTouched") is False and limits.get("recoveryUiInteraction") is False
+            and same_identity(limits.get("recoveredImportRequestMaxMs"), 15000)
+            and same_identity(limits.get("recoveredImportTimeoutMs"), 180000),
+            "Import recovery scope differs")
 
 
 def _number(value):
@@ -351,6 +359,46 @@ def _validate_startup(app):
     # The workbench and Agent initialize concurrently. Entry waits for both.
     require(times["session-bound"] <= times["input-ready"] <= times["entered"]
             and times["workbench-ready"] <= times["entered"], "Installed startup milestones out of order")
+    completion = startup.get("completion")
+    require(isinstance(completion, dict), "Missing installed startup completion")
+    observation, handoff = completion.get("observation"), completion.get("handoff")
+    require(isinstance(observation, dict) and all(type(observation.get(key)) is int and observation[key] == 0
+            for key in ("resourceErrors", "scriptErrors", "cspViolations")), "Installed startup observation failed")
+    samples = observation.get("samples")
+    require(isinstance(samples, list) and all(isinstance(sample, dict) and _number(sample.get("time"))
+            and sample.get("phase") in ("waiting", "handoff", "complete")
+            and all(_number(sample.get(key)) and 0 <= sample[key] <= 1 for key in ("exitOpacity", "backdropOpacity"))
+            for sample in samples) and all(a["time"] <= b["time"] for a, b in zip(samples, samples[1:])),
+            "Invalid installed startup samples")
+    frames = [sample for sample in samples if sample["phase"] != "waiting"]
+    require(len(frames) >= 4 and frames[0]["phase"] == "handoff" and frames[0]["exitOpacity"] >= .9
+            and isinstance(handoff, dict) and handoff.get("targetDisposed") is True,
+            "Incomplete installed startup handoff")
+    # The CDP target can disappear before the final 'complete' frame. Use the
+    # same animation clock and last observed opacity as assertHandoffObservation.
+    first, last = frames[0], frames[-1]
+    end = last.get("rafTime") if last.get("source") == "raf" else None
+    span = (end if _number(end) else last["time"]) - first["time"]
+    reduced = first.get("motion") == "reduce"
+    duration = 140 if reduced else 1650
+    fade = [frame["exitOpacity"] if reduced else frame.get("contentOpacity", frame.get("brandOpacity"))
+            for frame in frames]
+    require(all(_number(value) for value in fade) and fade[0] >= .9 and any(.2 <= value <= .8 for value in fade)
+            and (reduced or any(frame.get("veilMasked") is True for frame in frames))
+            and all(frame.get("motion") == first.get("motion")
+                    and abs(frame["backdropOpacity"] - first["backdropOpacity"]) <= .001 for frame in frames)
+            and all(b <= a + .001 for a, b in zip(fade, fade[1:]))
+            and all(b["exitOpacity"] <= a["exitOpacity"] + .001 for a, b in zip(frames, frames[1:])),
+            "Invalid installed startup fade")
+    require(handoff.get("reducedMotion") is reduced and handoff.get("expectedDurationMs") == duration
+            and _number(handoff.get("observedSpanMs")) and abs(handoff["observedSpanMs"] - span) < .001
+            and duration * .7 <= span <= duration + 300 and last["exitOpacity"] < .2
+            and _number(handoff.get("lastObservedOpacity")) and handoff["lastObservedOpacity"] == last["exitOpacity"]
+            and handoff.get("completePhaseObserved") is (last["phase"] == "complete"),
+            "Contradictory installed startup handoff")
+    native = startup.get("nativeWindows")
+    require(isinstance(native, dict) and native.get("step") == "completed" and app.get("workspaceGraphStep") == "complete",
+            "Installed window or workspace journey incomplete")
 
 
 def _rectangle(value):
@@ -406,12 +454,17 @@ def _validate_presentation(memory):
     require_true(first, ("persistedNormalBoundsUnchanged",), "before close")
     require_true(later, ("sameUserRestart",), "maximized restart")
     require_true(restored, ("sameUserRestart", "persistedNormalBoundsUnchanged"), "restored window")
-    if "interaction" in first["native"]:
-        _validate_caption_change(first["native"]["interaction"], True)
-    if "nativeRestore" in restored:
-        _validate_caption_change(restored["nativeRestore"], False)
+    _validate_caption_change(first["native"].get("interaction"), True)
+    _validate_caption_change(restored.get("nativeRestore"), False)
     native = _rectangle(restored.get("native"))
     scale, reopened_scale = _scale(memory), _scale(restored)
+    # Both projections are from the same CaptionRestore After measurement.
+    # Apply DPI tolerance only between separate measurements below.
+    after = restored["nativeRestore"]["After"]
+    measured = {key.capitalize(): native[key] for key in ("x", "y", "width", "height")}
+    require(same_identity(after.get("ElectronWindow"), measured)
+            and type(after.get("Dpi")) is int and after["Dpi"] / 96 == reopened_scale,
+            "Native restore observation differs from restored bounds")
     # Compare both observations to the original resize, in DIP at each window's own DPI.
     for key in ("x", "y", "width", "height"):
         expected = changed[key] / scale
@@ -432,11 +485,12 @@ def _validate_installed_application(installer, app, private_update):
         "installedStartupAnimationAndBounds", "installedPersistentCaptionStartup",
         "installedPersistentCaptionZoomReloadAndNativeControls", "installedPersistentCaptionNavigation",
         "installedAnalysisCaptionBoundToWindow", "installedWorkspaceWindowIcon", "installedAnalysisWindowIcon",
-        "installedGraphScreenshot", *GRAPH_CHECKS,
+        "minimalCssViewportScreenshot", "installedGraphScreenshot", "workspaceGraphLinkOpened", *GRAPH_CHECKS,
     ), "installed application")
     _validate_startup(app)
     if private_update:
-        require("installedMaximizedWindowRecovery" not in checks and "presentationMemory" not in app,
+        require("installedMaximizedWindowRecovery" not in checks and "presentationMemory" not in app
+                and not any(key.startswith("installedPresentation") for key in app["checks"]),
                 "Private update cannot also prove a normal maximized restart")
     else:
         require("installedInAppUpdate" not in checks and "inAppUpdateDataChecks" not in installer
@@ -454,8 +508,12 @@ def _validate_installed_application(installer, app, private_update):
                 }), "Installed presentation diagnostics differ")
         _validate_presentation(memory)
         titlebar = app.get("titlebar")
-        require(isinstance(titlebar, dict) and valid_native_close(titlebar.get("nativeClose")),
+        close = titlebar.get("nativeClose") if isinstance(titlebar, dict) else None
+        require(valid_native_close(close),
                 "Installed native close not bound to installed process")
+        before = close["interaction"].get("Before")
+        require(isinstance(before, dict) and before.get("Maximized") is True and before.get("Minimized") is False,
+                "Installed native close did not observe a visible maximized window")
 
 
 def _validate_prior_preferences(report):
@@ -472,6 +530,13 @@ def _validate_prior_preferences(report):
         "originalPreferencesUnchanged", "onlyExpectedKeys", "windowStateMatchesNative", "nativeUserResizeObserved",
         "nativeCaptionCloseObserved", "processExitedZero", "backendReleased", "closePreservedPreferenceBytes",
     ), "priorUiPresentationBaseline")
+
+
+def _validate_update_close(close, *, production=False):
+    flags = UPDATE_CLOSE_CHECKS + (("sameWindowsSession",) if production else ())
+    require_true(close, flags, "productionUpdateClose" if production else "updateRelaunchClose")
+    # afterTimeout and capture are emitted only on the path that throws after WaitForExit.
+    require(not {"afterTimeout", "capture"}.intersection(close), "Update retained a close timeout diagnostic")
 
 
 def _validate_private_update(app, version, current):
@@ -496,14 +561,19 @@ def _validate_private_update(app, version, current):
     if current:
         if cycle.get("productionFeed", False) is not False:
             raise ValueError("Private update cannot use production feed")
+        # Initial availability, "later" and confirmed restart each observe a new manifest.
+        require(requests["manifest"] >= 3, "Missing private update manifest rechecks")
         for kind in ("corrupt", "valid"):
             completed = requests.get(kind + "Completed")
             require(type(completed) is int and 0 < completed <= requests[kind],
                     f"Missing or inconsistent private update completion: {kind}")
-        require(type(requests.get("transferredBytes")) is int and requests["transferredBytes"] > 0,
-                "Private update transferred no bytes")
+        # The fixture cuts the first stream only after 1 MiB. The corrupt and
+        # good completions each transfer the entire same-size installer.
+        streams = 1 + requests["corruptCompleted"] + requests["validCompleted"]
+        require(type(requests.get("transferredBytes")) is int and requests["transferredBytes"] > streams * 1048576,
+                "Private update transfer cannot cover truncation and completed downloads")
         require_true(app["checks"], ("installedUpdateAvailableFromTrustedPrivateHttps",), "private update")
-        require_true(app.get("updateRelaunchClose"), UPDATE_CLOSE_CHECKS, "updateRelaunchClose")
+        _validate_update_close(app.get("updateRelaunchClose"))
 
 
 def validate_production_download(update):
@@ -568,8 +638,7 @@ def validate_upgrade_checks(installer, app, version, *, private_update, producti
         if production_update:
             _passed(checks, ("productionUpdateOfficialFeedConfigured", "productionUpdateAutoRelaunch",
                              "productionUpdateRelaunchClose"))
-            require_true(installer.get("productionUpdateClose"), (*UPDATE_CLOSE_CHECKS, "sameWindowsSession"),
-                         "productionUpdateClose")
+            _validate_update_close(installer.get("productionUpdateClose"), production=True)
         elif "productionUpdateClose" in installer or any(key.startswith("productionUpdate") for key in checks):
             raise ValueError("Undeclared production update")
     for section in sections:
@@ -588,7 +657,8 @@ def validate_upgrade_account(read, baseline, sha256, size, *, standard, private_
         wrapper = report("compatibility.json")
         require("mode" not in wrapper, "Fresh wrapper cannot prove upgrade")
         if current:
-            _validate_standard_user(wrapper, read("standard-user-environment.json"))
+            _validate_standard_user(wrapper, read("standard-user-environment.json"),
+                                    production_update=production_update)
         else:
             require_true(wrapper["checks"], ("standardAccount", "standardUserLifecycle", "cleanup"), "standard-user")
     installer = report("native-installer-smoke.json")
@@ -683,8 +753,8 @@ def validate_fresh_account(read, baseline, sha256, size, *, backend=None):
     require_true(formats["checks"], FORMAT_CHECKS, "frozen formats")
     if current:
         _validate_standard_user(wrapper, read("standard-user-environment.json"))
-        _validate_installed_runtime(fresh, report("native-installed-app-smoke.json"),
-                                    report("native-import-recovery-smoke.json"), False)
+        app = report("native-installed-app-smoke.json")
+        _validate_installed_runtime(fresh, app, report("native-import-recovery-smoke.json"), False)
         _passed(fresh["checks"], (*INSTALL_CHECKS, "currentCaseDataWrittenByInstalledBackend",
                                   "currentPresentationPreferences", "currentSeededCaseData",
                                   "currentPackageCompatible", "currentAnalysisAndAtomicCanvas"))
@@ -722,6 +792,7 @@ def validate_fresh_account(read, baseline, sha256, size, *, backend=None):
         require(limits.get("preferencesRestoredByHelper") is False, "Unexpected first-start preference restore")
         require(valid_native_close(startup.get("nativeClose")),
                 "Fresh native close not bound to installed process")
+        return fresh, app
 
 
 def main():

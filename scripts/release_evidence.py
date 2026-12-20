@@ -53,6 +53,7 @@ LLAMA_RECEIPT = "llama-receipt.json"
 LLAMA_ROOT = "build/desktop/electron/win-unpacked/resources/llama/"
 LLAMA_CRT = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
 TASKBAR_SCREENSHOT = "native-installed-app.taskbar.png"
+APP_SCREENSHOTS = {name for name in EVIDENCE_FILES if name.endswith(".png")}
 UPDATE_SCREENSHOTS = {
     "native-installed-app.update-downloading.png", "native-installed-app.update-ready.png",
 }
@@ -197,7 +198,8 @@ def _icon_declaration(candidate, tag):
 
 def _passed_icon_report(report, description, *, checks=(), mode=None):
     _require(isinstance(report, dict) and type(report.get("schemaVersion")) is int
-             and report["schemaVersion"] == 1 and report.get("status") == "passed",
+             and report["schemaVersion"] == 1 and report.get("status") == "passed"
+             and report.get("failedCheck") is None and report.get("failureCode") is None,
              f"Native icon report did not pass: {description}")
     if mode is not None:
         _require(report.get("mode") == mode, f"Native icon report mode mismatch: {description}")
@@ -208,7 +210,62 @@ def _passed_icon_report(report, description, *, checks=(), mode=None):
                  f"Native icon checks did not pass: {description}")
 
 
-def _account_icon_reports(app, installer, account):
+def validate_executable_icon(report, description, executable_sha, ico_sha):
+    _passed_icon_report(report, description)
+    _require(_sha(executable_sha) and report.get("executableSha256") == executable_sha
+             and _sha(ico_sha) and report.get("expectedIcoSha256") == ico_sha
+             and report.get("selection") == "default-icon-index-0"
+             and type(report.get("verifiedLanguageVariants")) is int and report["verifiedLanguageVariants"] > 0
+             and isinstance(report.get("frames"), list) and report["frames"]
+             and all(isinstance(frame, dict) and _sha(frame.get("sha256"))
+                     and all(type(frame.get(key)) is int and frame[key] > 0 for key in ("width", "height", "bytes"))
+                     for frame in report["frames"]),
+             f"Executable icon evidence differs: {description}")
+
+
+def validate_candidate_icons(candidate, report, sums, installer_sha):
+    """Bind the original PE checks to the same installer and unpacked application."""
+    _passed_icon_report(report, ICON_REPORT)
+    path = "build/desktop/electron/win-unpacked/FundsTrace.exe"
+    _require(isinstance(candidate.get("files"), list), "Missing candidate files")
+    applications = [item for item in candidate["files"] if isinstance(item, dict) and item.get("path") == path]
+    _require(candidate["checks"].get("nativeIconResources") == "passed"
+             and _sha(candidate.get("iconResourcesReportSha256"))
+             and candidate["iconResourcesReportSha256"] == sums.get("build/desktop/" + ICON_REPORT)
+             and len(applications) == 1 and type(applications[0].get("bytes")) is int and applications[0]["bytes"] > 0
+             and applications[0].get("sha256") == sums.get(path) and _sha(sums.get(path)), "Missing or inconsistent original icon evidence")
+    application = report.get("application")
+    ico_sha = application.get("expectedIcoSha256") if isinstance(application, dict) else None
+    validate_executable_icon(application, "application", applications[0]["sha256"], ico_sha)
+    validate_executable_icon(report.get("installer"), "installer", installer_sha, ico_sha)
+    _require(upgrade_baseline.same_identity(report["installer"]["frames"], application["frames"]),
+             "Installer and application icon frames differ")
+    return application
+
+
+def _validate_icon_pixels(report, description, minimum_windows=0):
+    comparisons = report.get("iconComparisons")
+    _require(isinstance(comparisons, list) and comparisons and all(
+        isinstance(item, dict) and item.get("Matched") is True and _sha(item.get("ActualSha256"))
+        and item["ActualSha256"] == item.get("ExpectedSha256") for item in comparisons
+    ), f"Icon comparisons failed: {description}")
+    if minimum_windows:
+        count = report.get("visibleWindowCount")
+        _require(type(count) is int and minimum_windows <= count <= len(comparisons),
+                 f"Missing visible window icons: {description}")
+    else:
+        shortcuts = ("desktopShortcut", "startMenuShortcut")
+        expected = sorted(f"{name}/shell-{size}" for name in shortcuts for size in ("small", "large"))
+        bindings = report.get("pathBindings")
+        _require(isinstance(bindings, dict) and all(isinstance(bindings.get(name), dict)
+                 and bindings[name].get("targetFileMatch") is True
+                 and bindings[name].get("iconLocationFileMatch", True) is True for name in shortcuts)
+                 and all(isinstance(item.get("Source"), str) for item in comparisons)
+                 and sorted(item["Source"] for item in comparisons) == expected,
+                 f"Shortcut icon bindings differ: {description}")
+
+
+def validate_account_icons(app, installer, account, application_icon=None):
     _require(isinstance(app, dict) and app.get("status") == "passed"
              and isinstance(app.get("checks"), dict)
              and all(app["checks"].get(name) is True for name in (
@@ -225,12 +282,23 @@ def _account_icon_reports(app, installer, account):
     _require(isinstance(resources, dict) and set(resources) == {"FundsTrace.exe", "Uninstall FundsTrace.exe"},
              f"Installed executable icon reports are missing: {account}")
     for name, report in resources.items():
-        _passed_icon_report(report, f"{account}/{name}")
+        if application_icon is None:
+            _passed_icon_report(report, f"{account}/{name}")
+        else:
+            expected = application_icon["executableSha256"] if name == "FundsTrace.exe" else (
+                report.get("executableSha256") if isinstance(report, dict) else None)
+            validate_executable_icon(report, f"{account}/{name}", expected, application_icon["expectedIcoSha256"])
+            _require(upgrade_baseline.same_identity(report["frames"], application_icon["frames"]),
+                     f"Installed icon frames differ: {account}/{name}")
     _passed_icon_report(installer.get("shortcutIcons"), f"{account}/shortcuts", mode="shortcuts",
                         checks=("inputBinding", "nativeIconReader", "desktopShortcut", "startMenuShortcut"))
-    for name in ("workspaceWindowIcons", "analysisWindowIcons"):
+    if application_icon is not None:
+        _validate_icon_pixels(installer["shortcutIcons"], f"{account}/shortcuts")
+    for name, minimum in (("workspaceWindowIcons", 1), ("analysisWindowIcons", 2)):
         _passed_icon_report(app.get(name), f"{account}/{name}", mode="visibleWindowIcons",
                             checks=("inputBinding", "nativeIconReader", "installedProcessBinding", "visibleWindowIcons"))
+        if application_icon is not None:
+            _validate_icon_pixels(app[name], f"{account}/{name}", minimum)
 
 
 def _taskbar_capture(app, *, required, account):
@@ -282,22 +350,40 @@ def _startup_captures(app, tag, account):
         capture = report.get("screenshot") if isinstance(report, dict) else None
         _require(isinstance(capture, dict) and type(capture.get("captured")) is bool,
                  f"Invalid startup native capture declaration: {account}/{key}")
+        if upgrade_baseline.dual_library(tag[1:]):
+            expected = ("passed", None) if capture["captured"] else ("unavailable", "nativeWindowCapture")
+            _require((report.get("status"), report.get("failedCheck")) == expected
+                     and report.get("processBound") is True and capture.get("reviewed") is False
+                     and capture.get("source") == "native-window-screen-composite"
+                     and (capture["captured"] or "sha256" not in capture),
+                     f"Contradictory native startup capture: {account}/{key}")
         if capture["captured"]:
             _require(_sha(capture.get("sha256")), f"Invalid startup native capture digest: {account}/{key}")
             files[name] = capture["sha256"]
     return files
 
 
+def account_screenshots(app, tag, account, *, private_update, icons=True):
+    """Map required names to a digest where the producer records one."""
+    files = dict.fromkeys(APP_SCREENSHOTS)
+    files.update(_startup_captures(app, tag, account))
+    if private_update:
+        files.update(dict.fromkeys(UPDATE_SCREENSHOTS))
+    taskbar = _taskbar_capture(app, required=icons, account=account)
+    if taskbar is not None:
+        files[TASKBAR_SCREENSHOT] = taskbar
+    return files
+
+
+def validate_png(header, name):
+    _require(header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) > 8, f"Invalid PNG evidence: {name}")
+
+
 def standard_evidence_files(candidate, tag, app):
     """Return the exact public standard-user file set declared by these reports."""
-    icons = _icon_declaration(candidate, tag)
-    files = set(STANDARD_FILES)
-    if candidate.get("inAppUpdateFixture") is True:
-        files.update(UPDATE_SCREENSHOTS)
-    if _taskbar_capture(app, required=icons, account="standard-user") is not None:
-        files.add(TASKBAR_SCREENSHOT)
-    files.update(_startup_captures(app, tag, "standard-user"))
-    return files
+    screenshots = account_screenshots(app, tag, "standard-user", icons=_icon_declaration(candidate, tag),
+                                      private_update=candidate.get("inAppUpdateFixture") is True)
+    return STANDARD_FILES | set(screenshots)
 
 
 def fresh_declaration(candidate, tag):
@@ -438,52 +524,41 @@ def _lifecycle_reports(candidate, summary, evidence, standard, contents, install
         "build/desktop/fresh-standard-user/compatibility.json"), "Fresh-user candidate checksum mismatch")
 
 
-def _required_files(candidate, tag, app, installer, standard, fresh=None):
+def _required_files(candidate, tag, app, installer, standard, fresh, *, root, installer_sha):
+    """Use the same per-account declarations before copying and when reopening the archive."""
     icons = _icon_declaration(candidate, tag)
-    _require(STANDARD_FILES <= set(standard), "Missing standard-user ZIP members")
-    standard_app = _json_value(standard["native-installed-app-smoke.json"])
-    if icons:
-        _account_icon_reports(app, installer, "main")
-        _account_icon_reports(standard_app, _json_value(standard["native-installer-smoke.json"]), "standard-user")
+    current = upgrade_baseline.dual_library(tag[1:])
+    private = candidate.get("inAppUpdateFixture") is True
     files = dict(EVIDENCE_FILES)
     if llama_declaration(candidate, tag):
         files[LLAMA_RECEIPT] = LLAMA_RECEIPT
-    standard_files = standard_evidence_files(candidate, tag, standard_app)
+    application = None
     if icons:
         files[ICON_REPORT] = ICON_REPORT
-    if candidate.get("inAppUpdateFixture") is True:
-        files.update({name: name for name in UPDATE_SCREENSHOTS})
-    files.update({name: name for name in _startup_captures(app, tag, "main")})
-    captures = {
-        "main": _taskbar_capture(app, required=icons, account="main"),
-        "standard-user": _taskbar_capture(standard_app, required=icons, account="standard-user"),
-    }
-    if captures["main"] is not None:
-        files[TASKBAR_SCREENSHOT] = TASKBAR_SCREENSHOT
-    _require(set(standard) == standard_files, "Unexpected or missing standard-user ZIP members")
-    if captures["standard-user"] is not None:
-        _require(hashlib.sha256(standard[TASKBAR_SCREENSHOT]).hexdigest() == captures["standard-user"],
-                 "Standard-user taskbar capture checksum mismatch")
-    for name, digest in _startup_captures(standard_app, tag, "standard-user").items():
-        if digest is not None:
-            _require(hashlib.sha256(standard[name]).hexdigest() == digest,
-                     f"Standard-user startup capture checksum mismatch: {name}")
-    if fresh_declaration(candidate, tag):
-        _require(isinstance(fresh, dict) and STANDARD_FILES | FRESH_REPORTS <= set(fresh),
-                 "Missing fresh-user ZIP members")
-        fresh_app = _json_value(fresh["native-installed-app-smoke.json"])
-        _require(set(fresh) == fresh_evidence_files(candidate, tag, fresh_app),
-                 "Unexpected or missing fresh-user ZIP members")
+        if current:
+            application = validate_candidate_icons(candidate, _json(_regular(root, ICON_REPORT)),
+                                                   _checksums(_regular(root, "windows-candidate.sha256")), installer_sha)
+        validate_account_icons(app, installer, "main", application)
+    captures = account_screenshots(app, tag, "main", private_update=private, icons=icons)
+    files.update({name: name for name in captures})
+
+    def check_account(contents, account, required, update):
+        _require(isinstance(contents, dict) and required <= set(contents), f"Missing {account} ZIP members")
+        installed_app = _json_value(contents["native-installed-app-smoke.json"])
         if icons:
-            _account_icon_reports(fresh_app, _json_value(fresh["native-installer-smoke.json"]), "fresh-user")
-        capture = _taskbar_capture(fresh_app, required=icons, account="fresh-user")
-        if capture is not None:
-            _require(hashlib.sha256(fresh[TASKBAR_SCREENSHOT]).hexdigest() == capture,
-                     "Fresh-user taskbar capture checksum mismatch")
-        for name, digest in _startup_captures(fresh_app, tag, "fresh-user").items():
+            validate_account_icons(installed_app, _json_value(contents["native-installer-smoke.json"]), account, application)
+        images = account_screenshots(installed_app, tag, account, private_update=update, icons=icons)
+        _require(set(contents) == required | set(images), f"Unexpected or missing {account} ZIP members")
+        for name, digest in images.items():
+            if current:
+                validate_png(contents[name], name)
             if digest is not None:
-                _require(hashlib.sha256(fresh[name]).hexdigest() == digest,
-                         f"Fresh-user startup capture checksum mismatch: {name}")
+                _require(hashlib.sha256(contents[name]).hexdigest() == digest,
+                         f"{account} {name} capture checksum mismatch")
+
+    check_account(standard, "standard-user", STANDARD_FILES, private)
+    if fresh_declaration(candidate, tag):
+        check_account(fresh, "fresh-user", STANDARD_FILES | FRESH_REPORTS, False)
         files[FRESH_ARCHIVE] = FRESH_ARCHIVE
     return files, captures, icons
 
@@ -546,7 +621,8 @@ def prepare_evidence(base: Path, output: Path, *, tag: str, source_commit: str,
     installed = _json(_regular(base, EVIDENCE_FILES["native-installer-smoke.json"]))
     standard = _standard_contents(_regular(base, EVIDENCE_FILES["standard-user-compatibility.zip"]))
     fresh = _standard_contents(_regular(base, FRESH_ARCHIVE)) if fresh_declaration(candidate, tag) else None
-    required, _, _ = _required_files(candidate, tag, app, installed, standard, fresh)
+    required, _, _ = _required_files(candidate, tag, app, installed, standard, fresh,
+                                     root=base, installer_sha=installer["sha256"])
     sources = {name: _regular(base, relative) for name, relative in required.items()}
     if LLAMA_RECEIPT in sources:
         receipt = sources.pop(LLAMA_RECEIPT).read_bytes()
@@ -613,7 +689,8 @@ def verify_evidence(directory: Path) -> dict:
     installed = _json(evidence / "native-installer-smoke.json")
     standard = _standard_contents(evidence / "standard-user-compatibility.zip")
     fresh = _standard_contents(_regular(evidence, FRESH_ARCHIVE)) if fresh_declaration(candidate, manifest["tag"]) else None
-    required, captures, icons = _required_files(candidate, manifest["tag"], app, installed, standard, fresh)
+    required, captures, icons = _required_files(candidate, manifest["tag"], app, installed, standard, fresh,
+                                                root=evidence, installer_sha=installer["sha256"])
     allowed = {"evidence/" + name for name in required}
     _require(set(files) in (allowed, allowed | {optional}), "Unexpected or missing evidence files")
     if icons:
@@ -623,13 +700,9 @@ def verify_evidence(directory: Path) -> dict:
             _passed_icon_report(report.get(name), f"{ICON_REPORT}/{name}")
         _require(candidate["iconResourcesReportSha256"] == files["evidence/" + ICON_REPORT]["sha256"],
                  "Candidate icon resource report checksum mismatch")
-    if captures["main"] is not None:
-        _require(captures["main"] == files["evidence/" + TASKBAR_SCREENSHOT]["sha256"],
-                 "Main-account taskbar capture checksum mismatch")
-    for name, digest in _startup_captures(app, manifest["tag"], "main").items():
+    for name, digest in captures.items():
         if digest is not None:
-            _require(files["evidence/" + name]["sha256"] == digest,
-                     f"Main-account startup capture checksum mismatch: {name}")
+            _require(files["evidence/" + name]["sha256"] == digest, f"Main-account {name} capture checksum mismatch")
     expected_paths = set(files) | {"manifest.json", "README.md", "evidence"}
     actual_paths = set()
     for path in directory.rglob("*"):
@@ -680,6 +753,9 @@ def verify_evidence(directory: Path) -> dict:
     installer_path = f"build/desktop/electron/{installer['name']}"
     _require(sums.get(installer_path) == installer["sha256"], "Installer candidate checksum mismatch")
     for name, source_path in required.items():
+        if name.endswith(".png") and upgrade_baseline.dual_library(manifest["tag"][1:]):
+            with (evidence / name).open("rb") as image:
+                validate_png(image.read(9), name)
         if name not in {"windows-candidate.sha256", "standard-user-compatibility.zip", FRESH_ARCHIVE, "release-verification.json"}:
             _require(sums.get("build/desktop/" + source_path) == files["evidence/" + name]["sha256"],
                      f"Original artifact checksum mismatch: {name}")

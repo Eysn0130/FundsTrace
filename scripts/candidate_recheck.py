@@ -15,12 +15,14 @@ import subprocess
 import zipfile
 
 if __package__:
+    from . import release_evidence
     from .release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from .upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
                                    lifecycle_identity, lifecycle_reader, require_true, same_identity,
                                    valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
                                    validate_packaged_backend, validate_production_download, validate_upgrade_account)
 else:
+    import release_evidence
     from release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
     from upgrade_baseline import (FORMAT_CHECKS, dual_library, format_backend, load_baseline, passed_report,
                                   lifecycle_identity, lifecycle_reader, require_true, same_identity,
@@ -39,6 +41,10 @@ CURRENT_RECEIPT_FILES = {
 } | {prefix + name for prefix in ("", "standard-user/", "fresh-standard-user/") for name in (
     "native-installer-smoke.json", "native-installed-app-smoke.json", "native-import-recovery-smoke.json",
 )}
+CURRENT_SCREENSHOTS = {
+    prefix + name for prefix in ("", "standard-user/", "fresh-standard-user/")
+    for name in (*release_evidence.APP_SCREENSHOTS, *release_evidence.STARTUP_RENDERER_SCREENSHOTS.values())
+}
 
 
 def require(condition, message):
@@ -256,13 +262,17 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline, *, ori
             require(PREFIX + name in actual and candidate.get(key) == sums[PREFIX + name],
                     f"Original candidate report digest differs: {name}")
         validate_packaged_backend(candidate, read_report(base, "native-backend-smoke.json"))
+        application = release_evidence.validate_candidate_icons(
+            candidate, read_report(base, release_evidence.ICON_REPORT), sums, target_sha256)
         require(isinstance(origin, dict), "Missing selected lifecycle run")
         identity = lifecycle_identity(origin.get("sourceRun"), origin.get("sourceAttempt"),
                                       origin.get("sourceCommit"), target_sha256)
         verify_upgrade_reports(base, baseline, target_sha256, target_bytes,
-                               private_update=candidate.get("inAppUpdateFixture"), identity=identity)
+                               private_update=candidate.get("inAppUpdateFixture"), identity=identity,
+                               application_icon=application)
         result["formatBackend"] = format_backend(candidate, sums)
-        verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"], identity=identity)
+        verify_fresh_reports(base, baseline, target_sha256, target_bytes, backend=result["formatBackend"],
+                             identity=identity, application_icon=application)
     return result
 
 
@@ -309,7 +319,7 @@ def validate_receipt(value):
                                value.get(prefix + "Commit"), value.get("targetSha256"))
         require(type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1
                 and value.get("failedCheck") is None and CURRENT_RECEIPT_FILES <= reports.keys()
-                and all(reports[key]["bytes"] > 0 for key in CURRENT_RECEIPT_FILES),
+                and CURRENT_SCREENSHOTS <= reports.keys() and all(item["bytes"] > 0 for item in reports.values()),
                 "Incomplete recheck receipt")
     require(all(isinstance(value.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", value[key]) for key in
                 ("targetSha256", "originalManifestSha256", "originalChecksumsSha256", "nativeManifestSha256")) and
@@ -319,10 +329,19 @@ def validate_receipt(value):
     return value
 
 
+def verify_prepared_icons(prepared, installer_sha, application_sha):
+    # prepare-windows-installer.ps1 checks both PEs against this checkout's approved icon.
+    icon_sha = digest(Path(__file__).resolve().parents[1] / "desktop/assets/icon.ico")
+    release_evidence.validate_executable_icon(prepared.get("installerIcon"), "installer", installer_sha, icon_sha)
+    release_evidence.validate_executable_icon(prepared.get("applicationIcon"), "application", application_sha, icon_sha)
+    require(same_identity(prepared["applicationIcon"]["frames"], prepared["installerIcon"]["frames"]),
+            "Prepared icon frames differ")
+    return prepared["applicationIcon"]
+
+
 def verify_preparation(root, receipt):
     """The verified unpack and both lifecycles must belong to this recheck run."""
-    require("preparation.json" in receipt["reports"], "Recheck preparation missing")
-    prepared = read_json(Path(root) / "preparation.json")
+    prepared = read_report(Path(root), "preparation.json")
     fields = ("schemaVersion", "status", "source", "rebuilt", "sourceRun", "sourceAttempt", "sourceCommit", "artifactId",
               "artifactName", "testRun", "testAttempt", "testCommit", "targetVersion", "targetSha256", "targetBytes",
               "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")
@@ -330,8 +349,13 @@ def verify_preparation(root, receipt):
             and all(same_identity(prepared.get(k), receipt[k]) for k in fields),
             "Recheck preparation differs from source or run")
     candidate = read_json(Path(receipt["evidenceRoot"]) / "windows-candidate.json")
-    require(prepared.get("extractedApplicationSha256") == records(candidate)[PAYLOAD + "FundsTrace.exe"]["sha256"],
+    application_sha = records(candidate)[PAYLOAD + "FundsTrace.exe"]["sha256"]
+    require(prepared.get("extractedApplicationSha256") == application_sha,
             "Recheck preparation differs from original application")
+    verify_prepared_icons(prepared, receipt["targetSha256"], application_sha)
+    original = read_report(Path(receipt["evidenceRoot"]), release_evidence.ICON_REPORT)
+    require(all(same_identity(prepared[key + "Icon"], original[key]) for key in ("application", "installer")),
+            "Recheck icon reports differ from original application or installer")
 
 
 def read_report(folder, name):
@@ -383,13 +407,37 @@ def verify_production_update(read, installer):
             cycle.get("cacheInitiallyEmpty") is True and cycle.get("downloadedInstallerIntegrityVerified") is True and
             isinstance(cycle.get("installerSha512"), str) and re.fullmatch(r"[A-Za-z0-9+/]{86}==", cycle["installerSha512"]),
             "Production update identity differs")
+    phases = []
     if dual_library(installer["currentVersion"]):
         validate_production_download(update)
-    return cycle["installerSha512"]
+        phases = ["available", "ready"]
+        if cycle["downloadProgressObserved"]:
+            phases.append("downloading")
+        if len(cycle["downloadAttempts"]) == 2:
+            phases.append("error")
+    return cycle["installerSha512"], {f"native-production-update.update-{phase}.png" for phase in phases}
+
+
+def verify_account_files(folder, installer, app, application_icon, *, private_update=False, production_images=()):
+    account = installer["lifecycle"]["accountRole"]
+    require(isinstance(application_icon, dict), "Missing unpacked application icon evidence")
+    release_evidence.validate_account_icons(app, installer, account, application_icon)
+    screenshots = release_evidence.account_screenshots(
+        app, "v" + installer["currentVersion"], account, private_update=private_update)
+    screenshots.update(dict.fromkeys(production_images))
+    actual = {file.name for file in folder.iterdir() if file.suffix.lower() == ".png"}
+    require(actual == screenshots.keys(), f"Missing or undeclared screenshots: {account}")
+    for name, expected in screenshots.items():
+        path = folder / name
+        require(path.is_file() and not path.is_symlink(), f"Invalid screenshot file: {account}/{name}")
+        with path.open("rb") as image:
+            release_evidence.validate_png(image.read(9), name)
+        if expected is not None:
+            require(digest(path) == expected, f"Screenshot checksum differs: {account}/{name}")
 
 
 def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False, production_update=False,
-                           published_commit=None, identity=None):
+                           published_commit=None, identity=None, application_icon=None):
     """Read both accounts for a known journey. Rechecks never replay the original update fixture."""
     root = Path(root)
     version = baseline["targetVersion"]
@@ -408,6 +456,7 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
                 same_identity(inputs.get("upgradeBaseline"), baseline),
                 "Published upgrade inputs differ")
         if dual_library(version):
+            application_icon = verify_prepared_icons(inputs, sha256, inputs.get("extractedApplicationSha256"))
             expected_run = lifecycle_identity(inputs.get("testRun"), inputs.get("testAttempt"),
                                               inputs.get("testCommit"), sha256)
             if published_commit is not None or identity is not None:
@@ -438,11 +487,16 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
         verify_optional_close(folder, read)
         if private_update:
             update_digests.add(app["updateCycle"]["installerSha256"])
+        production_images = ()
         if production_update:
-            update_digests.add(verify_production_update(read, installer))
+            update_sha, production_images = verify_production_update(read, installer)
+            update_digests.add(update_sha)
         else:
             require(not (folder / "native-production-update.json").exists() and
                     not (folder / "native-prior-presentation-baseline.json").exists(), "Unexpected production update report")
+        if dual_library(version):
+            verify_account_files(folder, installer, app, application_icon, private_update=private_update,
+                                 production_images=production_images)
     require(len(update_digests) <= 1, "Update installer differs between accounts")
     if published_commit is not None and production_update:
         require(update_digests == {expected}, "Production update digest differs from frozen installer")
@@ -471,11 +525,13 @@ def collect_reports(report_root, source):
     require(required <= set(reports), "Recheck lifecycle reports missing")
     version, baseline = source["targetVersion"], source["upgradeBaseline"]
     require(baseline.get("targetVersion") == version, "Recheck version differs from upgrade pair")
-    identity = None
+    identity = application_icon = None
     if dual_library(version):
         identity = lifecycle_identity(source.get("testRun"), source.get("testAttempt"),
                                       source.get("testCommit"), source["targetSha256"])
-        verify_upgrade_reports(report_root, baseline, source["targetSha256"], source["targetBytes"], identity=identity)
+        application_icon = read_report(Path(source["evidenceRoot"]), release_evidence.ICON_REPORT)["application"]
+        verify_upgrade_reports(report_root, baseline, source["targetSha256"], source["targetBytes"],
+                               identity=identity, application_icon=application_icon)
     else:
         for prefix in ("", "standard-user/"):
             installer = read_json(report_root / (prefix + "native-installer-smoke.json"))
@@ -485,17 +541,19 @@ def collect_reports(report_root, source):
                                 "compatibility.json", current=False)
         require(wrapper["checks"].get("cleanup") is True, "User cleanup incomplete")
     verify_fresh_reports(report_root, baseline, source["targetSha256"], source["targetBytes"],
-                         backend=source.get("formatBackend"), identity=identity)
+                         backend=source.get("formatBackend"), identity=identity, application_icon=application_icon)
     return reports
 
 
-def verify_fresh_reports(report_root, baseline, sha256, size, *, backend, identity):
+def verify_fresh_reports(report_root, baseline, sha256, size, *, backend, identity, application_icon):
     folder = report_root / "fresh-standard-user"
     read = partial(read_report, folder)
     if dual_library(baseline["targetVersion"]):
         read = lifecycle_reader(read, identity, "fresh-standard-user")
         verify_optional_close(folder, read)
-    validate_fresh_account(read, baseline, sha256, size, backend=backend)
+    result = validate_fresh_account(read, baseline, sha256, size, backend=backend)
+    if result is not None:
+        verify_account_files(folder, *result, application_icon)
 
 
 def gh_json(endpoint):
@@ -581,10 +639,9 @@ def main():
         value.update(schemaVersion=1, status="passed", testRun=args.test_run, testCommit=args.commit)
         if dual_library(value["targetVersion"]):
             value["testAttempt"] = args.test_attempt
+            verify_preparation(args.report_root, value)
         value["reports"] = collect_reports(args.report_root, value)
         validate_receipt(value)
-        if dual_library(value["targetVersion"]):
-            verify_preparation(args.report_root, value)
         write_json(args.output, value)
 
 

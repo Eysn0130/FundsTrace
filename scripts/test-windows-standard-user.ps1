@@ -218,5 +218,11 @@ try {
     $Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ReportDirectory 'compatibility.json') -Encoding utf8
 }
 if ($Failed) { exit 1 }
-if ($FreshInstallOnly) { Write-Host 'Standard-user fresh EXE, first normal empty GUI, current-seeded compatibility and uninstall retention passed on Windows Server.' }
-else { Write-Host 'Standard-user Unicode profile, program-isolated offline installed startup, upgrade and uninstall retention passed on Windows Server.' }
+$Journey = if ($FreshInstallOnly) {
+    'fresh EXE, first normal empty GUI and current-seeded compatibility'
+} elseif ($PublishedInAppUpdate) {
+    'official in-app update'
+} elseif ($NextInstaller) {
+    'upgrade and private update fixture'
+} else { 'overwrite upgrade' }
+Write-Host "Standard-user $Journey and uninstall retention passed on Windows Server ($($Report.limits.networkIsolation))."

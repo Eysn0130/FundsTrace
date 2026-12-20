@@ -12,7 +12,7 @@ import pytest
 from scripts import build_desktop_backend as builder
 from scripts import transfer_windows_candidate as transfer
 from test_candidate_recheck import (
-    CLOSE_FLAGS, FRESH_FAULTS, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
+    CLOSE_FLAGS, FRESH_FAULTS, ONLINE, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
 )
 from test_fresh_release_evidence import fresh_candidate
 from test_release_evidence import (
@@ -194,6 +194,7 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
             write_json(folder / "startup-close.json", helper)
 
     files, host, package = host_fixture(True, version="0.2.1", brand=True)
+    files["assets/icon.ico"] = (ROOT / "desktop/assets/icon.ico").read_bytes()
     files.update({name: name.encode() for name in SHELL_HOST_FILES})
     files["LICENSE"] = sources["LICENSE"]
     sources.update({"desktop/" + name: value for name, value in files.items() if name != "LICENSE"})
@@ -201,11 +202,6 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     sources["desktop/llama-runtime.json"] = LLAMA_PIN
     host["hostFiles"] = {name: sha(content) for name, content in files.items()}
     write_json(base / "packaged-host-resources.json", host)
-    icons = transfer.data(base / "native-icon-resources.json")
-    for key, digest in (("application", sha(artifact["payload"]["FundsTrace.exe"])), ("installer", artifact["sha"])):
-        icons[key].update(expectedIcoSha256=sha(files["assets/icon.ico"]), verifiedLanguageVariants=1,
-                          frames=[{"width": 32}], executableSha256=digest)
-    write_json(base / "native-icon-resources.json", icons)
 
     for folder in (base, base / "standard-user", base / "fresh-standard-user"):
         file = folder / "native-installer-smoke.json"
@@ -216,9 +212,12 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     if isinstance(fault, tuple):
         folder, name, *fields, wrong = fault
         path = base / folder / name
-        report = transfer.data(path)
-        change_report(report, ".".join(fields), wrong)
-        write_json(path, report)
+        if name.endswith(".png"):
+            path.unlink()
+        else:
+            report = transfer.data(path)
+            change_report(report, ".".join(fields), wrong)
+            write_json(path, report)
     original["checks"]["nativeIconResources"] = "passed"
     original.update(inAppUpdateFixture=private, iconResourcesReportSha256=transfer.digest(base / "native-icon-resources.json"),
                     standardUserCompatibilitySha256=transfer.digest(base / "standard-user/compatibility.json"),
@@ -269,6 +268,13 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
     None, "historical", "wrong-payload", "missing-from-both", "failed-standard-user", "failed-fresh-standard-user",
     "replayed-attempt",
     *UPGRADE_FAULTS, *FRESH_FAULTS,
+    *[(account, "native-installed-app.update-" + phase + ".png", None)
+      for account in ("", "standard-user") for phase in ("downloading", "ready")],
+    ("fresh-standard-user", "native-installed-app.taskbar.png", None),
+    ("standard-user", "compatibility.json", "limits.networkIsolation", ONLINE),
+    ("standard-user", "native-installed-app-smoke.json", "updateCycle.requests.manifest", 2),
+    ("", "native-installed-app-smoke.json", "updateCycle.requests.transferredBytes", 1),
+    ("standard-user", "native-installed-app-smoke.json", "updateFixtureDiagnostics", {"lastPhase": "error"}),
     ("", "native-backend-smoke.json", "checks", "syntheticCasePersistedAfterCrash", None),
     "bad-gate-standard-user", "bad-gate-fresh-standard-user", "changed-after-checksum",
     ("fresh-standard-user", "fresh-startup-smoke.json", "checks", "firstWorkspaceEntered", None),
