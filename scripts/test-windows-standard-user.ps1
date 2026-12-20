@@ -27,12 +27,19 @@ $ReportDirectory = [IO.Path]::GetFullPath($ReportDirectory)
 if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf) -or (Test-Path -LiteralPath $ReportDirectory)) {
     throw 'Require an existing installer and a new report directory.'
 }
+if ($env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z' -or
+    $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing standard-user run identity.' }
+$Role = if ($FreshInstallOnly) { 'fresh-standard-user' } else { 'standard-user' }
+$Binding = [ordered]@{
+    testRun = $env:GITHUB_RUN_ID; testAttempt = $env:GITHUB_RUN_ATTEMPT; testCommit = $env:GITHUB_SHA
+    accountRole = $Role; targetSha256 = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+}
 $RunId = [guid]::NewGuid().ToString('N')
 $AccountName = 'FT兼容' + $RunId.Substring(0, 10)
 $StageRoot = Join-Path $env:RUNNER_TEMP ('FundsTrace 普通用户 ' + $RunId)
 $LifecycleRoot = Join-Path $StageRoot '安装 生命周期'
 $InstallRoot = Join-Path $LifecycleRoot '应用 安装路径'
-$Report = [ordered]@{ schemaVersion = 1; status = 'running'; failedCheck = $null; checks = [ordered]@{};
+$Report = [ordered]@{ schemaVersion = 1; status = 'running'; failedCheck = $null; lifecycle = $Binding; checks = [ordered]@{};
     limits = @{ platform = 'Windows Server 2022'; windows10And11Interactive = $false;
         networkIsolation = 'installed Electron and backend outbound firewall block; loopback retained'; systemDpi = $false } }
 if ($FreshInstallOnly) { $Report.mode = 'fresh' }
@@ -96,23 +103,26 @@ try {
     if (-not $env:USERPROFILE.Contains('FT兼容') -or -not $env:APPDATA.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { throw 'Expected own Unicode profile.' }
     $env:TEMP = __STAGE__; $env:TMP = $env:TEMP
     $env:CI = 'true'; $env:GITHUB_ACTIONS = 'true'
+    # The disposable user's process need not inherit the runner's GitHub variables.
+    $Binding = __REPORT_BINDING__ | ConvertFrom-Json
+    $RunArguments = @{ TestRun = $Binding.testRun; TestAttempt = $Binding.testAttempt; TestCommit = $Binding.testCommit }
     [void](New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force)
     $CacheProbe = Join-Path $env:LOCALAPPDATA ('FundsTrace CI cache probe ' + [guid]::NewGuid().ToString('N'))
     try {
         [void](New-Item -ItemType Directory -Path $CacheProbe)
         [IO.File]::WriteAllText((Join-Path $CacheProbe 'synthetic.txt'), 'SYN cache write probe')
     } finally { if (Test-Path -LiteralPath $CacheProbe) { Remove-Item -LiteralPath $CacheProbe -Recurse -Force } }
-    @{ standardToken = $true; unicodeProfile = $true; ownAppData = $true; ownLocalAppData = $true;
+    @{ lifecycle = $Binding; standardToken = $true; unicodeProfile = $true; ownAppData = $true; ownLocalAppData = $true;
         localCacheBaseWritable = $true } | ConvertTo-Json | Set-Content -LiteralPath __ENV_REPORT__ -Encoding utf8
     $Result = 1
     try {
-        & __LIFECYCLE__ -InstallerPath __INSTALLER__ -ReportPath __REPORT__ -CiTemporaryRoot __LIFECYCLE_ROOT__ -PriorVersion __PRIOR_VERSION__ -NextInstaller __NEXT_INSTALLER__ -NextUnpacked __NEXT_UNPACKED__ -TrustedCertificateFixture __CERTIFICATE_FIXTURE__ -PublishedInAppUpdate:__PUBLISHED_UPDATE__ -FreshInstallOnly:__FRESH_INSTALL__
+        & __LIFECYCLE__ @RunArguments -InstallerPath __INSTALLER__ -ReportPath __REPORT__ -CiTemporaryRoot __LIFECYCLE_ROOT__ -PriorVersion __PRIOR_VERSION__ -NextInstaller __NEXT_INSTALLER__ -NextUnpacked __NEXT_UNPACKED__ -TrustedCertificateFixture __CERTIFICATE_FIXTURE__ -PublishedInAppUpdate:__PUBLISHED_UPDATE__ -FreshInstallOnly:__FRESH_INSTALL__
         $Result = $LASTEXITCODE
     } finally {
         # Installer-private temp files belong to this token. Clean them before
         # the parent removes this account, without widening their ACLs.
         Remove-Item -LiteralPath $env:TEMP -Recurse -Force
-        @{ standardToken = $true; unicodeProfile = $true; ownAppData = $true; ownLocalAppData = $true;
+        @{ lifecycle = $Binding; standardToken = $true; unicodeProfile = $true; ownAppData = $true; ownLocalAppData = $true;
             localCacheBaseWritable = $true; ownTemporaryRemoved = $true } | ConvertTo-Json | Set-Content -LiteralPath __ENV_REPORT__ -Encoding utf8
     }
     exit $Result
@@ -121,6 +131,7 @@ try {
     $Template = $Template.Replace('__PUBLISHED_UPDATE__', $(if ($PublishedInAppUpdate) { '$true' } else { '$false' }))
     $Template = $Template.Replace('__FRESH_INSTALL__', $(if ($FreshInstallOnly) { '$true' } else { '$false' }))
     $Replacements = @{
+        '__REPORT_BINDING__' = ($Binding | ConvertTo-Json -Compress)
         '__STAGE__' = $StageRoot; '__ENV_REPORT__' = (Join-Path $ReportDirectory 'standard-user-environment.json')
         '__LIFECYCLE__' = (Join-Path $PSScriptRoot 'test-windows-installer.ps1'); '__INSTALLER__' = $InstallerPath
         '__REPORT__' = (Join-Path $ReportDirectory 'native-installer-smoke.json'); '__LIFECYCLE_ROOT__' = $LifecycleRoot
@@ -140,6 +151,11 @@ try {
     foreach ($Name in @('standardToken', 'unicodeProfile', 'ownAppData', 'ownLocalAppData', 'localCacheBaseWritable', 'ownTemporaryRemoved')) { if ($Environment.$Name -ne $true) { throw 'Standard-user environment check failed.' } }
     $Lifecycle = Get-Content -Raw -LiteralPath (Join-Path $ReportDirectory 'native-installer-smoke.json') | ConvertFrom-Json
     if ($Lifecycle.status -cne 'passed') { throw 'Standard-user installation checks failed.' }
+    foreach ($Name in $Binding.Keys) {
+        if ($Environment.lifecycle.$Name -cne $Binding[$Name] -or $Lifecycle.lifecycle.$Name -cne $Binding[$Name]) {
+            throw 'Standard-user lifecycle run or candidate differs.'
+        }
+    }
     if ($FreshInstallOnly) {
         $Version = (Get-Content -Raw -LiteralPath (Join-Path $ProjectRoot 'desktop/package.json') | ConvertFrom-Json).version
         $InstallerSha256 = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -202,5 +218,11 @@ try {
     $Report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ReportDirectory 'compatibility.json') -Encoding utf8
 }
 if ($Failed) { exit 1 }
-if ($FreshInstallOnly) { Write-Host 'Standard-user fresh EXE, first normal empty GUI, current-seeded compatibility and uninstall retention passed on Windows Server.' }
-else { Write-Host 'Standard-user Unicode profile, program-isolated offline installed startup, upgrade and uninstall retention passed on Windows Server.' }
+$Journey = if ($FreshInstallOnly) {
+    'fresh EXE, first normal empty GUI and current-seeded compatibility'
+} elseif ($PublishedInAppUpdate) {
+    'official in-app update'
+} elseif ($NextInstaller) {
+    'upgrade and private update fixture'
+} else { 'overwrite upgrade' }
+Write-Host "Standard-user $Journey and uninstall retention passed on Windows Server ($($Report.limits.networkIsolation))."
