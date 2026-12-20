@@ -320,6 +320,125 @@ try{
       }else assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===4).length,1);
     }finally{finish.resolve();}
   });
+  for(const kind of ['stop then unbind','stop then resume','stop then remove','unbind before delivery',
+    'stop before delivery','unbind after delivery'])await scenario('claimed input '+kind,async()=>{
+    const first=generation,ticket=second();
+    const send2=text=>ask(text,null,randomUUID(),{ticket});
+    const returned=kind.startsWith('stop then');
+    const stopped=kind.startsWith('stop');
+    const delivered=kind==='unbind after delivery', resume=kind==='stop then resume';
+    const checkGrants=async expected=>{
+      // The sidecar receives Main's revoke over HTTP after the driver is idle.
+      for(let i=0;grants.size>expected.length&&i<100;i++)await new Promise(r=>setTimeout(r,5));
+      assert.deepEqual([...grants.keys()],expected);
+    };
+    const received=[],tails=[],ids=messages=>messages.filter(m=>m.source?.kind==='user').map(m=>m.id);
+    pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    await send2('hold');await pause.started.promise;
+    // Identical questions from distinct windows must retain independent identities.
+    await ask('ask same');await send2('ask same');
+    const [b,c]=agent.inbox.nextTurn, [grantB,grantC]=[...grants.keys()].slice(-2);
+    const hold=agent.session.deriveMessages().find(m=>m.source?.kind==='user').id;
+    let accepted,intercepted=false,cause;
+    const stopClaim=ctx.on('agent/inbox/claimed',({agent:owner,message})=>{
+      if(!returned||owner!==agent||message.id!==b.id||intercepted)return;
+      intercepted=true;
+      queueMicrotask(()=>{accepted=commands.cancel({sessionId:agent.id}).accepted;});
+    });
+    const stopStream=ctx.on('llm/stream',(request,next)=>{
+      if(returned||delivered||intercepted||ids(request.messages).at(-1)!==b.id)return next();
+      intercepted=true;
+      return (async function*(){
+        if(stopped)accepted=commands.cancel({sessionId:agent.id}).accepted;
+        else unbind();
+        await tick();
+        cause=request.signal.reason?.kind;
+        request.signal.throwIfAborted();
+        yield* next();
+      })();
+    });
+    const stopReceipt=ctx.on('llm-pi-ai/request-headers',(request,_,proceed)=>{
+      received.push(ids(request.messages));
+      const last=request.messages.at(-1);
+      if(last.role==='tool'&&JSON.stringify(last).includes(marker))tails.push(last.toolCallId);
+      return proceed();
+    });
+    try{
+      if(delivered)blocked={method:'tools/call',started:Promise.withResolvers(),resume:Promise.withResolvers()};
+      pause.resume.resolve();
+      if(delivered){
+        await blocked.started.promise;
+        unbind();await tick();blocked.resume.resolve();
+      }
+      const outcomes=await settled();
+      if(!returned&&!delivered)assert.equal(cause,stopped?'user':'hook');
+      if(stopped){
+        assert.equal(accepted,true);
+        assert.deepEqual(outcomes,['completed','user']);
+        assert.deepEqual(ids(agent.inbox.nextTurn),returned?[b.id,c.id]:[c.id]);
+        await checkGrants(returned?[grantB,grantC]:[grantC]);
+        assert.ok(!ctx.tools.getAll(agent).some(t=>t.name.startsWith(prefix)));
+        assert.ok(!(await ctx.skills.list({scope:agent})).some(s=>s.name==='case-database'));
+        if(kind==='stop then remove')await ask(null,{kind:'remove'});
+        else if(!resume){unbind();await tick();}
+        assert.deepEqual(ids(agent.inbox.nextTurn),resume?[b.id,c.id]:[c.id]);
+        await checkGrants(resume?[grantB,grantC]:[grantC]);
+        assert.deepEqual(received,[]);
+        await send2('continue');await settled();
+      }else assert.deepEqual(outcomes,['completed','hook','completed']);
+      const events=await agent.session.readEvents();
+      const original=events.filter(e=>e.type==='user/message'&&e.surfaceOp==='append').map(e=>e.data);
+      assert.deepEqual(original.filter(m=>m.id===b.id).map(m=>m.source.rpcId),
+        !returned||resume?[b.source.rpcId]:[]);
+      assert.equal(original.filter(m=>m.id===c.id).length,1);
+      const prior=resume||delivered?[hold,b.id]:[hold], withC=[...prior,c.id];
+      const expected=[...(resume?[prior,prior]:delivered?[prior]:[]),withC,withC];
+      if(stopped)expected.push([...withC,ids(original).at(-1)]);
+      assert.deepEqual(received,expected);
+      assert.deepEqual(ids(agent.session.deriveMessages()),expected.at(-1));
+      assert.deepEqual(requests,resume||delivered?[first,ticket]:[ticket]);
+      const calls=events.filter(e=>e.type==='assistant/message').flatMap(e=>
+        e.data.message.content.filter(b=>b.type==='tool-call').map(b=>b.id));
+      assert.equal(calls.length,requests.length);
+      assert.deepEqual(tails,delivered?calls.slice(1):calls);
+      assert.ok(observed.every(o=>o.tools===4&&o.skill));
+      assert.deepEqual(issues,[]);
+      assert.deepEqual(queuedTexts(),[]);
+      assert.ok(!ctx.tools.getAll(agent).some(t=>t.name.startsWith(prefix)));
+      if(kind==='unbind before delivery'){
+        const restored=await ctx.agents.create({sessionId:randomUUID(),seed:events,agentOptions:{provider,model}});
+        try{assert.deepEqual(ids(restored.agent.session.deriveMessages()),withC);}
+        finally{await restored.dispose();}
+      }
+    }finally{stopClaim();stopStream();stopReceipt();}
+  });
+  await scenario('undelivered input with reference',async()=>{
+    const ref=formatSessionReferenceMention({sessionId:agent.id,label:'synthetic'});
+    await ask(marker);await drain();
+    agent=await ctx.agentLoop.create(randomUUID(),{provider,model});bind();
+    const ticket=second();
+    observed.length=0;
+    const stop=ctx.on('llm/stream',(request,next)=>{
+      if(request.sessionId!==agent.id||!request.messages.some(m=>m.source.kind==='session-reference'))return next();
+      return (async function*(){
+        unbind();await tick();request.signal.throwIfAborted();
+        yield* next();
+      })();
+    });
+    try{
+      await ask('withheld '+ref);
+      assert.deepEqual(await settled(),['hook']);
+    }finally{stop();}
+    const events=await agent.session.readEvents();
+    const reference=events.find(e=>e.type==='user/message'&&e.data.source.kind==='session-reference');
+    assert.ok(JSON.stringify(reference?.data.content)?.includes(marker));
+    assert.deepEqual(observed,[]);
+    await ask('plain',null,randomUUID(),{ticket});await drain();
+    // No tool calls: the original local events alone must exclude raw log contribution.
+    assert.deepEqual(await other(agent.session),{log:false,delivered:true});
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(observed.map(o=>[o.users,o.marked]),[[['plain'],false],[['plain'],false]]);
+  });
   for(const kind of ['expired first','expired last','both valid','unregistered'])await scenario('mixed '+kind,async()=>{
     const ticket=second();
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};

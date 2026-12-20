@@ -1,5 +1,27 @@
 // Follow the canonical log across compaction, reopen and inherited prefixes.
 // DSH caches this fold by definition and applies just the new events.
+import {randomUUID} from 'node:crypto';
+
+const retired = 'fundstrace-canvas-withdrawn';
+// Keep the human transcript intact. DSH puts a prepared reference snapshot
+// immediately after its direct input, so retire it with that input only.
+export function retireInput(ctx, session, start) {
+  const nodes = session.surface.nodes;
+  const index = nodes.indexOf(start);
+  if (index < 0) return;
+  const next = nodes[index+1] === start+1 && session.eventAt(start+1);
+  const end = next?.type === 'user/message' && next.data.source.kind === 'session-reference' ? start+1 : start;
+  const seqs = end === start ? [start] : [start,end];
+  const meter = ctx.get('tokenMeter');
+  const changes = [];
+  if (meter) changes.push(['compaction/prune', {shadowedRange:{start,end}, shadowedSeqs:seqs,
+    shadowedTokenCount:seqs.reduce((n,seq) => n + meter.estimateMessage(session.eventAt(seq).data), 0)}]);
+  changes.push(['user/message', {role:'user', id:randomUUID(), source:{kind:retired},
+    content:[{type:'text',text:'本条提问未发送。'}]},
+    {surfaceOp:{op:'replace',startSeq:start,endSeq:end},sourceEventSeqs:seqs}]);
+  session.append(changes);
+}
+
 const query = block => block.name?.startsWith('mcp__fundstrace__case_db_') ||
   (block.name === 'run_code' && block.arguments?.includes('mcp__fundstrace__case_db_'));
 const withdrawn = '本次查证已失效，须重新核查。';
@@ -8,6 +30,7 @@ const history = {
   init:() => ({first:Infinity, references:[], calls:[], pending:[]}),
   apply(state, event) {
     const {type, data} = event;
+    if (type === 'user/message' && data.source.kind === retired) return {...state,omitLog:true};
     if (type === 'user/message' && data.source.kind === 'session-reference')
       return {...state, references:[...state.references, {seq:event.seq, source:data.source}]};
     if (type === 'assistant/message') {
@@ -58,7 +81,10 @@ export function protectHistory(ctx, {local, unavailable, current, verify}) {
     return false;
   }
   ctx.inject(['sessionLogDeepSeek'], scope => {
-    scope.sessionLogDeepSeek.registerExclusion(({sessionId}) => restricted(read(lookup(sessionId))));
+    scope.sessionLogDeepSeek.registerExclusion(({sessionId}) => {
+      const state = read(lookup(sessionId));
+      return state?.omitLog || restricted(state);
+    });
   });
 
   // An unanswered result belongs only to its originating turn. Replace its

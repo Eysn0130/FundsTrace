@@ -3,7 +3,7 @@
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {protectHistory} from './canvas-history.mjs';
+import {protectHistory, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
@@ -46,21 +46,26 @@ export async function apply(ctx) {
 }
 
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition}) {
-  const tasks = new Map(), sessions = new Map();
+  const tasks = new Map(), sessions = new Map(), awaitingRoute = new Map();
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
-  const queued = (agent, message) => [...tasks.values()].find(t =>
-    t.agent === agent && t.messageId === message.id && t.requestId === message.source.rpcId);
+  const matches = (task, message) => task.messageId === message.id && task.requestId === message.source.rpcId;
+  const queued = (agent, message) => [...tasks.values()].find(t => t.agent === agent && matches(t, message));
   let relay;
   const send = msg => { if (channel.connected) channel.send(msg, () => {}); };
   const current = task => tasks.get(task.id) === task && sessions.get(task.sessionId) === task;
+  function releaseStep(task) {
+    if (sessions.get(task.sessionId) === task) sessions.delete(task.sessionId);
+    for (const dispose of task.remove.splice(0)) dispose();
+    void task.scope?.dispose();
+    task.scope = task.turn = task.signal = undefined;
+    task.proposed = false;
+  }
   function end(task) {
     if (!task || !tasks.delete(task.id)) return;
-    if (sessions.get(task.sessionId) === task) sessions.delete(task.sessionId);
     for (const call of task.calls.values()) call.reject(unavailable());
     task.calls.clear();
-    for (const dispose of task.remove) dispose();
-    void task.scope?.dispose();
+    releaseStep(task);
     send({type:'ftdb.end', id:task.id});
   }
   function receive(message) {
@@ -78,7 +83,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.withdraw') {
       // Stop only the active investigation, including a retry already
       // prepared by the provider. Another window's queued inputs stay put.
-      const {agent, messageId} = task;
+      const {agent, messageId, turn} = task;
       const stop = current(task) && (!task.routed || task.calls.size || task.reads?.size);
       end(task);
       if (agent && !task.routed) {
@@ -94,7 +99,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         // DSH retains the first cancellation cause, including a user
         // stop accepted while an earlier tool result is still settling.
         const cause = {kind:'hook', reason:unavailable().message};
-        interrupted.set(agent.session, {agent, turn:task.turn, cause});
+        interrupted.set(agent.session, {agent, turn, cause});
         agent.cancel(cause, {keepInbox:true});
       }
     }
@@ -133,6 +138,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   // Only a newly admitted input can redeem an offer. Resuming a queued
   // message after rebind must not pick up a later offer with the same RPC id.
   ctx.on('agent/inbox/inserted', ({agent, message}) => {
+    if (queued(agent, message)) return;
     for (const task of tasks.values()) {
       if (task.sessionId === agent.session.id && task.requestId === message.source.rpcId && !task.messageId) {
         if (task.replaces && (!task.transferred || task.itemId !== message.id)) continue;
@@ -174,7 +180,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         description:'从本案流水按币种核对到原件和竞争观察。', content:guidance}));
     } catch { end(task); }
   });
-  ctx.on('agent/pre-step', ({agent, messages}, next) => {
+  ctx.on('agent/pre-step', ({agent, messages, signal}, next) => {
     const task = sessions.get(agent.session.id);
     const stale = withdrawn.get(agent);
     const later = [];
@@ -192,7 +198,10 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     // without another turn-stopping event.
     if (messages.length && !inputs.length) settleInbox(agent);
     if (inputs.length !== messages.length) messages.splice(0, messages.length, ...inputs);
-    if (task) task.proposed = false;
+    if (task) {
+      task.proposed = false;
+      task.signal = signal;
+    }
     return next();
   }, {prepend:true});
 
@@ -211,6 +220,13 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   ctx.on('agent/status', ({agent, status}) => {
     const {session} = agent;
     if (status !== 'idle') { interrupted.delete(session); return; }
+    // Session observers cannot append reentrantly. Publish the replacement
+    // here, before either a native wake or our hook resumes the queue.
+    const pending = awaitingRoute.get(session.id);
+    if (pending?.agent === agent) {
+      retireInput(ctx, session, pending.inputSeq);
+      awaitingRoute.delete(session.id);
+    }
     settleInbox(agent);
     withdrawn.delete(agent);
     const wake = interrupted.get(session);
@@ -245,6 +261,14 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (event.type === 'model/selection' && !local(event.data)) {
       for (const task of tasks.values()) if (task.sessionId === session.id) end(task);
     }
+    const task = sessions.get(session.id);
+    if (task && task.agent.session === session && !task.routed) {
+      if (event.type === 'step/start' && event.data.turn === task.turn) task.opened = true;
+      if (task.opened && event.type === 'user/message' && event.surfaceOp === 'append' && matches(task, event.data)) {
+        task.inputSeq = event.seq;
+        awaitingRoute.set(session.id, task);
+      }
+    }
     if (event.type !== 'turn/end') return;
     const {turn, reason} = event.data;
     const wake = interrupted.get(session);
@@ -254,10 +278,15 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         wake.confirmed = true;
       else interrupted.delete(session);
     }
-    const task = sessions.get(session.id);
-    if (task && task.turn === turn) end(task);
+    if (!task || task.agent.session !== session || task.turn !== turn) return;
+    // DSH restores an unopened claim to the head before turn/end. Detach
+    // its tools, keeping the same revocable registration and deadline.
+    if (!task.opened && !task.routed && task.agent.inbox.nextTurn.some(m => matches(task, m)))
+      releaseStep(task);
+    else end(task);
   });
   ctx.on('agent/disposed', ({agent}) => {
+    if (awaitingRoute.get(agent.session.id)?.agent === agent) awaitingRoute.delete(agent.session.id);
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);
   });
   // Check the effective pi-ai route on every model step. A saved provider name
@@ -265,12 +294,17 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
     const task = sessions.get(request.sessionId);
     if (local(request) && request.baseURL !== relay) { end(task); throw unavailable(); }
+    const pending = awaitingRoute.get(request.sessionId);
+    if (!request.purpose && pending && (pending !== task || task.signal?.aborted)) throw unavailable();
     if (task && !request.purpose) {
       if (!local(request) || request.baseURL !== task.address) { end(task); throw unavailable(); }
       if (!task.routed) {
+        const headers = next();
+        awaitingRoute.delete(request.sessionId);
         task.proposed = false;
         task.routed = true;
         send({type:'ftdb.claim', id:task.id, sessionId:request.sessionId, requestId:task.requestId, address:request.baseURL});
+        return headers;
       }
     }
     return next();
