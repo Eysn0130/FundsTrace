@@ -187,7 +187,11 @@ def _load(body, *, timeline=False):
     absolute = any(value is not None and value.tzinfo is not None for value in (body.start, body.end))
     comparable_scope = [row for row in graphable if getattr(body, "currency", None) is None or row["currency"] == body.currency]
     if absolute and not any(row.get("trade_time_utc") is not None for row in comparable_scope):
-        raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有显式时区依据，无法与UTC窗口比较；请按来源壁钟核对"})
+        # The time view also shows questions from unposted rows. Their
+        # clocks apply only to this view, never to path research or money.
+        from . import source_ledger
+        if not timeline or not source_ledger.has_zoned_question(body.case_id, body.canvas_id, body):
+            raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有显式时区依据，无法与UTC窗口比较；请按来源壁钟核对"})
     scope_rows, scope_funds = funds_projection.from_rows(body.case_id, graphable)
     canonical = graphable
     selected = []

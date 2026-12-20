@@ -320,6 +320,17 @@ def test_only_unposted_utc_question_can_be_selected_without_expanding_funds(clie
     assert graph["funds"]["observation_count"] == graph["transaction_count"] == 0
     time = client.post("/api/canvas/investigation/time", json={"case_id": case, **window}).raise_for_status().json()
     assert _dots(time) == _dots(graph) and time["transaction_count"] == 0 and not time["flows"]
+    visible = {"case_id": case, **limits, **window}
+    scoped = client.post("/api/canvas/investigation/time", json=visible).raise_for_status().json()
+    assert _dots(scoped) == _dots(graph)
+    assert not scoped["flows"] and scoped["transaction_count"] == 0
+    assert scoped["summary"]["selected_count"] == 0 and not scoped["summary"]["amount_totals"]
+    # An unposted direction question is not a money path and cannot
+    # lend its time basis to the opposite relation or another canvas.
+    path = {**visible, "start_account": "SYN-A", "end_account": "SYN-P10"}
+    assert client.post("/api/canvas/investigation/paths", json=path).status_code == 422
+    wrong = {**visible, "visible_edges": [{"source": "SYN-P10", "target": "SYN-A"}]}
+    assert client.post("/api/canvas/investigation/time", json=wrong).status_code == 422
     labels = _export_labels(client, case, graph, window=window)
     assert all("1 条记录收付方向未能认定" in note for note in labels)
     assert "UTC 绝对时刻" in labels[2]
@@ -329,6 +340,8 @@ def test_only_unposted_utc_question_can_be_selected_without_expanding_funds(clie
     empty = create_canvas(client, case, "SYN-empty")
     other = make_case("SYN-other")
     for cid, canvas in [(case, empty), (other, 0)]:
+        bad_scope = {**visible, "case_id": cid, "canvas_id": canvas}
+        assert client.post("/api/canvas/investigation/time", json=bad_scope).status_code == 422
         snapshot = {**_graph(client, cid, canvas), "edges": graph["edges"], "nodes": graph["nodes"]}
         assert all("收付方向未能认定" not in note for note in _export_labels(client, cid, snapshot, canvas=canvas))
     bad = client.post("/api/graph/view", json={"case_id": case, "canvas_id": empty, **limits, **window})
