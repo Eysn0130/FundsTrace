@@ -164,20 +164,37 @@ def test_exports_that_date_interest_a_day_apart_and_repeat_numbers_are_one_ledge
     assert legs == {"records": 2 * len(rows), "legs": len(rows), "held": 0}
 
 
-def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_case):
-    """The card's export leaves the serial off four rows and numbers two others in its own way. The
-    exports are one ledger with each of them taken once, and so each counts once."""
+@pytest.mark.parametrize("heading", ["交易流水号", "凭证号"])
+def test_postings_the_two_exports_do_not_write_alike_count_once(client, make_case, heading):
+    """Four omitted numbers and two different numbers on the same 240 movements.
+    The balance chain can support differing vouchers, never conflicting bank IDs."""
+    from test_ledger_fold_evidence import _check
+
     cid = make_case("identity two writings")
     rows = _busy(240)
     other = [(stamp, counter, side, amount, balance,
               "" if 10 <= position < 14 else f"SYN-K-{position}" if position in (20, 21) else number)
              for position, (stamp, counter, side, amount, balance, number) in enumerate(rows)]
-    register(client, cid, _book("acc.csv", "本方账号", ACCOUNT, rows))
-    register(client, cid, _book("card.csv", "本方卡号", CARD, other))
+    sources = []
+    for name, data in (_book("acc.csv", "本方账号", ACCOUNT, rows), _book("card.csv", "本方卡号", CARD, other)):
+        sources.append(register(client, cid, (name, data.replace("交易流水号".encode(), heading.encode()))))
     joined, held, legs = _read(cid)
     [row] = db.q_raw("select shared,detail from ledger_identity_pairs where case_id=?", [cid])
-    assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
-    assert legs == {"records": 480, "legs": 240, "held": 0}
+    assert row["shared"] == 234
+    if heading == "交易流水号":
+        assert joined == {} and held == {(CARD, ACCOUNT): "number_differs"}
+        assert legs == {"records": 0, "legs": 0, "held": 0}
+        canvas = _check(client, cid, 480, 480, "49326.00")
+        assert {ACCOUNT, CARD} <= canvas["marks"].keys()
+        review = client.get("/api/graph/possible-repeats", params={
+            "case_id": cid, "account": ACCOUNT, "other": CARD, "limit": 240}).raise_for_status().json()
+        assert review["total"] == 240
+        for position in (20, 21):
+            assert [[str(src["rows"][position + 2]["flow_id"])] for src in sources] in review["pairs"]
+    else:
+        assert len(joined) == 1 and held == {} and "twins=2 two_ways=4" in row["detail"]
+        assert legs == {"records": 480, "legs": 240, "held": 0}
+        _check(client, cid, 240, 480, "24663.00")
 
 
 def test_one_table_that_holds_the_ledger_under_both_numbers_states_each_posting_once(client, make_case):
