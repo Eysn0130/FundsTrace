@@ -516,9 +516,18 @@ def test_missing_pre_table_evidence_requires_the_frozen_reading(
     if registered:
         old["result_json"] = json.dumps({**json.loads(old["result_json"]), "table_summary": summary})
     request = json.loads(old["request_json"])
+    # The v37 request has no posting-order reader. An explicit invalid
+    # version must never be interpreted as that historical absence.
+    readings = request[imports.READINGS_KEY]
+    readings.pop("posting_order")
+    readings["bank_endpoints"] = 6
     request[check.KEY] = check.freeze(old, summary)
     old["request_json"] = json.dumps(request)
     assert check.matches(old, fresh) is equivalent
+    for unknown in (None, False, True, 0, 2, "1"):
+        readings["posting_order"] = unknown
+        assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
+    readings.pop("posting_order")
     request[check.KEY] = "0" * 64
     assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
 
@@ -543,3 +552,32 @@ def test_each_physical_posting_column_participates_in_the_seal(client, database,
         assert item["field"] == field
         altered["mapping_evidence"].remove(item)
         assert seal != check.freeze(bound, altered)
+
+
+@pytest.mark.parametrize("registered", [False, True], ids=["interrupted", "registered"])
+@pytest.mark.parametrize("sequence", [False, True])
+def test_replay_cannot_assume_a_new_posting_sequence_from_an_old_request(
+        client, database, make_case, monkeypatch, sequence, registered):
+    case = make_case()
+    rows = ledger(CLOSED).decode().splitlines()
+    if sequence:
+        rows = [row + "," + (str(n) if n else "记账顺序号") for n, row in enumerate(rows)]
+    view = preview(client, case, ("\n".join(rows) + "\n").encode())
+    assert view["automatic"]
+    if registered:
+        complete(client, case, view, ready=True)
+    else:
+        stop(client, case, view, monkeypatch)
+    old = session(database, view)
+    fresh = probe(old)
+    request = json.loads(old["request_json"])
+    readings = request[imports.READINGS_KEY]
+    readings.pop("posting_order")
+    assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
+    readings.update(bank_endpoints=6, amount_sign=11)
+    historical = dict(old, request_json=json.dumps(request))
+    assert check.matches(historical, fresh) is not sequence
+    if registered and sequence:
+        with pytest.raises(ServiceError) as stopped:
+            check.matches(historical, fresh, reread=True)
+        assert stopped.value.code == "posting_order_repreview"

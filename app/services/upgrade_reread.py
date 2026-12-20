@@ -1135,7 +1135,7 @@ def _prepare(case_id, old, replacing, budget):
                                            review_of=old["import_id"])
             new_id = preview["import_id"]
             preview = import_mapping_check.finish_probe(old, preview)
-        if not import_mapping_check.matches(old, preview):
+        if not import_mapping_check.matches(old, preview, reread=True):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         imports.share_original(old, new_id)
         evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}

@@ -6,6 +6,7 @@ import { linkAbortSignal } from '../panel/cancellation';
 const changes = { added: '新增', removed: '移除', changed: '内容变化', display: '显示信息变化', other: '其他变化' } as const;
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
+  posting_order_repreview: '记账顺序的原件依据有变化，已保留原批次。请重新预览后确认',
   reread_held_at_write: '写入时出现预览时没有的待核行',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };

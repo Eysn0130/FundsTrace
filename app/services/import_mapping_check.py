@@ -91,10 +91,47 @@ def finish_probe(old, preview):
         del imports._redo_rules.binding
 
 
-def _previous(old, frozen, *, posting):
+class _OrderChanged(ValueError):
+    pass
+
+
+def _order_facts(plan):
+    """Only effective sequence evidence, never a new note or policy label."""
+    from app import event_resolution
+
+    facts = []
+    for record in plan.get("records", ()):
+        value = (record.get("details") or {}).get(event_resolution.LEDGER_FIELD)
+        if not value:
+            continue
+        note = json.loads(value)
+        cells = tuple((column, number) for column, number in note.get("posting_cells", ()) if number)
+        if note["posting_order"] or cells:
+            facts.append((record["member_path"], record["source_row"], note["posting_scope"],
+                          note["posting_order"], cells))
+    return sorted(facts)
+
+
+def _previous(old, frozen, *, posting, new, ready):
     """Recompute from this registration's receipt or a verified replay of its frozen request."""
     from . import imports
 
+    readings = frozen.get(imports.READINGS_KEY)
+    if not isinstance(readings, dict):
+        return None
+    # Generation 38 introduced posting order alongside amount v12 and
+    # endpoints v7. Missing is historical only under the earlier readers.
+    absent = table_import.ORDER_KEY not in readings
+    if absent:
+        amount = readings.get(table_amount_sign.RECEIPT_KEY)
+        endpoints = readings.get(table_import.BANK_ENDPOINT_KEY, 1)
+        if not (type(amount) is int and 1 <= amount <= 11
+                and type(endpoints) is int and 1 <= endpoints <= 6):
+            return None
+    else:
+        order = readings[table_import.ORDER_KEY]
+        if type(order) is not int or order != table_import.ORDER_VERSION:
+            return None
     summary = None
     if old["stage"] == "done":
         receipt = json.loads(old["result_json"])
@@ -102,7 +139,7 @@ def _previous(old, frozen, *, posting):
                 or receipt["table_summary"]["profile"] != frozen["_table_profile"]):
             return None
         summary = receipt["table_summary"]
-        if not posting or posting_bindings(summary):
+        if not absent and (not posting or posting_bindings(summary)):
             previous = freeze(old, summary)
             return previous if frozen.get(KEY, previous) == previous else None
     elif old["stage"] not in ("parsing", "importing") or old["result_json"] is not None:
@@ -113,11 +150,9 @@ def _previous(old, frozen, *, posting):
     # snapshot and frozen parser options, never a fresh upload as old evidence.
     # It cannot replay retired cell or balance readings. The endpoint gate
     # was absent before bank-endpoints-v1. Repeats apply only at binding.
-    readings = frozen[imports.READINGS_KEY]
-    if not isinstance(readings, dict):
-        return None
     for name, (version, _) in imports._READING_GATES.items():
         if (name == same_ledger_repeat.RECEIPT_KEY
+                or name == table_import.ORDER_KEY and absent
                 or name == table_import.BANK_ENDPOINT_KEY and name not in readings):
             continue
         saved = readings.get(name)
@@ -141,12 +176,21 @@ def _previous(old, frozen, *, posting):
             legacy = freeze(old, plan, legacy=True)
             if (frozen.get(KEY, legacy) != legacy or summary is not None and freeze(old, summary) != legacy):
                 return None
+        if absent:
+            # Reparse each side under its own verified reading. Order is
+            # record evidence, not a column in the public preview mapping.
+            current = import_column_values._plan(new, ready, imports._table_profile(new))
+            try:
+                if _order_facts(plan) != _order_facts(current[0].attrs["table_plan"]):
+                    raise _OrderChanged()
+            finally:
+                imports._close_staging(current)
         return previous
     finally:
         imports._close_staging(parsed)
 
 
-def matches(old, preview):
+def matches(old, preview, *, reread=False):
     """Check the final automatic probe before adopting it. Run outside the write lock."""
     from . import imports
 
@@ -185,7 +229,12 @@ def matches(old, preview):
         # digests against the actual bindings, not just against each other.
         if ready.get(KEY) != current:
             return False
-        previous = _previous(old, frozen, posting=bool(posting_bindings(preview["table_summary"])))
+        previous = _previous(old, frozen, posting=bool(posting_bindings(preview["table_summary"])),
+                             new=new, ready=ready)
         return previous == current
+    except _OrderChanged:
+        if reread:
+            raise ServiceError(409, "posting_order_repreview", "记账顺序的原件依据变化，请重新预览后确认") from None
+        return False
     except (KeyError, TypeError, ValueError, ServiceError):
         return False
