@@ -426,3 +426,21 @@ def test_incomplete_or_oversize_unit_never_reports_a_complete_read(client, make_
     text, receipt = tools[review.DRILL_TOOL].run({"handle": detail.split()[0]})
     assert "未查完" in text and receipt["numbers"] == {"refused": 1} and not receipt["cited"]
     case_database.release(cid)
+
+
+@pytest.mark.parametrize("path", ["schema", "refused", "select", "summary"])
+def test_database_messages_alone_never_authorize_a_mixed_hand_in(books, path):
+    from test_official_review_submit import GOOD, SUBMISSION, _mixed_turn, _submit
+
+    scope, _ = books
+    tools = _tools(scope)
+    steps = [calls("case_db_schema", {}, "schema")] if path != "refused" else []
+    if path in ("refused", "select"):
+        steps.append(calls("case_db_query", {"sql": "SELECT flow_no FROM ledger_rows"}, "query"))
+    if path == "summary":
+        steps.append(calls("case_db_summary", {"sql": "SELECT flow_no FROM ledger_rows", "by": "currency"}, "sum"))
+    reply, provider, seen = _review([*steps, _mixed_turn(), gate.says(GOOD)], (*tools.values(), _submit()),
+                                    answer_schema=investigate.submission_schema(SUBMISSION))
+    assert provider.last_review_tool_progress == (len(steps), len(steps))
+    assert reply is None and provider.official_review_receipt is None
+    assert len(seen) == len(steps) + 1 and provider.last_review_stage == "native_stream_rejected"

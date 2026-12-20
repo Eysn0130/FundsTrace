@@ -292,6 +292,21 @@ def test_no_refusal_line_carries_any_value_the_model_sent():
             assert sent not in refusal and sent not in json.dumps(provider.official_review_receipt), refusal
 
 
+def _original():
+    from app.services.decisions import evidence
+    from test_official_review_tools import _schema
+
+    ran = []
+
+    def read(_binding, args):
+        ran.append(args["target"])
+        return evidence.Finding("合成原格", {}, (("table.csv", 2, 1),), False)
+
+    tool = evidence.Tool(300, read, "读本题原格", _schema())
+    [lent] = investigate.as_review_tools({GROUP: tool}, {GROUP: tool.target_schema}, {})
+    return lent, ran
+
+
 def _mixed_turn(name=wire.SUBMIT, *, complete=True, call_id="call_2"):
     call = {"index": 0, "id": call_id, "type": "function",
             "function": {"name": "mcp__fundstrace__" + name, "arguments": json.dumps(GOOD)}}
@@ -301,7 +316,7 @@ def _mixed_turn(name=wire.SUBMIT, *, complete=True, call_id="call_2"):
 
 
 def test_mixed_hand_in_discards_both_parts_before_a_single_constrained_answer():
-    tool, ran = _tool()
+    tool, ran = _original()
     fresh = {"answer": "R2", "basis": ["R2"], "excluded": [], "confidence": .8}
     answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(fresh)], (tool, _submit()),
                                      answer_schema=investigate.submission_schema(SUBMISSION))
@@ -317,7 +332,7 @@ def test_mixed_hand_in_discards_both_parts_before_a_single_constrained_answer():
 
 @pytest.mark.parametrize("reply", [_mixed_turn(GROUP), _mixed_turn("other_tool"), _mixed_turn(complete=False)])
 def test_mixed_evidence_or_incomplete_turn_never_retries(reply):
-    tool, ran = _tool()
+    tool, ran = _original()
     answer, provider, seen = _review([calls(GROUP, "G1"), reply, gate.says(GOOD)], (tool, _submit()),
                                      answer_schema=investigate.submission_schema(SUBMISSION))
     assert answer is None and len(seen) == 2 and ran == ["G1"]
@@ -325,7 +340,7 @@ def test_mixed_evidence_or_incomplete_turn_never_retries(reply):
 
 
 def test_mixed_submission_then_invalid_text_is_not_retried_or_replaced_by_the_old_call():
-    tool, ran = _tool()
+    tool, ran = _original()
     bad = {"answer": "DEFER", "basis": [], "excluded": [], "confidence": .8}
     answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(bad), gate.says(GOOD)],
                                      (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
@@ -335,7 +350,7 @@ def test_mixed_submission_then_invalid_text_is_not_retried_or_replaced_by_the_ol
 
 @pytest.mark.parametrize("second", [_mixed_turn(call_id="call_3"), _text(json.dumps(GOOD))], ids=["mixed", "text"])
 def test_rejected_hand_in_cannot_buy_a_third_answer(second):
-    tool, ran = _tool()
+    tool, ran = _original()
     bad = {**GOOD, "basis": ["R0"]}
     answer, provider, seen = _review([calls(GROUP, "G1"), calls(wire.SUBMIT, bad, "call_2"),
                                       second, gate.says(GOOD)], (tool, _submit()),
@@ -368,7 +383,7 @@ def test_correction_starts_only_the_sse_envelope_before_the_new_answer(monkeypat
             raise ProviderError("synthetic grant withdrawn")
 
     monkeypatch.setattr(HTTPConnection, "getresponse", response)
-    tool, ran = _tool()
+    tool, ran = _original()
     fresh = {"answer": "R2", "basis": ["R2"], "excluded": [], "confidence": .8}
     with gate._model([calls(GROUP, "G1"), _mixed_turn(), gate.says(fresh)]) as (port, seen):
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, gate.Host(gate.Session.review), wire.CHAT)
@@ -397,3 +412,11 @@ def test_correction_starts_only_the_sse_envelope_before_the_new_answer(monkeypat
             assert provider.last_review_stage == "terminal_matched"
             assert "tools" not in seen[-1] and seen[-1]["messages"] == seen[-2]["messages"]
         assert headers.is_set() and ran == ["G1"]
+
+
+def test_a_successful_uncited_tool_result_cannot_buy_a_mixed_correction():
+    tool, ran = _tool()
+    answer, provider, seen = _review([calls(GROUP, "G1"), _mixed_turn(), gate.says(GOOD)],
+                                     (tool, _submit()), answer_schema=investigate.submission_schema(SUBMISSION))
+    assert answer is None and ran == ["G1"] and len(seen) == 2
+    assert provider.last_review_stage == "native_stream_rejected" and not provider.official_review_receipt

@@ -526,3 +526,28 @@ def test_low_confidence_blind_match_cannot_survive_an_unserved_investigation(cli
     assert direction_attempt(case)[:2] == ("failed", "investigation_interrupted")
     assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
     assert not db.q_raw("select 1 from flows where case_id=?", [case])
+
+
+def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, make_case, runtime, monkeypatch):
+    from test_decisions_import_queue import staged
+
+    provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("direction", .68)}, {"choice": "direction"})
+    runtime(provider)
+    cid = make_case()
+    view = preview(client, cid, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15)
+    monkeypatch.setattr(import_queue, "_plans", {})
+    monkeypatch.setattr(import_queue, "_skipped", {})
+    current = staged(client, cid, view).raise_for_status().json()
+    [offer] = current["decisions"]
+    assert offer["status"] == "suggested" and offer["gate"]["investigation_binding"]
+    # An older terminal vote on the same location retains its history
+    # without an investigation. The proposal alone cannot replace the receipt.
+    db.x("""update model_attempts set counts_json='{"review_asked":1,"blind_vote_matched":1}'
+            where case_id=? and position=?""", [cid, offer["position"]])
+    for _ in range(2):
+        history = staged(client, cid, view).raise_for_status().json()
+        assert [d["status"] for d in history["decisions"]] == ["superseded"]
+        [cell] = [q for q in history["questions"] if q.get("column") == 3]
+        assert (cell["state"], cell["reason_class"]) == ("undecided", "unfinished")
+    assert len(provider.prompts) == 2 and not db.q_raw("select 1 from flows")

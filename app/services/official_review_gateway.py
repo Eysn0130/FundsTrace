@@ -149,6 +149,7 @@ class _ReviewExchange:
         # verified follow-up sent to the model need no terminal proposal.
         self.tools_executed = 0
         self.tools_forwarded = 0
+        self.original_delivered = False
         self.mcp_methods = {}
         self.mcp_versions = []
         self.mcp_settled = None
@@ -206,6 +207,18 @@ class _ReviewExchange:
         with self._socket_guard:
             if not self.closed and self.tools_forwarded < self.tools_executed:
                 self.tools_forwarded += 1
+                # A successful MCP response can be a schema, a refusal or
+                # a lead. Use the current question's original-cell citations
+                # only once that exact text has reached the reviewer.
+                receipt = self.tool_receipt or {}
+                summary = receipt.get("summary") or {}
+                from .decisions.investigate import ReviewTool
+                if (self.call is not None and isinstance(self.product.get(self.call.name), ReviewTool)
+                        and summary.get("cited") and not summary.get("truncated")
+                        and isinstance(summary.get("numbers"), dict) and not summary["numbers"].get("refused")
+                        and summary.get("tool") == receipt.get("tool")
+                        and summary.get("finding_sha256") == receipt.get("result_sha256")):
+                    self.original_delivered = True
 
     def close(self):
         with self._socket_guard:
@@ -402,7 +415,7 @@ class _ReviewExchange:
             if (approved.get("tools") and self.answer_schema is not None and self.provider.answer_format == "json_schema"
                     and exc.stage in ("proposal_unparseable", "proposal_shape_invalid")):
                 return body, None
-            if (isinstance(exc, wire.MixedSubmission) and self.submit is not None and self.tools_forwarded
+            if (isinstance(exc, wire.MixedSubmission) and self.submit is not None and self.original_delivered
                     and approved.get("tools") and self.answer_schema is not None
                     and self.provider.answer_format == "json_schema"):
                 # A rejected hand-in gets the existing one tool-free final turn.

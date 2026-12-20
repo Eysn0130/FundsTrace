@@ -244,8 +244,56 @@ def _confirmation_valid(session, revision, position, staged):
                 and import_queue._field_shape(staged["field"], column, region, imports._table_profile(session)) == "fits")
 
 
+def investigated(session, revision, position, staged):
+    """A low or split first vote needs a matching investigation, even on a saved preview.
+
+    Only pending proposals pass here. Frozen user decisions, memory and
+    independent first agreements do not acquire or need a new review.
+    """
+    if staged.get("basis") != "model_header_choice" or staged.get("admission") != "confirm_required":
+        return True
+    first = staged.get("first") or ()
+    if (len(first) == 2 and len({answer.get("model") for answer in first}) == 2
+            and all(answer.get("choice") == staged["field"] and answer.get("confidence_bucket") in
+                    ("ge_0_95", "0_90_0_95", "0_75_0_90") for answer in first)):
+        return True
+    if not first and not staged.get("review"):
+        return False
+    scope = staged["scope"]
+    if scope["preview_revision"] != revision or session["sha256"] != scope["source_sha256"]:
+        return False
+    counts = staged["material_counts"]
+    if (not staged.get("review") or staged["review"].get("choice") != staged["field"]
+            or counts.get("review_terminal_matched") != 1 or counts.get("review_asked") != 1
+            or not counts.get("review_tools_forwarded")
+            or counts["review_tools_forwarded"] != counts.get("review_tools_executed")):
+        return False
+    # Late confirmations move to a replacement preview. Only its original
+    # active registration may carry the investigation of the old position.
+    if origin := staged.get("origin"):
+        if origin.get("position") != position:
+            return False
+        from .decisions import import_queue
+        original = import_queue._session_state(session["case_id"], origin["import_id"])
+        if not original or original["sha256"] != session["sha256"]:
+            return False
+        revision = import_queue._bound_revision(original)
+    if not revision or not position.startswith(revision[:12] + ":"):
+        return False
+    expected = {k: v for k, v in counts.items() if k != "sampled_rows"}
+    attempts = db.q_raw("""select binding_sha256,counts_json from model_attempts
+        where case_id=? and domain='import' and position=? and material_sha256=? and runtime_revision=?
+          and outcome='suggested' and gate_passed=true""",
+        [session["case_id"], position, staged["material_sha256"], staged["runtime_revision"]])
+    binding = staged["gate"].get("investigation_binding")
+    return any((binding == r["binding_sha256"] if binding else len(attempts) == 1)
+               and json.loads(r["counts_json"]) == expected for r in attempts)
+
+
 def suggestion(session, revision, position, staged):
     """Use the same eligibility for the visible action and the late batch."""
+    if not investigated(session, revision, position, staged):
+        return None
     if staged["field"] == "direction" and staged["basis"] != RULED:
         from .decisions import import_queue
 
@@ -273,6 +321,8 @@ def _staged(case_id, import_id, session, choice, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import._MODEL_COVERS:
         raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
+    if not investigated(session, revision, choice.receipt_id, staged):
+        raise ServiceError(422, "column_decision_unproven", "这项建议缺少完整复核，请重新预览核对")
     proof = staged.get("proof") or {}
     if (proof.get("kind") == import_agreement.SUMMARY_KIND or proof.get("version") == import_agreement.SUMMARY_VERSION
             or staged.get("gate", {}).get("threshold_basis") == "summary_column_holdout"):

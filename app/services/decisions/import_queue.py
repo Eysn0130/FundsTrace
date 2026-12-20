@@ -787,6 +787,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
                      "material_version": import_columns.COLUMN_VERSION},
         }
+        if decision.review is not None and not decision.gate.passed:
+            staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:
             staged["gate"]["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         if proof := decision.payload.get("summary_proof"):
@@ -1486,6 +1488,8 @@ def _progress(case_id, import_id, revision, ready, planned, queued, planning, de
         if issue:
             return {"planned": ready, "questions": [], "pending": 0}
     suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
+    missing = {row["position"] for row in decisions if row["status"] == "superseded"
+               and (row.get("agreement") or {}).get("reason") == "investigation_unserved"}
     found = registry.latest(case_id, DOMAIN, planned.values())
     shown = []
     for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
@@ -1499,6 +1503,8 @@ def _progress(case_id, import_id, revision, ready, planned, queued, planning, de
         elif position in suggestions:
             # A staged answer stands even where a later binding ended without one.
             cell["state"] = DECIDED
+        elif position in missing and outcome in ("adopted", "suggested"):
+            cell.update(state=UNDECIDED, reason="investigation_unserved", reason_class="unfinished")
         elif outcome in ("adopted", "suggested"):
             # Older versions called a staged suggestion adopted. The material
             # must still be present on this preview before showing a decision.
@@ -1576,6 +1582,8 @@ def _staged_for_display(case_id, import_id, revision):
     for row in rows:
         original = json.loads(row["decision_json"])
         current = import_column_decision.suggestion(session, revision, row["position"], original)
+        if current is None and not import_column_decision.investigated(session, revision, row["position"], original):
+            original["agreement"] = {"admitted": False, "reason": "investigation_unserved"}
         decisions.append({"position": row["position"], **(current or original),
                           "status": "suggested" if current else "superseded"})
     return decisions + import_column_decision.listed(request), None
