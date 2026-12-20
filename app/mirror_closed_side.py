@@ -49,8 +49,6 @@ elsewhere never excludes a candidate inside the horizon.
 The proof reads registered observations only. A caller that adopts a model's
 conclusion also rereads the original cells of the pair it publishes.
 """
-from bisect import bisect_left, bisect_right
-from collections import defaultdict
 from datetime import datetime, timedelta
 from hashlib import sha256
 import json
@@ -150,20 +148,24 @@ def _movements(case_id, bounds, pending):
     rows = db.q_raw(f"""with keys as materialized (
             select unnest(?::varchar[]) account, unnest(?::varchar[]) currency,
                    cast(unnest(?::varchar[]) as decimal(18,2)) amount,
-                   unnest(?::timestamp[]) low, unnest(?::timestamp[]) high)
-        select f.id, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
+                   unnest(?::timestamp[]) low, unnest(?::timestamp[]) high),
+        targets as (
+            select k.*,k.account spelling from keys k
+            union all select k.*,m.raw spelling from keys k join account_spelling_matches m using(account)
+            where m.case_id=?)
+        select f.id, k.account ledger, f.self_account, f.payer_account, f.payee_account, f.raw_payer_account, f.raw_payee_account,
             f.payer_name, f.payee_name, f.currency, f.amount, f.trade_time, f.trade_time_utc,
             case when f.trade_time_utc is null then 'unqualified' else 'utc' end basis
-        from {db.case_flows(case_id)} f join keys k on f.self_account=k.account and f.currency=k.currency
+        from {db.case_flows(case_id)} f join targets k on f.self_account=k.spelling and f.currency=k.currency
           and f.amount=k.amount and (f.trade_time is null or coalesce(f.trade_time_utc,f.trade_time)
               between cast(k.low as date) and k.high)
         where f.case_id=?""",
             [[key[0] for key in keys], [key[1] for key in keys], [str(key[2]) for key in keys],
-             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id])
+             [bounds[key][0] for key in keys], [bounds[key][1] for key in keys], case_id, case_id])
     dated = _precision(case_id, rows)
     for row in rows:
         start, end = mirror_pairs._reach(row, dated) if row["trade_time"] is not None else (datetime.min, datetime.max)
-        key = row["self_account"], row["currency"], row["amount"]
+        key = row["ledger"], row["currency"], row["amount"]
         for mover, peer, direction in (("payer", "payee", "out"), ("payee", "payer", "in")):
             if row[mover + "_account"] == row["self_account"]:
                 account = row[peer + "_account"]
@@ -172,7 +174,7 @@ def _movements(case_id, bounds, pending):
                 movements.setdefault(key, []).append(
                     (row["id"], row["basis"], start, end, direction, account, row[peer + "_name"]))
     for own in {key[0] for key in bounds}:
-        for unit, amount, rival in pending.rivals.get(balance_chain.account_key(own), ()):
+        for unit, amount, rival in pending.rivals_for(own):
             if not unit or amount is None or (own, unit, amount) in bounds:
                 movements.setdefault((own, unit, amount), []).append(rival)
     return movements
@@ -182,6 +184,7 @@ def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pe
     """Same movement, with the given peer or one that cannot be distinguished from it."""
     direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
     windows = _scan_windows(sample, low, high)
+    peer_key = account_keys.competition_key(peer)
     if snapshot is None:
         bounds = {}
         _include(bounds, sample, low, high)
@@ -195,7 +198,8 @@ def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pe
                 left, right = windows[basis]
                 if start > right or end < left or side in ("in", "out") and side != direction:
                     continue
-                if not (_written(account) and account != peer and not (name and name in names)):
+                if (not _written(account) or account_keys.competition_key(account) == peer_key
+                        or name and name in names):
                     found.add(key)
     return found
 
@@ -255,52 +259,21 @@ def _closures(case_id, groups, horizon, pending):
     if not spans:
         return {}, {}
     ledgers = {(own, currency) for own, currency, _, _ in spans}
-    timelines, intervals, undated, withheld, reach = balance_chain._movement_index(case_id, ledgers)
-
-    # A wall-clock slice can skip a row from a different offset, even past
-    # its nearest bookend. Check its coverage on both bases independently.
-    periods = defaultdict(list)
-    for (own, unit), (_, ledger) in timelines.items():
-        account = balance_chain.account_key(own)
-        for row in ledger:
-            low, high = reach(row)
-            start = mirror_pairs._clock(row)
-            periods[account, unit, row["trade_time_utc"] is not None].append(
-                (start, mirror_pairs._clamped(start, high - low)))
-    posted = mirror_pairs._movement_counts(periods)
-
-    def closes(span, members=None):
-        own, currency, start, end = span
-        key = own, currency
-        clocks, ledger = timelines.get(key, ([], []))
-        first, last = bisect_left(clocks, start), bisect_right(clocks, end)
-        if key in undated or first == last:
-            return False
-        sample = ledger[first]
-        offset = sample["trade_time"] - mirror_pairs._clock(sample)
-        window = (own, currency, sample["trade_time_utc"] is not None,
-                  mirror_pairs._clamped(start, -offset), mirror_pairs._clamped(end, -offset))
-        if pending(*window) or posted(*window) != last - first:
-            return False
-        if members is None:
-            if first == 0 or last == len(clocks):
-                return False
-            first, last = bisect_left(clocks, clocks[first - 1]), bisect_right(clocks, clocks[last])
-        rows = ledger[first:last]
-        return ((members is None or members.issubset(row["id"] for row in rows))
-                and not any(row["id"] in withheld for row in rows)
-                and balance_chain._chains_by_time(rows, [reach(row) for row in rows], balance_chain.TIE_ORDERS)
-                and not balance_chain._missing_movements(key, start, end, rows, intervals, ()))
-
-    closed = {span: closes(span) for span in spans}
+    closes, reach = balance_chain._window_checks(case_id, ledgers, pending=pending)
+    # The opposite book is already checked independently for rivals.
+    # A third book naming this side is independent evidence of a gap.
+    scopes = {(sides[own], sides[peer][0]) for _, sides in windows
+              for own, peer in (("payer", "payee"), ("payee", "payer"))}
+    closed = {(span, peer): closes(span, peer=peer) for span, peer in scopes}
     runs = {}
     for group, sides in windows:
-        if len(group.payers) != len(group.payees) or closed[sides["payer"]] == closed[sides["payee"]]:
+        payer, payee = sides["payer"], sides["payee"]
+        if len(group.payers) != len(group.payees) or closed[payer, payee[0]] == closed[payee, payer[0]]:
             continue
-        side = group.payees if closed[sides["payer"]] else group.payers
+        side = group.payees if closed[payer, payee[0]] else group.payers
         ids = frozenset(row["id"] for row in side)
         start, end = min(reach(row)[0] for row in side), max(reach(row)[1] for row in side)
-        runs[ids] = closes((side[0]["self_account"], side[0]["currency"], start, end), ids)
+        runs[ids] = closes((side[0]["self_account"], side[0]["currency"], start, end), members=ids)
     return closed, runs
 
 
@@ -453,7 +426,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
         span = spans[name]
-        if not closed[span]:
+        if not closed[span, peer]:
             continue
         numbers[name + "_closed"] = 1
         closed_sides += 1

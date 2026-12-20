@@ -43,6 +43,25 @@ def spelling_key(value):
     return key if key and _KEY.fullmatch(key) else None
 
 
+def competition_key(account):
+    """Recall possible rivals only. A spelling never establishes a ledger identity."""
+    return spelling_key(account) or account
+
+
+def competition_aliases(case_id):
+    """Direct original numbers by comparison key, without joining holders transitively."""
+    links = defaultdict(set)
+    for row in db.q_raw("""select own_account a,own_card b from flow_source_cards where case_id=?
+            union select account,card from mirror_card_aliases where case_id=?
+            union select ledger,member from ledger_identities where case_id=?
+            union select account,raw from account_partial_matches where case_id=?
+            union select account,raw_account from resolution_subject_aliases where case_id=?""", [case_id] * 5):
+        if row["a"] and row["b"]:
+            links[competition_key(row["a"])].add(row["b"])
+            links[competition_key(row["b"])].add(row["a"])
+    return links
+
+
 def _splits(value):
     """Where a spelling splits its number: the count of letters and digits before each separator."""
     places, count = set(), 0

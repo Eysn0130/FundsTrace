@@ -93,7 +93,76 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     return result
 
 
-def read(case_id, account, currency, start, end):
+def _competing_postings(stream, positions):
+    """Check the full run and the windows actually used by forward and reverse tracing."""
+    from . import balance_chain
+
+    if len(positions) < 3:
+        return False
+    if balance_chain.competing_order(stream, positions):
+        return True
+    # A later posting can join the time chain without joining a competing
+    # printed block. Keep each earlier credit/debit window as a veto. The
+    # first position witnesses its opening, including on reverse searches.
+    incoming = [stream[i][1].movements[0] > 0 for i in positions]
+    for credit in range(1, len(positions) - 1):
+        if not incoming[credit] or incoming[credit + 1]:
+            continue
+        last = credit + 1
+        while last + 1 < len(positions) and not incoming[last + 1]:
+            last += 1
+        if balance_chain.competing_order(stream, positions[credit - 1:last + 1]):
+            return True
+        first = credit
+        while first > 1 and incoming[first - 1]:
+            first -= 1
+        if (first != credit or last != credit + 1) and balance_chain.competing_order(
+                stream, positions[first - 1:credit + 2]):
+            return True
+    return False
+
+
+def disputed_order(case_id, rows):
+    """A second closing order vetoes a time-based allocation, even outside the visible slice.
+
+    Use the physical stream directly. Calling closed_rows_read here would ask
+    _time_reading to read this very ledger again. A missing link alone is no
+    counterexample. Each alternative needs the preceding balance and at least
+    two postings, all on the same book.
+    """
+    from . import balance_chain
+
+    ids = [int(row["id"]) for row in rows]
+    if len(ids) < 2 or sum(row.get("balance") is not None for row in rows) < 2:
+        return False
+    for _, stream, positions in balance_chain.trace_streams(case_id, ids):
+        ordered = [positions[key] for key in ids if key in positions]
+        entries = [stream[i][1] for i in ordered]
+        # A principal request can start at the credit itself. A preceding
+        # original is a witness only, never added to the principal interval.
+        if entries[0].clock:
+            basis, first, _ = entries[0].clock
+            prior = [(e.clock[1], i) for i, (row, e) in enumerate(stream)
+                     if row and e.clock and e.clock[0] == basis and e.clock[1] < first]
+            if prior:
+                stamp, i = max(prior)
+                if sum(t == stamp for t, _ in prior) == 1:
+                    ordered.insert(0, i)
+                    entries.insert(0, stream[i][1])
+        start = 0
+        for end in range(1, len(entries) + 1):
+            if end < len(entries):
+                a, b = entries[end - 1], entries[end]
+                if (a.clock[0] == b.clock[0] and a.clock[1] < b.clock[1]
+                        and balance_chain._closes(a, b) is not None):
+                    continue
+            if _competing_postings(stream, ordered[start:end]):
+                return True
+            start = end
+    return False
+
+
+def read(case_id, account, currency, start, end, *, local_proof=False):
     """Require a resolved accounting identity whenever typed evidence exists.
 
     A legacy explicit self-account without typed metadata can identify observed
@@ -102,6 +171,9 @@ def read(case_id, account, currency, start, end):
     to accounting ledgers merely by asserting complete coverage. Until uncertain
     own entries can be excluded by evidence, they conservatively block the same
     currency/interval, including when the selected account itself is resolved.
+
+    Only a local chain reader may narrow journal gaps to its proof span.
+    It verifies order itself. Principal requests always use the full guards.
     """
     if currency.strip().casefold() in UNKNOWN_CURRENCIES:
         return {"status": "unknown", "reasons": ["currency_evidence_unknown"], "rows": []}
@@ -212,7 +284,9 @@ def read(case_id, account, currency, start, end):
             on o.case_id=r.case_id and o.source_id=r.source_id
             where r.case_id=? and r.disposition in ('review','unresolved')
             and o.active is distinct from false limit 1""", [case_id]):
-        reasons.append("unresolved_source_records")
+        from . import ledger_navigation
+        if not local_proof or ledger_navigation.local_gap(case_id, account, currency, source_start, source_end):
+            reasons.append("unresolved_source_records")
     if db.q_raw("select 1 from event_members where case_id=? and status='conflict' limit 1", [case_id]):
         from . import event_resolution
         for offset in range(0,len(rows),4096):
@@ -229,6 +303,8 @@ def read(case_id, account, currency, start, end):
             row["amount"] = units(row["amount"])
         except (TypeError, ValueError):
             reasons.append("amount_evidence_unknown")
+    if not local_proof and not reasons and disputed_order(case_id, rows):
+        reasons.append("posting_order_unknown")
     return {"status": "unknown" if reasons else "ready", "reasons": sorted(set(reasons)), "rows": rows}
 
 

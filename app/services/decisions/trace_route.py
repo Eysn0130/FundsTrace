@@ -430,11 +430,10 @@ def _read(case_id, anchor_id, revision):
 
 
 def _outside_window(case_id, account, rows):
-    """Exclude only unposted records with one explicit, distant transaction day.
+    """Check from the prior balance through the next credit, including later rival debits.
 
-    Bound the prior balance through the next credit, not just the named
-    debits. Keep two adjacent days on either side for unknown time zones
-    and day-only precision. No assertion about the unresolved party is needed.
+    For unresolved identities keep the original-cell check with its two
+    adjacent days of safety on each side.
     """
     if any(row.get("trade_time_utc") is not None or not row["trade_time"] for row in rows):
         return False
@@ -447,11 +446,15 @@ def _outside_window(case_id, account, rows):
         [case_id, account, anchor["currency"], anchor["trade_time"]])
     boundary = ledger_navigation._ledger_records(case_id, account, anchor, "in", ">=",
                                                   transaction_time.clock(anchor), limit=1)
-    if prior["stamp"] and boundary:
-        low = prior["stamp"].date()
-        high = ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
-                                               ledger_navigation._minutes(case_id, boundary))[1].date()
-    from datetime import timedelta
+    from datetime import datetime, timedelta
+    if prior["stamp"]:
+        end = (ledger_navigation._clock_span(boundary[0], ledger_navigation._dated(case_id, boundary),
+                                             ledger_navigation._minutes(case_id, boundary))[1]
+               if boundary else datetime.max)
+        if not ledger_navigation.local_gap(case_id, account, anchor["currency"], prior["stamp"], end):
+            return True
+        if boundary:
+            low, high = prior["stamp"].date(), end.date()
     from ... import mirror_pairs
     from . import pending_clock
     if low is not None and high is not None:

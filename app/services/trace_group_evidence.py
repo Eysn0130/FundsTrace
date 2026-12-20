@@ -349,7 +349,8 @@ def evidence(account, incoming, outgoing, interval, *, retain_scope=False, prove
             or recorded[row["id"]][0] <= end and recorded[row["id"]][1] >= start)]
     metadata = interval["metadata"]
     date_order_unknown = uncertain_start or uncertain_end or principal_ledger.has_day_only_order_conflict(rows)
-    ordered = None if date_order_unknown else _ordered(rows, metadata, recorded)
+    disputed = "posting_order_unknown" in interval["reasons"]
+    ordered = None if date_order_unknown or disputed else _ordered(rows, metadata, recorded)
     positions = {row["id"]: index for index, row in enumerate(ordered or [])}
     source_ids = [str(row["id"]) for row in incoming]
     target_ids = [str(row["id"]) for row in outgoing]

@@ -1,10 +1,11 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
-from datetime import datetime, time, timedelta
+from collections import defaultdict
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 import operator
 
-from . import db, event_resolution, principal_ledger, time_precision, transaction_time
+from . import account_keys, db, event_resolution, principal_ledger, time_precision, transaction_time
 import re
 
 MAX_NEIGHBORS = 4096
@@ -469,6 +470,9 @@ def _proven(case_id, account, anchor, direction):
             return pending("window_empty")
         if _direction_contradicted(ledger, anchor, window):
             return pending("direction_contradicted", window)
+        own_rows = [row for row in [anchor, *window] if row.get("self_account") == account]
+        if principal_ledger.disputed_order(case_id, sorted(own_rows, key=transaction_time.clock)):
+            return {**pending("order_unknown", window), "_disputed_order": True}
         amount = money_decimal(anchor["amount"])
         amounts = [money_decimal(row["amount"]) for row in window]
         exact = [row for row, value in zip(window, amounts) if value == amount]
@@ -620,6 +624,27 @@ def group_competition(case_id, account, observations):
     return spans, list(_opposing_spans(case_id, timed, anchor.get("trade_time_utc") is not None)), unknown
 
 
+def competing_accounts(case_id):
+    """Posted candidates kept distinct by F15 or by a contested card binding.
+
+    These are direct edges only. Neither common names nor an overlap in
+    candidate sets establishes a new edge or puts a row in the own book.
+    """
+    links = defaultdict(set)
+    for row in db.q_raw("""select coalesce(s.account,m.raw) candidate,m.account
+            from account_spelling_matches m left join account_spellings s using(case_id,raw)
+            where m.case_id=?
+            union select s.account,m.account from account_partial_matches m
+                join account_partials s using(case_id,flow_id,raw) where m.case_id=?
+            union select card,unnest(accounts) from card_account_conflicts where case_id=?
+            union select member,ledger from ledger_identities where case_id=?""", [case_id] * 4):
+        a, b = row["candidate"], row["account"]
+        if a != b:
+            links[a].add(b)
+            links[b].add(a)
+    return links
+
+
 def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
     clock = transaction_time.sql_clock("f")
     # Records with no own column are another clock when the account keeps its own ledger (v21, T4).
@@ -632,10 +657,11 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
     # Share one narrow projection across the own-book and opposing-book
     # checks. An own or shown row can be a fold witness even when neither
     # endpoint names this account. Keep it regardless of time and currency.
-    return db.q_raw(f"""with related as materialized (
+    accounts = [account, *competing_accounts(case_id)[account]]
+    return db.q_raw(f"""with rivals as (select unnest(?::varchar[]) account), related as materialized (
             select id,self_account,payer_account,payee_account,currency,amount,trade_time,trade_time_utc
-            from effective_flows where case_id=? and (self_account=? or payer_account=? or payee_account=?
-                or id in (select unnest(?::bigint[])))),
+            from effective_flows where case_id=? and (self_account=? or payer_account in (select account from rivals)
+                or payee_account in (select account from rivals) or id in (select unnest(?::bigint[])))),
         own as (select id from related where self_account=? or coalesce(self_account,'')=''
             or id in (select unnest(?::bigint[]))),
         joined as (
@@ -646,12 +672,13 @@ def _other_ledger_rows(case_id, account, anchor, low, high, shown, amount):
             where m.case_id=? and m.status='confirmed' and o.status='confirmed' and o.flow_id in (select id from own))
         select f.id,f.trade_time_utc,cast({clock} as varchar) stamp from related f
         where (coalesce(f.self_account,'')<>'' and f.self_account<>?{bare})
-        and (f.payer_account=? or f.payee_account=?) and f.payer_account is distinct from f.payee_account
+        and (f.payer_account in (select account from rivals) or f.payee_account in (select account from rivals))
+        and f.payer_account is distinct from f.payee_account
         and f.currency=? and f.id not in (select flow_id from joined) and f.id not in (select unnest(?::bigint[])){' and f.amount=cast(? as decimal(18,2))' if amount is not None else ''}
         -- A coarse cut by date (two days' margin covers a whole day, a zone and the skew); the exact reading follows.
         and (f.trade_time is null or ((? is null or cast({clock} as date)>=cast(? as date))
              and (? is null or cast({clock} as date)<=cast(? as date))))""",
-        [case_id, account, account, account, shown, account, shown, case_id, case_id, account, account, account,
+        [accounts, case_id, account, shown, account, shown, case_id, case_id, account,
          anchor.get("currency") or "", shown, *([str(amount)] if amount is not None else []), *margins(low, high)])
 
 
@@ -660,20 +687,52 @@ def _keeps_ledger(case_id, account):
     return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
 
 
-def _unposted_competes(case_id, account, anchor, step, limits, amount):
+def ledger_numbers(case_id, accounts):
+    """Original number candidates of each ledger. A hit can veto, never identify a party.
+
+    Distinct spellings need not have joined as graph nodes. A card can also
+    belong to several ledgers. Retain every direct claim without joining
+    their holders transitively.
+    """
+    numbers = {account: {account} for account in accounts if account}
+    if not numbers:
+        return numbers
+    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account)
+            select distinct f.self_account account, f.raw_self_account raw, f.self_source_card card,
+                   f.self_card typed_card, f.self_source_account typed_account
+            from effective_flows f join wanted on f.self_account=wanted.account where f.case_id=?""",
+            [list(numbers), case_id]):
+        numbers[row["account"]].update(filter(None, row.values()))
+    candidates = account_keys.competition_aliases(case_id)
+    for values in numbers.values():
+        for value in tuple(values):
+            values.update(candidates.get(account_keys.competition_key(value), ()))
+    return numbers
+
+
+def _unposted_competes(case_id, account, anchor, step, limits, amount, *, local_proof=False):
     """Check intervening movements and rivals in one pass over the same physical rows as mirror proofs."""
     from . import balance_chain, mirror_unposted
 
     own = anchor.get("raw_self_account") if anchor.get("self_account") == account else None
     own = own or account
     digest = balance_chain.account_key(own)
+    numbers = ledger_numbers(case_id, [account])[account] | {own}
+    keys = {account_keys.competition_key(number) for number in numbers}
+    digests = {balance_chain.account_key(number) for number in numbers}
     currency, zoned = anchor["currency"], anchor.get("trade_time_utc") is not None
     for key, endpoints, raw, issues, value, record in mirror_unposted.journal_movements(case_id):
+        if local_proof and (issues & {"conflicting_field", "missing_identity"} or not key):
+            # Only a separate check of a remote original day can exclude
+            # a gap whose roles or own account are themselves unresolved.
+            return True
         if key and key[1] not in (currency, ""):
             continue
         local = key and key[0] == digest
-        if not local and not endpoints.intersection((own, account)):
-            continue
+        if not (key and key[0] in digests or keys.intersection(map(account_keys.competition_key, endpoints))):
+            if not local_proof or _separate_accounts(endpoints, raw, record):
+                continue
+            return True
         utc, first, last = mirror_unposted.reach(raw, issues, record)
         span = _on_basis(first, last, utc, zoned)
         if not local:
@@ -686,6 +745,42 @@ def _unposted_competes(case_id, account, anchor, step, limits, amount):
             if _overlap(span, limits):
                 return True
     return False
+
+
+def _separate_accounts(endpoints, raw, record):
+    from . import counterparty
+    own = raw.get("self_account") or record["own"]
+    peer = record["peer"] or (next(iter(record["peers"])) if len(record["peers"]) == 1 else None)
+    return (own != peer and all(counterparty.given(value) and not account_keys.unusable_identifier(value)
+                                and not account_keys.partial_number(value) for value in (own, peer, *endpoints)))
+
+
+def local_gap(case_id, account, currency, start, end):
+    """May an active waiting row affect this particular balance proof?
+
+    The registered identity, currency and clock belong to one source.
+    A package, altered upload or over-budget scan cannot clear a gap.
+    """
+    from .services import imports
+    from .services.cases import ServiceError
+    from .services.decisions import pending_clock
+
+    members = pending_clock._members(case_id)
+    if members is None:
+        return True
+    if not members:
+        return False
+    for source in {member["source_id"] for member in members}:
+        try:
+            stream, _ = imports.get_source_file(case_id, source)
+            stream.close()
+        except (ServiceError, OSError):
+            return True
+    zoned = start.tzinfo is not None
+    if zoned:
+        start, end = transaction_time.utc_bound(start), transaction_time.utc_bound(end)
+    anchor = {"currency": currency, "trade_time_utc": start if zoned else None}
+    return _unposted_competes(case_id, account, anchor, (start, end), (start, end), None, local_proof=True)
 
 
 def _untimed(case_id, account, currency, amount=None):
@@ -1104,6 +1199,9 @@ class _StepLedger:
         self.own.sort(key=lambda item: (item[0], item[1]["id"]))
         # An opposing row in a confirmed event or fold needs the complete SQL
         # membership check, including own records outside this account's endpoints.
+        if competing_accounts(case_id).get(account):
+            # The fast own-ledger probe did not select these other spellings.
+            return
         ids = [row["id"] for row in others]
         if not ids or not db.q_raw("""select 1 from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))
                 union all select 1 from event_members where case_id=? and status='confirmed'
@@ -1266,7 +1364,17 @@ def _proof(case_id, account, anchor, decision, direction):
         return unverified()
     rows, chain = balance_chain.closed_rows_read(case_id, account, currency, min(clocks.values()), max(clocks.values()))
     if rows is None:
-        return unverified()
+        return None if chain == "readings_disagree" else unverified()
+    # A physically consecutive chain can bypass the time reader. The
+    # amount match may stand, but a gap inside its balance witnesses
+    # still prevents certifying a share.
+    if chain == "posting":
+        if len(transaction_time.domains(rows)) != 1:
+            return unverified()
+        zone = timezone.utc if rows[0].get("trade_time_utc") is not None else None
+        stamps = [transaction_time.clock(row).replace(tzinfo=zone) for row in rows]
+        if local_gap(case_id, account, currency, min(stamps), max(stamps)):
+            return unverified()
     try:
         signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]
         balances = [principal_ledger.units(row["balance"]) for row in rows]
