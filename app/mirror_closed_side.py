@@ -51,8 +51,7 @@ conclusion also rereads the original cells of the pair it publishes.
 """
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import datetime, time, timedelta
-from decimal import Decimal
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 import re
@@ -142,67 +141,7 @@ def _include(bounds, sample, low, high):
         bounds[key] = min(first, start), max(last, end)
 
 
-def _journal_reach(record, data):
-    """Use the retained transaction clock, including rows with only a balance-chain digest."""
-    from .table_import import _time
-
-    raw = data.get("row") or {}
-    utc, wall = raw.get("trade_time_utc"), raw.get("trade_time")
-    if not raw and not record["time_evidence_limited"]:
-        clocks = {(item["utc"], item["wall_clock"]) for item in json.loads(record["time_evidence"] or "{}").get("values", ())
-                  if item["role"] in {"transaction", "unspecified"}}
-        if len(clocks) == 1:
-            utc, wall = clocks.pop()
-    stamp = datetime.fromisoformat(utc).replace(tzinfo=None) if utc else _time(wall) if wall else None
-    if stamp is None or "conflicting_time" in data.get("issues", ()):
-        return "unqualified", datetime.min, datetime.max
-    if not utc and stamp.time() == time.min:
-        end = datetime.combine(stamp.date(), time.max)
-    elif not stamp.second and not stamp.microsecond and not time_precision.writes_seconds(record, stamp=stamp):
-        end = mirror_pairs._clamped(stamp, mirror_pairs._MINUTE)
-    else:
-        end = stamp if stamp.microsecond else mirror_pairs._clamped(stamp, mirror_pairs._SECOND)
-    return "utc" if utc else "unqualified", stamp, end
-
-
-def _journal_competitors(case_id, bounds, movements):
-    """The ten-day scan also needs amount, direction and peer, unlike a balance gap."""
-    accounts = {balance_chain.account_key(own): own for own, _, _ in bounds}
-    with db.raw_rows("""select
-            json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
-            json_extract_string(r.details_json,'$.balance_chain_row') facts,
-            json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-            json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
-        from import_records r left join import_source_operations o
-          on o.case_id=r.case_id and o.source_id=r.source_id
-        where r.case_id=? and r.disposition in ('unresolved','review') and o.active is distinct from false""",
-            [case_id]) as records:
-        for index, record in enumerate(records):
-            data = json.loads(record["evidence"] or "{}")
-            raw = data.get("row") or {}
-            if raw:
-                own, unit, amount = raw["self_account"], raw["currency"], abs(Decimal(raw["amount"]))
-            else:
-                key, entry = balance_chain.pending_entry(record["facts"])
-                if not key or key[0] not in accounts:
-                    continue
-                own, unit = accounts[key[0]], key[1]
-                amount = entry.movements[0] if entry.movements else None
-            if "invalid_currency" in data.get("issues", ()):
-                unit = ""
-            if (own, unit, amount) not in bounds and unit and amount is not None:
-                continue
-            basis, start, end = _journal_reach(record, data)
-            direction = data.get("direction")
-            peer = "payee" if direction == "out" else "payer"
-            other = data.get("counterparty") or {}
-            account = raw.get(peer + "_account") or other.get("account")
-            name = raw.get(peer + "_name") or other.get("name")
-            movements.setdefault((own, unit, amount), []).append(
-                (("journal", index), basis, start, end, direction, account, name))
-
-
-def _movements(case_id, bounds):
+def _movements(case_id, bounds, pending):
     """Prefetch the union on comparison clocks, including the whole first day."""
     movements = {}
     if not bounds:
@@ -232,18 +171,21 @@ def _movements(case_id, bounds):
                     account = None
                 movements.setdefault(key, []).append(
                     (row["id"], row["basis"], start, end, direction, account, row[peer + "_name"]))
-    _journal_competitors(case_id, bounds, movements)
+    for own in {key[0] for key in bounds}:
+        for unit, amount, rival in pending.rivals.get(balance_chain.account_key(own), ()):
+            if not unit or amount is None or (own, unit, amount) in bounds:
+                movements.setdefault((own, unit, amount), []).append(rival)
     return movements
 
 
-def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None):
+def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pending=None):
     """Same movement, with the given peer or one that cannot be distinguished from it."""
     direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
     windows = _scan_windows(sample, low, high)
     if snapshot is None:
         bounds = {}
         _include(bounds, sample, low, high)
-        movements = _movements(case_id, bounds)
+        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id))
     else:
         movements = snapshot.movements
     found = set()
@@ -278,7 +220,7 @@ class Snapshot(NamedTuple):
     movements: dict
 
 
-def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
+def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
     """Read full competition once, independently of pending or selected membership.
 
     Use the exact per-ledger windows requested by the proof, including the shift
@@ -288,7 +230,10 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
     if any(str(group.case_id) != str(case_id) for group in groups):
         raise ValueError("Groups belong to another case")
     ids = sorted({int(key) for group in groups for key in group.rows})
-    closed, runs = _closures(case_id, groups, HORIZON)
+    pending = pending or mirror_pairs._unresolved_movements(case_id)
+    if str(pending.case_id) != str(case_id):
+        raise ValueError("Pending movements belong to another case")
+    closed, runs = _closures(case_id, groups, HORIZON, pending)
     if reversals is None:
         reversals = mirror_pairs._reversals(case_id)
     held = _held(case_id, ids)
@@ -299,10 +244,10 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None):
         windows = closure_spans(group, scan)
         for side, rows in (("payer", group.payers), ("payee", group.payees)):
             _include(bounds, rows[0], *windows[side][2:])
-    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds))
+    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds, pending))
 
 
-def _closures(case_id, groups, horizon):
+def _closures(case_id, groups, horizon, pending):
     """Both W5 and the shorter run use the same admissible balances and other-book checks.
     Only W5 needs a posting strictly beyond each end of the proof window."""
     windows = [(group, closure_spans(group, horizon)) for group in groups if group.payers and group.payees]
@@ -323,7 +268,6 @@ def _closures(case_id, groups, horizon):
             periods[account, unit, row["trade_time_utc"] is not None].append(
                 (start, mirror_pairs._clamped(start, high - low)))
     posted = mirror_pairs._movement_counts(periods)
-    pending = mirror_pairs._unresolved_movements(case_id)
 
     def closes(span, members=None):
         own, currency, start, end = span
@@ -499,10 +443,12 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
     alone, exceeded, closed_sides = {}, False, 0
     spans = closure_spans(group, horizon)
     windows = closure_spans(group, scan)
+    pending = None
     if snapshot is not None and horizon == HORIZON:
         closed, runs = snapshot.closed, snapshot.runs
     else:
-        closed, runs = _closures(case_id, [group], horizon)
+        pending = mirror_pairs._unresolved_movements(case_id)
+        closed, runs = _closures(case_id, [group], horizon, pending)
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
         # W5 with both ends: closed_by_time needs a record before the start and one after the end.
@@ -512,7 +458,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         numbers[name + "_closed"] = 1
         closed_sides += 1
         wide = windows[name][2:]
-        rivals = _competitors(case_id, own, peer, sample, *wide, names, snapshot) - {row["id"] for row in own_rows}
+        rivals = _competitors(case_id, own, peer, sample, *wide, names, snapshot, pending) - {row["id"] for row in own_rows}
         numbers[name + "_rivals"] = len(rivals)
         if rivals:
             continue
@@ -520,7 +466,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         # last record (or before its first), including one whose peer is blank.
         other = other_rows[0]
         opposite = windows["payer" if name == "payee" else "payee"][2:]
-        beyond = _competitors(case_id, peer, own, other, *opposite, names, snapshot) - {row["id"] for row in other_rows}
+        beyond = _competitors(case_id, peer, own, other, *opposite, names, snapshot, pending) - {row["id"] for row in other_rows}
         numbers[name + "_opposite_outside_group"] = len(beyond)
         if beyond or len(other_rows) > len(own_rows):
             exceeded = exceeded or len(other_rows) > len(own_rows)
