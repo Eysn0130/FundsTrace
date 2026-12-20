@@ -224,12 +224,15 @@ def decide(case_id, account, anchor, direction, *, canvas_id=None):
     the rule never takes its place silently."""
     judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
     if judgment is None:
-        decision = ledger_navigation.proven(case_id, account, anchor, direction)
+        # Keep the request on the selected observation. Both the amount
+        # window and the original-backed route must use the same posting.
+        posting = ledger_navigation.trace_anchor(case_id, account, anchor, direction)
+        decision = ledger_navigation.proven(case_id, account, posting, direction)
         if canvas_id is not None and direction == "target" and decision["status"] == "pending":
             from .decisions import trace_route
             receipt = route_receipt(case_id, canvas_id, anchor["id"], reread=True)
             if receipt is None:
-                receipt = trace_route.direct_destination(case_id, canvas_id, anchor, decision)
+                receipt = trace_route.direct_destination(case_id, canvas_id, posting, decision)
             if receipt:
                 return _with_route(decision, receipt)
         return decision
@@ -253,7 +256,14 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
         if receipt["policy"] == trace_route.POLICY:
             revision = analysis_snapshot.revision(case_id)
             if reread or receipt["analysis_revision"] != revision:
-                return trace_route.revalidate(case_id, anchor_id, revision, receipt)
+                # A mirror may have been separated or assigned to another
+                # posting since the receipt. Never follow a stored peer ID.
+                anchors = db.q_raw("""select id,self_account,payee_account,currency,amount from effective_flows
+                    where case_id=? and id=?""", [case_id, anchor_id])
+                if anchors:
+                    posting = ledger_navigation.trace_anchor(case_id, anchors[0]["payee_account"], anchors[0], "target")
+                    return trace_route.revalidate(case_id, posting["id"], revision, receipt)
+                return None
             return receipt
 
 
@@ -428,7 +438,8 @@ def _removed(case_id, canvas_id):
 def _barred(decision):
     """Evidence against drawing an automatic step stays visible on a tracked anchor."""
     return decision["status"] == "pending" and (
-        decision.get("note") == ledger_navigation.OTHER_LEDGER or decision["rule"] == "direction_contradicted")
+        decision.get("_unposted") or decision.get("note") == ledger_navigation.OTHER_LEDGER
+        or decision["rule"] == "direction_contradicted")
 
 
 def _auto_decision(case_id, decision, mains, removed):
@@ -830,7 +841,8 @@ def traced_steps(case_id, canvas_id, anchor_id):
         if (direction == "target" and not judgment and decision["status"] == "pending"
                 and requests[direction]["origin"] == "user"):
             from .decisions import trace_route
-            if bounds := trace_route.conditional_range(case_id, int(anchor_id), decision["rule"]):
+            posting = ledger_navigation.trace_anchor(case_id, account, rows[0], direction)
+            if bounds := trace_route.conditional_range(case_id, int(posting["id"]), decision["rule"]):
                 step.update(conditional_range=True, row_ids=bounds["row_ids"], proof=bounds["proof"])
         if decision["rule"] == "original_refuted":
             from . import trace_review
@@ -1142,13 +1154,19 @@ def _statement_accounts(case_id, batch_id):
               and (note := balance_chain.read_statement(row["statement_json"])) and note["meaning"] == "other"}
     if not scopes:
         return set()
-    # The statement names a raw account. Trace requests use the corresponding
-    # effective account, including for automatic steps and reverse traces.
+    return _ledger_accounts(case_id, scopes)
+
+
+def _ledger_accounts(case_id, scopes):
+    """Resolve raw ledger digests, including when the request names the opposite observation."""
+    from app import balance_chain
+    units = {currency for _, currency in scopes}
     books = db.q_raw("""select distinct raw_self_account,self_account,currency from effective_flows
-        where case_id=? and self_account<>'' and currency in (select unnest(?::varchar[]))""",
-        [case_id, sorted({currency for _, currency in scopes})])
+        where case_id=? and self_account<>'' and (? or currency in (select unnest(?::varchar[])))""",
+        [case_id, "" in units, sorted(units)])
     return {row["self_account"] for row in books
-            if (balance_chain.account_key(row["raw_self_account"]), row["currency"]) in scopes}
+            if (key := balance_chain.account_key(row["raw_self_account"]))
+            and ((key, row["currency"]) in scopes or (key, "") in scopes)}
 
 
 def _journal_changes(case_id, batch_id):
@@ -1162,11 +1180,16 @@ def _journal_changes(case_id, batch_id):
             and (r.disposition in ('unresolved','review','cancelled','duplicate')
                  or r.disposition='removed' and r.reason_code='flow_deleted') limit 1""", [case_id, batch_id]):
         return accounts
-    # An untimed posting can compete with any amount match of either
-    # endpoint, even when all the dated rows of this batch lie outside.
-    from app import balance_chain
-    for item in balance_chain.untimed_records(db.q_raw(balance_chain.BATCH_UNTIMED_SQL, [case_id, batch_id])):
-        accounts.update(item[role] for role in ("payer_account", "payee_account") if isinstance(item.get(role), str))
+    # Read this batch even on withdrawal. An unresolved posting may have
+    # only a raw ledger digest and no flow at all. Its active state is
+    # checked by the decision, never inferred from the batch's posted rows.
+    scopes = set()
+    for key, endpoints, *_ in ledger_navigation.journal_movements(case_id, batch_id=batch_id):
+        accounts.update(endpoints)
+        if key:
+            scopes.add(key)
+    if scopes:
+        accounts.update(_ledger_accounts(case_id, scopes))
     # Revisit retained steps (no drawn rows or pending reason) and their
     # still-open counterparts on a new or withdrawn source gap too.
     return accounts | {row["account"] for row in db.q_raw("""select distinct
@@ -1179,7 +1202,7 @@ def _journal_changes(case_id, batch_id):
                 p.reason in ('direction_contradicted','order_unknown')
                 or (t.direction='target' and t.origin='user' and (
                     t.route_receipt_json is not null or p.reason in ('no_exact_amount','reverse_ambiguous','several_exact_amounts')
-                    or (f.balance is not null and (p.reason='window_empty' or (p.reason is null and t.drawn_ids='[]'))))))""",
+                    or p.reason='window_empty' or (p.reason is null and t.drawn_ids='[]'))))""",
             [case_id])}
 
 
