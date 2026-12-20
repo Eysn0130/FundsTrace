@@ -17,6 +17,7 @@ const { seedsModelPreference, disableModelDownload } = require('./installed-mode
 const { HEIGHT: CAPTION_HEIGHT, titlebarTarget, createInstalledTitlebarProbe, runInstalledTitlebarJourney, safeTitlebarFailure,
   safeProtocolMethod, protocolError, safeInstalledFailure, createMainErrorMarkerProbe } = require('./installed-titlebar-journey.cjs');
 const { runInstalledGraphJourney, safeJourneyFailure } = require('./installed-graph-journey.cjs');
+const { workbenchCheckpoint } = require('./upgrade-data-smoke.cjs');
 const { createUpdateFixture, runInstalledUpdateJourney } = require('./installed-update-journey.cjs');
 const { runInstalledProductionUpdateJourney } = require('./installed-production-update-journey.cjs');
 const { runInstalledPresentationBaseline, resizePresentationWindow } = require('./installed-presentation-baseline.cjs');
@@ -661,6 +662,28 @@ async function evaluate(expression, target = page) {
   try {assert.ok(!result.exceptionDetails);}
   catch(error) {error.protocolMethod='Runtime.evaluate';throw error;}
   return result.result?.value;
+}
+// Read only through this renderer's normal same-origin GETs. Preserve the
+// CSV BOM as bytes, and keep all evidence out of the public smoke report.
+async function checkWorkbench(config, freeze) {
+  const fixture = path.join(path.dirname(config.installRoot), 'upgrade-fixture',
+    report.lifecycle.accountRole === 'fresh-standard-user' ? '' : 'current');
+  const data = path.join(process.env.APPDATA, 'FundsTrace', 'data-v2');
+  const context = `({caseId:String(state.caseId), canvasId:String(state.canvasId),
+    caseGeneration:state.caseGeneration, canvasGeneration:state.canvasGeneration, documentStart:performance.timeOrigin})`;
+  const binding = await evaluate(context);
+  const read = async endpoint => {
+    assert.match(endpoint, /^\/api\//);
+    const body = await evaluate(`(async () => {
+      if (location.origin !== ${JSON.stringify(page.origin)}) throw Error('WORKBENCH_ORIGIN');
+      const response = await fetch(${JSON.stringify(endpoint)}, { mode:'same-origin', redirect:'error', cache:'no-store' });
+      if (response.status !== 200) throw Error('WORKBENCH_READ');
+      return ${endpoint.endsWith('/file') ? 'Array.from(new Uint8Array(await response.arrayBuffer()))' : 'response.text()'};
+    })()`);
+    return new Response(Array.isArray(body) ? Uint8Array.from(body) : body);
+  };
+  await workbenchCheckpoint({read}, data, fixture, freeze ? binding : undefined);
+  assert.deepEqual(await evaluate(context), binding);
 }
 // Runtime inspects/layouts the DOM and reads the published update status. Product actions use actual CDP
 // pointer input; navigation uses existing links or Page.navigate where no link exists.
@@ -1424,6 +1447,8 @@ async function restorePresentationPreferences(snapshot) {
       await fs.writeFile(`${config.screenshot.slice(0, -4)}.graph.png`, bytes, { flag: 'wx' });
     }) : null,
   });
+  stage = 'installedWorkbenchSave';
+  await checkWorkbench(config, true);
   await check('installedReactWorkspaceOpened', async () => {
     const enteringCase=await evaluate(`document.querySelector('#caseSelect').value`);
     assert.ok(typeof enteringCase==='string'&&/^\d+$/.test(enteringCase));
@@ -1807,6 +1832,7 @@ async function restorePresentationPreferences(snapshot) {
         nativeRestore:restored.interaction,persistedNormalBoundsUnchanged:true,
         sidebarWidth:await evaluate(`document.querySelector('#left').getBoundingClientRect().width`),
         caption:await probe.checkBody(page,restored),sameUserRestart:true };
+      await checkWorkbench(config, false);
       const waitForRestartedBackendRelease = await observeInstalledBackend(config.installRoot, restarted, page.origin);
       await evaluate('window.close()', titlebarPage).catch(() => {});
       assert.deepEqual(await bounded(restarted.exited, 30000), {code:0,signal:null});

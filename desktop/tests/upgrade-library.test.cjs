@@ -347,6 +347,46 @@ test('reentering any seeded case by name must select the original ID even after 
   await assert.rejects(verifyCaseNames(ready, stored), { code:'ERR_ASSERTION' });
 });
 
+test('the installed renderer freezes the selected workbench before update and reads the same current fixture on reopen', async () => {
+  const app = (await fs.readFile(path.join(__dirname, 'installed-app-smoke.cjs'), 'utf8')).replaceAll('\r\n','\n');
+  const start = app.indexOf('async function checkWorkbench('), end = app.indexOf('\n}', start);
+  assert.ok(start > 0 && end > start);
+  const save = app.indexOf('await checkWorkbench(config, true)');
+  assert.ok(app.indexOf('await runInstalledGraphJourney(') < save && save < app.indexOf('await runInstalledUpdateJourney('));
+  assert.ok(app.indexOf('await checkWorkbench(config, false)') > app.indexOf('const restarted = boot('));
+  const origin = 'http://synthetic.invalid', root = path.resolve('temporary lifecycle');
+  for (const accountRole of ['main','standard-user','fresh-standard-user']) {
+    const state = {caseId:7, canvasId:4, caseGeneration:3, canvasGeneration:5};
+    const context = vm.createContext({state, location:{origin}, performance:{timeOrigin:40},
+      fetch:async (route, options) => {
+        assert.equal(options.mode, 'same-origin');
+        assert.equal(options.redirect, 'error');
+        if (route === '/api/v1/cases') return Response.json({items:[]});
+        if (route.endsWith('/file')) return new Response(fixtureCsv());
+        return new Response('', {status:409});
+      }});
+    const evaluate = expression => vm.runInContext(expression, context);
+    let freeze = true, switchBack = false;
+    const workbenchCheckpoint = async ({read}, data, fixture, binding) => {
+      assert.equal(data, path.join(root,'FundsTrace','data-v2'));
+      assert.equal(fixture, path.join(root,'upgrade-fixture', accountRole === 'fresh-standard-user' ? '' : 'current'));
+      assert.deepEqual(binding && [binding.caseId, binding.canvasId], freeze ? ['7','4'] : undefined);
+      assert.deepEqual(await (await read('/api/v1/cases')).json(), {items:[]});
+      assert.deepEqual(Buffer.from(await (await read('/api/v1/cases/7/sources/fixture/file')).arrayBuffer()), fixtureCsv());
+      await assert.rejects(read('/api/stale'), /WORKBENCH_READ/);
+      if (switchBack) state.caseGeneration++;
+    };
+    const run = vm.runInNewContext('(' + app.slice(start,end+2) + ')', {assert, path, Response,
+      report:{lifecycle:{accountRole}}, process:{env:{APPDATA:root}}, page:{origin}, evaluate, workbenchCheckpoint});
+    const config = {installRoot:path.join(root, 'app')};
+    await run(config, freeze);
+    freeze = false;
+    await run(config, freeze);
+    switchBack = true;
+    await assert.rejects(run(config, freeze), {code:'ERR_ASSERTION'});
+  }
+});
+
 test('public source readback follows the new IDs but requires each original record and physical CSV row', async t => {
   let answers;
   const ready = { origin:'http://synthetic.invalid', token:'synthetic' };
@@ -358,14 +398,28 @@ test('public source readback follows the new IDs but requires each original reco
   for (const [caseId, origin, isolated] of [['3','upload',false], ['4','upload',true], ['9','package',false]]) {
     const sourceId = caseId.repeat(32), sha256 = hash(fixtureCsv(isolated)), batchId = '53';
     const amounts = isolated ? ['777.77'] : ['9999999999999999.99','0.01','0.02','20.10','30.20'];
-    const rows = amounts.map((amount, i) => ({ id:String(7+i), case_id:caseId, batch_id:batchId,
-      trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), amount, balance:i ? null : '-0.01', currency:i<3?'CNY':'USD' }));
+    const rows = amounts.map((amount, i) => {
+      const from = 'ABC'[i % 3], to = 'BCA'[i % 3];
+      return { id:String(7+i), case_id:caseId, batch_id:batchId,
+        trade_no:isolated ? 'SYN-UP-OTHER' : 'SYN-UP-' + (i+1), trade_time:`2026-01-01 10:0${i}:00`,
+        payer_name:'合成兼容' + '甲乙丙'[i % 3], payer_account:'SYN-UP-' + from,
+        payee_name:'合成兼容' + '乙丙甲'[i % 3], payee_account:'SYN-UP-' + to,
+        summary:isolated ? 'SYN isolated only' : 'SYN prior compatibility leg ' + (i+1),
+        amount, balance:i ? null : '-0.01', currency:i<3?'CNY':'USD' };
+    });
     const base = ready.origin + '/api/v1/cases/' + caseId;
     const routes = rows.map(row => base + '/flows/' + row.id + '/sources');
     const profile = 'funds-trace-table-v69', filename = 'synthetic-prior-compatibility.csv';
     const member = { member_path:'table.csv', role:'table', sha256, size_bytes:fixtureCsv(isolated).length,
       encoding:'utf-8-sig', row_count:rows.length };
-    const details = i => ({ sheet:'', source_row:String(i+2) });
+    const details = i => ({ sheet:'', source_row:String(i+2),
+      source_field_evidence:JSON.stringify([{field:'trade_no', role:'trade_no', column:'交易流水号',
+        column_index:1, raw:rows[i].trade_no}]),
+      source_time_evidence:JSON.stringify({policy:'source-time-roles-v1', ordinary_time_role:'transaction', values:[
+        {role:'transaction', column:'交易时间', column_index:2, raw:rows[i].trade_time,
+          wall_clock:rows[i].trade_time, basis:'source_wall_clock', offset:null, utc:null},
+      ]}),
+    });
     const run = async (change, changeReport, changeSession) => {
       answers = new Map(rows.map((row, i) => [routes[i], { case_id:caseId, flow_id:row.id, total:1,
         items:[{ source_id:sourceId, origin, source_available:origin==='upload', sha256, disposition:'imported',
@@ -389,9 +443,26 @@ test('public source readback follows the new IDs but requires each original reco
       }] : [] };
       changeSession?.(sessions, sessions.items[0]);
       answers.set(base + '/imports?import_id=' + sourceId, sessions);
-      return verifyFlowSources(ready, { caseId, rows }, origin, isolated);
+      return verifyFlowSources(ready, { caseId, rows }, origin, isolated ? 'isolated' : 'original');
     };
     assert.deepEqual(await run(), { caseId, sourceId, batchId, sha256 });
+    for (const [key, changes] of [
+      ['source_field_evidence', [{raw:isolated ? 'SYN-UP-1' : 'SYN-UP-OTHER'}, {field:'summary'}, {role:'summary'},
+        {column_index:2}, {column:'交易时间'}]],
+      ['source_time_evidence', [{raw:'2026-01-01 09:00:00'}, {wall_clock:'2026-01-01 09:00:00'},
+        {column_index:1}, {role:'posting'}, {column:'交易流水号'}]],
+    ]) {
+      for (const change of [...changes, null]) {
+        const corrupt = details => {
+          if (!change) return delete details[key];
+          const parsed = JSON.parse(details[key]);
+          Object.assign(Array.isArray(parsed) ? parsed[0] : parsed.values[0], change);
+          details[key] = JSON.stringify(parsed);
+        };
+        await assert.rejects(run((_, link) => corrupt(link.record_details)), {code:'ERR_ASSERTION'});
+        await assert.rejects(run(undefined, (_, record) => corrupt(record.details)), {code:'ERR_ASSERTION'});
+      }
+    }
     for (const change of [
       item => { item.total = 0; item.items = []; }, item => { item.case_id = '1'; },
       (_, link) => { link.source_row = 999; }, (_, link) => { link.member_row = link.source_row; },

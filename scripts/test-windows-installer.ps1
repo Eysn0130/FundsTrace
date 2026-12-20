@@ -1238,6 +1238,12 @@ public static class FundsTraceUpdateWindowState {
     }
     $AppHelper = $AppJson | ConvertFrom-Json
     if ($AppHelper.status -cne 'passed') { throw 'Installed application did not reach a usable workspace.' }
+    # The journey imports after the reinstall. Its checkpoint is mandatory
+    # before verifying the private update or comparing the closed database.
+    $CurrentSnapshot = Join-Path $CurrentFixture 'snapshot.json'
+    if (-not (Get-Content -Raw -LiteralPath $CurrentSnapshot | ConvertFrom-Json).workbench.value.caseId) {
+        throw 'Missing installed workbench checkpoint.'
+    }
     foreach ($Name in @('installedExecutableStarted', 'authenticatedWorkspaceLoaded', 'nodeSelectionModuleLoaded',
         'installedStartupAnimationAndBounds',
         'installedPersistentCaptionStartup', 'installedPersistentCaptionZoomReloadAndNativeControls',
@@ -1353,12 +1359,19 @@ def verify():
                  (select count(*) from batches where case_id=?)""", [empty, empty]).fetchone() == (0, 0))
         names = {name for _, name in cases}
         restored = []
+        workbench = []
         if sys.argv[2] == "prior":
             check("prior-cases", names == {"默认案件", "SYN prior installer lifecycle case",
                   "SYN prior compatibility populated case", "SYN prior compatibility isolated case"})
         else:
-            check("cases", "SYN prior installer lifecycle case" in names and
-                  (sys.argv[2] == "copy" or "SYN current installer lifecycle case" in names))
+            if sys.argv[2] == "current":
+                saved = fixture.get("workbench") or {}
+                check("workbench-checkpoint", saved.get("value") and saved.get("source"))
+                value, seed = saved["value"], saved["source"]
+                cid, name = int(value["caseId"]), "SYN current installer lifecycle case"
+                check("case-identity", [row for row in cases if row[0] == cid or row[1] == name] == [(cid, name)]
+                      and seed["caseId"] == value["caseId"])
+                workbench.append(value)
             restored = json.loads(Path(sys.argv[1]).with_name("restored.json").read_text(encoding="utf-8"))
             prefix = "SYN prior compatibility populated case(导入"
             actual = connection.execute("select id,name from cases where starts_with(name,?) order by id", [prefix]).fetchall()
@@ -1391,8 +1404,8 @@ def verify():
             content = original.read_bytes()
             check("original-bytes", hashlib.sha256(content).hexdigest() == sha256)
             return content
-        def registration(cid, source_id, batch_id, package, sha, size, count):
-            filename, profile = "synthetic-prior-compatibility.csv", "funds-trace-table-v69"
+        def registration(cid, source_id, batch_id, package, sha, size, count, filename):
+            profile = "funds-trace-table-v69"
             key = [cid, source_id]
             registered = connection.execute("""select origin,filename,sha256,size_bytes,row_kind,sheet,parser_version
                 from import_sources where case_id=? and source_id=?""", key).fetchall()
@@ -1418,7 +1431,9 @@ def verify():
         seeds = {item["caseId"]: item for item in fixture["sources"]}
         check("original-cases", len(fixture["sources"]) == 2 and
               set(seeds) == {fixture["original"]["caseId"], fixture["isolated"]["caseId"]})
-        for previous in (fixture["original"], fixture["isolated"], *restored):
+        if workbench:
+            seeds[workbench[0]["caseId"]] = fixture["workbench"]["source"]
+        for previous in (fixture["original"], fixture["isolated"], *restored, *workbench):
             cid = int(previous["caseId"])
             rows = [{key: wire(value, key) for key, value in zip(fields, row)} for row in connection.execute(
                 "select " + ",".join(fields) + " from flows where case_id=? order by trade_no", [cid]).fetchall()]
@@ -1439,9 +1454,17 @@ def verify():
             seed = seeds[fixture["original"]["caseId"] if package else previous["caseId"]]
             check("original-path", seed["relative"] == "uploads/" + seed["sourceId"] + ".csv")
             content = original_bytes(seed["sourceId"], seed["sha256"])
-            records = list(csv.reader(content.decode("utf-8-sig").splitlines()))[1:]
-            check("source-facts", [(row["trade_no"], row["amount"], row["balance"], row["currency"]) for row in rows] ==
-                  [(row[0], row[6], row[7] or None, row[8]) for row in records])
+            header, *records = csv.reader(content.decode("utf-8-sig").splitlines())
+            gui = previous in workbench
+            filename = "synthetic-installed-chain.csv" if gui else "synthetic-prior-compatibility.csv"
+            check("source-columns", header[:2] == ["交易流水号", "交易时间"])
+            if gui:
+                check("workbench-rows", [(row[0], row[6], row[7]) for row in records] == [
+                    ("SYN-INST-1", "12345678901234.01", "CNY"), ("SYN-INST-2", "0.02", "CNY"),
+                    ("SYN-INST-3", "345.67", "CNY")])
+            check("source-facts", [(row["trade_no"], row["trade_time"], row["payer_name"], row["payer_account"],
+                  row["payee_name"], row["payee_account"], row["amount"], row["balance"], row["currency"], row["summary"])
+                  for row in rows] == [(*row[:7], None if gui else row[7] or None, *row[-2:]) for row in records])
             linked = connection.execute("""
                 select f.trade_no, x.source_row, x.disposition, b.id, x.source_id
                 from flow_sources x left join flows f on x.case_id=f.case_id and x.flow_id=f.id
@@ -1457,21 +1480,33 @@ def verify():
             active = connection.execute("""select source_id,cast(batch_id as varchar) from import_source_operations
                 where case_id=? and active""", [cid]).fetchall()
             check("active-operation", active == [(active_id, batch_id)])
-            registration(cid, active_id, batch_id, package, seed["sha256"], len(content), len(records))
+            registration(cid, active_id, batch_id, package, seed["sha256"], len(content), len(records), filename)
             if not package and active_id != seed["sourceId"]:
                 original_bytes(active_id, seed["sha256"])
                 # P5 retires the old operation, but keeps its original upload and receipt.
                 registration(cid, seed["sourceId"], previous["rows"][0]["batch_id"], False,
-                             seed["sha256"], len(content), len(records))
+                             seed["sha256"], len(content), len(records), filename)
             journal = connection.execute("""select record_no,member_path,source_row,disposition,record_key,
-                json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row')
+                json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row'),details_json
                 from import_records where case_id=? and source_id=? order by record_no""", [cid, active_id]).fetchall()
             check("source-journal", len(journal) == len(records))
             for i, record in enumerate(journal, 1):
                 physical = i + 1
                 identity = json.dumps(["funds-trace-table-v5", "table.csv", seed["sha256"], physical], separators=(",", ":"))
-                check("source-journal", record == (i, "table.csv", physical, "imported",
+                check("source-journal", record[:-1] == (i, "table.csv", physical, "imported",
                       hashlib.sha256(identity.encode()).hexdigest(), "", str(physical)))
+                details = json.loads(record[-1])
+                number, time = records[i-1][:2]
+                excerpts = json.loads(details.get("source_field_evidence", "null"))
+                clock = json.loads(details.get("source_time_evidence", "null"))
+                check("source-fields", not details.get("source_field_evidence_limited") and
+                      excerpts == [dict(field="trade_no", role="trade_no", column=header[0], column_index=1, raw=number)]
+                      and type(excerpts[0]["column_index"]) is int)
+                check("source-time", not details.get("source_time_evidence_limited") and
+                      clock == dict(policy="source-time-roles-v1", ordinary_time_role="transaction", values=[
+                          dict(role="transaction", column=header[1], column_index=2, raw=time, wall_clock=time,
+                               offset=None, utc=None, basis="source_wall_clock")])
+                      and type(clock["values"][0]["column_index"]) is int)
             new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
             trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
             trade_after = {row["id"]: row["trade_no"] for row in rows}
@@ -1479,6 +1514,9 @@ def verify():
                 "select flow_id from tracked_flows where case_id=? and canvas_id=?", [cid, canvas]).fetchall())
             check("tracking-default", tracked(0) == sorted(new_id[item] for item in previous["defaultTrackedIds"]))
             canvases = connection.execute("select id,name,snapshot from canvases where case_id=? order by cast(id as varchar)", [cid]).fetchall()
+            if gui:
+                check("workbench-canvas", len(canvases) == 1 and canvases[0][1] == "SYN installed saved graph"
+                      and tracked(0) == tracked(canvases[0][0]) == sorted(trade_after))
             check("canvases", [(str(row[0]), row[1]) for row in canvases] == [(item["id"], item["name"]) for item in previous["canvases"]])
             for row, item in zip(canvases, previous["canvases"]):
                 check("canvas-snapshot", normalized(json.loads(row[2]), trade_after) == normalized(item["snapshot"], trade_before))
