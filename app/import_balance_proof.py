@@ -31,8 +31,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-# v4 could omit a current balance or miss a rival's scale and book currency.
-POLICY = "import-balance-proof-v5"
+# v5 could split one physical account or card into two independently closing spellings.
+POLICY = "import-balance-proof-v6"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 

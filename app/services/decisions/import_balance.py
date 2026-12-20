@@ -134,7 +134,7 @@ def _rows(region, reading, grid, opened, profile):
     declared = table_import._declared_account_currency(grid[:first], strict=True) if posting else None
     balance_currencies = table_import._balance_currency_columns(headers)
     rows = []
-    has_card = {}
+    names = {}
     for number in region.rows:
         cells = grid[number - 1]
         scoped, problem, _ = table_movement_units.apply(claims, region.header_row, number, cells, candidates)
@@ -142,6 +142,7 @@ def _rows(region, reading, grid, opened, profile):
             return None
         current, issues = table_import._financial_candidates(cells, scoped)
         account, card = table_import._identity_pair(cells, current, "self_account", issues)
+        holder = table_import._field(cells, current, "self_name", issues)
         currency = table_import._field(cells, current, "currency", issues, normalize=table_import._source_currency)
         original = currency = table_import._source_currency(currency) if currency else "CNY"
         if posting:
@@ -155,11 +156,10 @@ def _rows(region, reading, grid, opened, profile):
         if (issues or zone_error or not times or not (account or card) or original not in table_import._ISO_CURRENCIES
                 or any(value and not table_import._literal_identity(value) for value in (account, card))):
             return None
-        if account and has_card.setdefault((account, currency), bool(card)) != bool(card):
-            # An unplaced posting can be a missing link of any of this account's cards.
-            return None
+        literal = (account or card, currency, card or "")
+        names.setdefault(literal, set()).add(holder)
         stamp = zoned.get("trade_time_utc") or times[0]
-        row = {"key": (account, card, currency),
+        row = {"key": (account, card, currency), "book": literal,
                "clock": import_balance_proof.PostingTime("utc" if zoned else "wall", stamp, stamp)}
         for field, column in columns.items():
             item = current[field][0]
@@ -192,6 +192,13 @@ def _rows(region, reading, grid, opened, profile):
                                                      or row[reading.balance] - before != movement)):
                     return None
         rows.append(row)
+    # Apply the same spelling, holder and card-gap rules as the posting
+    # reader. Keep the actual written keys for the final whole-plan check.
+    books, gaps, uncertain = table_amount_sign._book_keys(names)
+    if gaps or uncertain:
+        return None
+    for row in rows:
+        row["book"] = books[row["book"]]
     return rows
 
 
@@ -295,7 +302,7 @@ def prove(region, readings, opened, profile, *, session):
                 continue
             if not rows:
                 continue
-            proof = import_balance_proof.prove(rows, [reading], segment=lambda row: row["key"],
+            proof = import_balance_proof.prove(rows, [reading], segment=lambda row: row["book"],
                                                when=lambda row: row["clock"])
             if proof:
                 if found or not _post_book(region.headings[reading.balance], profile):
@@ -304,5 +311,5 @@ def prove(region, readings, opened, profile, *, session):
     if not found or not _matches_plan(session, profile, region, opened, found.combination, proved_rows):
         return None
     # Only the final parse has the original time precision and the actual posting instants.
-    return import_balance_proof.prove(proved_rows, [found.combination], segment=lambda row: row["key"],
+    return import_balance_proof.prove(proved_rows, [found.combination], segment=lambda row: row["book"],
                                       when=lambda row: row["clock"])
