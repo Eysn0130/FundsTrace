@@ -552,3 +552,39 @@ def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, m
         [cell] = [q for q in history["questions"] if q.get("column") == 3]
         assert (cell["state"], cell["reason_class"]) == ("undecided", "unfinished")
     assert len(provider.prompts) == 2 and not db.q_raw("select 1 from flows")
+
+
+@pytest.mark.parametrize("second", [.68, .95])
+def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
+        client, make_case, database, runtime, second):
+    from test_cross_source_support import cold_reopen
+    from test_decisions_import_queue import staged
+    from test_folder_evidence import complete
+    from test_import_column_apply import active_sources
+    from test_import_column_decision import repreview
+
+    case = make_case()
+    provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", second)}, {"choice": "direction"})
+    runtime(provider)
+    original = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15)
+    [offer] = staged(client, case, original).raise_for_status().json()["decisions"]
+    assert offer["column"] == 3 and offer["status"] == "suggested"
+    if second < .75:
+        assert offer["material_counts"]["review_terminal_matched"] == 1
+    choice = {"receipt_id": offer["position"], "confirmed_by_user": True}
+    current = repreview(client, case, original, column_decisions=[choice]).raise_for_status().json()
+    assert import_queue.settle(client.app, 15)
+    result = complete(client, case, current, ready=True)["result"]
+    assert result["ok"] == 2 and result["model_mapping"][0]["basis"] == "manual_override"
+    cold_reopen(database)
+    source = original["import_id"]
+    url = f"/api/v1/cases/{case}/imports/{source}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True}
+    first, latest = (v["ready_evidence"]["revision"] for v in (original, current))
+    assert first != latest
+    assert client.post(url, json={**body, "ready_revision": first}).status_code == 409
+    response = client.post(url, json={**body, "ready_revision": latest}).raise_for_status().json()
+    assert not response["committed"] and response["preview"]["mapping"]["direction"] == current["mapping"]["direction"]
+    assert active_sources(case) == [source]
+    assert len(db.q_raw("select id from flows where case_id=?", [case])) == 2

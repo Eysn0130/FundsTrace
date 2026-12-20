@@ -243,6 +243,41 @@ def _confirmation_valid(session, revision, position, staged):
                 and import_queue._field_shape(staged["field"], column, region, imports._table_profile(session)) == "fits")
 
 
+def _confirmed_on_source(session, revision, position, staged):
+    """Replay only the exact physical choice frozen by the user on this active source.
+
+    The receipt belongs to the preview on which it was offered. Its
+    confirmation created a second revision, and rechecking the committed
+    batch creates a third. A late, unfrozen proposal is not that decision.
+    """
+    from . import imports
+    from .decisions import import_queue
+
+    origin = staged.get("origin")
+    if not origin or origin.get("position") != position or session["stage"] != "ready":
+        return False
+    request = json.loads(session["request_json"] or "{}")
+    if not origin.get("import_id") or request.get(imports.REREAD_REPLACES_KEY) != origin["import_id"]:
+        return False
+    old = import_queue._session_state(session["case_id"], origin["import_id"])
+    if not old or old["stage"] != "done" or not import_queue._bound_revision(old):
+        return False
+    matches = [entry for entry in frozen(json.loads(old["request_json"]))
+               if entry["basis"] == CONFIRMED and entry["receipt_id"] == position]
+    if len(matches) != 1:
+        return False
+    [entry] = matches
+    prior = entry["decision"]
+    scope = prior["scope"]
+    if not prior.get("origin") and not position.startswith(scope["preview_revision"][:12] + ":"):
+        return False
+    return (old["sha256"] == session["sha256"] == scope["source_sha256"]
+            and entry["field"] == prior["field"] and entry["column"] == prior["column"]
+            and entry["heading_sha256"] == prior["heading_sha256"]
+            and entry["member_path"] == scope["member_path"] and entry["header_row"] == scope["header_row"]
+            and staged == {**prior, "scope": {**scope, "preview_revision": revision}, "origin": origin})
+
+
 def investigated(session, revision, position, staged):
     """A low or split first vote needs a matching investigation, even on a saved preview.
 
@@ -320,7 +355,8 @@ def _staged(case_id, import_id, session, choice, revision):
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     if scope["source_sha256"] != session["sha256"] or staged["field"] not in table_import._MODEL_COVERS:
         raise ServiceError(422, "column_decision_invalid", "映射建议与本次原件不符")
-    if not investigated(session, revision, choice.receipt_id, staged):
+    if not (investigated(session, revision, choice.receipt_id, staged)
+            or choice.confirmed_by_user and _confirmed_on_source(session, revision, choice.receipt_id, staged)):
         raise ServiceError(422, "column_decision_unproven", "这项建议缺少完整复核，请重新预览核对")
     proof = staged.get("proof") or {}
     if (proof.get("kind") == import_agreement.SUMMARY_KIND or proof.get("version") == import_agreement.SUMMARY_VERSION
