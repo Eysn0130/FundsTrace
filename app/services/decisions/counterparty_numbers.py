@@ -10,7 +10,7 @@ Which cells: the columns the import mapped to the other end (account, card, name
 (summary, remarks, channel), and the columns it mapped to nothing. A column mapped to anything else (time,
 amount, balance, serial number, the own account) is not read: a serial number there is no party.
 
-Which runs: a run of at least ``account_keys.ACCOUNT_DIGITS`` digits, spaces and hyphens only between
+Which runs: a run of at least ``account_keys.ACCOUNT_DIGITS`` digits, with account spelling separators only between
 digits, standing alone (no letter, digit or decimal point against either end), whose shape
 ``account_keys.identifier_shape`` reads as an account or a card. A run written as a date
 (yyyymmdd, yyyymmddhhmmss) or as a resident identity card number is not a number. The own account, its other spellings and its cards are not
@@ -33,7 +33,11 @@ OTHER_END = frozenset({"counter_account", "counter_card", "counter_name", "count
                        "payee_account", "payee_name", "payee_card", "payee_bank"})
 FREE_TEXT = frozenset({"summary", "remarks", "channel"})
 
-_RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９](?:[0-9０-９]|[ \-－](?=[0-9０-９]))*[0-9０-９]"
+# Match the original span, including repeated and wide separators, without
+# normalizing its offsets. Only account_keys can validate the resulting key.
+SEPARATORS = re.compile(r"[\s'＇－-]+")
+_RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
+                  rf"(?:(?:{SEPARATORS.pattern})?[0-9０-９])+"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
 _DATES = {8: "%Y%m%d", 14: "%Y%m%d%H%M%S"}
 _NARROW = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
