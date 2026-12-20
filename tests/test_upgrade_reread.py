@@ -2485,3 +2485,31 @@ def test_restored_file_cannot_reauthorize_an_unusable_rollback_point(client, dat
         (folder / "held").rename(folder / "flows.parquet")
         assert status(client, cid)["revert_available"]
         assert client.post(url, json=old).status_code == 200
+
+
+def test_a_missing_source_does_not_turn_another_conflict_into_a_restored_original(
+        client, database, make_case, monkeypatch):
+    cid, missing, put_back = two_originals(client, database, make_case, "Synthetic independent originals")
+    [other] = database.q_raw("select import_id,suffix from import_sessions where case_id=? and import_id<>?", [cid, missing])
+    sid = other["import_id"]
+    path = imports._path(sid, other["suffix"])
+    original = path.read_bytes()
+    path.write_bytes(original[:-1] + b"!")
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    start(monkeypatch)
+
+    def reasons():
+        return {i["source_id"]: i["reason"] for i in status(client, cid)["needs_review"]}
+
+    assert reasons() == {missing: "source_missing", sid: "source_changed"}
+    path.write_bytes(original)
+    assert start(monkeypatch) == {"reread": 0, "skipped": 0}
+    assert reasons() == {missing: "source_missing", sid: "restore_failed"}
+    put_back()
+    assert reasons() == {missing: "source_restored", sid: "restore_failed"}
+    assert facts(database, cid) == before
+    start(monkeypatch)
+    assert reasons() == {sid: "restore_failed"}
+    assert database.q_raw("""select source_id from import_source_operations
+                             where case_id=? and source_id=? and active""", [cid, sid]) == [{"source_id": sid}]

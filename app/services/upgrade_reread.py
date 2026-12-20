@@ -1415,8 +1415,8 @@ def reread_case(case_id):
             # A probe refused again, or without provenance, stays for
             # manual review even if some unrelated file comes back.
             prior = {i["source_id"]: i for i in json.loads(row.get("review_json") or "[]")
-                     if i["reason"] in (_REFUSED_PROBE, RESTORE_FAILED)}
-            blocked = ({old["import_id"] for old in sources} & prior.keys()) - retries
+                     if i["reason"] in (_REFUSED_PROBE, RESTORE_FAILED, "source_changed", "source_unreadable")}
+            blocked = (set.union(*selected) & prior.keys()) - retries
             unresolved = [prior[sid] for sid in sorted(blocked)]
             sources = [old for old in sources if old["import_id"] not in blocked]
         # A missing copy would pin its former flows. Keep this group due
@@ -1443,7 +1443,8 @@ def reread_case(case_id):
     # An original that cannot be read now is listed as unreadable under this generation; the case
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
-    prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
+    manual = {item["source_id"] for item in unresolved}
+    prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing if old["import_id"] not in manual], None
     # Retry under the same memory cap. Keep just the plan being written and
     # avoid parallel query buffers, still committing all originals together.
     skipped.extend(unresolved)
@@ -1927,25 +1928,28 @@ def _still_to_review(case_id, row):
     active = {item["source_id"] for item in db.q_raw("""select source_id from import_source_operations
         where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])}
     from . import imports
+    items = [item for item in items if item["source_id"] in active]
+    # The saved reason belongs to this registration. An unrelated missing
+    # file cannot make a changed or unreadable original eligible for replay.
+    back = None
     for item in items:
-        if item["source_id"] not in active:
+        reason = item["reason"]
+        if reason not in (MISSING, "source_changed", "source_unreadable", _REFUSED_PROBE, RESTORE_FAILED):
             continue
-        if item["reason"] in ("source_changed", "source_unreadable", _REFUSED_PROBE):
-            try:
-                imports._source(imports._registered_original(case_id, item["source_id"]))
-            except ServiceError as error:
-                item["reason"] = error.code
-            else:
-                if item["reason"] != _REFUSED_PROBE:
-                    item["reason"] = RESTORE_FAILED
-    # An original unreadable then and readable again now says so (the panel says what happens next).
-    back = {source["import_id"] for source in _eligible(case_id)} if any(
-        item.get("reason") == MISSING for item in items) else set()
-    reason = RESTORED
-    if back and row.get("state") == "current" and _blocked(case_id, row):
-        reason = RESTORE_FAILED
-    return [{**item, "reason": reason} if item["source_id"] in back else item
-            for item in items if item["source_id"] in active]
+        try:
+            imports._source(imports._registered_original(case_id, item["source_id"]))
+        except ServiceError as error:
+            item["reason"] = error.code
+            continue
+        if reason == MISSING:
+            if back is None:
+                back = {source["import_id"] for source in _restored(case_id, row)}
+                if back and row.get("state") == "current" and _blocked(case_id, row):
+                    back.clear()
+            item["reason"] = RESTORED if item["source_id"] in back else RESTORE_FAILED
+        elif reason != _REFUSED_PROBE:
+            item["reason"] = RESTORE_FAILED
+    return items
 
 
 def review_preview_sync(cancelled, case_id, source_id):
