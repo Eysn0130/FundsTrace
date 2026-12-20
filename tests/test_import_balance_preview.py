@@ -66,7 +66,7 @@ def test_gap_belongs_to_the_next_posted_balance(client, make_case, reverse, erro
         [decision] = [item for item in decisions["decisions"] if item["status"] == "frozen"]
         proof = decision["proof"]
         assert (proof["version"], proof["order"], proof["rows"], proof["steps"]) == (
-            "import-balance-proof-v7", "reverse" if reverse else "forward", 22, 20)
+            "import-balance-proof-v8", "reverse" if reverse else "forward", 22, 20)
         read_back(client, case, view, moves, start=1000, blank=1)
 
 
@@ -175,7 +175,8 @@ def test_equal_flags_compete_even_if_they_differ_only_inside_a_gap(client, make_
 
 
 @pytest.mark.parametrize("version", ["import-balance-proof-v1", "import-balance-proof-v2", "import-balance-proof-v3",
-                                     "import-balance-proof-v4", "import-balance-proof-v5", "import-balance-proof-v6"])
+                                     "import-balance-proof-v4", "import-balance-proof-v5", "import-balance-proof-v6",
+                                     "import-balance-proof-v7"])
 def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, version):
     from app import db
     from app.services import imports
@@ -193,7 +194,7 @@ def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, v
     [item] = db.q_raw("select position, decision_json from import_column_decisions where import_id=?",
                       [view["import_id"]])
     decision = json.loads(item["decision_json"])
-    assert decision["proof"]["version"] == "import-balance-proof-v7"
+    assert decision["proof"]["version"] == "import-balance-proof-v8"
     decision["proof"]["version"] = version
     db.x("update import_column_decisions set decision_json=? where import_id=? and position=?",
          [json.dumps(decision), view["import_id"], item["position"]])
@@ -203,7 +204,8 @@ def test_old_proof_cannot_freeze_a_new_mapping(client, make_case, monkeypatch, v
 
 
 @pytest.mark.parametrize("version", ["import-balance-proof-v2", "import-balance-proof-v3",
-                                     "import-balance-proof-v4", "import-balance-proof-v5", "import-balance-proof-v6"])
+                                     "import-balance-proof-v4", "import-balance-proof-v5", "import-balance-proof-v6",
+                                     "import-balance-proof-v7"])
 def test_frozen_rule_needs_a_fresh_proof_before_commit(client, make_case, monkeypatch, version):
     from app import import_balance_proof
     from test_rule_column_upgrade import _request, _stored
@@ -222,7 +224,7 @@ def test_frozen_rule_needs_a_fresh_proof_before_commit(client, make_case, monkey
     proof = _stored(fresh)["_column_decision_v1"]
     [old], [new] = proof["superseded"], proof["decisions"]
     assert old["decision"]["proof"]["version"] == version
-    assert new["decision"]["proof"]["version"] == "import-balance-proof-v7"
+    assert new["decision"]["proof"]["version"] == "import-balance-proof-v8"
     assert fresh["ready_evidence"]["revision"] != view["ready_evidence"]["revision"]
     assert complete(client, case, fresh, ready=True)["result"]["ok"] == 24
 
@@ -444,3 +446,21 @@ def test_whole_minute_or_day_cannot_prove_order_inside_it(client, make_case, ear
     raw = ledger(OPEN_BALANCE).decode().replace("2026-01-01 10:10:00", earlier).replace("10:11:00", "10:10:35")
     view = preview(client, make_case(), raw.encode())
     assert frozen(view) == ([("balance", 6, "rule_verified", "rule")] if valid else [])
+
+
+@pytest.mark.parametrize("copies,conflict", [(1, True), (2, True), (2, False)])
+def test_holder_veto_precedes_the_choice_of_a_direction(client, make_case, copies, conflict):
+    case = make_case()
+    header = "交易时间,交易金额,标记,本方账号,交易对方账号,余额" + ",本人户名" * copies
+    raw = ledger(header, rows=26, account="00334455",
+                 extra=lambda n, *_: ["合成乙" if conflict and n > 1 and n % 2 else "合成甲"] * copies)
+    lines = raw.decode().splitlines()
+    lines[2::2] = [line.replace("00334455", "0033-4455") for line in lines[2::2]]
+    view = preview(client, case, ("\n".join(lines) + "\n").encode())
+    assert frozen(view) == ([] if conflict else [("direction", 3, "rule_verified", "rule")])
+    result = complete(client, case, view, ready=True)["result"]
+    assert result["ok"] == (0 if conflict else 26)
+    if conflict:
+        assert result["table_summary"]["reason_counts"] == {"missing_direction": 26}
+    else:
+        assert result["table_summary"]["currency_totals"] == {"CNY": "1494.34"}

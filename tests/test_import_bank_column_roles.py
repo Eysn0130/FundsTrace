@@ -24,6 +24,8 @@ def _selection(view, **edits):
 
 
 @pytest.mark.parametrize("heading,field,position", [
+    ("可用余额", "counter_account", 10), ("本方账户可用余额", "self_card", 10),
+    ("账户当前余额", "counter_bank", 10), ("对方账户币种代码", "counter_account", 10),
     ("对方银行名", "counter_bank", 10), ("交易对手方行名", "counter_card", 10),
     ("对方行名称", "self_card", 10), ("对 手＿银行 名", "counter_account", 10),
     ("对手行名", "self_account", 7), ("对手行名", "counter_bank", 10),

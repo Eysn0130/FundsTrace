@@ -461,12 +461,14 @@ FINANCIAL_PROFILES = frozenset((FINANCIAL_PROFILE, *CONTRACT_PROFILES))
 ROLE_PROFILES = frozenset((ROLE_PROFILE, *FINANCIAL_PROFILES))
 SUPPORTED_PROFILES = frozenset((IDENTITY_PROFILE, *RETAINED_CSV_SOURCE_PROFILES, *STANDALONE_MATERIAL_PROFILES, *ACCOUNT_MATERIAL_PROFILES, *(ROLE_PROFILES - EVIDENCE_ARCHIVE_PROFILES - {GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES})))
 BANK_ENDPOINT_KEY = "bank_endpoints"
-BANK_ENDPOINT_VERSION = 6
+BANK_ENDPOINT_VERSION = 7
 BANK_ENDPOINT_V3 = "bank-endpoints-v3"
 BANK_ENDPOINT_V4 = "bank-endpoints-v4"
 BANK_ENDPOINT_V5 = "bank-endpoints-v5"
 BANK_ENDPOINT_V6 = "bank-endpoints-v6"
-BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4, 5: BANK_ENDPOINT_V5, 6: BANK_ENDPOINT_V6}
+BANK_ENDPOINT_V7 = "bank-endpoints-v7"
+BANK_ENDPOINT_ROLES = {3: BANK_ENDPOINT_V3, 4: BANK_ENDPOINT_V4, 5: BANK_ENDPOINT_V5,
+                       6: BANK_ENDPOINT_V6, 7: BANK_ENDPOINT_V7}
 _TRIAL_ENDPOINTS = object()
 # A session records the version available when it was prepared. The source
 # records the reading actually used by its profile. In generation 30 even
@@ -1037,7 +1039,11 @@ def _label_value_cell(cell):
 
 
 def _label_reading(label, texts, number, column):
-    """The value a currency label states, shared by the preamble and strict readings.
+    return _label_cell(label, texts, number, column)[0]
+
+
+def _label_cell(label, texts, number, column):
+    """The value and physical position a currency label states, shared by the preamble and strict readings.
 
     Its own cell up to the next label there (币种：人民币 钞汇：现钞). Else the
     next written cell of its row or the cell below: first whichever reads as
@@ -1050,15 +1056,18 @@ def _label_reading(label, texts, number, column):
     """
     value = _label_value(label)
     if value:
-        return value
-    following = next((cell for cell in texts[number - 1][column + 1:] if cell), "")
+        return value, number, column + 1
+    following = next(((cell, number, i) for i, cell in enumerate(
+        texts[number - 1][column + 1:], column + 2) if cell), ("", None, None))
     below_row = texts[number] if number < len(texts) else ()
     below = "" if below_row is None else below_row[column] if column < len(below_row) else ""
-    if (readable := next((cell for cell in (following, below) if _readable_currency_cell(cell)), None)) is not None:
-        return readable
+    locations = (following, (below, number + 1, column + 1))
+    for location in locations:
+        if _readable_currency_cell(location[0]):
+            return location
     if below_row is None:
-        return None
-    return next((cell for cell in (following, below) if _label_value_cell(cell)), "")
+        return None, None, None
+    return next((location for location in locations if _label_value_cell(location[0])), ("", None, None))
 
 
 def _label_value(label):
@@ -1727,7 +1736,14 @@ def _money_label(text):
 def _balance_label(text):
     # Only an explicitly timed *book* balance gains same-entry authority.
     # Ordinary 交易前余额 / 交易后余额 keep their weaker roles.
-    return re.sub(r"^(本笔)?(?:入账|记账)(?=[前后](?:账面)?余额)", r"\1交易", _money_label(text))
+    text = _money_label(text)
+    if _POSTING_UNITS.get() >= 12:
+        # A phase printed after the noun is not an unreadable unit of the
+        # selected closing balance. It retains the same temporal role.
+        if match := re.fullmatch(r"(.+?)(余额|结余)\((交易|入账|记账)(前|后)\)", _declaration_text(text)):
+            if _balance_role(match[1] + match[2]) == "balance":
+                text = match[1] + match[3] + match[4] + match[2]
+    return re.sub(r"^(本笔)?(?:入账|记账)(?=[前后](?:账面)?余额)", r"\1交易", text)
 
 
 _MONEY_SPELLINGS = str.maketrans("帐萬筆當發", "账万笔当发")
@@ -2154,6 +2170,10 @@ def _ordinary_value(field, heading, cell):
     return None
 
 
+_QUALIFIED_OWN_NUMBER = re.compile(r"(?:本人|我方|本端)(?:银行)?([账帐]号|卡号)")
+_QUALIFIED_OWN_ACCOUNT = re.compile(r"(?:本人|我方|本端)(?:银行)?[账帐]户")
+
+
 def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=False):
     """Validate exact v3 headings against this region, never rows of the next table."""
     amounts = found.get("income_amt") or found.get("expense_amt") or found.get("amount")
@@ -2162,8 +2182,18 @@ def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=Fal
         return
     names = [_norm(_text(header)) for header in headers]
     pending = defaultdict(list)
+    veto_only = set()
     for index, name in enumerate(names):
-        if field := _ORDINARY_ROLES.get(name):
+        field = _ORDINARY_ROLES.get(name)
+        if physical >= 7 and not field and name not in _IDENTITY_TIERS:
+            if role := _QUALIFIED_OWN_NUMBER.fullmatch(name):
+                field = "self_card" if role[1] == "卡号" else "self_account"
+            elif _QUALIFIED_OWN_ACCOUNT.fullmatch(name):
+                # 账户 can also describe the holder or account type. A
+                # comparable number can contradict, never supply the key.
+                field = "self_account"
+                veto_only.add(index)
+        if field:
             pending[field].append(index)
     # A split column or an existing marker already supplies direction.
     # Competing markers are checks only, never a mapping or an input to
@@ -2187,7 +2217,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=Fal
         if joined and field == "self_account":
             # A joined value is not an independent account. Keep the row
             # veto even if a sibling fails validation on a different row.
-            if physical >= 6 and len(pending[field]) > 1:
+            if physical >= 7 or physical == 6 and len(pending[field]) > 1:
                 for item in found[field]:
                     if item.get("own_mixed"):
                         item["joined_checks"] = tuple((i, names[i]) for i in pending[field])
@@ -2200,7 +2230,7 @@ def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=Fal
     choices = {index: field for field, columns in pending.items()
                if len(columns) == 1 or (physical and field in {"self_account", "self_card"}
                                         and (physical >= 6 or len({names[i] for i in columns}) == len(columns)))
-               for index in columns}
+               for index in columns if index not in veto_only}
     if not choices:
         return
     # A new own identifier cannot turn a source-only table with competing
@@ -2249,6 +2279,14 @@ def _ordinary_role_columns(headers, profile, found, region_rows, *, physical=Fal
             "index": index, "factor": Decimal(1), "unit": "元/默认基础单位",
             "signed": False, "unit_currency": "", "basis": table_structure_reading.SYNONYM_BASIS,
             "ordinary_role": True, "declared_dc": names[index] in _DECLARED_DC})
+    if physical >= 7:
+        # A column with no selectable values or a bad value elsewhere still
+        # has an independent physical role. Never promote it by row.
+        for field in ("self_account", "self_card"):
+            owners = [item for item in found.get(field, ()) if item.get("ordinary_role")]
+            if owners:
+                selected = {item["index"] for item in owners}
+                owners[0]["ordinary_checks"] = tuple((i, names[i]) for i in pending[field] if i not in selected)
 
 
 def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None, physical=False):
@@ -5011,6 +5049,8 @@ def historical_balance_reading(off=True):
 
 def _physical_endpoints(reading):
     """Only v5 and later classify physical columns. Accept the session or source version."""
+    if reading in (7, BANK_ENDPOINT_V7):
+        return 7
     return 6 if reading in (6, BANK_ENDPOINT_V6) else 5 if reading in (5, BANK_ENDPOINT_V5) else 0
 
 
@@ -5428,6 +5468,11 @@ def _marks_only(item, row):
         index < len(row) and _text(row[index]) for index in item.get("merchant_columns", ()))
 
 
+def _withheld_number(value):
+    text = unicodedata.normalize("NFKC", value)
+    return "*" in text or "0" in text and identity_placeholder_text(text)
+
+
 def _ranked_identity(row, candidates, issues, trace):
     """(account, card) of a row read by tier (identity_complement); ``trace`` receives what was taken.
 
@@ -5440,11 +5485,21 @@ def _ranked_identity(row, candidates, issues, trace):
     taken, conflicts, scientific = {}, [], []
     for kind, items in (("account", accounts), ("card", cards)):
         read = []
+        checked = {item.get("index") for item in items}
         for item in items:
             text = _field(row, {"self_account": [item]}, "self_account", issues)
             if (item.get("physical_endpoint") == 6 and (item.get("ordinary_role") or item.get("repeated_identity"))
                     and _identity_placeholder(text)):
                 text = ""
+            if item.get("physical_endpoint", 0) >= 7:
+                for index, heading in item.get("ordinary_checks", ()):
+                    if index not in checked and index < len(row) and _withheld_number(_text(row[index])):
+                        checked.add(index)
+                        conflicts.append(_identity_cite({"index": index, "source_name": heading}, kind="not_literal"))
+                if _identity_placeholder(text):
+                    if _withheld_number(text):
+                        conflicts.append(_identity_cite(item, kind="not_literal"))
+                    text = ""
             if text and not _literal_identity(text):
                 # An all-zero, masked or scientific-notation number is no
                 # value: it is not taken, holds no lower tier back, and marks
@@ -5637,9 +5692,15 @@ def _ledger_card(row, candidates, trace):
     return trace["own_card"] if trace else _field(row, candidates, "self_card", [])
 
 
-def _bank_identity_proof(row, candidates, adopted, cells):
+def _bank_identity_proof(row, candidates, adopted, cells, *, own_conflict):
     """Keep a withheld card out of resolution and use the posting's number format."""
     proof = dict(candidates)
+    if own_conflict and _identity_pair(row, candidates, "self_account", [])[0]:
+        # The ledger withheld this link. A typed directory must not
+        # reconstruct it from the card column beside the selected account.
+        # Keep card-only keys and the independent original cells intact.
+        accounts, _ = _identity_columns(candidates, "self_account")
+        proof.update(self_account=accounts, self_card=[])
     for field in ("counter_account", "counter_card"):
         if field in candidates:
             proof[field] = adopted.get(field, ())
@@ -7464,20 +7525,74 @@ _ACCOUNT_ROLE = re.compile(_BOOK_SUBJECT)
 _CURRENCY_PREFIX = r"(?:币种|币别|币代码|货币|ccy|currency)"
 _UNCLEAR_POSTING = re.compile(
     rf"{_POSTED_SUBJECT}(?:(?P<currency>{_CURRENCY_PREFIX})|(?:计量|计价)?单位(?!名称|账号|开户行))")
+_QUALIFIED_POSTING = re.compile(
+    rf"(?:本币|外币)?{_POSTED_SUBJECT}户?(?:的)?"
+    rf"(?:(?P<currency>{_CURRENCY_PREFIX})|(?:计量|计价)?单位(?!名称|账号|开户行))")
 _UNCLEAR_ACCOUNT = re.compile(rf"{_BOOK_SUBJECT}{_CURRENCY_PREFIX}")
 _BOOK_CURRENCY_LABEL = re.compile(
     rf"((?:{_POSTED_SUBJECT}|{_BOOK_SUBJECT})?{_CURRENCY_TERM})\s*(?:[:：=]|为|是|$)\s*(.*)$", re.I)
 
 
+_DECLARATION_BRACKETS = re.compile(r"\[([^\[\]()]+)\]|【([^【】()]+)】|〔([^〔〕()]+)〕")
+
+
+def _declaration_text(text):
+    """Only paired brackets can delimit a subject. Keep qualifiers and scale options."""
+    text = unicodedata.normalize("NFKC", text)
+    return _DECLARATION_BRACKETS.sub(lambda m: "(" + next(x for x in m.groups() if x) + ")", text)
+
+
+def _subject_first(match):
+    subject = match[2]
+    if (_POSTED_ROLE.fullmatch(subject) or _ACCOUNT_ROLE.fullmatch(subject)
+            or _balance_role(subject) or _TRANSACTION_UNIT.fullmatch(subject + "单位")
+            or _ORIGINAL_CURRENCY.fullmatch(subject + "币种")):
+        return subject + match[1]
+    return match[0]
+
+
 def _declaration_name(name):
     """Read 单位(入账金额) like 入账金额单位, without moving the physical column."""
+    if _POSTING_UNITS.get() >= 12:
+        name = _declaration_text(name)
+        # Preserve bilingual captions and unit choices before moving a
+        # subject. A qualifier can follow either order of a declaration.
+        if (label := _BOOK_CURRENCY_LABEL.fullmatch(name)) and not label[2]:
+            return name
+        if match := re.fullmatch(rf"({_CURRENCY_TERM}|{_MEASURE_TERM}):([^:]+)", name):
+            return _subject_first(match)
+        if match := _SUBJECT_LAST.match(name):
+            return _subject_first(match) + name[match.end():]
+        if match := re.fullmatch(
+                rf"(.+?)(?:的({_CURRENCY_TERM}|{_MEASURE_TERM})|\(({_CURRENCY_TERM}|{_MEASURE_TERM})\))", name):
+            return match[1] + (match[2] or match[3])
+        return name
     if _POSTING_UNITS.get() >= 11 and (match := _SUBJECT_LAST.fullmatch(name)):
         return match[2] + match[1]
     return name
 
 
+def _caption_parts(text):
+    # Normalize only the heading. The original RHS carries significant
+    # punctuation, signs and possibly another label.
+    parts = re.split(r"[:=为是]", _declaration_text(text), maxsplit=1)
+    return _declaration_name(_norm(parts[0])), parts[1].strip() if len(parts) == 2 else ""
+
+
+def _unclear_posting(name):
+    if "余额" in name or "结余" in name:
+        return None
+    return _QUALIFIED_POSTING.match(name) or _UNCLEAR_SUBJECT_LAST.match(_declaration_text(name))
+
+
 def _book_currency_label(text):
-    if _POSTING_UNITS.get() >= 11:
+    if _POSTING_UNITS.get() >= 12:
+        text = _declaration_text(text)
+        if label := _BOOK_CURRENCY_LABEL.fullmatch(text):
+            return label
+        heading, value = _caption_parts(text)
+        text = heading + ":" + value
+    elif _POSTING_UNITS.get() >= 11:
         text = unicodedata.normalize("NFKC", text)
         if match := _SUBJECT_LAST.match(text):
             text = match[2] + match[1] + text[match.end():]
@@ -7486,12 +7601,24 @@ def _book_currency_label(text):
 
 def _unit_options(name):
     """A list of scales in a unit heading constrains the cell; it never supplies a missing unit."""
+    if _POSTING_UNITS.get() >= 12:
+        name = _declaration_name(name)
     if "(" in name and re.search(_MEASURE_TERM + "$", name):
         return {"scales": frozenset(_UNIT[unit] for unit in name.partition("(")[2] if unit in "元角分")}
     return {}
 
 
-def _declared_account_currency(preamble, *, strict=False):
+def _posting_unit_caption(text):
+    if _POSTING_UNITS.get() < 12 or not ("单位" in text or "單位" in text):
+        return None
+    label, value = _caption_parts(_money_label(text))
+    match = _MONEY_DECLARATION.fullmatch(label)
+    if match and match[3] and _POSTED_ROLE.fullmatch(match[1]):
+        return {"source_component": value, **_unit_options(label)}
+    return None
+
+
+def _declared_account_currency(preamble, *, strict=False, evidence=None):
     """Read separate pre-table posting/account declarations, or the single legacy L9 default."""
     if _POSTING_UNITS.get() >= 9:
         # A label belongs to the same scope whether its value is in that
@@ -7503,7 +7630,30 @@ def _declared_account_currency(preamble, *, strict=False):
             for column, text in enumerate(row):
                 if match := label(text):
                     scope = "currency" if _POSTED_ROLE.match(match[1]) else "account_currency"
-                    stated[scope].add(_source_currency(_label_reading(match, texts, number, column)))
+                    raw, source_row, source_column = _label_cell(match, texts, number, column)
+                    code = _source_currency(raw)
+                    stated[scope].add(code)
+                    if _POSTING_UNITS.get() >= 12 and raw not in _CNY_SYMBOLS:
+                        stated[scope + "_explicit"] = True
+                    if evidence is not None:
+                        evidence.append((number, column + 1, scope, source_row, source_column,
+                                         code if code in _ISO_CURRENCIES else "?", raw in _CNY_SYMBOLS))
+                elif unit := _posting_unit_caption(text):
+                    stated.setdefault("amount_unit", []).append({**unit, "position": (number, column + 1)})
+                    if evidence is not None:
+                        evidence.append((number, column + 1, "amount_unit", number, column + 1))
+                elif _POSTING_UNITS.get() >= 12 and text:
+                    # An unbound posting declaration in the preamble has
+                    # the same veto as a non-selectable heading in the table.
+                    name, _ = _caption_parts(text)
+                    if unclear := _unclear_posting(name):
+                        if unclear["currency"]:
+                            stated["currency"].add("")
+                        else:
+                            stated.setdefault("amount_unit", []).append(
+                                {"source_component": "", "position": (number, column + 1)})
+                    elif _UNCLEAR_ACCOUNT.match(name):
+                        stated["account_currency"].add("")
         return stated
     found = {_source_currency(match[1]) for row in preamble for cell in row or ()
              if (match := _DECLARED_ACCOUNT_CURRENCY.match(_text(cell)))}
@@ -7513,32 +7663,65 @@ def _declared_account_currency(preamble, *, strict=False):
     return found.pop() if len(found) == 1 else None
 
 
+def _legacy_posting_columns(headers, candidates):
+    """The exact F53 column set before scaling was introduced in v7."""
+    names = [_norm(_text(value)) for value in headers]
+    if not candidates.get("amount") or any(name in BOOKED_PAIRED_HEADINGS for name in names):
+        return None
+    amounts = [index for index, name in enumerate(names) if name in BOOKED_AMOUNT_HEADINGS]
+    currencies = [index for index, name in enumerate(names) if name in BOOKED_CURRENCY_HEADINGS]
+    if len(amounts) != 1 or len(currencies) > 1:
+        return None
+    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
+    return {"amount": [{"index": amounts[0], "factor": Decimal(1), "unit": "元/默认基础单位"}],
+            "currency": [{"index": i} for i in currencies],
+            "account_currency": [{"index": account[0]}] if len(account) == 1 and not currencies else []}
+
+
 def _booked_amount(row, headers, candidates, declared=None):
     """Frozen v3–v6 F53: the (amount, currency) booked on the account when the region has
     入账金额 with 入账币种 beside its transaction amount, or None.
 
     入账金额 paired with 出账金额 or 支出 is an income column instead (not here).
     """
-    names = [_norm(_text(value)) for value in headers]
-    if (not candidates.get("amount") or any(name in BOOKED_PAIRED_HEADINGS for name in names)):
+    columns = _legacy_posting_columns(headers, candidates)
+    if not columns or columns["amount"][0]["index"] >= len(row):
         return None
-    amounts = [index for index, name in enumerate(names) if name in BOOKED_AMOUNT_HEADINGS]
-    currencies = [index for index, name in enumerate(names) if name in BOOKED_CURRENCY_HEADINGS]
-    if len(amounts) != 1 or len(currencies) > 1 or amounts[0] >= len(row):
-        return None
-    amount, issue = _money(row[amounts[0]], {"factor": Decimal(1)})
+    amount, issue = _money(_value(row, columns["amount"][0]), {"factor": Decimal(1)})
     if issue or amount is None or amount == 0:
         return None
     # L9: without a booked-currency column the account's declared currency
     # (an account-currency cell or a pre-table label), else CNY; never the
     # transaction currency.
-    account = [index for index, name in enumerate(names) if name in ACCOUNT_CURRENCY_HEADINGS]
-    column = currencies[0] if currencies else account[0] if len(account) == 1 else None
-    raw = _text(row[column]) if column is not None and column < len(row) else ""
+    currencies = columns["currency"]
+    chosen = currencies or columns["account_currency"]
+    raw = _text(_value(row, chosen[0])) if chosen else ""
     currency = _source_currency(raw) if raw else (declared if not currencies and declared else "CNY")
     if currency not in _ISO_CURRENCIES:
         return None
     return amount.copy_abs(), currency
+
+
+POSTING_BINDING = "posting_binding"
+
+
+def _posting_bindings(columns, declarations, labels, member, header):
+    """Seal the physical posting independently of the displayed transaction mapping.
+
+    The member digest fixes cell contents and formats. Coordinates distinguish
+    an actual declaration from a fallback, including an equal-valued one.
+    """
+    for role in ("amount", "amount_unit", "currency", "account_currency"):
+        items = columns.get(role, ())
+        for item in items:
+            index = item["index"]
+            binding = {"member_path": member, "header_row": header, "field": "posting_" + role,
+                       "basis": POSTING_BINDING, "column_index": index + 1, "column": labels[index],
+                       "candidate_count": len(items), "unit": item.get("unit", ""),
+                       "unit_factor": str(item.get("factor", ""))}
+            if role == "amount" and declarations:
+                binding["posting_declarations"] = json.dumps(declarations, separators=(",", ":"))
+            yield binding
 
 
 def _posting_columns(headers, candidates=None):
@@ -7571,7 +7754,9 @@ def _posting_columns(headers, candidates=None):
                 scoped["account_currency"].append({"index": index})
                 continue
             unclear = _UNCLEAR_POSTING.match(name)
-            if _POSTING_UNITS.get() >= 11 and not unclear and not ("余额" in name or "结余" in name):
+            if _POSTING_UNITS.get() >= 12:
+                unclear = _unclear_posting(name)
+            elif _POSTING_UNITS.get() >= 11 and not unclear and not ("余额" in name or "结余" in name):
                 unclear = _UNCLEAR_SUBJECT_LAST.match(original)
             if unclear:
                 # A declaration outside the supported grammar cannot silently
@@ -7633,6 +7818,11 @@ def _balance_role(name, *, version=None):
     if version is None:
         version = _POSTING_UNITS.get()
     pattern = _ACCOUNT_BALANCE_ROLE if version >= 10 else _BOOK_BALANCE_ROLE
+    if version >= 12:
+        # The physical side and phase can be stated before or after 账户.
+        name = re.sub(r"(?<=[前后])的", "", name)
+        name = re.sub(r"(?:本行账户|账号)(?=(?:当前|账面)?(?:余额|结余)$)", "账户", name)
+        name = re.sub(rf"^({_OWN_SIDE}(?:本?账户)?)当前(?=(?:账面)?(?:余额|结余)$)", r"\1", name)
     if version >= 11:
         pattern = _OWN_BALANCE_ROLE
     if match := pattern.fullmatch(name):
@@ -7835,14 +8025,16 @@ def _posting_money(row, columns, declared, *, balances=None):
     labels = ()
     currencies = {_source_currency(_text(_value(row, item))) for item in currency_cells}
     if _POSTING_UNITS.get() >= 9:
-        labels = (declared or {}).get("currency", ())
+        scope = "currency"
+        labels = (declared or {}).get(scope, ())
         currencies.update(labels)
         if not currencies:
             if columns.get("unbound_account_currency"):
                 return None, None, "invalid_currency"
             currency_cells = columns["account_currency"]
             currencies.update(_source_currency(_text(_value(row, item))) for item in currency_cells)
-            labels = (declared or {}).get("account_currency", ())
+            scope = "account_currency"
+            labels = (declared or {}).get(scope, ())
             currencies.update(labels)
     elif not currencies and declared is not None:
         currencies.add(declared)
@@ -7853,6 +8045,12 @@ def _posting_money(row, columns, declared, *, balances=None):
     currency = currencies.pop()
     # As on the original movement, a foreign format defeats an implicit
     # CNY or a bare yen sign, never an explicit currency code or name.
+    if _POSTING_UNITS.get() >= 12:
+        labels = (declared or {}).get(scope + "_explicit")
+        if captions := (declared or {}).get("amount_unit"):
+            if any(not unit["source_component"] for unit in captions):
+                return None, currency, "unknown_unit"
+            columns = {**columns, "amount_unit": [*columns["amount_unit"], *captions]}
     if (_POSTING_UNITS.get() >= 11 and currency == "CNY" and not labels
             and all(_text(_value(row, item)) in _CNY_SYMBOLS for item in currency_cells)
             and _foreign_money_format(row, columns)):
@@ -8262,6 +8460,24 @@ def _coded_bank_csv_columns(headers, candidates):
                 item["required_source_currency"] = True
 
 
+def _holder_columns(headers):
+    """Direct holder declarations can refute a book before any direction or name wins."""
+    for index, cell in enumerate(headers):
+        name = _norm(_text(cell))
+        if (name in OWN_HOLDER_NAMES or _ORDINARY_ROLES.get(name) == "self_name"
+                or identity_field(name) == "self_name" or name in _ALIASES["self_name"]):
+            yield index
+
+
+def _holder_names(row, indexes, selected):
+    names = {selected or ""}
+    for index in indexes:
+        value = _text(row[index]) if index < len(row) else ""
+        if value and _enum(value) not in {"未知", "无", "空", "null", "none", "n/a"}:
+            names.add(value)
+    return names
+
+
 def _holder_name_column(headers, candidates, profile, region_rows):
     """Read a literal holder name only after the independent ledger roles are fixed."""
     if (candidates.get("self_name") or any(candidates.get(field) for field in (
@@ -8395,6 +8611,16 @@ def bank_fields(heading):
     return {role} if role in _BANKS else None
 
 
+def _monetary_attribute(heading):
+    """Unavailable, pre-entry and counterparty balances still cannot be identifiers."""
+    name = _money_label(_norm(heading))
+    with posting_units():
+        declaration = _MONEY_DECLARATION.fullmatch(_declaration_name(name))
+        return (_money_base(name).endswith(("余额", "结余", "balance"))
+                or _currency_heading(name) or _book_currency_label(name) is not None
+                or bool(declaration and (declaration[2] or declaration[1].endswith(("额", "入账", "记账", "结余")))))
+
+
 def bank_role_conflict(field, heading, *, physical=BANK_ENDPOINT_VERSION):
     """Check a physical header without nominating an unrecognized column."""
     allowed = bank_fields(heading)
@@ -8404,7 +8630,9 @@ def bank_role_conflict(field, heading, *, physical=BANK_ENDPOINT_VERSION):
         return True
     if field not in _BANKS and field not in ACCOUNT_CARD_FIELDS:
         return False
-    if physical >= 6 and _balance_role(_money_base(_money_label(heading)), version=table_amount_sign.VERSION):
+    if physical >= 7 and _monetary_attribute(heading):
+        return True
+    if physical >= 6 and _balance_role(_money_base(_money_label(heading)), version=11):
         return True
     role = _READING_FIELDS.get(heading) or _ORDINARY_ROLES.get(heading)
     if (heading in _FINANCIAL_MONEY_HEADERS or heading in _CONTRACT_MONEY_HEADERS
@@ -8849,7 +9077,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                      if physical and _own_competition(candidates, field)}
         _explicit_identity(candidates, identity_shown, identity_remapped)
         candidates.update(witnesses)
-    if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5, BANK_ENDPOINT_V6):
+    if bank_endpoints in (BANK_ENDPOINT_V4, BANK_ENDPOINT_V5, BANK_ENDPOINT_V6, BANK_ENDPOINT_V7):
         for item in candidates.get("self_account", ()):
             if item.get("own_mixed"):
                 item["compare_own_kind"] = True
@@ -11098,7 +11326,7 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
     reading = options.get("_amount_sign")
     if reading == table_amount_sign.VERSION:
         options["_amount_sign"] = True
-    with (posting_units(reading if reading in (8, 9, 10) else options.get("_amount_sign") is True),
+    with (posting_units(reading if reading in (8, 9, 10, 11) else options.get("_amount_sign") is True),
           table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
           long_number_reading.recording() as long_numbers, unit_statement_reading.reading(_unit_statement)):
         plan = _parse_entry(source, **options)
@@ -11959,7 +12187,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
     # v7 scaled the posting but still compared all balance units to the original currency.
-    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10))
+    competing_books = sign_reading and (amount_sign is True or amount_sign in (9, 10, 11))
     current_posting = competing_books or (sign_reading and amount_sign == 8)
     check_posting = current_posting or (sign_reading and amount_sign == 7)
     posting_facts = sign_reading and table_amount_sign.uses_posting_facts(amount_sign)
@@ -12026,8 +12254,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # foreign list or numeric code contradicts only a blank one.
         preamble_currency = _preamble_foreign_currency(raw_rows[:preamble_end]) if preamble_end else (None, None)
         preamble_yen_row = _yen_note_row(raw_rows[:preamble_end]) if preamble_end else None
-        declared_account_currency = (_declared_account_currency(raw_rows[:preamble_end], strict=check_posting)
-                                     if preamble_end else None)
+        posting_declarations = []
+        declared_account_currency = (_declared_account_currency(
+            raw_rows[:preamble_end], strict=check_posting, evidence=posting_declarations) if preamble_end else None)
         original_currency = (_preamble_foreign_currency(raw_rows[:preamble_end], original=True)
                              if _POSTING_UNITS.get() >= 10 and declared_account_currency
                              and any(declared_account_currency.values()) else preamble_currency)
@@ -12104,7 +12333,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
-            endpoint_notes=direct_endpoint_notes, tiers=tiers))
+            endpoint_notes=direct_endpoint_notes, tiers=tiers,
+            posting=declared_account_currency if current_posting else None))
         if prove_previous_money and (movement_units or any(
                 _unit_token(_value(row, item)) in table_movement_units.MINOR_UNITS
                 for field, items in candidates.items() if field.endswith("_unit")
@@ -12435,10 +12665,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     profile = plan["profile"] = COMPACT_DATED_CLOCK_PROFILE
                     discover_compact_clock = False
                 check_direction_declaration = bool(declarations) and actual_mode == "B"
-                if check_posting and posting_headers is not headers:
+                if sign_reading and posting_headers is not headers:
                     posting_headers = headers
+                    holder_columns = tuple(_holder_columns(headers)) if amount_sign is True else ()
                     posting_columns = (_posting_columns(headers, candidates if current_posting else None)
-                                       if candidates.get("amount") else None)
+                                       if check_posting and candidates.get("amount") else None)
+                    bindings = posting_columns if check_posting else _legacy_posting_columns(headers, candidates)
+                    if bindings:
+                        plan["mapping_evidence"].extend(_posting_bindings(
+                            bindings, posting_declarations, labels, sheet["path"], document["header_rows"][-1]))
                     balance_currencies = _balance_currency_columns(headers) if current_posting else ()
                     balance_rivals = (_balance_rivals(headers, candidates, profile, balance_currencies)
                                       if competing_books and actual_mode == "B" else ())
@@ -12694,7 +12929,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     booked = _booked_amount(row, headers, row_candidates, declared_account_currency)
                 default_book = (_POSTING_UNITS.get() >= 9 and booked and not posting_columns["currency"]
                                 and not posting_columns["account_currency"]
-                                and not any((declared_account_currency or {}).values()))
+                                and not any((declared_account_currency or {}).get(key)
+                                            for key in ("currency", "account_currency")))
                 if result is not None and booked:
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as
@@ -12805,6 +13041,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                                   parsed_details.get("currency_basis") in FORMAT_CHECKED_CNY_BASES)
                             code = None if _POSTING_UNITS.get() >= 10 and defaulted_currency else fact["currency"]
                             fact["balance_rivals"] = _rival_balances(row, rivals, code)
+                        if amount_sign is True and holder_columns:
+                            fact["holder_names"] = _holder_names(row, holder_columns, fact["own_name"])
                         sign_facts.append(fact)
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
@@ -12944,7 +13182,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     proof_columns = candidates
                     if (bank_endpoints and profile in BANK_ENDPOINT_V2_PROFILES
                             and actual_mode == "B" and not fixed_layout):
-                        proof_columns = _bank_identity_proof(adopted_cells, candidates, row_candidates, cells)
+                        proof_columns = _bank_identity_proof(
+                            adopted_cells, candidates, row_candidates, cells,
+                            own_conflict=bank_endpoints == BANK_ENDPOINT_V7 and identity_complement.CONFLICT_FIELD in details)
                     fallback_roles = ()
                     if manual_mapping_evidence:
                         proof_columns, fallback_roles = _identity_proof_candidates(proof_columns, own_side)

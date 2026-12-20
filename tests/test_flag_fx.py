@@ -184,7 +184,7 @@ def test_old_posting_preview_must_be_rechecked_if_the_money_changed(client, make
     fresh, done = _import(client, case, "synthetic.csv", data)
     assert fresh["mapping"] == old["mapping"]
     assert done["result"]["ok"] == 21
-    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v11"
+    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v12"
     assert fresh["table_summary"]["currency_totals"] == {"EUR": "11.00", "USD": "10.00"}
 
 
@@ -195,11 +195,11 @@ def test_unchanged_v6_posting_preview_is_still_usable(client, make_case, monkeyp
     assert old["table_summary"]["currency_totals"] == {"EUR": "11.00", "USD": "10.00"}
     done = complete(client, case, old, ready=True)
     assert done["stage"] == "done" and done["result"]["ok"] == 21
-    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v11"
+    assert done["result"]["readings"]["amount_sign"] == "amount-sign-reading-v12"
 
 
 @pytest.mark.parametrize("version", [3, 4, 5, 6])
-def test_p5_replaces_the_wrong_postings_once_and_restores_the_old_revision(
+def test_p5_requires_confirmation_to_switch_from_transaction_to_posting(
         client, make_case, database, monkeypatch, version):
     case = make_case()
     data, expected = _books("入账金额(分)")
@@ -212,15 +212,25 @@ def test_p5_replaces_the_wrong_postings_once_and_restores_the_old_revision(
     assert {row["currency"] for row in before["flows"]} == {"INR"}
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     cold_reopen(database)
-    assert status(client, case)["revert_available"]
+    # The previous reader used INR and never selected 入账金额(分).
+    state = status(client, case)
+    assert not state["revert_available"] and state["needs_review"][0]["source_id"] == key
+    assert facts(database, case) == before
+    review = client.post(base + f"/reread/sources/{key}/preview").raise_for_status().json()
+    assert not review["automatic"] and facts(database, case) == before
+    result = complete(client, case, review, ready=True)["result"]
+    assert result["ok"] == 21
+    cold_reopen(database)
     assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"])
             for r in sorted(_observations(client, case), key=lambda x: x["trade_time"])] == expected
     assert client.get(base + f"/imports/{key}").raise_for_status().json()["result"] == job["result"]
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == data
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+    source = base + f"/sources/{review['import_id']}"
+    assert client.get(source + "/file").raise_for_status().content == data
+    client.delete(source + "/operation", params={"expected_batch_id": result["batch_id"]}).raise_for_status()
     cold_reopen(database)
-    assert facts(database, case) == before
+    assert not _observations(client, case)
     assert client.get(base + f"/imports/{key}").raise_for_status().json()["result"] == job["result"]
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == data
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}

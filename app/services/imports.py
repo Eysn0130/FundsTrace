@@ -3408,6 +3408,10 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             return True
         details = _reading_details(names)
         try:
+            if table_amount_sign.RECEIPT_KEY in names and (
+                    import_mapping_check.posting_bindings(old[0].attrs.get("table_plan") or {})
+                    != import_mapping_check.posting_bindings(plan or {})):
+                return True
             return _reading_outcome(old, details) != _reading_outcome(parsed, details)
         finally:
             _close_staging(old)

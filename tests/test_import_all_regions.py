@@ -351,27 +351,30 @@ def test_restart_uses_the_final_mapping_and_writes_the_same_request_once(
         assert len([row for row in _observations(client, case) if row["balance"] is not None]) == 48
 
 
-@pytest.mark.parametrize("heading", [OPEN_DIRECTION, OPEN_BALANCE, CLOSED], ids=["direction", "balance", "same"])
+@pytest.mark.parametrize("heading,version", [(OPEN_DIRECTION, 3), (OPEN_BALANCE, 3), (CLOSED, 3), (CLOSED, 4)],
+                         ids=["direction", "balance", "new-posting", "same"])
 def test_an_fx_upgrade_waits_for_a_changed_mapping_but_can_revert_an_equivalent_one(
-        client, database, make_case, monkeypatch, heading):
+        client, database, make_case, monkeypatch, heading, version):
     case = make_case()
-    raw = workbook(ledger_in_fen(heading), _books("入账金额(分)")[0])
+    # v3 did not use 入账金额(分). v4 used the unscaled 入账金额 but inverted the flags.
+    same = version == 4
+    raw = workbook(ledger_in_fen(heading), _books("入账金额" if same else "入账金额(分)")[0])
     with monkeypatch.context() as old:
-        old.setattr(upgrade_reread, "REREAD_GENERATION", 25)
-        old.setattr(imports, "AMOUNT_SIGN_READING", 3)
-        old.setitem(imports._READING_GATES, "amount_sign", (3, table_amount_sign.REPREVIEW))
-        old.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 22 + version)
+        old.setattr(imports, "AMOUNT_SIGN_READING", version)
+        old.setitem(imports._READING_GATES, "amount_sign", (version, table_amount_sign.REPREVIEW))
+        old.setattr(table_amount_sign, "READING", f"amount-sign-reading-v{version}")
         old.setattr(imports, "apply_preview_rules", lambda view: view)
         view = preview(client, case, raw, "fx.xlsx")
         receipt = complete(client, case, view, ready=True)["result"]
-    assert receipt["ok"] == (44 if heading == OPEN_DIRECTION else 45)
+    assert receipt["ok"] == (44 if heading == OPEN_DIRECTION or same else 45)
     before = facts(database, case)
-    assert {r["currency"] for r in before["flows"]} == {"CNY", "INR"}
+    assert {r["currency"] for r in before["flows"]} == ({"CNY", "USD", "EUR"} if same else {"CNY", "INR"})
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     cold_reopen(database)
     base = f"/api/v1/cases/{case}"
     state = status(client, case)
-    if heading != CLOSED:
+    if not same:
         [item] = state["needs_review"]
         assert (item["source_id"], item["reason"]) == (view["import_id"], "reread_needs_review")
         assert facts(database, case) == before
@@ -381,9 +384,12 @@ def test_an_fx_upgrade_waits_for_a_changed_mapping_but_can_revert_an_equivalent_
         assert facts(database, case) == before
         job = complete(client, case, review, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == 45
-        [decision] = job["result"]["model_mapping"]
-        assert (decision["member_path"], decision["column"], decision["basis"]) == (
-            "worksheets/0001", 3 if heading == OPEN_DIRECTION else 6, "rule_verified")
+        if heading != CLOSED:
+            [decision] = job["result"]["model_mapping"]
+            assert (decision["member_path"], decision["column"], decision["basis"]) == (
+                "worksheets/0001", 3 if heading == OPEN_DIRECTION else 6, "rule_verified")
+        else:
+            assert not job["result"].get("model_mapping")
         cold_reopen(database)
         assert not status(client, case)["needs_review"]
     else:
@@ -393,7 +399,7 @@ def test_an_fx_upgrade_waits_for_a_changed_mapping_but_can_revert_an_equivalent_
     for currency, count in (("USD", 10), ("EUR", 11)):
         assert [r["amount"] for r in rows if r["currency"] == currency] == ["1.00"] * count
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    if heading == CLOSED:
+    if same:
         assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
         cold_reopen(database)
         assert facts(database, case) == before
@@ -471,3 +477,69 @@ os._exit(79)
     result = client.get(f"/api/v1/cases/{case}/imports/{iid}").raise_for_status().json()["result"]
     assert result["ok"] == 48
     assert ImportResult.model_validate_json(receipt).model_dump(mode="json") == result
+
+
+@pytest.mark.parametrize("registered", [False, True], ids=["interrupted", "registered"])
+@pytest.mark.parametrize("label,version,equivalent", [
+    ("币种(Currency):USD", 10, True), ("币种(Currency):USD", 11, False),
+    ("币种(Currency):CNY", 11, False), ("币种:USD", 11, True),
+])
+def test_missing_pre_table_evidence_requires_the_frozen_reading(
+        client, database, make_case, monkeypatch, registered, label, version, equivalent):
+    from test_posting_heading_roles import _posting
+    from test_signed_amount_direction import _csv
+
+    case = make_case()
+    header, row = _posting()
+    row[6] = "EUR"
+    del header[8], row[8]
+    data = _csv([label, *([""] * (len(header) - 1))], [header, row])
+    with monkeypatch.context() as prior:
+        prior.setattr(imports, "AMOUNT_SIGN_READING", version)
+        prior.setitem(imports._READING_GATES, "amount_sign", (version, table_amount_sign.REPREVIEW))
+        prior.setattr(table_amount_sign, "READING", f"amount-sign-reading-v{version}")
+        view = preview(client, case, data)
+        if registered:
+            assert complete(client, case, view, ready=True)["result"]["ok"] == 1
+        else:
+            stop(client, case, view, monkeypatch)
+    old = session(database, view)
+    fresh = probe(old)
+    assert fresh["mapping"] == view["mapping"]
+    assert fresh["table_summary"]["currency_totals"] == {label[-3:]: "1.00"}
+    assert view["table_summary"]["currency_totals"] == {label[-3:] if equivalent else "CNY": "1.00"}
+    # A historical receipt and its seal contain C1-C7 only. Replaying v11
+    # must detect even the CNY caption it had replaced with a CNY default.
+    summary = deepcopy(view["table_summary"])
+    summary["mapping_evidence"] = [e for e in summary["mapping_evidence"] if e["basis"] != "posting_binding"]
+    assert {int(e["column_index"]) for e in summary["mapping_evidence"]} == set(range(1, 8))
+    if registered:
+        old["result_json"] = json.dumps({**json.loads(old["result_json"]), "table_summary": summary})
+    request = json.loads(old["request_json"])
+    request[check.KEY] = check.freeze(old, summary)
+    old["request_json"] = json.dumps(request)
+    assert check.matches(old, fresh) is equivalent
+    request[check.KEY] = "0" * 64
+    assert not check.matches(dict(old, request_json=json.dumps(request)), fresh)
+
+
+def test_each_physical_posting_column_participates_in_the_seal(client, database, make_case):
+    from test_posting_heading_roles import _posting
+    from test_signed_amount_direction import _csv
+
+    header, row = _posting("币种【入账】", "单位【入账金额】")
+    row[6] = "EUR"
+    case = make_case()
+    view = preview(client, case, _csv(header + ["入账单位"], [row + ["分"]]))
+    assert view["table_summary"]["currency_totals"] == {"USD": "1.00"}
+    bound = session(database, view)
+    seal = json.loads(bound["request_json"])[check.KEY]
+    job = complete(client, case, view, ready=True)
+    receipt = job["result"]["table_summary"]
+    assert seal == check.freeze(bound, receipt)
+    for index, field in enumerate(("posting_amount", "posting_currency", "posting_amount_unit", "posting_amount_unit"), 8):
+        altered = deepcopy(receipt)
+        [item] = [e for e in altered["mapping_evidence"] if e["column_index"] == str(index)]
+        assert item["field"] == field
+        altered["mapping_evidence"].remove(item)
+        assert seal != check.freeze(bound, altered)

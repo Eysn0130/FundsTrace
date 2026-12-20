@@ -1,4 +1,4 @@
-"""amount-sign-reading-v11: a flag column the balance chain contradicts at every
+"""amount-sign-reading-v12: a flag column the balance chain contradicts at every
 closing step of one own account and currency (advisor ruling 2026-12-17).
 Synthetic data only."""
 from decimal import Decimal
@@ -52,7 +52,7 @@ def actual_directions(count=24):
 
 def test_a_segment_contradicted_at_every_step_reads_by_the_chain(client):
     case, view, job = imported(client, "inverted", book(rows("SYN-B")))
-    assert job["result"]["readings"]["amount_sign"] == table_amount_sign.READING == "amount-sign-reading-v11"
+    assert job["result"]["readings"]["amount_sign"] == table_amount_sign.READING == "amount-sign-reading-v12"
     # The first row has no earlier balance: it waits, the rest read by the chain.
     found = [direction for _, direction in directions(client, case, "SYN-B")]
     assert found == actual_directions()[1:]

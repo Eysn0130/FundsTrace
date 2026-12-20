@@ -6,7 +6,7 @@ manifest nor the list of decisions enumerates all columns used by the parser.
 import hashlib
 import json
 
-from app import db, same_ledger_repeat, source_column_use, table_import
+from app import db, same_ledger_repeat, source_column_use, table_amount_sign, table_import
 from . import import_column_decision, import_column_values, import_ready_evidence
 from .cases import ServiceError
 
@@ -20,7 +20,14 @@ _ASSIGNMENTS = frozenset({
 })
 
 
-def freeze(session, plan):
+def posting_bindings(plan):
+    return sorted((item["member_path"], str(item["header_row"]), str(item["column_index"]),
+                   item["field"], item["column"], str(item["candidate_count"]), item["unit"], item["unit_factor"],
+                   item.get("posting_declarations", ""))
+                  for item in plan.get("mapping_evidence", ()) if item["basis"] == table_import.POSTING_BINDING)
+
+
+def freeze(session, plan, *, legacy=False):
     """Record a bounded signature at preview/repreview, reproducible from the table receipt.
 
     The parser uses integer coordinates and the receipt stringifies them.
@@ -39,7 +46,7 @@ def freeze(session, plan):
         item["column"], item["basis"] if item["basis"] in _ASSIGNMENTS else "", str(item["candidate_count"]),
         *(str(item.get(key, "")) for key in ("unit", "unit_factor", "source_role", "parent_row",
                                              "query_account_column", "own_account_column", "time_format"))
-    ) for item in plan["mapping_evidence"])
+    ) for item in plan["mapping_evidence"] if item["basis"] != table_import.POSTING_BINDING)
     # The optional editor repeats the parser's assignments. A receipt can
     # omit it while still reading every column. Keep only additional uses,
     # exclusions and primary choices, even when the public map is unchanged.
@@ -60,6 +67,8 @@ def freeze(session, plan):
                     uses.append((*position, sorted(fields), primary))
         uses.sort()
     payload = [session["sha256"], session["size_bytes"], members, documents, columns, uses]
+    if not legacy and (posting := posting_bindings(plan)):
+        payload.append(posting)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -82,20 +91,25 @@ def finish_probe(old, preview):
         del imports._redo_rules.binding
 
 
-def _previous(old, frozen):
+def _previous(old, frozen, *, posting):
     """Recompute from this registration's receipt or a verified replay of its frozen request."""
     from . import imports
 
+    summary = None
     if old["stage"] == "done":
         receipt = json.loads(old["result_json"])
         if (receipt["source_id"] != old["import_id"]
                 or receipt["table_summary"]["profile"] != frozen["_table_profile"]):
             return None
-        return freeze(old, receipt["table_summary"])
-    if old["stage"] not in ("parsing", "importing") or old["result_json"] is not None:
+        summary = receipt["table_summary"]
+        if not posting or posting_bindings(summary):
+            previous = freeze(old, summary)
+            return previous if frozen.get(KEY, previous) == previous else None
+    elif old["stage"] not in ("parsing", "importing") or old["result_json"] is not None:
         return None
 
-    # Interrupted commits have no result. Use the column reader's verified
+    # Interrupted commits and older receipts without the physical posting
+    # need the historical parser. Use the column reader's verified
     # snapshot and frozen parser options, never a fresh upload as old evidence.
     # It cannot replay retired cell or balance readings. The endpoint gate
     # was absent before bank-endpoints-v1. Repeats apply only at binding.
@@ -116,7 +130,18 @@ def _previous(old, frozen):
         if (parsed[2] != frozen["mode"] or parsed[3] != frozen["mapping"]
                 or list(parsed[0].columns) != json.loads(old["columns_json"])):
             return None
-        return freeze(old, parsed[0].attrs["table_plan"])
+        plan = parsed[0].attrs["table_plan"]
+        previous = freeze(old, plan)
+        # A pre-v12 seal only covers the former subset. Check that subset
+        # against the actual frozen request before using the replayed roles.
+        if summary is not None or frozen.get(KEY, previous) != previous:
+            version = readings.get(table_amount_sign.RECEIPT_KEY)
+            if type(version) is not int or version >= 12:
+                return None
+            legacy = freeze(old, plan, legacy=True)
+            if (frozen.get(KEY, legacy) != legacy or summary is not None and freeze(old, summary) != legacy):
+                return None
+        return previous
     finally:
         imports._close_staging(parsed)
 
@@ -160,7 +185,7 @@ def matches(old, preview):
         # digests against the actual bindings, not just against each other.
         if ready.get(KEY) != current:
             return False
-        previous = _previous(old, frozen)
-        return previous == current and (KEY not in frozen or frozen[KEY] == previous)
+        previous = _previous(old, frozen, posting=bool(posting_bindings(preview["table_summary"])))
+        return previous == current
     except (KeyError, TypeError, ValueError, ServiceError):
         return False

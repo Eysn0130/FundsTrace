@@ -119,8 +119,6 @@ def _rows(region, reading, grid, opened, profile):
     candidates.update(scaled)
     if scaled:
         table_import._bind_balance_units(headers, candidates)
-    claims = table_movement_units.collect(grid, first, candidates, profile, {}, None, single_sheet=True,
-                                          signed_contract=None, endpoint_notes={})
     if first:
         owner, _ = table_import._own_account_above(grid[:first], candidates, profile, headers)
         if owner:
@@ -132,9 +130,12 @@ def _rows(region, reading, grid, opened, profile):
     columns.pop("direction", None)
     posting = table_import._posting_columns(headers, candidates) if reading.amount else None
     declared = table_import._declared_account_currency(grid[:first], strict=True) if posting else None
+    claims = table_movement_units.collect(grid, first, candidates, profile, {}, None, single_sheet=True,
+                                          signed_contract=None, endpoint_notes={}, posting=declared)
     balance_currencies = table_import._balance_currency_columns(headers)
     rows = []
     names = {}
+    holders = tuple(table_import._holder_columns(headers))
     for number in region.rows:
         cells = grid[number - 1]
         scoped, problem, _ = table_movement_units.apply(claims, region.header_row, number, cells, candidates)
@@ -157,7 +158,7 @@ def _rows(region, reading, grid, opened, profile):
                 or any(value and not table_import._literal_identity(value) for value in (account, card))):
             return None
         literal = (account or card, currency, card or "")
-        names.setdefault(literal, set()).add(holder)
+        names.setdefault(literal, set()).update(table_import._holder_names(cells, holders, holder))
         stamp = zoned.get("trade_time_utc") or times[0]
         row = {"key": (account, card, currency), "book": literal,
                "clock": import_balance_proof.PostingTime("utc" if zoned else "wall", stamp, stamp)}

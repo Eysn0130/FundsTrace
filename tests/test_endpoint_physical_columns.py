@@ -22,7 +22,7 @@ def _post(client, database, cid, view, expected):
     receipt = job["result"]
     base = f"/api/v1/cases/{cid}"
     assert client.get(base + f"/imports/{view['import_id']}").raise_for_status().json()["result"] == receipt
-    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v6"
+    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v7"
     rows = sorted(_observations(client, cid), key=lambda r: r["trade_time"])
     assert [(r["raw_payer_account"], r["raw_payee_account"], r["currency"], r["amount"])
             for r in rows] == expected
@@ -296,6 +296,7 @@ def test_repeated_near_end_account_still_vetoes_a_manual_override(client, databa
 @pytest.mark.parametrize("carrier,heading,value", [
     ("csv", "对方账户开户行", "合成行"), ("xlsx", "对方账户余额单位", "分"),
     ("zip_csv", "对方账户币种", "USD"), ("dir_csv", "对方账户余额（角）", "300"),
+    ("csv", "对方账户币种代码", "USD"), ("zip_csv", "对方账户当前余额", "200.01"),
 ])
 def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_case, carrier, heading, value):
     cid = make_case()
@@ -320,3 +321,56 @@ def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, m
     receipt, records = _post(client, database, cid, view, [("111111", "222222", "CNY", "123.41")])
     assert records[3]["flow_id"] is None
     _withdraw(client, cid, view, receipt)
+
+
+@pytest.mark.parametrize("heading,withheld", [
+    ("本方账号", "******"), ("本人账号", "0000000"), ("客户帐号", "******"), ("本人账号", ACCOUNT),
+])
+def test_independent_account_cells_control_card_binding(client, make_case, database, heading, withheld):
+    case = make_case()
+    header = ["交易卡号", heading, *HEAD[2:7], heading]
+    view = preview(client, case, _csv(header, [[*LEG[:7], withheld]]))
+    receipt, records = _post(client, database, case, view, [(ACCOUNT, PEER, "USD", "12.34")])
+    aliases = database.q_raw("select card,account from card_account_aliases where case_id=?", [case])
+    if withheld == ACCOUNT:
+        assert aliases == [{"card": CARD, "account": ACCOUNT}]
+    else:
+        assert not aliases
+        [mark] = json.loads(records[2]["details"]["identity_conflict"])
+        assert (mark["column"], mark["heading"], mark["kind"]) == (8, heading, "not_literal")
+        assert not database.q_raw("select 1 from flow_source_cards where case_id=?", [case])
+    _withdraw(client, case, view, receipt)
+
+
+@pytest.mark.parametrize("heading", ["本人账号", "本人银行账号", "我方账号", "本端账户"])
+def test_an_invalid_sibling_row_does_not_erase_a_valid_account_veto(client, database, make_case, heading):
+    case = make_case()
+    rows = [[OTHER, ACCOUNT, "20260721 10:16:00", *LEG[3:]], [CARD, "甲", *LEG[2:]]]
+    view = _open(client, case, "csv", [HEAD[0], heading, *HEAD[2:]], rows)
+    receipt, records = _post(client, database, case, view, [(CARD, PEER, "USD", "12.34")])
+    assert records[2]["reason_code"] == "conflicting_field" and records[2]["flow_id"] is None
+    assert not database.q_raw("select 1 from flow_source_cards where case_id=?", [case])
+    _withdraw(client, case, view, receipt)
+
+
+@pytest.mark.parametrize("other", ["******", "0000000", ACCOUNT])
+def test_directory_cannot_recreate_a_withheld_ledger_card(client, make_case, database, other):
+    from test_folder_evidence import preview as directory
+
+    case = make_case()
+    head = ["交易卡号", "本方账号", *HEAD[2:7], "本方账号", "本方开户行"]
+    raw = _csv(head, [[*LEG[:7], other, "合成行"]])
+    view = directory(client, case, [("proof.csv", raw)], scope_bank=None)
+    receipt, records = _post(client, database, case, view, [(ACCOUNT, PEER, "USD", "12.34")])
+    details = records[2]["details"]
+    expected = CARD if other == ACCOUNT else ""
+    assert json.loads(details["source_ledger_evidence"])["own_card"] == expected
+    endpoints = json.loads(details["resolution_evidence"])["endpoints"]
+    for role in ("payer", "self"):
+        assert (endpoints[role]["account"], endpoints[role]["card"]) == (ACCOUNT, expected)
+    resolved = database.q_raw("""select role,endpoint_account,endpoint_card,card_state from resolved_endpoints
+        where case_id=? and role in ('payer','self') order by role""", [case])
+    assert resolved == [dict(role=role, endpoint_account=ACCOUNT, endpoint_card=expected,
+                             card_state="confirmed" if expected else "missing") for role in ("payer", "self")]
+    _withdraw(client, case, view, receipt)
+    assert not database.q_raw("select 1 from resolved_endpoints where case_id=?", [case])

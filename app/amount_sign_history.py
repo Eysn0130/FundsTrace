@@ -8,6 +8,7 @@ as instants and grouped unassigned card rows separately. v8 kept literal
 account and card spellings and considered only the selected closing balance.
 v9 used physical books but its former original and posting column grammar.
 v10 checked subject-first declarations and allowed overlapping holder sets.
+v11 checked only selected holder names and moved bilingual captions as subjects.
 Correcting those here would invalidate a comparison against an old ready session.
 """
 from collections import Counter, defaultdict
@@ -15,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 
 
-REPLAYABLE = (3, 4, 5, 6, 7, 8, 9, 10)
+REPLAYABLE = (3, 4, 5, 6, 7, 8, 9, 10, 11)
 
 
 def saved(version, current):
@@ -48,7 +49,7 @@ def inverted(version, members, breaks, *, unlocated):
     """Return exactly the former flag overrides by (member, physical row)."""
     if type(version) is not int or version not in REPLAYABLE:
         raise ValueError("Expected a historical amount-sign version")
-    if version in (6, 7, 8, 9, 10):
+    if version in (6, 7, 8, 9, 10, 11):
         from .table_amount_sign import flag_inverted_segments
         return {} if unlocated else flag_inverted_segments(members, breaks, version)
     if version == 3 or (version == 5 and unlocated):

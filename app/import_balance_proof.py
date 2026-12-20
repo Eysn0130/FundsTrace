@@ -31,8 +31,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-# v6 allowed a shared holder to mask other conflicting names on the same book.
-POLICY = "import-balance-proof-v7"
+# v7 omitted explicit holders when the column could not supply a displayed name.
+POLICY = "import-balance-proof-v8"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 
