@@ -444,3 +444,40 @@ def test_database_messages_alone_never_authorize_a_mixed_hand_in(books, path):
     assert provider.last_review_tool_progress == (len(steps), len(steps))
     assert reply is None and provider.official_review_receipt is None
     assert len(seen) == len(steps) + 1 and provider.last_review_stage == "native_stream_rejected"
+
+
+@pytest.mark.parametrize("business", ["", "2026-01-01 12:34:00", "2026-01-01 12:34:17"])
+def test_transaction_minute_is_independent_of_business_clock(client, make_case, business):
+    from test_source_time_roles import payload
+
+    cid = make_case()
+    transaction = "2026-01-01 12:34"
+    data = payload({"交易时间": transaction, "业务时间": business})
+    tools = _financial_tools(client, cid, "time.csv", data.decode())
+    result = _ask(tools, "query", sql="select src_row,disposition,reason_code,source_time,time_precision "
+                                      "from source_records order by src_row")
+    ledger = _ask(tools, "query", sql='select "time",amount from ledger_rows order by flow_no')
+    originals = _originals(tools, "10.01")
+    assert _lines(ledger) == ["2026-01-01 12:34:00 | 10.01"]
+    assert originals[2][:2] == [[1, "交易时间", transaction], [2, "业务时间", business]]
+    assert _lines(result) == ["2 | imported | transaction_valid | 2026-01-01 12:34:00 | minute"]
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("columns,expected", [
+    ({"业务时间": "2026-01-01 09:08:07", "交易时间": "2026-01-01 12:34:00"}, "2026-01-01 12:34:00 | second"),
+    ({"业务时间": "2026-01-01 12:34:00"}, "2026-01-01 12:34:00 | second"),
+    ({"交易时间": "2026-01-01 12:34", "交易日期时间": "2026-01-01 12:34:17"}, "∅ | ∅"),
+    ({"交易时间": "2026-01-01 12:34", "交易日期时间": "2026-01-01 12:34:00"}, "2026-01-01 12:34:00 | second"),
+    ({"交易时间": "2026-01-01 12:34", "timestamp": "2026-01-01 12:34:00"}, "2026-01-01 12:34:00 | second"),
+    ({"交易时间": "2026-01-01 00:00:00", "业务时间": "2026-01-01T00:00:00+08:00"},
+     "2026-01-01 00:00:00 | date_or_midnight"),
+])
+def test_clock_role_controls(client, make_case, columns, expected):
+    from test_source_time_roles import payload
+
+    cid = make_case()
+    tools = _financial_tools(client, cid, "roles.csv", payload(columns).decode())
+    result = _ask(tools, "query", sql="select source_time,time_precision from source_records")
+    assert _lines(result) == [expected]
+    case_database.release(cid)
