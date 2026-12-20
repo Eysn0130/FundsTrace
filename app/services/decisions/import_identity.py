@@ -40,18 +40,17 @@ _HOLDER = re.compile(rf"{_CN_HOLDER}|{_EN_HOLDER}")
 _BUSINESS_SUBJECTS = frozenset(
     label for field in ("channel", "currency", "summary", "balance") for label in table_import._ALIASES[field]
 ) | {"产品", "product"}
+_EXCLUDED_OBJECT = re.compile(r"不(?:含|包含|包括|涉及)[^,;]+")
 
 
 def _name_scope(note):
-    # Resolve the subject of each clause before folding the note. A negative
-    # qualification of an explicit holder cannot supply a competing subject.
-    # A noun phrase in its own right (不动产信托产品, 个人产品) can.
-    clauses = (table_import._norm(part) for part in re.split(r"[,;]|\s(?=不)", note[0][1:-1]))
-    affirmative = [part for part in clauses if part and not part.startswith(("不含", "不包含", "不包括", "不涉及"))]
-    if any(_HOLDER.search(part) for part in affirmative) and not any(
-            label in part for part in affirmative for label in _BUSINESS_SUBJECTS):
+    # The predicate starts an exclusion even when joined to its subject.
+    # Keep the subject before it and any separate clauses. Thus 个人不涉及产品
+    # qualifies the holder, while 个人产品 and 不动产信托产品 name products.
+    subjects = _EXCLUDED_OBJECT.sub("", table_import._norm(note[0][1:-1]))
+    if _HOLDER.search(subjects) and not any(label in subjects for label in _BUSINESS_SUBJECTS):
         return ""
-    return "".join(affirmative)
+    return subjects
 
 
 # Match a name owned by the party. Possession can attach to the party,

@@ -472,7 +472,8 @@ def test_prior_identity_suggestion_cannot_be_confirmed_or_replace_a_source(
 
 @pytest.mark.parametrize("heading", ["汇款人全称", "收款人（单位）全称", "Beneficiary Name",
                                      "收款人（单位或个人）全称", "Name of Beneficiary",
-                                     pytest.param("收款人（单位或个人 不含产品）法定全称", id="holder-spaced")])
+                                     pytest.param("收款人（单位或个人 不含产品）法定全称", id="holder-spaced"),
+                                     pytest.param("收款人（单位或个人不涉及产品）法定全称", id="holder-exclusion-joined")])
 def test_old_direction_hint_cannot_assign_a_now_private_name_column(client, make_case, models, monkeypatch, heading):
     from test_decisions_import_queue import NO_DIRECTION
 
