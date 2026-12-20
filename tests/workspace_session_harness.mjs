@@ -163,7 +163,7 @@ function harness({ legacyRevision = false, accountOperations = false } = {}) {
       throw new Error(`Unexpected service ${path}`);
     },
   };
-  sandbox.caseRequest = sandbox.api;
+  sandbox.caseRequest = (...args) => sandbox.api(...args);
   context = vm.createContext(sandbox);
   for (const name of ['money', 'principal-analysis', 'graph-relations', 'graph-presentation', 'workspace-drafts']) vm.runInContext(source(name), context);
   vm.runInContext(section(app, 'function esc(s)', 'const fmtMoney ='), context);
@@ -428,9 +428,9 @@ for (const submit of ['draft','submitted','failed']) test(`returning through a n
   assert.ok(h.requests.every(r=>r.method==='GET'));
 });
 
-function startLinkedCanvas(h) {
+function startLinkedCanvas(h, canvas = 7) {
   const c = h.context;
-  c.window.location.search = '?case_id=1&canvas_id=7';
+  c.window.location.search = '?case_id=1&canvas_id=' + canvas;
   vm.runInContext(section(app, 'async function loadCases()', 'async function applyPendingFocusEdge()'), c);
   let start;
   c.window.addEventListener = (name, callback) => { if (name === 'DOMContentLoaded') start = callback; };
@@ -457,6 +457,61 @@ for (const path of ['/api/cases', '/api/canvases?', '/api/canvases/7?', '/api/gr
     assert.equal(flowQueries(h).length, 0);
     assert.equal(h.state.canvasId, canvas);
   });
+
+test('a scoped opening cannot publish a background graph before its snapshot, even on retry', async () => {
+  const h = harness({ accountOperations: true }), gate = deferred();
+  h.state.cases[0].scoped_canvas_id = 7;
+  h.canvasLists.set('1', [{ id: 7, name: 'Synthetic canvas' }]);
+  h.authorities.set('1:7', data(['scoped']));
+  let pending = true;
+  h.beforeRequest(async request => {
+    if (pending && request.path.startsWith('/api/canvases/7?')) {
+      await gate.promise;
+      throw Error('snapshot unavailable');
+    }
+  });
+  const opening = startLinkedCanvas(h, 9);
+  await flush();
+  await h.load();
+  const before = h.requests.filter(r => r.path.startsWith('/api/graph?'));
+  gate.resolve();
+  await assert.rejects(opening, /snapshot unavailable/);
+  pending = false;
+  assert.equal(await h.context.doSearch(), true);
+  assert.deepEqual(before, []);
+  assert.equal(h.element('canvasSel').value, '7');
+  assert.deepEqual(rowIds(h), ['scoped']);
+  assert.equal(h.state.screenFailed, true);
+});
+
+test('a missing canvas cannot be replaced on retry, and a late snapshot cannot cross A–B–A', async () => {
+  const h = harness({ accountOperations: true }), gate = deferred();
+  h.canvasLists.set('1', [{ id: 7, name: 'Synthetic canvas' }]);
+  h.authorities.set('1:7', data(['current']));
+  let attempts = 0;
+  h.beforeRequest(request => {
+    if (!request.path.startsWith('/api/canvases/7?')) return;
+    if (++attempts === 1) throw Error('snapshot unavailable');
+    if (attempts === 2) throw Error('canvas deleted');
+    return gate.promise;
+  });
+  await assert.rejects(startLinkedCanvas(h), /snapshot unavailable/);
+  assert.equal(await h.context.doSearch(), false);
+  assert.equal(attempts, 2);
+  assert.equal(h.state.canvasId, 7);
+  assert.equal(h.state.screenFailed, true);
+  assert.ok(!h.requests.some(r => /^\/api\/(graph|flows)\?/.test(r.path)));
+  const retry = h.context.doSearch();
+  await flush();
+  assert.equal(attempts, 3);
+  h.switchCanvas(0); h.switchCanvas(7);
+  await h.load();
+  const count = h.requests.length;
+  gate.resolve(); await retry; await flush();
+  assert.equal(h.requests.length, count);
+  assert.deepEqual(rowIds(h), ['current']);
+  assert.ok(h.requests.every(r => r.method === 'GET'));
+});
 
 for (const submit of [false,true]) test('named startup draws the saved canvas first and keeps edits separate (submitted='+submit+')', async t => {
   const h=harness({accountOperations:true}),gate=deferred(),frames=[];

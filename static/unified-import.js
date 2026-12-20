@@ -102,10 +102,10 @@
         if (!watching()) return;
         failures++;
         if (failures === 1 && pending) window.FundsAppNavigation?.invalidateCaseData?.();
-        // An apply can still be queued when the notification arrives. The
-        // earlier snapshot does not settle a later commit during an outage.
-        if (pending || (restart && failures > 1)) void reconcileReread(context, watching);
-        if (!pending && !restart && failures >= 3) return;
+        // Cold start can miss pending altogether. Keep the same backoff
+        // until this binding sees a result, checking committed facts even
+        // while the status endpoint alone is down.
+        if (pending || failures > 1) void reconcileReread(context, watching, !pending && !restart);
       }
       await new Promise(resolve => setTimeout(resolve, delay));
     }
@@ -134,6 +134,7 @@
     if (context.caseId == null || data?.caseId !== String(context.caseId)) return;
     // Read our own current snapshot immediately. Never wait on the optional
     // upgrade status to withdraw a confirmation or an editable old scene.
+    resetBatchView({ refresh: true });
     void refreshChangedScreen({ retry: true });
     window.FundsAppNavigation.invalidateCaseData();
     if (data.kind !== 'data') void noticeReread(context, true);

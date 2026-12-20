@@ -12,7 +12,7 @@ function workbench(answer, projection = false) {
     reads.push({ key, url });
     return plain(key === 'cases' ? cases : await answer(key, reads.filter(item => item.key === key).length));
   };
-  c.api = path => read(path.split('?')[0].slice(5), new URL(path, 'http://synthetic.local'));
+  c.caseRequest = c.api = path => read(path.split('?')[0].slice(5), new URL(path, 'http://synthetic.local'));
   let displayed;
   if (projection) {
     c.AbortController = AbortController;
@@ -181,12 +181,12 @@ for (const [old, fresh] of [[before, after], [after, reverted]]) {
   assert.equal(h.element('queryState').textContent, '待查询');
 }
 
-function savedWorkbench(answer) {
-  const { cid, canvas, saved, stats, canvases } = wire.swap;
+function savedWorkbench(answer, snapshot = () => wire.swap.saved) {
+  const { cid, canvas, stats, canvases } = wire.swap;
   const h = workbench((key, count) => {
     if (key === 'stats') return stats;
     if (key === 'canvases') return canvases;
-    if (key === 'canvases/' + canvas) return saved;
+    if (key === 'canvases/' + canvas) return snapshot(count);
     return answer(key, count);
   }, 'saved');
   h.context.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
@@ -668,6 +668,48 @@ for (const cut of ['stats', 'graph', 'flows', 'time', 'view']) {
   assert.ok(h.reads.filter(r => r.key === 'flows').every(r => !r.url.searchParams.has('kw')));
 }
 
+// The saved time cut excludes the other tracked transfer. Neither the
+// default canvas nor an unfiltered graph of the right canvas is a retry.
+for (const entry of ['link', 'selector']) {
+  const { canvas, saved, fresh } = wire.swap;
+  const h = savedWorkbench(key => fresh[key], count => {
+    if (count === 1) throw new Error('snapshot unavailable');
+    return saved;
+  });
+  if (entry === 'link') {
+    await assert.rejects(h.start(), /snapshot unavailable/);
+    rejected(h);
+  } else {
+    h.context.selectCase(wire.swap.cid);
+    await h.context.refreshStats();
+    await h.context.refreshCanvasList(null);
+    h.installCanvases();
+    const select = h.element('canvasSel');
+    select.value = String(canvas);
+    await select.onchange({ target: select });
+  }
+  assert.equal(h.state.canvasId, canvas);
+  assert.equal(h.state.graphLoading, true);
+  assert.deepEqual(h.rows(), []);
+  const start = h.reads.length;
+  h.input('fKw', 'not submitted');
+  await h.context.doSearch();
+  const retry = h.reads.slice(start);
+  assert.equal(retry.filter(r => r.key === 'canvases/' + canvas).length, 1);
+  for (const key of ['graph', 'flows']) {
+    assert.deepEqual(retry.filter(r => r.key === key).map(r => r.url.searchParams.get('canvas_id')), [String(canvas)]);
+  }
+  assert.equal(h.element('canvasSel').value, String(canvas));
+  assert.equal(h.element('fKw').value, 'not submitted');
+  assert.equal(retry.find(r => r.key === 'flows').url.searchParams.has('kw'), false);
+  assert.equal(h.state.presentation.timeWindow.end, '2026-03-01 10:30:00');
+  assert.deepEqual(plain(h.visible().edges), fresh.time.edges);
+  assert.deepEqual(plain(h.visible().funds), fresh.time.funds);
+  assert.deepEqual(h.rows().map(row => row.id), fresh.flows.rows.map(row => row.id));
+  assert.deepEqual(h.phases, entry === 'link' ? ['failed'] : []);
+  assert.equal(h.state.screenFailed, true);
+}
+
 // A failed initial read must not consume the saved display of a named canvas.
 {
   const h = savedWorkbench((key, count) => {
@@ -714,6 +756,46 @@ for (const kind of ['data', 'reread']) {
   assert.deepEqual(sent, [{ caseId: String(cid), kind: 'data' }]);
 }
 
+// The old list may return after a peer's withdrawal. A failed replacement
+// has a retry, never a cached action. A hidden tab reads only on entry.
+for (const visible of [true, false]) {
+  let channel, epoch = after, reads = 0;
+  const h = workbench(key => epoch[key]), c = h.context, late = deferred();
+  const retained = { id: 12, filename: 'keep.csv' }, stale = { id: 13, filename: 'removed.csv' };
+  c.window.BroadcastChannel = class { constructor() { channel = this; } };
+  c.fetch = async path => {
+    if (path.endsWith('/reread')) return { ok: true, json: async () => ({ case_id: String(cid), state: 'none' }) };
+    assert.equal(path, '/api/batches?case_id=' + cid);
+    const n = ++reads;
+    if (n === 2) await late.promise;
+    if (n === 3) throw Error('list offline');
+    return { ok: true, json: async () => n < 3 ? [stale, retained] : [retained] };
+  };
+  vm.runInContext(source('unified-import'), c);
+  vm.runInContext(section(app, 'async function loadBatches()', '/* ---------------- 事件绑定'), c);
+  await h.start();
+  await c.switchTab('batches');
+  const list = h.element('batchList');
+  assert.match(list.innerHTML, /removed.csv/);
+  const old = c.loadBatches();
+  if (!visible) c.switchTab('search');
+  channel.onmessage({ data: { caseId: 'other', kind: 'data' } });
+  assert.match(list.innerHTML, /removed.csv/);
+  epoch = reverted;
+  channel.onmessage({ data: { caseId: String(cid), kind: 'data' } });
+  assert.equal(list.innerHTML, '');
+  assert.equal(h.element('batchCount').textContent, '');
+  late.resolve(); await old; await flush();
+  assert.equal(reads, visible ? 3 : 2);
+  if (!visible) await c.switchTab('batches');
+  assert.equal(list.innerHTML, '');
+  assert.match(h.element('batchMessage').textContent, /list offline/);
+  await h.element('batchRetry').onclick();
+  assert.doesNotMatch(list.innerHTML, /removed.csv/);
+  assert.match(list.innerHTML, /keep.csv/);
+  check(h, reverted);
+}
+
 // On returning to A the server may commit after reading the page but
 // before delivering it. An observed pending reread calls for a final check.
 {
@@ -731,6 +813,39 @@ for (const kind of ['data', 'reread']) {
   await h.openCase(cid);
   check(h, after);
   assert.deepEqual(plain(h.paints), [after.flows.rows.map(row => row.id)]);
+}
+
+// A cold opener may never see pending. Keep reading committed revisions
+// even if the status route alone is unavailable throughout the commit.
+for (const recover of [false, true]) {
+  let epoch = before;
+  const h = workbench((key, count) => {
+    if (!recover && key === 'stats' && count === 2) throw Error('statistics temporarily unavailable');
+    return epoch[key];
+  }), waits = [];
+  h.context.setTimeout = (run, delay) => { if (delay < 120000) waits.push({ run, delay }); };
+  const paths = [];
+  h.context.fetch = async path => {
+    paths.push(path);
+    if (path === '/api/v1/cases/1/reread') return { ok: true, json: async () => ({ case_id: '1', state: 'none' }) };
+    return paths.length > 3 && recover
+      ? { ok: true, json: async () => ({ case_id: String(cid), state: 'current' }) }
+      : { ok: false };
+  };
+  vm.runInContext(source('unified-import'), h.context);
+  await h.start();
+  for (const delay of [2000, 4000, 8000]) {
+    check(h, before);
+    assert.equal(waits[0]?.delay, delay);
+    if (delay === 8000) epoch = after;
+    waits.shift().run(); await flush();
+  }
+  check(h, after);
+  assert.equal(h.reads.filter(r => r.key === 'graph').length, 2);
+  assert.equal(waits.length, recover ? 0 : 1);
+  h.context.selectCase(1);
+  waits.shift()?.run(); await flush();
+  assert.deepEqual(paths, [...Array(4).fill('/api/v1/cases/' + cid + '/reread'), '/api/v1/cases/1/reread']);
 }
 
 // The notice can precede the commit. Missing status responses cannot leave
