@@ -5,7 +5,7 @@ three-vote receipt no longer adopts anything: AGENTS.md requires every new
 column decision to be proved against the whole column. A historical receipt
 (`three_vote_agreement`) stays readable: staged beside a preview it is shown as
 a suggestion the user confirms (`historical_receipt`); already read into an
-import session it is replayed as `model_agreed` ("智能映射") and the user can
+import session it is replayed as `model_agreed` and the user can
 still withdraw it before the import.
 
 The only model agreement that may still enter without the user is a measured
@@ -27,7 +27,7 @@ AGREED = "model_agreed"
 PROOF_KIND = "three_vote_agreement"
 SUMMARY_KIND = "summary_column_agreement"
 SUMMARY_VERSION = "summary-column-v3"
-# Independent held-out results for the exact v3 question, proof and runtime.
+# Independent held-out results for the exact current question, proof and runtime.
 # No measurement means suggestions only. Neither AUTO_FIELDS nor a review vote
 # can open this path.
 SUMMARY_MEASUREMENT: dict | None = None

@@ -178,7 +178,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // onPhase (optional) hears each start phase as it ends (the startup page's real Host steps).
   // kb (optional, case Hosts): the 知识库查证 provider and preset from desktop/harness/knowledge/home-bridge.mjs.
   // They are offered in the menus only; the default model and preset stay the user's.
-  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb})=>{
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case',onPhase,kb,canvasBridge})=>{
     // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
     const local=role==='tools' ? null : await modelRoute();
     const waiting=role==='case' && !fixture && !local && typeof localModel==='function';
@@ -186,6 +186,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (role==='case' && (local || waiting)) entries.push({id:'fundstrace-local-identity',name:path.join(adapterRoot,'workbench/local-identity.mjs'),
       config:{...(local ? {model:local.model} : {waiting:true}), httpTimeoutMs:LOCAL_MODEL_TIMEOUT_MS}});
     if (role==='case' && kb) entries.push(kb.entry,kb.preset);
+    const queries = role==='case' && canvasBridge;
+    if (queries) entries.push({id:'fundstrace-case-query',name:path.join(adapterRoot,'workbench/canvas-plugin.mjs')});
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.
     let home;
@@ -315,6 +317,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       {cwd:work,env,stdio:['pipe','ignore','ignore','ipc']});
     child.stdin.on('error',()=>{});child.stdin.end(peer);
     if (role==='case') kb?.attach(child);
+    const canvas = queries ? canvasBridge.attach(child) : undefined;
     const exited=new Promise(resolve=>{child.once('error',resolve);child.once('exit',resolve);});
     const stop=async()=>{
       // On Windows the Host's own children (terminals, LibreOffice, the Agent's commands) outlive a killed node and can
@@ -341,6 +344,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness composition check failed');
       // 知识库查证 is optional: a Host whose knowledge provider did not mount still starts, without it.
       if(role==='case' && kb && !first[0].readback?.modelProviders?.includes('fundstrace-knowledge')) console.error('[agent-workbench] knowledge provider unavailable in this case Host');
+      if (local?.model==='qwen35-9b') canvas?.enable(local.entry.config.baseURL);
       mark('hostReady',phase);
       // sinceLaunch: from Main's own start to this Host being ready (start-up evidence; numbers only).
       console.log('[agent-workbench] '+role+' Host started', JSON.stringify({...timings,localModel:local?1:0,sinceLaunch:Math.round(process.uptime()*1000)}));
@@ -351,10 +355,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
         const ready=await modelRoute();
         if (ready?.model!=='qwen35-9b') return;
         const implicit=!await savedModel(homePatch) && !await savedModel(profilePatch);
+        canvas?.enable(ready.entry.config.baseURL);
         if (!signal.aborted && child.connected) child.send({type:'fundstrace-local-ready',
           route:ready.entry.config,key:ready.key,implicit},()=>{});
       } : undefined;
-      return {timings,port,peer,work,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,enableLocalModel,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+      return {timings,port,peer,work,canvas,editorRuntime:role==='case'?{node,runtimeDir}:undefined,pid:child.pid,child:role==='settings'?child:undefined,exited,enableLocalModel,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) { await stop(); throw error; }
     } catch(error) {
       // A cancelled initialization or a rejected policy can fail after

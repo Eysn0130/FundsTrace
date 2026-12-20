@@ -466,6 +466,12 @@ def test_nonempty_session_listing_matches_public_contract(client, database, make
     assert ImportSessionList.model_validate(listing).items[0].import_id == preview["import_id"]
     response = client.get(f"/api/v1/cases/{cid}/imports")
     assert response.status_code == 200, response.text
+    expected = listing["items"][0]["request"]
+    assert expected == {"mode": preview["mode"], "mapping": preview["mapping"],
+                        "ready_revision": preview["ready_evidence"]["revision"]}
+    # The public saved request includes CommitRequest's optional defaults.
+    expected.update(reference_policy=None, column_edits=None, column_decisions=None, material_group_id=None,
+                    self_accounts=[], mark_accounts=None, reference_policy_basis=None)
     assert response.json() == listing
 
 
@@ -503,7 +509,15 @@ def test_failed_gc_queue_cannot_delete_session_renewed_by_repreview(database, ma
         patch.setattr(Path, "unlink", deny)
         assert imports.cleanup_uploads(str(cid), dry_run=False)["failed"] == 1
     queue = database.q_raw("select * from import_file_gc where import_id=?", [iid])[0]
-    assert imports.repreview(str(cid), iid, body(preview))["import_id"] == iid
+    # A failed cleanup leaves a renewable manifest, not an unversioned form.
+    with pytest.raises(ServiceError) as refused:
+        imports.repreview(str(cid), iid, body(preview))
+    assert refused.value.status == 409
+    assert database.q_raw("select * from import_file_gc where import_id=?", [iid]) == [queue]
+    [saved] = imports.list_sessions(str(cid), import_id=iid)["items"]
+    request = SimpleNamespace(**{key: saved["request"][key] for key in ("mode", "mapping", "ready_revision")})
+    renewed = imports.repreview(str(cid), iid, request)
+    assert renewed["import_id"] == iid and renewed["ready_evidence"]["revision"] != request.ready_revision
     assert database.q("select count(*) n from import_file_gc where import_id=?", [iid])[0]["n"] == 0
     # Defensive execution guard also rejects a stale queue reintroduced after
     # renewal, rather than treating its old delete_after as current authority.

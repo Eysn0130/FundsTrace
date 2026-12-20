@@ -25,7 +25,7 @@ def _ledger(heading="业务附言", texts=("货款", "代发工资", "  水电�
 
 @pytest.fixture
 def measured(monkeypatch, client, models):
-    measurement = {"set": "synthetic", "questions": 1, "wrong": 0, "material": "import-column-use-v3",
+    measurement = {"set": "synthetic", "questions": 1, "wrong": 0, "material": "import-column-use-v12",
                    "threshold": "0.75", "proof_version": "summary-column-v3",
                    "runtime_revision": queue.runtime_revision(client.app.state.model_runtime)}
     monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", measurement)
@@ -55,7 +55,7 @@ def test_only_the_proved_mapping_changes_and_the_import_waits_for_confirmation(
     assert decision["admission"] == "auto" and decision["agreement"]["admitted"] is True
     assert decision["proof"]["kind"] == "summary_column_agreement"
     assert decision["proof"]["version"] == "summary-column-v3"
-    assert decision["gate"]["material_version"] == "import-column-use-v3" and decision["review"] is None
+    assert decision["gate"]["material_version"] == "import-column-use-v12" and decision["review"] is None
     assert len(models[0]) == 2 and len({port for port, _ in models[0]}) == 2
     assert all(set(json.loads(body)["questions"]["choice"]["criteria"]) == {"summary", "NEW", "NONE"}
                for _, body in models[0])
@@ -144,7 +144,7 @@ def test_narrowed_choices_cannot_reuse_the_summary_measurement(client, make_case
     view = preview(client, case, _ledger("业务附言,办理渠道", ("货款,网银", "交通费,柜面")))
     [offer] = _offers(client, case, view)
     assert not calls and offer["admission"] == "confirm_required" and offer["proof"] == {"kind": "none"}
-    assert offer["gate"]["question_version"] == "import-column-roles-v1"
+    assert offer["gate"]["question_version"] == "import-column-roles-v10"
     assert offer["gate"]["threshold_basis"] == "suggestion_only_unmeasured"
     [(position, _, columns, scope, _)] = [
         item for item in import_queue.plan(case, view["import_id"], view)[0] if item[1][2] == "C9"]
@@ -177,7 +177,8 @@ def test_summary_needs_the_current_measurement_and_two_confident_first_answers(
         client, make_case, models, measured, monkeypatch):
     revision = measured["runtime_revision"]
     for changes in ({"set": ""}, {"wrong": 1}, {"questions": 0}, {"questions": True}, {"wrong": False},
-                    {"threshold": "0.5"}, {"material": "import-columns-v1"}, {"proof_version": "summary-column-v1"},
+                    {"threshold": "0.5"}, {"material": "import-columns-v1"}, {"material": "import-column-use-v3"},
+                    {"material": "import-column-use-v4"}, {"proof_version": "summary-column-v1"},
                     {"runtime_revision": "rt-" + "1" * 24}):
         monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", {**measured, **changes})
         assert import_agreement.summary_gate(revision) is None
@@ -460,3 +461,77 @@ def test_a_repreview_that_changes_any_pending_evidence_is_atomic(client, make_ca
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_not_applied"
     assert import_column_decision.KEY not in json.loads(imports._session(case, view["import_id"])["request_json"])
     assert not active_sources(case) and not import_column_decision.memory()
+
+
+@pytest.mark.parametrize("withdraw", [True, False])
+def test_expired_summary_qualification_keeps_an_explicit_history_choice(client, make_case, measured, monkeypatch, withdraw):
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    frozen = _submit(client, case, view, offer).raise_for_status().json()
+    monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
+    [old] = _offers(client, case, frozen)
+    assert old["status"] == "frozen"
+    assert not import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+    assert old["agreement"].get("withdrawable") is True
+    if not withdraw:
+        renewed = repreview(client, case, frozen).raise_for_status().json()
+        assert renewed["mapping"] == view["mapping"] and not renewed["automatic"]
+        assert not import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+        assert _submit(client, case, frozen, old, rejected_by_user=True).status_code == 409
+        assert not active_sources(case)
+        return
+    reset = _submit(client, case, frozen, old, rejected_by_user=True).raise_for_status().json()
+    assert reset["mapping"] == view["mapping"]
+    assert import_agreement.withdrawn(old["header_sha256"], "summary", 9)
+    assert _submit(client, case, frozen, old, rejected_by_user=True).status_code == 409
+    assert not active_sources(case)
+
+
+def test_unfrozen_summary_is_not_a_frozen_withdrawal(client, make_case, measured):
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [offer] = _offers(client, case, view)
+    assert _submit(client, case, view, offer, rejected_by_user=True).status_code == 422
+    assert not import_agreement.withdrawn(offer["header_sha256"], "summary", 9)
+    manual = _submit(client, case, view, offer, confirmed_by_user=True).raise_for_status().json()
+    [row] = _offers(client, case, manual)
+    assert row["status"] == "frozen" and not row["agreement"].get("withdrawable")
+    assert _submit(client, case, manual, offer, rejected_by_user=True).status_code == 422
+
+
+def test_restored_replacement_keeps_the_original_summary_for_inspection_only(
+        client, make_case, measured, models, database, monkeypatch):
+    from test_cross_source_support import cold_reopen
+    from test_decisions_import_queue import COMPLETE
+
+    case = make_case()
+    view = preview(client, case, _ledger())
+    [d] = _offers(client, case, view)
+    old = _submit(client, case, view, d).raise_for_status().json()
+    assert complete(client, case, old, ready=True)["stage"] == "done"
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions/apply"
+    body = {"manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]}
+    new = client.post(url, json=body).raise_for_status().json()["preview"]
+    [offer] = _offers(client, case, new)
+    assert (offer["field"], offer["column"]) == ("summary", 9)
+    calls = len(models[0])
+    path = imports._path(old["import_id"], ".csv")
+    copy = path.with_suffix(".new")
+    copy.write_bytes(_ledger().replace("货款".encode(), "贷款".encode()))
+    copy.replace(path)
+    assert imports._path(new["import_id"], ".csv").read_bytes() == _ledger()
+    # Observe the conflict through O alone. All N relying on O lose authority.
+    assert staged(client, case, old).status_code == 409
+    preview(client, case, COMPLETE, "independent.csv")
+    assert import_queue.settle(client.app, 10)
+    path.write_bytes(_ledger())
+    monkeypatch.setattr(import_queue, "_plans", {})
+    cold_reopen(database)
+    restored = staged(client, case, new).raise_for_status().json()
+    assert restored["read_only"] and restored["decisions"] == [offer]
+    assert restored["pending"] == 0 and len(models[0]) == calls
+    assert _submit(client, case, new, offer, confirmed_by_user=True).status_code == 409
+    assert active_sources(case) == [old["import_id"]]
+    assert db.q_raw("select currency,count(*) n,sum(amount) total from flows where case_id=? group by currency",
+                    [case]) == [{"currency": "USD", "n": 4, "total": Decimal("11.00")}]

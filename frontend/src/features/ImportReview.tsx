@@ -70,7 +70,7 @@ const comparisonMessages = {
   different_amount_currency: '所选两行可排除同币同额的镜像配对。其他经济关系待核。',
   other_ledger_correspondence: '所选两行各有已核对侧，排除这组账面配对。交易结算待核。',
   source_account_text_pending: '两条原行按本方账号互指。同笔对应待核，原金额与各自余额分别保留。',
-  two_ledger_rule: '两条原行的记录已按两侧同笔规则认定为同一笔，可在画布的同笔核对里改答为两笔。',
+  two_ledger_rule: '两条原行的记录已认定为同一笔，可在画布的同笔核对里改答为两笔。',
 };
 
 function SignedAmountDetails({review}: {review:ImportSignedAmountReview}) {

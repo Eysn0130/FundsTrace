@@ -164,6 +164,10 @@ class _Seen(list):
         self.tokenized = []
 
 
+class RawHTTPReply(bytes):
+    """The entire HTTP response, including headers. Empty closes without replying."""
+
+
 @contextmanager
 def _model(replies, tokens_per_character=0.5):
     """A local model endpoint that plays the given streams in order.
@@ -188,6 +192,9 @@ def _model(replies, tokens_per_character=0.5):
                 seen.raw.append(raw)
                 seen.append(json.loads(raw))
                 body, mime = queue.pop(0), "text/event-stream"
+                if isinstance(body, RawHTTPReply):
+                    self.wfile.write(body)
+                    return
             self.send_response(200)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
@@ -1628,7 +1635,7 @@ def test_first_failure_the_gate_recorded_outlives_the_hosts_reason():
     assert provider.last_review_stage == "tool_budget_exceeded"
 
 
-def _late_review(replies, *, late, offers=ONE_PAGE, **options):
+def _late_review(replies, *, late, offers=ONE_PAGE, script=Session.review, **options):
     """A review whose host returns after (or before) the gate's deadline."""
     holder = {}
 
@@ -1642,7 +1649,7 @@ def _late_review(replies, *, late, offers=ONE_PAGE, **options):
     source = Source()
     with _model(replies) as (port, _seen):
         provider = holder["provider"] = OfficialReviewProvider(
-            {MODEL: ("127.0.0.1", port)}, Late(Session.review), wire.CHAT)
+            {MODEL: ("127.0.0.1", port)}, Late(script), wire.CHAT)
         try:
             answer = provider.review_counterparty(PROMPT, offers, source.read if offers else None,
                                                   lambda: None, BINDING, **options)
@@ -1651,8 +1658,16 @@ def _late_review(replies, *, late, offers=ONE_PAGE, **options):
     return answer, provider.last_review_stage
 
 
+def _stop_after_page(session):
+    # The host exits before forwarding the page. A second POST with no scripted
+    # reply would instead break the model connection before the host exits.
+    status, _, call = session.ask([USER], session.connect())
+    assert status == 200 and session.call_tool(call)[0] == 200
+    return ""
+
+
 def test_unfinished_review_after_the_deadline_is_interrupted():
-    assert _late_review([asks("P1")], late=True, offers=ONE_PAGE) == (None, "review_interrupted")
+    assert _late_review([asks("P1")], late=True, script=_stop_after_page) == (None, "review_interrupted")
 
 
 def test_named_failure_outlives_the_deadline():
@@ -1661,7 +1676,12 @@ def test_named_failure_outlives_the_deadline():
 
 
 def test_unfinished_review_before_the_deadline_stays_unavailable():
-    assert _late_review([asks("P1")], late=False, offers=ONE_PAGE) == (None, "review_unavailable")
+    assert _late_review([asks("P1")], late=False, script=_stop_after_page) == (None, "review_unavailable")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_model_disconnect_after_the_page_precedes_host_exit(late):
+    assert _late_review([asks("P1"), RawHTTPReply()], late=late) == (None, "native_http_interrupted")
 
 
 def test_even_a_valid_final_answer_must_arrive_before_the_deadline():

@@ -20,37 +20,32 @@ import threading
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
-from . import gates, import_agreement, import_columns, import_proofs, investigate, registry, review
+from . import gates, import_agreement, import_columns, import_identity, import_proofs, investigate, registry, review
+from . import procedures
 from .queue import Evidence, Pending, for_app, runtime_revision
 
 
 _log = logging.getLogger(__name__)
 DOMAIN = "import"
+COLUMN_PROCEDURE = "import-column"
 # A preview of a directory can hold many regions; past this many questions the
 # rest stay with the rules and the user (each preview asks the same first ones).
 MAX_ITEMS = 256
 # Side attribution failed on original headings, too. Keep these roles in
 # the deterministic mapper and offer unresolved positions to the user.
 RULE_ONLY_FIELDS = import_agreement.SHAPED
-_IDENTITY_HEADING = re.compile(
-    r"[账帐](?:户|卡)?号|[账帐]户(?:名称|中文名|名|$)|卡号|户名|姓名|户主|持卡人"
-    r"|(?:查询对象|企业|客户|对方客户|对手方客户|对手)(?:名称|名字|名)"
-    r"|(?:本方|对方|对手|付款人|收款人)(?:名称|名字)?$"
-    r"|商户(?:编号|号|名称)|merchant(?:id|no|number|name)$"
-    r"|account(?:no|number|name)?$|card(?:no|number|holder)?$|(?:payer|payee|customer)name$")
-_IDENTITY_ROLES = RULE_ONLY_FIELDS | {"self_card", "counter_card", "payer_account", "payee_account",
-                                    "payer_name", "payee_name"}
 
 
-def _private_identity(heading):
-    return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED)
-                and _IDENTITY_HEADING.search(re.sub(r"[()/／]", "", table_import._norm(heading))))
+def _private_identity(heading, roles=()):
+    return bool(RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED) and import_identity.private(heading, roles))
 
 
 RULE_ONLY = "field_rule_only"
 NEW_COLUMN_SUGGESTED = "new_column_suggested"
 COLUMN_ROLE_CONFLICT = "column_role_conflict"
-registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED, COLUMN_ROLE_CONFLICT}, kind="improvable")
+STATUS_UNRESOLVED = "status_unresolved"
+registry.register_reasons({RULE_ONLY, NEW_COLUMN_SUGGESTED, COLUMN_ROLE_CONFLICT, STATUS_UNRESOLVED},
+                          kind="improvable")
 _SCAN_ROWS = 10
 _LEDGER_TIME = "trade_time"
 # Direction and own identity are often given outside the columns (a declaration,
@@ -64,7 +59,7 @@ THRESHOLD_BASIS = "suggestion_only_unmeasured"
 REVIEW_MEASURED = False
 # Only a proposal, never authority to interpret a flag or count a row.
 # This review can suggest a value only. A 4B result cannot qualify a 9B answer.
-DIRECTION_HINT_VERSION = "direction-confirm-v6-qwen35-9b"
+DIRECTION_HINT_VERSION = "direction-confirm-v13-investigated-qwen35-9b"
 
 QUESTION_LIMIT = "question_limit"
 # Each reason's class (registry.CLASSES). Material that cannot carry a multi-line
@@ -87,6 +82,9 @@ registry.register_reasons({SHAPE_UNTOLD}, kind="undecidable")
 _plans: dict[str, tuple[int, str, dict]] = {}
 # Manual fields and columns past the question limit: (case, revision, {key: position}).
 _skipped: dict[str, tuple[int, str, dict]] = {}
+# A reopened commit can arrive before the background thread has published
+# even an empty plan. This marker grants no authority to submit questions.
+_planning: set[tuple[int, str, str]] = set()
 _plans_lock = threading.Lock()
 _scheduled: list[threading.Thread] = []
 _scheduled_lock = threading.Lock()
@@ -167,9 +165,10 @@ def _present_fields(summary):
     return present
 
 
-def _columns(cells, header, unique):
+def _columns(cells, header, reserved, *, fixed=None):
     """Every physical column of the heading row with the first non-blank data rows' original values."""
-    headings = {cell["column"]: cell["value"] for cell in cells.get(header, ())}
+    headings = {cell["column"]: None if cell.get("present") is False else cell["value"]
+                for cell in cells.get(header, ())}
     sample, rows = [], []
     for row in sorted(number for number in cells if number > header):
         # The text the preview reads, as str; None only where the row has no such cell.
@@ -180,10 +179,17 @@ def _columns(cells, header, unique):
             rows.append(values)
         if len(rows) == 3:
             break
-    columns = [import_columns.Column(column, "" if heading is None else str(heading),
-                                     tuple(row.get(column) for row in rows),
-                                     (unique.get(column) or [None])[0])
-               for column, heading in sorted(headings.items())]
+    columns = []
+    for column, heading in sorted(headings.items()):
+        roles = reserved.get(column, ())
+        decided = next((role for role in roles if role in import_identity.ROLES), roles[0] if roles else None)
+        # Reserved includes ties. Keep them out of the choices without
+        # presenting one of their roles as a fact. Never disguise identity.
+        if (roles and fixed is not None and decided not in import_identity.ROLES
+                and (len(set(roles)) != 1 or decided not in fixed.get(column, ()))):
+            decided = import_columns.TIED
+        columns.append(import_columns.Column(column, None if heading is None else str(heading),
+                                             tuple(row.get(column) for row in rows), decided))
     return columns, sample
 
 
@@ -198,7 +204,8 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
+    rows = db.q_raw("""select import_id, case_id, stage, source_state, sha256, size_bytes, suffix, request_json, expires_at, revoked_revision
+                       from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
 
@@ -221,32 +228,64 @@ COMMITTED_REVISION = "_column_preview_revision_v1"
 _LIVE_STAGES = frozenset({"ready", "parsing", "importing", "done"})
 
 
-def _bound_revision(session):
-    """The revision whose questions stay readable for this session, or None."""
-    from .. import import_ready_evidence, imports
+def _stored_revision(session):
+    """Retention follows the saved revision, not file availability or expiry."""
+    from .. import import_ready_evidence
 
-    if session is None:
+    if session is None or session["stage"] not in _LIVE_STAGES:
         return None
     request = json.loads(session["request_json"] or "{}")
-    if session["stage"] == "ready":
-        # As import_ready_evidence.require_revision: a retained, unexpired preview only.
-        if (session["source_state"] != "retained" or not session["expires_at"]
-                or session["expires_at"] <= imports._now()):
+    return ((request.get(import_ready_evidence._KEY) or {}).get("revision")
+            if session["stage"] == "ready" else request.get(COMMITTED_REVISION))
+
+
+def _bound_revision(session, *, explain=False):
+    """A retained question may be displayed only on the same live source."""
+    from .. import imports
+
+    revision = _stored_revision(session)
+    if not revision:
+        return None
+    if session["stage"] == "done":
+        # A withdrawn or replaced import takes no late answers.
+        if not db.q_raw("""select 1 from import_source_operations where case_id=? and source_id=? and active""",
+                        [session["case_id"], session["import_id"]]):
             return None
-        return (request.get(import_ready_evidence._KEY) or {}).get("revision")
-    if session["stage"] not in _LIVE_STAGES:
-        return None
-    # An imported source withdrawn or replaced since takes no late answers.
-    if session["stage"] == "done" and not db.q_raw(
-            """select 1 from import_source_operations where case_id=? and source_id=? and active""",
-            [session["case_id"], session["import_id"]]):
-        return None
-    return request.get(COMMITTED_REVISION)
+    else:
+        try:
+            imports.require_replacement(session, json.loads(session["request_json"] or "{}"))
+        except ServiceError:
+            if explain:
+                raise
+            return None
+        if session["stage"] == "ready":
+            if session["source_state"] != "retained" or not session["expires_at"]:
+                return None
+            if session["expires_at"] <= imports._now():
+                if explain:
+                    raise ServiceError(409, "ready_evidence_expired", "预览已到期，请按原映射重新预览")
+                return None
+    return revision
 
 
-def _live(case_id, import_id, revision):
-    """Whether answers for this preview revision are still taken and shown."""
-    return revision is not None and _bound_revision(_session_state(case_id, import_id)) == revision
+def _live(case_id, import_id, revision, source_sha256=None):
+    """Delivery also requires the registered bytes, not just a live preview."""
+    from .. import imports
+
+    session = _session_state(case_id, import_id)
+    if revision is None or _bound_revision(session) != revision or session["revoked_revision"] == revision:
+        return False
+    if source_sha256 is None:
+        return True
+    if session["sha256"] != source_sha256:
+        return False
+    try:
+        imports._source(session)
+    except ServiceError:
+        return False
+    # The read may have waited through a replacement or a withdrawal.
+    current = _session_state(case_id, import_id)
+    return _bound_revision(current) == revision and current["revoked_revision"] != revision
 
 
 def _layout(case_id, import_id, preview):
@@ -294,9 +333,14 @@ def _layout(case_id, import_id, preview):
         labels = document.get("region_columns", {}).get(str(header))
         if not isinstance(labels, list):
             labels = document["columns"]
+        # Withhold the same physical columns from targets and context even
+        # when the reader's composite label differs from the raw header cell.
+        private = {n for n, label in enumerate(labels, 1)
+                   if _private_identity(label, reserved.get(key, {}).get(n, ()))}
         targets = [n for n in range(1, len(labels) + 1) if n not in reserved.get(key, {})]
         if not targets:
             continue
+        targets = [n for n in targets if n not in private]
         # Complete ledgers often have dozens of unrelated metadata columns.
         # A missing optional field opens only the physical columns with a
         # relevant heading. Never read the source on this request path.
@@ -307,10 +351,9 @@ def _layout(case_id, import_id, preview):
         if not fields:
             continue
         askable = set(fields) - RULE_ONLY_FIELDS
-        targets = [n for n in targets if not _private_identity(labels[n - 1].removesuffix(f" [列{n}]"))]
         if not askable.intersection(import_columns.FIELDS):
             targets = [n for n in targets if askable.intersection(hints[n])]
-        open_cells.append((key, fields, targets))
+        open_cells.append((key, fields, targets, private))
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
@@ -348,7 +391,8 @@ def plan(case_id, import_id, preview, *, layout=None):
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     ends = _region_ends(manifest)
     asks, skipped = [], []
-    for (member, header), fields, targets in open_cells:
+    fixed = _unique_fields(preview.get("table_summary") or {})
+    for (member, header), fields, targets, private in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
@@ -366,16 +410,22 @@ def plan(case_id, import_id, preview, *, layout=None):
         rows = set(range(header, min(boundary, header + _SCAN_ROWS) + 1))
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, rows, profile, physical_presence=True)
-        columns, sample = _columns(cells, header, reserved.get((member, header), {}))
+        columns, sample = _columns(cells, header, reserved.get((member, header), {}),
+                                   fixed=fixed.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}
-        headings = {column.column: column.heading for column in columns}
+        headings = {column.column: column.heading or "" for column in columns}
+        columns = [item for item in columns if item.column not in private]
         # Only a complete physical read can prove an optional column empty.
         # Reuse the bounded scan, including rows beyond the three sent as examples.
         complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
         empty_columns = set()
-        if set(fields) <= {"summary", "channel", "trade_no"} and complete:
+        # An empty column cannot tell us which way money moved. Check
+        # the whole physical region, never just the three examples. A
+        # spreadsheet formula can have a value outside the quoted cells.
+        text_direction = fields == ("direction",) and entry["encoding"] in import_originals.CSV_ENCODINGS
+        if complete and (set(fields) <= {"summary", "channel", "trade_no"} or text_direction):
             written = {cell["column"] for r in rows if r != header for cell in cells[r]
                        if cell["value"] is not None and str(cell["value"]).strip()}
             empty_columns = headings.keys() - written
@@ -384,7 +434,14 @@ def plan(case_id, import_id, preview, *, layout=None):
         # Mixed real markers still go through the full direction and memory checks.
         nonbinary = set()
         summary = preview["table_summary"]
-        if (fields == ("direction",) and complete and entry["encoding"] in import_originals.CSV_ENCODINGS
+        # Neither a memo nor a channel can clear an opaque posting status. Use the
+        # complete count, never the sampled reasons: a single posted row can
+        # still gain a memo. A balance can help even an unposted observation.
+        size = summary.get("record_total")
+        all_status_held = (type(size) is int and size > 0 and summary.get("accepted") == 0
+                           and summary.get("unresolved") == size
+                           and summary.get("reason_counts") == {"unknown_status": size})
+        if (text_direction and complete
                 and len(ends) == 1 and header == 1
                 and len(summary["documents"]) == 1 and summary["record_total"] == last - header
                 and set(summary["reason_counts"]) <= {"transaction_valid", "missing_direction", "invalid_direction"}):
@@ -402,6 +459,9 @@ def plan(case_id, import_id, preview, *, layout=None):
             if n not in headings:
                 skipped.append((position, key, "no_open_columns"))
                 continue
+            if _private_identity(headings[n], reserved.get((member, header), {}).get(n, ())):
+                skipped.append((position, key, RULE_ONLY))
+                continue
             if n in empty_columns:
                 skipped.append((position, key, SHAPE_UNTOLD))
                 continue
@@ -414,6 +474,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles)
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
+            elif all_status_held and set(choices) <= {"summary", "channel"}:
+                skipped.append((position, key, STATUS_UNRESOLVED))
             elif len(asks) >= MAX_ITEMS:
                 skipped.append((position, key, QUESTION_LIMIT))
             else:
@@ -424,10 +486,74 @@ def plan(case_id, import_id, preview, *, layout=None):
 def _question(target_column, columns, fields, header, sample, *, region_fields=None):
     # Preserve original numbering and compare other relevant columns without
     # lending the models a rule-only identity as a target or context.
-    if RULE_ONLY_FIELDS.intersection(import_agreement.SHAPED):
-        columns = [item for item in columns if item.decided not in _IDENTITY_ROLES and not _private_identity(item.heading)]
+    columns = [item for item in columns if not _private_identity(item.heading, (item.decided,))]
+    if not any(item.column == target_column for item in columns):
+        return RULE_ONLY
     return import_columns.column_material(target_column, columns, fields, header_row=header, sample_rows=sample,
-                                          region_fields=region_fields)
+                                          version=import_columns.COLUMN_VERSION, region_fields=region_fields)
+
+
+def _column_tool(target, allowed, active, sample_rows, *, omitted=False):
+    """Return omitted first-packet samples or one selected ledger cell of an open column."""
+    from .. import import_ready_evidence, imports
+    from . import evidence, evidence_import
+
+    schema = evidence_import.schema("column_profile", allowed)
+    expected = {**target, "columns": list(target["columns"])}
+    header, last = expected["header_row"], expected["region_last_row"]
+    samples = tuple(sample_rows)
+    if not omitted:
+        first = max(samples, default=header) + 1
+        schema["properties"]["row"] = {"type": "integer", "minimum": first, "maximum": last}
+        schema["required"].append("row")
+        description = f"按首包样值之后的物理行号（{first} 至 {last}）和列号查一笔流水的原格与表头，可核对样值外的反例。"
+    else:
+        description = "按列号补查首包因篇幅省略的参照列原表头和同一组样格。"
+
+    def read(binding, arguments):
+        if not investigate._fits(arguments, schema):
+            raise evidence_import.ArgumentError("仅限本题给出的行列范围。")
+        column = arguments["column"]
+        # A handle never grants access to another region or column.
+        grant = {name: value for name, value in binding.items() if name != "seen"}
+        if grant != expected or column not in expected["columns"] or not active():
+            raise evidence.Unavailable("stale")
+        case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
+        member = expected["member_path"]
+        sample_rows = samples
+        if not omitted:
+            row = arguments["row"]
+            if row not in evidence_import._read(expected).rows:
+                raise evidence_import.ArgumentError("该位置不是本表区的流水行。")
+            sample_rows = (row,)
+        current = _current(case, source, revision)
+        if not current:
+            raise evidence.Unavailable("stale")
+        session, manifest = current
+        if (session["sha256"] != expected["source_sha256"]
+                or _region_ends(manifest).get((member, header)) != expected["region_last_row"]):
+            raise evidence.Unavailable("stale")
+        entry = next(item for item in manifest["layout_members"] if item["scope"]["member_path"] == member)
+        try:
+            with imports._source(session, snapshot=True) as snapshot:
+                cells = import_ready_evidence._cells(snapshot, session, entry, {header, *sample_rows},
+                                                    imports._table_profile(session), physical_presence=True)
+        except ServiceError:
+            raise evidence.Unavailable("source_unreadable") from None
+        columns, rows = _columns(cells, header, {})
+        item = next((item for item in columns if item.column == column), None)
+        if (not item or _private_identity(item.heading) or tuple(rows) != sample_rows
+                or not active() or not _current(case, source, revision)):
+            raise evidence.Unavailable("stale")
+        text = import_columns.column_line(item, "参照", header, rows)
+        if len(text) > import_columns.MAX_MATERIAL_CHARS:
+            raise evidence.Unavailable("outside_limits")
+        places = tuple((member, row, column) for row in (header, *rows))
+        kind = (evidence.OriginalCells if len(item.values) == len(rows)
+                and any(value is not None and str(value).strip() for value in item.values) else evidence.Finding)
+        return kind(text, {"sample_rows": len(rows)}, places, False)
+
+    return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
 
 
 def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
@@ -437,10 +563,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
     asked = _question(target_column, columns, scope["fields"], scope["header_row"], scope["sample_rows"],
                       region_fields=scope["region_fields"] if narrowed else None)
     binding = {"source_revision": scope["source_sha256"], "analysis_revision": analysis, "policy": policy,
-               "packet_version": import_columns.COLUMN_VERSION,
+               "packet_version": import_columns.COLUMN_VERSION, "column_context": "roles-and-memory-v9",
                "question_version": import_columns.COLUMN_VERSION, "fields": ",".join(scope["fields"]),
-               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision,
-               "review": review.binding(runtime(), measured=review_measured)}
+               "threshold": str(import_columns.THRESHOLD), "preview_revision": revision}
 
     if narrowed:
         binding["question_version"] = import_columns.SCOPED_QUESTION_VERSION
@@ -464,7 +589,15 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             return "stale"
         if RULE_ONLY_FIELDS.intersection(scope["fields"]):
             return RULE_ONLY
-        return Evidence(binding, asked.sha256)
+        # Availability can change without a change to runtime.facts(). Bind
+        # each submission independently; the queue compares the frozen copy
+        # again before the lease and at adoption.
+        current = {**binding, "review": review.binding(runtime(), measured=review_measured)}
+        if current["review"] != "none":
+            from . import evidence_import
+            current.update(investigation=investigate.VERSION, column_tools=evidence_import.VERSION,
+                           procedure=procedures.digest(COLUMN_PROCEDURE), delivery=procedures.DELIVERY)
+        return Evidence(current, asked.sha256)
 
     # The answer column's shape, judged when the answer
     # is in and before adoption: reading the whole region back can take as long
@@ -478,65 +611,95 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 "material_counts": {**decision.counts, "sampled_rows": list(scope["sample_rows"])}}
 
     def active():
-        # Recheck cancellation after waiting for the current preview revision.
-        return (not service._cancelled_now(item) and _live(case_id, import_id, revision)
+        # The gateway calls this before sending a turn and signing off the
+        # receipt. A change after an evidence read also revokes delivery.
+        return (not service._cancelled_now(item)
+                and _live(case_id, import_id, revision, scope["source_sha256"])
                 and not service._cancelled_now(item))
 
     def answered(provider, evidence):
         decision = import_columns.answer(provider, asked, active=active)
-        if isinstance(decision, str) or evidence.binding["review"] == "none":
+        if isinstance(decision, str):
+            return decision
+        if evidence.binding["review"] == "none":
+            if gates.reviewable(decision.first, decision.gate, threshold=import_columns.THRESHOLD,
+                                abstain=(import_columns.ABSTAIN,)):
+                return replace(decision, counts={**decision.counts, "review_pending": 1})
             return decision
         decision = review.with_review(provider, decision, asked.text, asked.question, asked.options,
                                       threshold=import_columns.THRESHOLD, abstain=(import_columns.ABSTAIN,),
                                       measured=review_measured, active=active)
         if not active():
             return "stale"
-        if (DIRECTION_HINT_VERSION and not narrowed and decision.review_gate
-                and decision.review_gate.reason == "review_vote_unmeasured"
-                and decision.gate.reason == "confidence_below_gate"
-                and decision.review == "direction" and set(scope["fields"]) == {"direction"}
-                and all(first.choice == "direction" for first in decision.first.values())):
-            # The independent vote already agrees with both first answers,
-            # of which at least one cleared the threshold. Do not ask the
-            # same reviewer to vote again after showing it those answers.
-            region = _whole_region(case_id, import_id, scope)
-            if region is None or not active():
-                return "stale"
-            refusal = _direction_refusal(region, target_column, require_pair=True)
-            if refusal == import_proofs.DIRECTION_CONFLICT:
-                return refusal
-            if refusal is None:
-                return replace(decision, review_gate=gates.Gate(True, "direction", None),
-                               payload={"field": "direction", "column": target_column})
         # Even an independent match is only a proposal. If we have no
         # admissible proof, let the host inspect the competing originals.
         if decision.review_gate and decision.review_gate.reason in {
                 "review_abstained", "review_disagree", "review_vote_unmeasured"}:
+            from .. import official_review_wire as wire
             from . import evidence_import
+
+            def unavailable(stage):
+                result = investigate.AgentResult(None, "investigation_tool_failed", stage=stage)
+                return replace(decision, review_gate=gates.Gate(False, None, result.reason),
+                               counts={**decision.counts, "first_answers": len(decision.first), **result.counts})
 
             # Do not grant a guessed end-of-sheet or expand beyond this table.
             if type(scope.get("region_last_row")) is not int:
-                return replace(decision, review_gate=gates.Gate(False, None, "investigation_tool_failed"))
+                return unavailable("region_end_unknown")
             target = _region_binding(case_id, import_id, scope)
-            target["columns"] = sorted(asked.open_columns)
+            target["columns"] = sorted(asked.review_columns)
             # Cross-table identity declarations are not part of a column-use question.
             tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
-            result = investigate.agent(provider, decision, asked.text, asked.question, asked.options,
-                                       tools, schemas, target, active)
+            if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
+                tools["column_cell"] = _column_tool(target, asked.review_columns, active, scope["sample_rows"])
+                schemas["column_cell"] = tools["column_cell"].target_schema
+            if omitted := asked.review_columns - asked.shown_columns:
+                tools["column_samples"] = _column_tool(target, omitted, active, scope["sample_rows"], omitted=True)
+                schemas["column_samples"] = tools["column_samples"].target_schema
+            try:
+                procedure = procedures.block(COLUMN_PROCEDURE)
+                omitted = sorted(asked.review_columns - asked.shown_columns)
+                context = (f"首包展示 {asked.counts['sample_rows']} 行样值，不能代替整列核证。"
+                           f"因篇幅省略、可补查的参照列号为 {omitted}。未授权的身份列不在补查范围内。\n")
+                result = investigate.agent(provider, decision, asked.text, asked.question,
+                                           asked.options, tools, schemas, target, active, supplement=context + procedure,
+                                           witness=lambda finding: evidence_import.shows_column(
+                                               finding, target, target_column))
+            except procedures.ProcedureMismatch:
+                return unavailable("procedure_mismatch")
+            except wire.InvalidTools:
+                return unavailable("tool_schema_invalid")
             if not active():
                 return "stale"
             reason = result.reason
             if not reason:
                 if result.answer == import_columns.ABSTAIN:
                     reason = "review_abstained"
+                elif result.answer == "direction" and not (result.terminal_matched and result.witness_delivered):
+                    reason = "review_vote_unmeasured"
+                elif (DIRECTION_HINT_VERSION and not narrowed
+                      and decision.review_gate.reason == "review_vote_unmeasured"
+                      and decision.gate.reason == "confidence_below_gate"
+                      and decision.review == result.answer == "direction"
+                      and set(scope["fields"]) == {"direction"}
+                      and all(first.choice == "direction" for first in decision.first.values())):
+                    # A blind match is never a hand-in. Only the investigator's
+                    # own return after evidence can support a confirmation hint.
+                    region = _whole_region(case_id, import_id, scope)
+                    if region is None or not active():
+                        return "stale"
+                    reason = _direction_refusal(region, target_column, require_pair=True)
+                # Keep every unmeasured answer outside automatic admission.
                 elif not review_measured:
                     # A further look is not a newly grounded first answer.
                     reason = ("review_disagree" if decision.review_gate.reason == "review_disagree"
                               and result.answer == decision.review else "review_vote_unmeasured")
             checked = gates.Gate(False, None, reason) if reason else gates.Gate(True, result.answer, None)
             decision = replace(decision, review=result.answer, review_gate=checked,
-                               counts={**decision.counts, **result.counts})
+                               counts={**decision.counts, **result.counts,
+                                       **({"review_column_delivered": target_column}
+                                          if result.witness_delivered else {})})
         if decision.review_gate is not None and decision.review_gate.passed:
             decision = replace(decision, payload={"field": decision.review_gate.choice, "column": asked.column})
         return decision
@@ -572,7 +735,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 # new proof from an expired preview.
                 session = _session_state(case_id, import_id)
                 if (session and session["stage"] != "ready" and session["source_state"] == "retained"
-                        and session["sha256"] == scope["source_sha256"] and _bound_revision(session) == revision):
+                        and session["sha256"] == scope["source_sha256"] and _bound_revision(session) == revision
+                        and session["revoked_revision"] != revision):
                     return decision
                 return "stale"
             except import_proofs.Unreadable:
@@ -645,6 +809,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             "gate": {"threshold": str(import_columns.THRESHOLD), "threshold_basis": THRESHOLD_BASIS,
                      "material_version": import_columns.COLUMN_VERSION},
         }
+        if decision.review is not None and not decision.gate.passed:
+            staged["gate"]["investigation_binding"] = item.binding_sha256
         if narrowed:
             staged["gate"]["question_version"] = import_columns.SCOPED_QUESTION_VERSION
         if proof := decision.payload.get("summary_proof"):
@@ -666,7 +832,7 @@ def _region_binding(case_id, import_id, scope):
                                            "region_last_row")}}
 
 
-def _whole_region(case_id, import_id, scope):
+def _whole_region(case_id, import_id, scope, *, explain_source=False):
     """The ledger cells over the whole region, read back from the retained original;
     None when the preview moved on meanwhile. Nothing where the region cannot be read whole (its last
     row unknown, past the evidence read's cell limit, or the original gone): the shape cannot be told
@@ -677,7 +843,7 @@ def _whole_region(case_id, import_id, scope):
         return ()
     binding = _region_binding(case_id, import_id, scope)
     try:
-        region = evidence_import._read(binding, allow_committed=True)
+        region = evidence_import._read(binding, allow_committed=True, explain_source=explain_source)
     except evidence_import.Unavailable as refused:
         return None if refused.args[:1] == ("stale",) else ()
     except ValueError:
@@ -722,7 +888,7 @@ def _direction_refusal(region, column, *, require_pair):
     cells = region.cells.get(column) if region else None
     if not cells:
         return SHAPE_UNTOLD
-    if not _flag_shape(cells, require_pair=require_pair):
+    if _private_identity(region.headings.get(column)) or not _flag_shape(cells, require_pair=require_pair):
         return SHAPE_VETO
     # A clock-ordered balance change can contradict even an unfamiliar
     # heading without an opening-balance column. It cannot prove that
@@ -1030,7 +1196,7 @@ def apply_rules(case_id, import_id, preview):
     profile = imports._table_profile(session)
     ends = _region_ends(manifest)
     receipts = []
-    for (member, header), fields, _targets in open_cells:
+    for (member, header), fields, _targets, _private in open_cells:
         last = ends.get((member, header))
         # Too few rows for the chain's minimum: the original is not read again.
         if not set(fields) & set(RULE_FIELDS) or last is None or last - header <= import_balance_proof.MIN_STEPS:
@@ -1136,17 +1302,29 @@ def schedule(app, case_id, import_id, preview):
         _log.error("import 2+1 layout failed: %s", type(error).__name__)
         return 0, False
 
+    key = (int(case_id), import_id, layout[2])
+
     def run():
         try:
             enqueue(app, case_id, import_id, preview, layout=layout)
         except Exception as error:
             _log.error("import 2+1 enqueue failed: %s", type(error).__name__)
+        finally:
+            with _plans_lock:
+                _planning.discard(key)
 
     thread = threading.Thread(target=run, daemon=True, name="import-decisions")
     with _scheduled_lock:
         _scheduled[:] = [item for item in _scheduled if item.is_alive()]
         _scheduled.append(thread)
-    thread.start()
+    with _plans_lock:
+        _planning.add(key)
+    try:
+        thread.start()
+    except RuntimeError:
+        with _plans_lock:
+            _planning.discard(key)
+        raise
     return _positions(layout), ready
 
 
@@ -1159,12 +1337,42 @@ def settle(app, timeout):
     return for_app(app).wait_idle(timeout)
 
 
-def _require(case_id, import_id, revision):
+def _require(case_id, import_id, revision, *, history=False):
     from .. import imports
 
-    imports._session(case_id, import_id)  # 404 for another case's or a missing import
-    if not _live(case_id, import_id, revision):
+    session = imports._session(case_id, import_id)
+    if not revision or _stored_revision(session) != revision or _bound_revision(session, explain=True) != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
+    if not history:
+        if session["revoked_revision"] == revision:
+            raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新预览")
+        imports._source(session)
+    return session
+
+
+def _retry(service, import_id, item):
+    """Only the original cell can resume an unserved review. A change in
+    host availability cannot reopen a completed refusal or an adopted answer."""
+    previous = item.binding_sha256 and registry.terminal(item.case_id, DOMAIN, item.position, item.binding_sha256)
+    if not previous:
+        return service.submit(item, front=True)
+    pending = previous["counts"].get("review_pending")
+    if previous["outcome"] in registry.SETTLED and not pending:
+        return False
+    old = item.snapshot.binding
+    state = service._runtime().status()
+    if state.get("state") != "ready":
+        return False
+    if pending or old["review"] != "none" or previous["outcome"] == "not_enabled":
+        if (state.get("review") or {}).get("state") != "ready":
+            return False
+        try:
+            procedures.block(COLUMN_PROCEDURE)
+        except procedures.ProcedureMismatch:
+            return False
+    if not _live(item.case_id, import_id, old["preview_revision"], old["source_revision"]):
+        return False
+    return service.submit(item, front=True)
 
 
 def ask(app, case_id, import_id, revision, member_path, header_row, field):
@@ -1184,7 +1392,8 @@ def ask(app, case_id, import_id, revision, member_path, header_row, field):
                 matches.append(item)
     if not matches:
         raise ServiceError(404, "column_question_unavailable", "该映射格当前没有待问的原列用途，请重新预览")
-    return bool(sum(for_app(app).submit(item, front=True) for item in matches))
+    service = for_app(app)
+    return bool(sum(_retry(service, import_id, item) for item in matches))
 
 
 # How the original mapping cell shows a planned question: still being decided
@@ -1202,20 +1411,112 @@ def _poll_inputs(app, case_id, import_id, revision):
     with _plans_lock:
         owner, bound, items = _plans.get(import_id, (None, None, {}))
         left = _skipped.get(import_id, (None, None, {}))
+        planning = (int(case_id), import_id, revision) in _planning
     ready = (owner, bound) == (int(case_id), revision)
     planned = {key: item.position for key, item in items.items()} if ready else {}
     if left[:2] == (int(case_id), revision):
         planned.update(left[2])
     queued = {entry["position"] for entry in for_app(app).state(case_id)["pending"] if entry["domain"] == DOMAIN}
-    return ready, planned, queued
+    return ready, planned, queued, planning
 
 
-def _progress(case_id, import_id, revision, ready, planned, queued):
+def _terminal_positions(case_id, import_id, revision):
+    """Recover only terminal locations, never a plan, question payload or retry.
+
+    The full revision and active source are checked before reading positions.
+    Historical position codes use a short revision prefix. Do not attribute
+    them if another session in this case shares that prefix.
+    """
+    from .. import import_ready_evidence, imports
+
+    records = db.q_raw("""select case_id, import_id, stage, request_json, result_json, source_state,
+                                suffix, created_at, expires_at, sha256, size_bytes, revoked_revision
+                         from import_sessions where case_id=? and import_id=? and stage in ('ready','done')""",
+                       [int(case_id), import_id])
+    if not records or not revision or _bound_revision(records[0], explain=True) != revision:
+        return None
+    session = records[0]
+    prefix = revision[:12]
+    rows = db.q_raw("""select distinct position from model_attempts where case_id=? and domain=?
+                       and starts_with(position, ?) and recorded_at>=?""",
+                    [int(case_id), DOMAIN, prefix + ":", session["created_at"]])
+    if not rows:
+        return None if session["stage"] == "ready" else {}
+    if db.q_raw("""select 1 from import_sessions where case_id=? and import_id<>? and
+            (starts_with(json_extract_string(request_json, ?), ?)
+             or starts_with(json_extract_string(request_json, ?), ?)) limit 1""",
+            [int(case_id), import_id, "$." + COMMITTED_REVISION, prefix,
+             "$." + import_ready_evidence._KEY + ".revision", prefix]):
+        return {}
+    documents, legacy = {}, {}
+    if session["stage"] == "ready":
+        manifest = json.loads(session["request_json"])[import_ready_evidence._KEY]
+        # Earlier single text-file previews have exactly one member.
+        fallback = 0 if session["suffix"] in {".csv", ".txt", ".tsv"} else None
+        for entry in (*manifest["regions"], *manifest.get("layout_members", ())):
+            index = entry.get("member_index", fallback)
+            if type(index) is int:
+                doc = entry["document"]
+                for header in doc.get("header_rows", ()):
+                    documents[index, header] = entry["scope"]["member_path"], doc
+                    if header != doc.get("header_row") and str(header) not in doc.get("physical_widths", {}):
+                        legacy[index, header] = entry
+    else:
+        summary = json.loads(session["result_json"] or "{}").get("table_summary") or {}
+        indices = {entry["member_path"]: n for n, entry in enumerate(summary.get("members", ()))}
+        for doc in summary.get("documents", ()):
+            for header in doc.get("header_rows", ()):
+                documents[indices.get(doc["member_path"]), header] = doc["member_path"], doc
+    locations = {}
+    for row in rows:
+        position = row["position"]
+        match = re.fullmatch(r"[a-f0-9]{12}:(\d+):([1-9]\d*):(c[1-9]\d*|[a-z_]+)", position)
+        if not match:
+            continue
+        index, header, code = int(match[1]), int(match[2]), match[3]
+        if (index, header) not in documents:
+            continue
+        member, doc = documents[index, header]
+        if code[1:].isdigit():
+            labels = doc.get("region_columns", {}).get(str(header))
+            width = doc.get("physical_widths", {}).get(str(header))
+            if (index, header) in legacy:
+                # Older manifests stored only the first width, or even
+                # the string length of a repeated-header marker. Verify
+                # the header on this member, not the user's visible page.
+                entry = legacy.pop((index, header))
+                with imports._source(session, snapshot=True) as snapshot:
+                    cells = import_ready_evidence._cells(snapshot, session, entry, {header},
+                                                        imports._table_profile(session), physical_presence=True)
+                width = max((cell["column"] for cell in cells.get(header, ()) if cell.get("present", True)), default=0)
+                if not width or _bound_revision(_session_state(case_id, import_id), explain=True) != revision:
+                    raise ServiceError(409, "ready_evidence_unreadable", "无法核对原表区，请检查原件并重新预览")
+                doc.setdefault("physical_widths", {})[str(header)] = width
+            if width is None:
+                width = len(labels if isinstance(labels, list) else doc.get("columns", ()))
+            if int(code[1:]) > width:
+                continue
+            code = code.upper()
+        elif code not in table_import.MODEL_COLUMN_FIELDS:
+            continue
+        locations[member, header, code] = position
+    return locations
+
+
+def _progress(case_id, import_id, revision, ready, planned, queued, planning, decisions=None):
+    if not ready and not planning:
+        completed = _terminal_positions(case_id, import_id, revision)
+        if completed is not None:
+            ready, planned, queued = True, completed, set()
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
-    staged = {row["position"] for row in db.q_raw(
-        """select position from import_column_decisions where case_id=? and import_id=? and preview_revision=?""",
-        [int(case_id), import_id, revision])}
+    if decisions is None:
+        decisions, issue = _staged_for_display(case_id, import_id, revision)
+        if issue:
+            return {"planned": ready, "questions": [], "pending": 0}
+    suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
+    missing = {row["position"] for row in decisions if row["status"] == "superseded"
+               and (row.get("agreement") or {}).get("reason") == "investigation_unserved"}
     found = registry.latest(case_id, DOMAIN, planned.values())
     shown = []
     for (member_path, header_row, field), position in sorted(planned.items(), key=lambda pair: pair[1]):
@@ -1226,9 +1527,11 @@ def _progress(case_id, import_id, revision, ready, planned, queued):
         outcome, reason = found.get(position, (None, None))
         if position in queued:
             pass
-        elif position in staged:
+        elif position in suggestions:
             # A staged answer stands even where a later binding ended without one.
             cell["state"] = DECIDED
+        elif position in missing and outcome in ("adopted", "suggested"):
+            cell.update(state=UNDECIDED, reason="investigation_unserved", reason_class="unfinished")
         elif outcome in ("adopted", "suggested"):
             # Older versions called a staged suggestion adopted. The material
             # must still be present on this preview before showing a decision.
@@ -1247,8 +1550,18 @@ def poll(app, case_id, import_id, revision):
     # cannot be paired with an older database view missing its suggestions.
     inputs = _poll_inputs(app, case_id, import_id, revision)
     with db.read_snapshot():
-        decisions = staged(case_id, import_id, revision)
-        return {"revision": revision, "decisions": decisions, **_progress(case_id, import_id, revision, *inputs)}
+        session = _require(case_id, import_id, revision, history=True)
+        decisions, issue = _staged_for_display(case_id, import_id, revision, session)
+        read_only = session["revoked_revision"] == revision
+        if read_only:
+            # A restored original can locate historical answers but never
+            # restart a plan or qualify a pending choice for write-back.
+            inputs = False, {}, set(), False
+        progress = (_progress(case_id, import_id, revision, *inputs, decisions)
+                    if issue is None else {"source_issue": issue, "planned": True, "questions": [], "pending": 0})
+        if read_only:
+            progress.update(read_only=True, planned=True)
+        return {"revision": revision, "decisions": decisions, **progress}
 
 
 def cells(app, case_id, import_id, revision):
@@ -1272,27 +1585,54 @@ def pending(case_id, import_id, revision):
 def _positions(layout):
     """Positions to watch, including manual-only fields."""
     count = 0
-    for _key, fields, targets in layout[-1]:
+    for _key, fields, targets, _private in layout[-1]:
         count += len(RULE_ONLY_FIELDS.intersection(fields))
         if set(fields) - RULE_ONLY_FIELDS:
             count += len(targets)
     return count
 
 
-def staged(case_id, import_id, revision):
-    """Staged decisions of the current preview revision."""
-    _require(case_id, import_id, revision)
+def _staged_for_display(case_id, import_id, revision, session=None):
+    """Check the retained original for both locations and active suggestions."""
+    session = session or _require(case_id, import_id, revision, history=True)
     rows = db.q_raw("""select position, decision_json from import_column_decisions
                        where case_id=? and import_id=? and preview_revision=? order by position""",
                     [int(case_id), import_id, revision])
-    from .. import import_column_decision, imports
+    from .. import imports
 
-    session = imports._session(case_id, import_id)
+    try:
+        imports._source(session)
+        return _display_decisions(session, revision, rows), None
+    except ServiceError as error:
+        if not rows or error.code not in ("source_missing", "source_changed"):
+            raise
+        # Preserve the receipt for inspection without offering the old
+        # position, any confirmation or authority to replace the batch.
+        return [{**json.loads(row["decision_json"]), "position": row["position"], "status": "superseded"}
+                for row in rows], error.code
+
+
+def _display_decisions(session, revision, rows):
+    from .. import import_column_decision
+
+    case_id, import_id = session["case_id"], session["import_id"]
+    if _bound_revision(_session_state(case_id, import_id), explain=True) != revision:
+        raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     request = json.loads(session["request_json"] or "{}")
-    return ([{"position": row["position"], **import_agreement.current(json.loads(row["decision_json"]),
-                                                                    ready=session["stage"] == "ready"),
-              "status": "suggested"} for row in rows]
-            + import_column_decision.listed(request))
+    decisions = []
+    for row in rows:
+        original = json.loads(row["decision_json"])
+        if session["revoked_revision"] == revision:
+            # A historical suggestion needs no new evidence request. Do not
+            # grant use of the old cells to the proof or question readers.
+            current = original if import_column_decision.investigated(session, revision, row["position"], original) else None
+        else:
+            current = import_column_decision.suggestion(session, revision, row["position"], original)
+        if current is None and not import_column_decision.investigated(session, revision, row["position"], original):
+            original["agreement"] = {"admitted": False, "reason": "investigation_unserved"}
+        decisions.append({"position": row["position"], **(current or original),
+                          "status": "suggested" if current else "superseded"})
+    return decisions + import_column_decision.listed(request)
 
 
 def _prune(case_id):
@@ -1304,19 +1644,19 @@ def _prune(case_id):
         session = _session_state(case_id, import_id)
         # After the import a plan is kept only while its questions are unanswered (late answers).
         # Dropped here, at the case's next enqueue: memory only, bounded by the imports of this process.
-        if not _live(case_id, import_id, bound) or (session["stage"] != "ready" and not pending(case_id, import_id, bound)):
+        if _stored_revision(session) != bound or (session["stage"] != "ready" and not pending(case_id, import_id, bound)):
             with _plans_lock:
                 if _plans.get(import_id, (None, None))[1] == bound:
                     del _plans[import_id]
     with _plans_lock:
         left = [(import_id, bound) for import_id, (owner, bound, _keys) in _skipped.items() if owner == int(case_id)]
     for import_id, bound in left:
-        if not _live(case_id, import_id, bound):
+        if _stored_revision(_session_state(case_id, import_id)) != bound:
             with _plans_lock:
                 if _skipped.get(import_id, (None, None))[1] == bound:
                     del _skipped[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
-        if not _live(case_id, row["import_id"], row["preview_revision"]):
+        if _stored_revision(_session_state(case_id, row["import_id"])) != row["preview_revision"]:
             db.x("delete from import_column_decisions where import_id=? and preview_revision=?",
                  [row["import_id"], row["preview_revision"]])

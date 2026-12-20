@@ -1,0 +1,212 @@
+"""A grant-local route from a checked observation selection to its exact group, supports and original."""
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+import json
+from uuid import uuid4
+
+from .. import analysis_snapshot, principal_ledger, table_financial
+from . import case_database as database, imports, trace_review
+from .cases import ServiceError
+from .decisions import evidence, import_identity
+
+# Always keep currencies apart. SQL identifiers below come only from this list.
+GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
+          "currency,own_account,way", "currency,own_account,way,amount")
+_FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
+                     *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
+
+
+@dataclass(frozen=True)
+class Page:
+    sql: str
+    by: str
+    group: tuple | None = None
+    offset: int = 0
+
+
+@dataclass(frozen=True)
+class Place:
+    flow: int
+    source: str
+    record: int
+    member: str
+    row: int
+
+
+def _selection(checked):
+    """Only an unmodified key projected from the base ledger. No joins, aggregates or partial pages."""
+    node = json.loads(checked.tree)["statements"][0]["node"]
+    table = node.get("from_table") or {}
+    columns = node.get("select_list") or []
+    if (node["type"] != "SELECT_NODE" or table.get("type") != "BASE_TABLE"
+            or table["table_name"].lower() != "ledger_rows" or table.get("column_name_alias")
+            or node["cte_map"]["map"] or node["modifiers"] or node["group_sets"]
+            or node["having"] or node["qualify"] or len(columns) != 1
+            or columns[0]["class"] != "COLUMN_REF" or columns[0]["alias"]
+            or columns[0]["column_names"][-1].lower() != "flow_no"
+            or _has_subquery(node["where_clause"])):
+        raise database.QueryError("selection", "汇总请输入 SELECT flow_no FROM ledger_rows WHERE 条件，"
+                                   "不含关联、计算列、子查询、分组、排序或分页。复杂查询请用 case_db_query 找线索。")
+
+
+def _has_subquery(expr):
+    if isinstance(expr, list):
+        return any(map(_has_subquery, expr))
+    return isinstance(expr, dict) and (expr.get("class") == "SUBQUERY" or any(map(_has_subquery, expr.values())))
+
+
+def _read(snap, page, limit):
+    if page.by not in GROUPS:
+        raise database.QueryError("group", "请选择所列分组方式。")
+    # A group key is rebound as original typed values, including SQL NULL,
+    # never parsed from the short display or retyped by the model.
+    with database.checked_read(snap, page.sql) as checked:
+        _selection(checked)
+        params = [checked.tree]
+        selection = """with chosen as (
+            select l.*, exists(select 1 from pending_members p where p.flow_no=l.flow_no) pending
+            from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
+        ) """
+        if page.group is None:
+            sql = selection + f""", ranked as (
+                select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
+                from chosen
+            ), supports as (
+                select flow_no,count(*) n from source_records where disposition in ('imported','duplicate')
+                group by flow_no
+            )
+            select {page.by},count(*) observations,
+                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and count(amount)=count(*) then sum(amount) end observed,
+                count(distinct fact_key) transactions,
+                case when lower(trim(currency)) not in (select unnest(?::varchar[])) and
+                    count(*) filter (where fact_key is not null and
+                       (fact_currency is distinct from currency or fact_amount is null))=0
+                    then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
+                sum(n) supports,count(*) filter (where pending) pending,
+                count(*) filter (where fact_key is null) excluded
+            from ranked join supports using(flow_no) group by {page.by} order by {page.by}"""
+            params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
+        else:
+            predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(","))
+            sql = selection + f"""select l.flow_no,l.fact_key,l.currency,l.way,l.amount,l."time",l.own_account,
+                l.payer_account,l.payee_account,l.trade_no,l.pending,s.disposition,s.source_time,s.time_precision,
+                s.file,s.header_row,
+                s.source_id,s.record_no,s.sheet,s.src_row
+                from chosen l join source_records s using(flow_no)
+                where s.disposition in ('imported','duplicate') and {predicate}
+                order by l.flow_no,s.source_id,s.record_no"""
+            params.extend(page.group)
+        cursor = snap.connection.execute(sql + " limit ? offset ?", [*params, limit + 1, page.offset])
+        return [d[0] for d in cursor.description], cursor.fetchall()
+
+
+def _original(snap, place, limit):
+    """Only exact financial/time fields of the selected physical record, never an arbitrary source or column."""
+    with analysis_snapshot.case_read_snapshot(snap.case_id):
+        if analysis_snapshot.revision(snap.case_id) != snap.revision:
+            raise evidence.Unavailable("stale")
+        locators = trace_review._locators(snap.case_id, [place.flow], include_ledger=True, every_source=True)
+        entry = next((e for e in locators if (e["source_id"], e["record_no"]) == (place.source, place.record)), None)
+        if (not entry or entry["disposition"] not in ("imported", "duplicate")
+                or (entry["member_path"], entry["source_row"]) != (place.member, place.row)):
+            raise evidence.Unavailable("stale")
+        document, roles = trace_review._original_layout(snap.case_id, entry)
+        header = trace_review._physical_header(entry, document)
+        if not header or not entry["suffix"]:
+            raise database.QueryError("layout", "本条没有可核验的原件或表头区域，未查完。")
+        try:
+            stream, _ = imports.get_source_file(snap.case_id, place.source)
+        except ServiceError:
+            raise evidence.Unavailable("source_unavailable") from None
+        rows = trace_review._original_cells(stream, entry, document, roles, {int(header), place.row},
+                                            physical_presence=True)
+        # The verified stream is a copy. If the retained original changed
+        # during parsing, do not deliver even the previous, authentic cells.
+        try:
+            imports._source(imports._source_session(snap.case_id, place.source))
+        except ServiceError:
+            raise evidence.Unavailable("source_unavailable") from None
+    head, cells = rows.get(int(header)), rows.get(place.row)
+    if not head or not cells:
+        raise database.QueryError("cells", "本条原件物理行无法回读，未查完。")
+    required = {(str(item["column_index"]), item["field"]) for item in roles
+                if str(item.get("header_row")) == header and item.get("column_index") and item.get("field") in _FIELDS}
+    shown = []
+    for label, cell in zip(head, cells):
+        if (len(cell["fields"]) == 1 and cell["fields"][0] in _FIELDS
+                and cell.get("header_row") == int(header) and label["present"]
+                and not import_identity.private(label["value"], cell["fields"])):
+            required.discard((str(cell["column"]), cell["fields"][0]))
+            shown.append([cell["column"], label["value"], cell["value"] if cell["present"] else None])
+    if required:
+        raise database.QueryError("incomplete", "登记的时钟、金额、余额、单位或币种原格未能全部核回，未查完。")
+    if not shown:
+        raise database.QueryError("fields", "未核定可回送的交易时间、金额或币种列，未查完。")
+    payload = {"flow_no": str(place.flow), "source_id": place.source, "record_no": str(place.record),
+               "成员": place.member, "表头行": int(header), "物理行": place.row, "列号、原表头、原值": shown}
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > limit:
+        raise database.QueryError("wide", "原件位置或原格过长，未列，未查完。")
+    # This lookup must never grant a review citation or satisfy a domain verifier.
+    return evidence.Finding(text, {"original_rows": 1, "cells": len(shown)}, (), False)
+
+
+class Drill:
+    """Short-lived handles live with one tool registration, never with the shared case snapshot."""
+
+    def __init__(self, permitted, rows, chars, *, log=False):
+        self.log = log
+        self.permitted = permitted
+        self.rows, self.chars = rows, chars
+        self.links = OrderedDict()
+
+    def _save(self, prefix, item):
+        handle = prefix + uuid4().hex[:12]
+        self.links[handle] = item
+        if len(self.links) > 500:
+            self.links.popitem(last=False)
+        return handle
+
+    def read(self, snap, target):
+        if "handle" in target:
+            page = self.links.get(target["handle"])
+            if page is None:
+                raise database.QueryError("handle", "本次授权没有此下钻位置或已过期，请重新汇总。")
+            if isinstance(page, Place):
+                return _original(snap, page, self.chars)
+        else:
+            page = Page(target["sql"], target["by"])
+        columns, rows = _read(snap, page, self.rows)
+        grouping = page.group is None
+        lines = ["handle | " + " | ".join(columns)]
+        used = len(lines[0])
+        clipped = False
+        for row in rows[:self.rows]:
+            cells = [database._cell(v, database.CELL_LIMIT) for v in row]
+            line = " | ".join(cells)
+            if used + len(line) + 17 > self.chars - 105:
+                break
+            clipped |= any(len(str(v)) > database.CELL_LIMIT for v in row)
+            if grouping:
+                handle = self._save("G", replace(page, group=row[:len(page.by.split(","))], offset=0))
+            elif self.permitted(row[0]):
+                handle = self._save("D", Place(row[0], *row[-4:]))
+            else:
+                handle = "仅定位"
+            lines.append(f"{handle} | {line}")
+            used += len(lines[-1]) + 1
+        listed = len(lines) - 1
+        more = listed < len(rows)
+        if more and not listed:
+            raise database.QueryError("wide", "行太宽，请缩小查询范围。")
+        note = "按组内 fact_key 折计，组间不能累加。" if grouping else "每份支持一行，同 flow_no 勿重复计。"
+        note += f"从第{page.offset + 1}项列{listed}项。"
+        if more:
+            note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))
+        if clipped:
+            note += "有长格截断。"
+        lines.append(note)
+        if self.log:
+            database.record(snap.case_id, digest_text=database.digest(page.sql),
+                            tables=("ledger_rows", "source_records", "pending_members"), rows=listed, outcome="ok")
+        return evidence.Finding("\n".join(lines), {"listed": listed, "more": int(more)}, (), clipped or more)

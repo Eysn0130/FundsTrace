@@ -40,16 +40,16 @@ _USER_DECISIONS = ("_source_column_edits_v1", "_owner_selected_posting_rows_v1",
 
 def _old(case_id, import_id):
     with db._lock:
-        rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
+        rows = db.q_raw("""select s.*,o.batch_id active_batch_id from import_sessions s join import_source_operations o
             on o.case_id=s.case_id and o.source_id=s.import_id and o.active
             where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""",
                         [int(case_id), import_id])
         if not rows:
-            raise ServiceError(404, "column_apply_source_missing", "这份导入已撤回或原件未留存，无法采用模型映射")
+            raise ServiceError(404, "column_apply_source_missing", "这份导入已撤回或原件未留存，无法采用映射")
         old = rows[0]
         frozen = json.loads(old["request_json"] or "{}")
         if old["surface"] != "v1" or not imports.plain_upload_shape(old, frozen):
-            raise ServiceError(409, "column_apply_unsupported", "此来源暂不支持采用晚到的模型映射")
+            raise ServiceError(409, "column_apply_unsupported", "此来源暂不支持采用晚到的映射")
         if any(frozen.get(key) for key in _USER_DECISIONS):
             raise ServiceError(409, "column_apply_needs_review", "这份导入含有你手动确认过的读法，请撤回该文件后重新导入")
         if db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing', 'importing')
@@ -58,27 +58,29 @@ def _old(case_id, import_id):
             raise ServiceError(409, "column_apply_in_progress", "这份文件正在按确认的映射重新入账，请稍候")
         if frozen.get(imports.GENERATION_KEY, 0) < upgrade_reread.REREAD_GENERATION or any(
                 row["import_id"] == import_id for row in upgrade_reread._eligible(int(case_id))):
-            raise ServiceError(409, "column_apply_reread_first", "这份原件要先按新版本重读，再采用模型映射")
+            raise ServiceError(409, "column_apply_reread_first", "这份原件要先按新版本重读，再采用映射")
         revision = frozen.get(import_queue.COMMITTED_REVISION)
         if revision is None:
             raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
         return old, frozen, revision
 
 
-def _late(case_id, import_id, revision, choices):
+def _late(session, revision, choices):
     """The staged suggestions of the imported preview the batch names, all of them or none."""
-    rows = {row["position"]: import_agreement.current(json.loads(row["decision_json"]), ready=False) for row in db.q_raw(
+    selected = {choice.receipt_id for choice in choices}
+    rows = {row["position"]: import_column_decision.suggestion(
+        session, revision, row["position"], json.loads(row["decision_json"])) for row in db.q_raw(
         """select position, decision_json from import_column_decisions
-           where case_id=? and import_id=? and preview_revision=?""", [int(case_id), import_id, revision])}
-    missing = [choice.receipt_id for choice in choices if choice.receipt_id not in rows]
-    if missing:
-        raise ServiceError(409, "column_apply_stale", "部分模型映射建议已失效，请刷新后再确认")
+           where case_id=? and import_id=? and preview_revision=?""",
+        [session["case_id"], session["import_id"], revision]) if row["position"] in selected}
+    if any(not rows.get(position) for position in selected):
+        raise ServiceError(409, "column_apply_stale", "部分映射建议已失效，请刷新后再确认")
     if any(choice.rejected_by_user for choice in choices):
         raise ServiceError(422, "column_decision_invalid", "已入账来源的建议只能确认")
-    # Refused before the original is read again: a suggestion the models did not adopt needs the user.
+    # A suggestion the models did not adopt needs the user before a replacement is prepared.
     if any(not choice.confirmed_by_user and rows[choice.receipt_id]["admission"] != "auto"
            for choice in choices):
-        raise ServiceError(422, "column_decision_unproven", "这项模型映射尚未核证，请在映射格确认后使用")
+        raise ServiceError(422, "column_decision_unproven", "这项映射尚未核证，请在映射格确认后使用")
     return [(choice, rows[choice.receipt_id]) for choice in choices]
 
 
@@ -93,7 +95,7 @@ def _rows_changed(old, preview):
     return [] if before is not None and str(before) == str(after) else ["rows_changed"]
 
 
-def _freeze(case_id, new_id, preview, items, origin):
+def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
     """Stage (decision, receipt, confirmed) on the preview's revision and freeze them through the write entry."""
     from app.api.models import ColumnDecisionChoice, RepreviewRequest
 
@@ -108,7 +110,7 @@ def _freeze(case_id, new_id, preview, items, origin):
     return imports.repreview(case_id, new_id, RepreviewRequest(
         mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
         column_decisions=[ColumnDecisionChoice(receipt_id=receipt, confirmed_by_user=mine)
-                          for _decision, receipt, mine in items]))
+                          for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
 def _restage(case_id, new_id, revision, sources):
@@ -133,7 +135,16 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
     manual = choices is None
     if manual and (not preview_only or not ready_revision):
         raise ServiceError(422, "column_decision_invalid", "手动核对须从当前批次重新预览")
-    batch = [] if manual else _late(case_id, import_id, revision, choices)
+    if not manual and old["revoked_revision"] == revision:
+        raise ServiceError(409, "ready_evidence_unavailable", "原件曾变化或缺失，请重新核对字段")
+    binding = imports.replacement_binding(old)
+    batch = [] if manual else _late(old, revision, choices)
+    if any(import_column_decision.previous_question(decision) for _, decision in batch):
+        if ready_revision is None:
+            raise ServiceError(409, "ready_evidence_stale", "请重新打开导入记录后确认旧版建议")
+        # The old answer can prepare a replacement. Only an explicit commit
+        # of that new preview can replace the active source.
+        preview_only = True
     earlier = import_column_decision.frozen(frozen)
     expected = frozen.get("mapping")
     if (manual and len(earlier) == 1 and earlier[0].get("proof_kind") == import_agreement.SUMMARY_KIND
@@ -144,7 +155,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         earlier = []
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
-                                       replacing=frozenset({import_id}), review_of=import_id)
+                                       replacing=frozenset({import_id}), review_of=import_id, review_binding=binding)
     new_id = preview["import_id"]
     try:
         imports.share_original(old, new_id)
@@ -153,9 +164,16 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
         current = preview
         if earlier:
             # First the columns frozen in the import itself: the import's own reading.
-            current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
-                                                         entry["basis"] == import_column_decision.CONFIRMED)
-                                                        for entry in earlier], import_id)
+            try:
+                current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
+                                                             entry["basis"] == import_column_decision.CONFIRMED)
+                                                            for entry in earlier], import_id, replay_frozen=True)
+            except ServiceError as error:
+                if error.status != 422 or error.code != "column_decision_invalid":
+                    raise
+                # No editable preview exists yet on the receipt page.
+                raise ServiceError(422, error.code, "旧映射未通过当前核对，原批次已保留。"
+                                   "如需更正，请先核对原件，再撤回该文件并重新导入。") from None
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
         changed = _rows_changed(old, current)

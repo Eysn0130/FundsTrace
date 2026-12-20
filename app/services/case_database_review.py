@@ -1,17 +1,16 @@
-"""The case database lent to the background review: the same snapshot, check and result as the panel's tools,
-within the review's own smaller limits.
+"""The same case query tools, granted separately to one review question or one live canvas session."""
+from copy import deepcopy
 
-Two evidence tools (`decisions.evidence.Tool`), bound to the question's case by the program, never by the model:
-`case_db_schema` lists the tables and columns, `case_db_query` runs one checked read-only SELECT. A query is an
-open text: the review gate and the investigation receipt keep only its digest and length. A finding cites the
-(source_id, record_no) of each listed row only when every row names a record of the ledger; otherwise the
-result is a clue and cites nothing.
-"""
-from . import case_database
+from fastapi import HTTPException
+
+from .. import analysis_snapshot, db
+from . import case_database, case_database_drill as drill
 from .decisions import evidence
 
 SCHEMA_TOOL = "case_db_schema"
 QUERY_TOOL = "case_db_query"
+SUMMARY_TOOL = "case_db_summary"
+DRILL_TOOL = "case_db_drill"
 ROW_LIMIT = 50
 CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
@@ -43,9 +42,13 @@ def _schema(binding, target):
 
 
 def _query(binding, target):
-    snap = _snapshot(_case(binding))
+    return _query_result(_snapshot(_case(binding)), target)
+
+
+def _query_result(snap, target, *, bound=False, canvas=False):
     try:
-        result = case_database.query(snap, target["sql"], row_limit=ROW_LIMIT, char_limit=CHAR_LIMIT)
+        result = case_database.query(snap, target["sql"], row_limit=case_database.ROW_LIMIT if canvas else ROW_LIMIT,
+                                     char_limit=case_database.CHAR_LIMIT if canvas else CHAR_LIMIT, leads_only=bound)
     except case_database.QueryError as error:
         if error.code in ("snapshot_closed", "io"):
             raise evidence.Unavailable(error.code) from None
@@ -54,7 +57,9 @@ def _query(binding, target):
         text, cut = evidence.render(str(error), CHAR_LIMIT)
         return evidence.Finding(text, {"refused": 1}, (), cut)
     numbers = {"rows": result.total, "listed": result.listed, "more": int(result.more)}
-    return evidence.Finding(result.text, numbers, result.cited, result.listed < result.total)
+    if canvas:
+        case_database.record(snap.case_id, digest_text=result.digest, tables=result.tables, rows=result.listed, outcome="ok")
+    return evidence.Finding(result.text, numbers, result.cited, result.truncated)
 
 
 TOOLS = {
@@ -64,3 +69,114 @@ TOOLS = {
                               "对本案数据库执行一条只读 SELECT，返回至多 50 行；带 source_id、record_no 的行可作记录号引用。",
                               _QUERY, texts=("sql",)),
 }
+
+
+_SUMMARY = {"type": "object", "additionalProperties": False, "required": ["sql", "by"],
+            "properties": {"sql": _QUERY["properties"]["sql"], "by": {"type": "string", "enum": list(drill.GROUPS)}}}
+_DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"],
+          "properties": {"handle": {"type": "string", "pattern": "^[GDP][a-f0-9]{12}$", "maxLength": 13}}}
+
+_GUIDE = """
+用 case_db_summary 按组下钻，例如 sql 为 SELECT flow_no FROM ledger_rows WHERE way='出'，by 为 currency,way,amount。
+observations、observed 是观察数和金额，transactions、total 是本组普通折计笔数和金额，supports 是登记支持数，
+pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组外同额、反向及未入账记录，不能以组内结果排除竞争。
+用 case_db_drill 的 handle 依次查 G 组、P 后页、D 已授权的原件金额及时间格。仅定位的行请用本题工具核对。
+查询与下钻均不授予终答引文，须按题回原件核证。"""
+
+
+def for_question(scope, active):
+    """The review may query the case, but reread cells only for the records of this question."""
+    _case(scope)
+    ids = [scope[key] for key in ("anchor_id", "record_id") if key in scope]
+    for key in ("member_ids", "record_ids"):
+        group = scope.get(key, ())
+        # A single textual ID must never expand into grants for each of its digits.
+        if not isinstance(group, (list, tuple)):
+            raise evidence.Unavailable("binding_invalid")
+        ids.extend(group)
+    if any(type(value) not in (str, int) or not str(value).isascii() or not str(value).isdecimal() for value in ids):
+        raise evidence.Unavailable("binding_invalid")
+    permitted = set(map(str, ids))
+    return _bound(scope, active, lambda flow: str(flow) in permitted, canvas=False)
+
+
+def for_canvas(scope, active):
+    """MCP registration for the local case agent. The host owns and revokes this exact session generation."""
+    from .decisions import investigate
+
+    _case(scope)
+    if (type(scope.get("canvas_id")) is not int or scope["canvas_id"] < 0
+            or not isinstance(scope.get("session_id"), str) or not scope["session_id"]
+            or type(scope.get("generation")) is not int or scope["generation"] < 0):
+        raise evidence.Unavailable("binding_invalid")
+    tools = _bound(scope, active, lambda flow: True, canvas=True)
+    return investigate.as_review_tools(tools, {name: tool.target_schema for name, tool in tools.items()}, scope)
+
+
+def _bound(scope, active, permitted, *, canvas):
+    expected = deepcopy(scope)
+    case_id = _case(expected)
+    revision = expected.get("analysis_revision")
+    if not isinstance(revision, str) or not revision or "seen" in expected or not callable(active):
+        raise evidence.Unavailable("binding_invalid")
+    described = revoked = False
+    limit = case_database.CHAR_LIMIT if canvas else CHAR_LIMIT
+    pages = drill.Drill(permitted, case_database.ROW_LIMIT if canvas else ROW_LIMIT, limit, log=canvas)
+
+    def current(binding):
+        nonlocal revoked
+        if _case(binding) != case_id or {k: v for k, v in binding.items() if k != "seen"} != expected:
+            raise evidence.Unavailable("stale")
+        if revoked or not active():
+            revoked = True
+            raise evidence.Unavailable("stale")
+        try:
+            analysis_snapshot.revision(case_id, revision)
+        except HTTPException:
+            revoked = True
+            raise evidence.Unavailable("stale") from None
+        if canvas and expected["canvas_id"] and not db.q_raw(
+                "select 1 from canvases where case_id=? and id=?", [case_id, expected["canvas_id"]]):
+            revoked = True
+            raise evidence.Unavailable("stale")
+
+    def read(binding, target, name):
+        nonlocal described, revoked
+        current(binding)
+        if name != SCHEMA_TOOL and not described:
+            return evidence.Finding("请先用 case_db_schema 核对本案可查的表和列。", {"refused": 1}, (), False)
+        snap = _snapshot(case_id)
+        if snap.case_id != case_id or snap.revision != revision or snap.closed:
+            raise evidence.Unavailable("stale")
+        try:
+            if name == SCHEMA_TOOL:
+                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE, SCHEMA_LIMIT)
+                result = evidence.Finding(text, {}, (), cut)
+            elif name == QUERY_TOOL:
+                result = _query_result(snap, target, bound=True, canvas=canvas)
+            else:
+                result = pages.read(snap, target)
+        except evidence.Unavailable:
+            revoked = True
+            raise
+        except (case_database.SnapshotError, case_database.QueryError) as error:
+            if error.code in ("snapshot_closed", "io"):
+                raise evidence.Unavailable(error.code) from None
+            text, cut = evidence.render(str(error), limit)
+            result = evidence.Finding(text, {"refused": 1}, (), cut)
+        current(binding)
+        if name == SCHEMA_TOOL:
+            described = True
+        return result
+
+    return {
+        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(run=lambda b, t: read(b, t, SCHEMA_TOOL)),
+        QUERY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, QUERY_TOOL),
+            "先查本案表结构，再用只读 SELECT 找线索。查错可改，截断须按唯一键补页。需下钻的统计用 case_db_summary。",
+            _QUERY, texts=("sql",)),
+        SUMMARY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, SUMMARY_TOOL),
+            "按币种等汇总。sql 只写 SELECT flow_no FROM ledger_rows WHERE 条件，不分页。按 by 分组，返回可下钻的 G 编号。",
+            _SUMMARY, texts=("sql",)),
+        DRILL_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, DRILL_TOOL),
+            "传回原样 handle，G 查本组全部来源，P 续页，D 回读该来源已授权的交易原格。不能替代本题正式引文。", _DRILL),
+    }

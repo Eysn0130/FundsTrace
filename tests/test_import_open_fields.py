@@ -50,7 +50,7 @@ def test_unmapped_fields_are_individually_confirmed_in_the_same_region(client, d
         assert set(json.loads(text)["questions"]["choice"]["criteria"]) == {choices[asked_column(text)], "NEW", "NONE"}
         assert "无关附项" in text and "合成说明一" in text
     assert all(d["admission"] == "confirm_required" and d["proof"] == {"kind": "none"}
-               and d["gate"]["material_version"] == "import-column-use-v3" for d in decisions)
+               and d["gate"]["material_version"] == "import-column-use-v12" for d in decisions)
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
     refused = repreview(client, case, view, column_decisions=[{"receipt_id": decisions[0]["position"]}])
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "column_decision_unproven"
@@ -168,6 +168,10 @@ def test_unknown_direction_keeps_its_question_when_an_optional_role_is_excluded(
     [remembered] = _decisions(client, other, later)
     assert (remembered["column"], remembered["basis"]) == (3, "remembered_confirmation")
     assert [asked_column(text) for _, text in seen] == ["C8", "C8"]
+    for _, text in seen:
+        packet = json.loads(text)["state"]
+        assert "记忆待确认 R1C3" in packet and "已定 R1C3" not in packet
+        assert "规则定位=原币交易发生金额" in packet
     assert attempts(other)["c7"] == ("undecided", "column_role_conflict")
 
 
@@ -237,7 +241,14 @@ def test_historical_question_material_is_reproducible_and_separate_from_v3(monke
     rows = dict(header_row=3, sample_rows=[4, 6])
     previous = import_columns.column_material(*args, **rows, version=import_columns.FIVE_FIELD_VERSION)
     assert previous.sha256 == "8ad5a5b2f6ba59169a1da83027d30cfaddc4109c67fccd52739ca002f8e0ecf1"
-    assert import_columns.column_material(*args, **rows).sha256 != previous.sha256
+    v3 = import_columns.column_material(*args, **rows, version="import-column-use-v3")
+    assert v3.sha256 == "a24b639fb7c78c08d3e1de48c80b7fae9f7d55d7adcc22aa9d4116f8545beb3b"
+    current = import_columns.column_material(*args, **rows)
+    v4 = import_columns.column_material(*args, **rows, version="import-column-use-v4")
+    assert v4.sha256 == "5bc8875d20d5c45a1de1f46a70cba538e96749571235eb990513e564eca0c569"
+    assert v4.text == v3.text == previous.text
+    assert "尚无唯一用途" in current.text and current.text != v4.text
+    assert current.sha256 not in {v4.sha256, v3.sha256, previous.sha256}
     with pytest.raises(ValueError):
         import_columns.column_material(*args[:2], ("amount",), **rows, version=import_columns.FIVE_FIELD_VERSION)
     packet = import_columns.column_material(*args[:2], import_columns.COLUMN_TARGETS, **rows)

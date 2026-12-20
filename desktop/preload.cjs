@@ -30,6 +30,7 @@ if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent
     open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),
     tools: () => ipcRenderer.invoke('fundstrace:agent-tools'),
     inspectBrowserPoint: request => ipcRenderer.invoke('fundstrace:browser-point', request),
+    bindCanvas: selection => ipcRenderer.sendSync('fundstrace:agent-canvas', selection),
     revoke: () => ipcRenderer.sendSync('fundstrace:agent-revoke'),
   }));
 }

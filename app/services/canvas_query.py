@@ -1,0 +1,156 @@
+"""Desktop Main lends one for_canvas registration to one foreground prompt."""
+import asyncio
+import json
+import re
+from threading import Event, Lock
+from time import monotonic, time
+
+from fastapi import HTTPException
+
+from .. import analysis_snapshot, db
+from . import case_database_review, official_review_wire
+from .decisions.investigate import ReviewToolFailure
+
+
+class _Task:
+    def __init__(self, owner):
+        case_key = owner["caseKey"]
+        cid = int(case_key.split("-", 1)[0])
+        canvas = int(owner["canvasId"])
+        self.case_id, self.case_key = cid, case_key
+        self.sources = set()
+        self.canvas = canvas
+        self.expiry = monotonic() + 1800
+        self.closed = Event()
+        self.serial = Lock()  # A registration owns mutable schema and drill state.
+        with db.read_lock():
+            if (not self.same_case()
+                    or canvas and not db.q_raw("select 1 from canvases where case_id=? and id=?", [cid, canvas])):
+                raise HTTPException(409)
+            revision = analysis_snapshot.revision(cid, owner["revision"])
+        self.revision = revision
+        scope = dict(case_id=cid, canvas_id=canvas, session_id=owner["sessionId"],
+                     generation=owner["generation"], analysis_revision=revision)
+        tools = case_database_review.for_canvas(scope, lambda: self.active() and self.same_case())
+        self.tools = {tool.name: tool for tool in official_review_wire.check_tools(tools)}
+
+    def same_case(self):
+        rows = db.q("select created_at from cases where id=?", [self.case_id])
+        return bool(rows) and self.case_key == f"{self.case_id}-{rows[0]['created_at']}"
+
+    def active(self):
+        return not self.closed.is_set() and monotonic() < self.expiry
+
+    def verify(self):
+        # Only the shared original-cell reader produces this receipt. Recheck
+        # each such retained file before allowing the next model request.
+        from . import imports
+        with self.serial:
+            if not self.active():
+                raise HTTPException(409)
+            for source in self.sources:
+                imports._source(imports._source_session(self.case_id, source))
+            with db.read_lock():
+                analysis_snapshot.revision(self.case_id, self.revision)
+                if (not self.active() or not self.same_case() or self.canvas and not db.q_raw(
+                        "select 1 from canvases where case_id=? and id=?", [self.case_id, self.canvas])):
+                    raise HTTPException(409)
+            return {"current": True}
+
+    def call(self, params):
+        with self.serial:
+            if not self.active():
+                raise HTTPException(409)
+            if (not isinstance(params, dict) or set(params) != {"name", "arguments"}
+                    or not isinstance(params["name"], str) or params["name"] not in self.tools
+                    or not isinstance(params["arguments"], dict)):
+                raise HTTPException(400)
+            try:
+                text, receipt = self.tools[params["name"]].run(params["arguments"])
+                if receipt["numbers"].get("original_rows"):
+                    self.sources.add(json.loads(text)["source_id"])
+            except ReviewToolFailure as error:
+                if error.code == "target_invalid":
+                    raise HTTPException(400) from None
+                self.closed.set()
+                raise HTTPException(409) from None
+            if not self.active():
+                raise HTTPException(409)
+            return {"content": [{"type": "text", "text": text}]}
+
+
+class CanvasQueries:
+    """Owned by one DesktopBoundary. Only Main gets the opaque registration id."""
+    def __init__(self):
+        self.tasks = {}
+        self.lock = Lock()
+
+    def dispatch(self, body):
+        if not isinstance(body, dict):
+            raise HTTPException(400)
+        method = body.get("method")
+        if method == "tools/list":
+            if (set(body) != {"method", "caseKey", "canvasId", "sessionId", "generation", "revision", "deadline", "grant"}
+                    or not isinstance(body["grant"], str) or not re.fullmatch(
+                        "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", body["grant"])
+                    or type(body["deadline"]) is not int
+                    or not isinstance(body["caseKey"], str) or not re.fullmatch(r"[1-9][0-9]{0,9}-.{1,64}", body["caseKey"])
+                    or not isinstance(body["canvasId"], str) or not re.fullmatch(r"0|[1-9][0-9]{0,17}", body["canvasId"])
+                    or not isinstance(body["sessionId"], str) or not 0 < len(body["sessionId"]) <= 256
+                    or type(body["generation"]) is not int or body["generation"] < 1
+                    or not isinstance(body["revision"], str) or not re.fullmatch("[0-9a-f]{32}", body["revision"])):
+                raise HTTPException(400)
+            task = _Task(body)
+            grant = body["grant"]
+            with self.lock:
+                # A stalled worker must not publish after Main has stopped waiting.
+                if time() * 1000 >= body["deadline"] or grant in self.tasks:
+                    raise HTTPException(409)
+                self.tasks = {key: t for key, t in self.tasks.items() if t.active()}
+                if len(self.tasks) >= 128:
+                    raise HTTPException(503)
+                self.tasks[grant] = task
+            return {"grant": grant, "tools": [{"name": t.name, "description": t.description,
+                                               "inputSchema": t.input_schema} for t in task.tools.values()]}
+        if (method not in ("tools/call", "verify", "revoke") or not isinstance(body.get("grant"), str)
+                or set(body) != ({"method", "grant"} if method != "tools/call" else {"method", "grant", "params"})):
+            raise HTTPException(400)
+        with self.lock:
+            if method == "revoke":
+                if task := self.tasks.pop(body["grant"], None):
+                    task.closed.set()  # Never wait for a running query when withdrawing access.
+                return {}
+            task = self.tasks.get(body["grant"])
+        if not task:
+            raise HTTPException(409)
+        if method == "verify":
+            try:
+                return task.verify()
+            except Exception:
+                task.closed.set()
+                raise HTTPException(409) from None
+        return task.call(body["params"])
+
+    async def serve(self, receive, reply):
+        data = bytearray()
+        while True:
+            part = await receive()
+            if part["type"] == "http.disconnect":
+                return
+            data.extend(part.get("body", b""))
+            if len(data) > 32768:
+                return await reply(413, {})
+            if not part.get("more_body"):
+                break
+        try:
+            body = json.loads(data)
+        except (ValueError, RecursionError):
+            return await reply(400, {})
+        try:
+            response = await asyncio.to_thread(self.dispatch, body)
+        except HTTPException as error:
+            return await reply(error.status_code, {})
+        except Exception:
+            # Never send or log a driver diagnostic containing SQL, case data or a file path.
+            return await reply(503, {})
+        return await reply(200, response)

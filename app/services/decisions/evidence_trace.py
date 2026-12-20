@@ -28,7 +28,7 @@ from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _recor
                             _tied, _valid_id, _when, _written, ordered)
 
 # v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
-VERSION = "evidence-trace-v5"
+VERSION = "evidence-trace-v12"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
@@ -387,6 +387,7 @@ def dossier(window, options):
 # --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
 
 COUNTERPARTY_DOSSIER = "trace-counterparty-dossier-v1"
+COUNTERPARTY_PROCEDURE = "trace-counterparty"
 COUNTERPARTY_OPTIONS = {"YES": "标出的号码是这笔钱的对方", "NO": "标出的号码不是这笔钱的对方（属第三方，或与本笔无关）",
                         "DEFER": "证据不足，保留待核"}
 _WAYS = {"in": "收入", "out": "支出"}
@@ -466,7 +467,7 @@ def counterparty_spec(row, found):
 
     cell = _cell_code(row.candidate)
     return VerdictSpec(tuple(found.refs), found.rivals, {"YES": (cell,)}, comment=True, abstain=(cell,),
-                       against={"YES": found.rivals, "NO": (), "DEFER": ()})
+                       against={"YES": found.rivals, "NO": (), "DEFER": ()}, procedure=COUNTERPARTY_PROCEDURE)
 
 
 # --- where a number appears in the case (the counterparty question's named query) ---------------------------
@@ -516,13 +517,19 @@ _CELLS_SQL = """select c.source_id,r.record_no,c.heading,c.literal from source_n
     order by c.source_id,r.record_no,c.column_index"""
 
 
-def _contains(text, key):
+def _contains(text, key, *, aliases=()):
     """Whether `text` writes the whole number `key` (separators the identity vocabulary drops ignored), not as
     a part of a longer run of letters and digits."""
     from ... import account_keys
+    from . import counterparty_numbers
 
     if not isinstance(text, str):
         return False
+    # For numeric accounts the original spans decide both matches and
+    # misses. Folding spaces again could attach an amount to a number.
+    if key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS:
+        return any(found == key and not counterparty_numbers.multiple_accounts(text[start:end])
+                   for start, end, _, found in counterparty_numbers.runs(text, identity_cards=False, own=aliases))
     plain = account_keys._DECORATION.sub("", account_keys._unwrapped(text))
     start = plain.find(key)
     while start >= 0:
@@ -534,34 +541,59 @@ def _contains(text, key):
     return False
 
 
-def number_places(case_id, number, name="标出的号码"):
-    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
-    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
-    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
-    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+def number_occurrences(case_id, number, *, aliases=(), bind_sources=False):
+    """All registered places and their roles, before the tool's display limit.
+
+    Bind sources conservatively without discarding possible occurrences.
+    The bound lookup withholds spans disputed by the original row's aliases.
+    """
     from ... import account_keys, db
+    from . import counterparty_numbers
 
     key = account_keys.spelling_key(number)
     if key is None:
         raise Unavailable("binding_invalid")
+
+    def account_cell(value):
+        if account_keys.spelling_key(value) == key:
+            return not (key.isdigit() and counterparty_numbers.multiple_accounts(value))
+        # A complete span in a composite cell is a lookup location only.
+        return key.isdigit() and len(key) >= account_keys.ACCOUNT_DIGITS and _contains(value, key, aliases=aliases)
+
     columns = [column for column, _label, _group in _PLACES_ACCOUNTS] + [column for column, _label in _PLACES_TEXT]
     where = " or ".join([_SIEVE_ACCOUNT.format("f." + column) for column, _label, _group in _PLACES_ACCOUNTS]
                         + [_SIEVE_TEXT.format("f." + column) for column, _label in _PLACES_TEXT])
     rows = db.q_raw(_PLACES_SQL.format(columns=", ".join(f"f.{column}" for column in columns), where=where),
                     [case_id, *[key] * len(columns), case_id])
     places = []
+    check_extensions = bind_sources and key.isdigit() and counterparty_numbers._alias_prefix(key.lstrip("0"), aliases)
     for row in rows:
         here = (row["source_id"], int(row["record_no"]))
-        own = account_keys.spelling_key(row["raw_self_account"]) == key
+        if check_extensions and any(counterparty_numbers.disputed_spelling(row[column], key, aliases)
+                                    for column in columns):
+            places.append((here, "possible"))
+        own = account_cell(row["raw_self_account"])
         for column, label, group in _PLACES_ACCOUNTS:
-            if account_keys.spelling_key(row[column]) != key or group == "end" and own:
+            if group == "end" and own:
                 # A payer or payee side that is the own account is counted once, as the own side.
                 continue
-            places.append(((*here, label), group))
-        places += [((*here, label), "text") for column, label in _PLACES_TEXT if _contains(row[column], key)]
+            if account_cell(row[column]):
+                places.append(((*here, label), group))
+        places += [((*here, label), "text") for column, label in _PLACES_TEXT
+                   if _contains(row[column], key, aliases=aliases)]
     places += [((row["source_id"], int(row["record_no"]), row["heading"]), "cells")
                for row in db.q_raw(_CELLS_SQL.format(literal=_STRIP.format("c.literal")), [case_id, key])
-               if _contains(row["literal"], key)]
+               if _contains(row["literal"], key, aliases=aliases)
+               or check_extensions and counterparty_numbers.disputed_spelling(row["literal"], key, aliases)]
+    return places
+
+
+def number_places(case_id, number, name="标出的号码", *, aliases=()):
+    """Where `number` (as the original writes it, read by the program, never by the model) appears in the case,
+    grouped by the role it appears in: as the own side of a ledger of the case, in an other-end account or card
+    column (the whole number, keyed as the identity vocabulary keys it), in a registered text field and in a
+    stored issued-number cell (containing it). Places are (source_id, record_no, column name); never a value."""
+    places = number_occurrences(case_id, number, aliases=aliases)
     counts = Counter(group for _place, group in places)
     head = (f"{name}在本案出现{len(places)}处（{len({place[:2] for place, _group in places})}条记录）："
             + "，".join(f"{label}{counts[group]}处" for group, label in _PLACE_GROUPS.items()))
@@ -577,7 +609,7 @@ def number_places(case_id, number, name="标出的号码"):
 
 # --- the counterparty question's tools (bound to one row and the place of the number asked about) -----------
 
-_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空"}
+_NAMES = {"us": "写的对方正是本方", "other": "写的对方是别人", "blank": "对方格为空或无法核定"}
 
 
 def _asked_number(case_id, own, place):
@@ -592,7 +624,10 @@ def _asked_number(case_id, own, place):
     if [(item.column, item.start, item.end) for item in listed] != [tuple(place)]:
         raise Unavailable("stale")
     column, start, end = place
-    entry, _cells_read, raw = originals(case_id, [own], allow_document_header=True)[int(own.id)]
+    found = originals(case_id, [own], allow_document_header=True)
+    if not found:
+        raise Unavailable("source_unavailable")
+    entry, _cells_read, raw = found[int(own.id)]
     return entry, raw[column - 1][2][start:end]
 
 
@@ -635,7 +670,7 @@ def counterparty_cells(case_id, own, place):
 _COUNTERPARTY_TARGETS = {"counterpart_cells": (), "same_amount_rivals": ("window",), "number_places": ()}
 COUNTERPARTY_DESCRIPTIONS = {
     "counterpart_cells": f"查标出的号码在本案有没有自己的账本；有则列出前后{COUNTER_HORIZON}天内同币种同金额反向的记录，"
-                         "并说明各笔写的对方是本方、别人还是空。",
+                         "并说明各笔写的对方是本方、别人还是无法核定。",
     "same_amount_rivals": "列出本行所在日期前后所选时间窗（同一天、前后2天、6天、9天）内，本案各账本同币种同金额的记录，"
                           "分本账本、对方账本、其它账本；列表至多12笔可能不全，以计数为准。",
     "number_places": "查标出的号码在本案登记字段和已登记编号格里以什么身份出现、在哪些位置；只给位置和计数。",
@@ -646,11 +681,16 @@ def _counterparty_question(binding):
     """The bound row and the place of its number, read under the bound revision."""
     from .evidence_pair import load
 
-    place = binding.get("candidate")
-    if (not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
+    if not isinstance(binding, Mapping):
+        raise Unavailable("binding_invalid")
+    case_id, revision, place = binding.get("case_id"), binding.get("analysis_revision"), binding.get("candidate")
+    if (type(case_id) is not int or not 0 < case_id < 2 ** 63 or not isinstance(revision, str)
+            or not _valid_id(binding.get("record_id")) or not isinstance(place, list) or len(place) != 3
             or not all(type(part) is int and part >= 0 for part in place) or place[0] < 1 or place[1] >= place[2]):
         raise Unavailable("binding_invalid")
-    [own] = load(binding["case_id"], [binding["record_id"]], neighbours=False).records
+    if _revision(case_id) != revision:
+        raise Unavailable("stale")
+    [own] = load(case_id, [binding["record_id"]], neighbours=False).records
     return own, tuple(place)
 
 
@@ -659,14 +699,19 @@ def _counterparty_run(name):
         fields = _COUNTERPARTY_TARGETS[name]
         if not isinstance(target, Mapping) or set(target) != set(fields):
             raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields) or '（不带参数）'}。")
-        case_id = binding["case_id"]
         own, place = _counterparty_question(binding)
+        case_id = binding["case_id"]
         if name == "counterpart_cells":
             result = counterparty_cells(case_id, own, place)
         elif name == "same_amount_rivals":
+            # This lookup is lent for the same original number, even though its query only needs the amount.
+            _asked_number(case_id, own, place)
             result = same_amount(case_id, own, "本行", {own.id: "本行"}, target["window"])
         else:
-            result = number_places(case_id, _asked_number(case_id, own, place)[1])
+            from . import counterparty_numbers
+
+            result = number_places(case_id, _asked_number(case_id, own, place)[1],
+                                   aliases=counterparty_numbers.own_numbers(case_id, own))
         if _revision(case_id) != binding["analysis_revision"]:
             raise Unavailable("stale")
         return result
@@ -763,7 +808,7 @@ def schema(name, records=None):
 
 def check(name, target):
     if name not in _TARGETS:
-        raise ArgumentError(f"没有工具 {name}，可用：{'、'.join(_TARGETS)}。")
+        raise ArgumentError(f"没有这个工具，可用：{'、'.join(_TARGETS)}。")
     fields = _TARGETS[name]
     if not isinstance(target, Mapping) or set(target) != set(fields):
         raise ArgumentError(f"{name} 的参数须正好是：{'、'.join(fields)}。")

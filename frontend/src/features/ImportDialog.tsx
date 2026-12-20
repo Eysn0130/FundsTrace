@@ -225,7 +225,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   }, [inspectorCollapsed]);
   const preview = item?.preview, complete = item?.phase === 'done', result = item?.job?.result;
   const sourceReference = item?.referencePolicy && (preview?.reference_policy_basis === 'uniform35_source_header'
-    || preview?.reference_policy_basis === 'rule_verified_source_columns');
+    || preview?.reference_policy_basis === 'rule_verified_source_columns' || preview?.reference_policy_basis === 'model_verified_source_columns');
   const referenceMember = preview?.layout_review?.members.length === 1 ? preview.layout_review.members[0] : undefined;
   const verifiedReference = item?.referenceReview?.positions;
   const intakeSource = result?.source_id || preview?.import_id;
@@ -414,20 +414,20 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
           {!showResultDetails && intakeEnabled && intakeSource && client.importIntake
             && <ImportIntake key={`${client.binding.generation}:${intakeSource}:${item.phase}:${item.job?.withdrawn ?? false}`}
               client={client} scopeSignal={scopeSignal} sourceId={intakeSource} blocked={preview?.layout_model_trial_conflict} />}
-          {(currentIssue || preview?.layout_model_trial_conflict || preview?.layout_model_assisted && !verifiedReference) && <div role="status">{currentIssue ? <p>
+          {(currentIssue || preview?.layout_model_trial_conflict) && <div role="status">{currentIssue ? <p>
             {layoutReviewIssueMessage(currentIssue.reason, currentIssue.code)}
             {layoutMembers && <>（{layoutMembers.find(member => member.member_path === currentIssue.member_path)?.sheet || currentIssue.member_path}
               第 {currentIssue.header_row}–{currentIssue.last_row} 行
               {currentIssue.notes.length > 0 && <>，{layoutMembers.find(member => member.member_path === currentIssue.notes[0].member_path)?.sheet || '字段说明'}
                 第 {currentIssue.notes.map(note => note.source_row).join('、')} 行</>}）</>}
-          </p> : preview?.layout_model_trial_conflict ? <p>本方字段存在冲突。调整映射后重新预览。</p>
-            : <p>原列、说明原行和全表流水已核证。可开始导入。</p>}</div>}
+          </p> : <p>本方字段存在冲突。调整映射后重新预览。</p>}</div>}
           {attachment && <p role="note">{selected?.failure ? `未导入：${selected.failure}` : attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
 
           {complete && (item.job?.resumed_after_restart || item.resume?.resumed_after_restart) && <p className="source-note" role="status">{item.job?.resumed_notice ?? item.resume?.resumed_notice ?? RESUMED_LINE}。</p>}
           {item.error && <div className={unknown || complete || item.phase === 'skipped' ? 'warning-banner' : 'error-banner'} role="alert"><span>{item.error}</span>{unknown && <p>导入结果暂无法确认，请重新查询进度，确认前不会再次提交。</p>}{unknown && item.importId && <button className="button secondary" onClick={() => void flow?.query(item.id)}>重新查询进度</button>}{item.phase === 'failed' && item.importId && (item.preview || item.resume?.source_available) && item.job?.recoverable !== false && <button className="button secondary" onClick={() => void flow?.repreview(item.id)}>{item.preview ? '重新预览后重试' : '重试恢复预览'}</button>}</div>}
 
-          {!showResultDetails && inspectable && (preview || mappingRows.length > 0) && <section className="ft-mapping-section">
+          {!showResultDetails && inspectable && (preview || mappingRows.length > 0 || item.columnError || item.columnQuestions?.length || item.columnDecisions?.length
+            || documents.some(doc => Array.isArray(doc.pending_mapping) && doc.pending_mapping.length)) && <section className="ft-mapping-section">
             {item.replacement && item.phase === 'ready' && <p role="status">
               {item.replacement.rowsChanged && '可计入行数与原导入不同，请核对。'}确认导入后将替换原批次 {item.replacement.batchId}，目前仍保留原记录。
             </p>}

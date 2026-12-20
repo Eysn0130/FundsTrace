@@ -238,6 +238,7 @@ function initWatermark() {
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
+  const startup = Promise.withResolvers();
   let opening;
   try {
     initWatermark();
@@ -257,7 +258,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     checkOpening();
     // During canvas resolution the opening still owns the saved display and
     // filters. Coalesce a data notification until that binding is known.
-    opening = state.firstScreen = { context: startupContext, dirty: false };
+    // A reload or direct workspace link can expose navigation before the
+    // desktop signal. Only this document's opening holds those requests.
+    opening = state.firstScreen = { context: startupContext, dirty: false, startup: startup.promise };
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
     // The scoped book takes precedence over a link. Resolve its selector
     // before the snapshot too, so a retry never shows the default label.
@@ -296,7 +299,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     syncScreenAccess();
     window.fundsWorkbenchReady = true;
     window.dispatchEvent(new CustomEvent('funds-trace:workbench', { detail: 'ready' }));
+    startup.resolve(true);
   } catch (error) {
+    startup.resolve(false);
     if (state.firstScreen === opening) delete state.firstScreen;
     if (opening && isCurrentCase(opening.context)) {
       // Statistics or the list can fail before loadCanvas claims the binding.
@@ -3771,10 +3776,16 @@ async function readCanvasSnapshot(context) {
   return saved.snapshot;
 }
 
-async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = {}) {
+async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, canSwitch, beforeActivate } = {}) {
   const context = caseContext();
-  if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
-  if (!isCurrentCase(context)) return;
+  // A different action may reach the same destination while this one waits.
+  // Tell the embedded caller it lost ownership before it can claim that canvas.
+  const current = () => {
+    if (canSwitch && !canSwitch()) throw new Error('画布已变化，请重新打开');
+    return isCurrentCase(context);
+  };
+  const approved = !hasNodeDrafts() || await leaveNodeDrafts();
+  if (!current() || !approved) return;
   let activated;
   if (tableQuery === 'caller') {
     // Startup already resolved the case's requested or scoped canvas.
@@ -3791,8 +3802,10 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
     // An embedded jump must verify its destination before leaving the
     // current canvas. Its caller updates the selector only after success.
     const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
-    if (!isCurrentCase(context)) return;
+    if (!current()) return;
     if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
+    beforeActivate?.();
+    if (!current()) return;
     activateCanvas(r.id, { openingCase });
     activated = caseContext();
     state.canvasName = r.name;
@@ -3944,6 +3957,8 @@ function bindCanvases() {
   $('#canvasSel').onchange = async event => {
     const context = caseContext(), v = Number(event.target.value) || 0;
     event.target.value = String(state.canvasId);
+    const startup = state.firstScreen?.startup;
+    if (startup && (!await startup || !isCurrentCase(context))) return;
     if (v === state.canvasId || actions.status().pending || externalImportPending(context) || window.FundsAccountActions?.blocked(context)) return;
     if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
     if (!isCurrentCase(context) || actions.status().pending || externalImportPending(context)) return;
@@ -7201,7 +7216,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
      * or times may differ, so the group is not one of equal time and amount. */
     const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
     return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、${facts}的 ${
-      fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
+      fmtCount(group.member_ids.length)} 条记录${group.open ? '，未认定的记录暂分别计' : ''} · ${fmtCount(total)} 对${
       group.open ? '' : ' · 均已认定'}</p>
       ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}
       <ol class="sg-pair-list">${pairs}</ol>${pager}${dormant}</div>`;
@@ -7244,43 +7259,44 @@ async function loadSameSidePairPage(selection, key, offset) {
  * reload as after a same-pair answer, on the page the user was reading. */
 async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pair') {
   const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
-  selection.mirrorSubmitting = true; syncContextSelection();
+  const operation = group && beginMirrorSubmission(selection, context);
+  if (!operation) return;
   const offset = group.pair_page?.offset || 0;
   try {
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-decisions`, {
       method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
         member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
-    if (result?.group_key !== key) return;
-    if (contextIsCurrent(selection, context)) selection.reloadingDecision = true;
+    if (result?.group_key !== key || !operation.canRefresh()) return;
+    if (operation.current()) selection.reloadingDecision = true;
     await loadGraph();
     await refreshMirrorRows(context);
-    if (!contextIsCurrent(selection, context)) return;
+    if (!operation.current()) return;
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
-    if (state.ctx && !state.ctx.closed && contextIsCurrent(state.ctx, context)) {
+    if (operation.current()) {
       $('#ctxTableScroll').scrollTop = scroll;
       const again = (state.ctx.data?.same_side_groups || []).find(item => item.group_key === key);
       if (offset && again?.pair_page && offset < again.pair_page.total) {
-        state.ctx.mirrorSubmitting = false;
+        operation.release();
         await loadSameSidePairPage(state.ctx, key, offset);
       }
     }
   } catch (error) {
-    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
   } finally {
-    selection.mirrorSubmitting = false;
-    if (state.ctx) state.ctx.mirrorSubmitting = false;
-    if (state.ctx && !state.ctx.closed) syncContextSelection();
+    operation.release();
   }
 }
 
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
-  const items = groups.map(group => {
+  const items = groups.map((group, index) => {
+    const dormant = group.facts?.dormant;
+    const activeVerdict = dormant ? null : group.verdict;
+    const noteId = 'ctx-mirror-dormant-' + index;
     const complete = !group.oversize && group.member_ids.every(id => visible.has(String(id)));
     const multi = group.oversize || group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
@@ -7288,16 +7304,16 @@ function mirrorGroupMarkup(selection, visible) {
     const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
     const together = !unpairable && multi && !group.verdict ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
-        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
+        data-group="${esc(group.group_key)}" aria-pressed="${String(activeVerdict === verdict)}"${dormant ? ` aria-describedby="${noteId}"` : ''}${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
           : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
-          : (verdict === 'same' && group.facts?.rule ? '规则已判同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : (verdict === 'same' && activeVerdict === 'same' && !multi ? '已认定同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
-        group.facts?.dormant ? `<p class="sg-judgment">${esc(group.facts.dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
+        dormant ? `<p class="sg-judgment" id="${noteId}">原答：${group.verdict === 'same' ? '同一笔' : '两笔'}。${esc(dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
@@ -7340,23 +7356,43 @@ async function refreshMirrorRows(context) {
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
+// Graph and row counts belong to the binding even after another modal
+// opens. Selection, feedback and the submit lock belong only to this modal.
+function beginMirrorSubmission(selection, context) {
+  if (state.ctx !== selection || selection.closed || !isCurrentCase(context)
+      || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  const token = {};
+  selection.mirrorSubmitting = token;
+  syncContextSelection();
+  const current = () => selection.mirrorSubmitting === token && contextIsCurrent(selection, context);
+  return {
+    current, round: mirrorJudgment.round,
+    canRefresh: () => isCurrentCase(context),
+    release() {
+      if (selection.mirrorSubmitting !== token) return;
+      selection.mirrorSubmitting = false;
+      if (contextIsCurrent(selection, context)) syncContextSelection();
+    },
+  };
+}
+
 /* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
 async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
-  selection.mirrorSubmitting = true; syncContextSelection();
+  const operation = group && beginMirrorSubmission(selection, context);
+  if (!operation) return;
   try {
     const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
       analysis_revision: selection.data.analysis_revision }
       : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts(body) });
-    if (result?.group_key !== key) return;
-    mirrorJudgment.decided.add(key);
-    if (!contextIsCurrent(selection, context)) {
-      if (isCurrentCase(context)) { await loadGraph(); await refreshMirrorRows(context); }
+    if (result?.group_key !== key || !operation.canRefresh()) return;
+    if (!operation.current()) {
+      await loadGraph(); await refreshMirrorRows(context);
       return;
     }
+    if (mirrorJudgment.round === operation.round) mirrorJudgment.decided.add(key);
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
@@ -7364,22 +7400,18 @@ async function submitMirrorDecision(selection, key, verdict, pair = null) {
     selection.reloadingDecision = true;
     await loadGraph();
     await refreshMirrorRows(context);
-    if (!contextIsCurrent(selection, context)) return;
+    if (!operation.current()) return;
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     selection.keepPicks = picks;
-    // The reload may replace state.ctx with a copy of this selection.
     await loadContext();
-    const reloaded = state.ctx;
-    if (reloaded && !reloaded.closed && reloaded.flowId === selection.flowId && contextIsCurrent(reloaded, context)) {
+    if (operation.current()) {
       $('#ctxTableScroll').scrollTop = scroll;
     }
   } catch (error) {
-    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+    if (operation.current()) toast(error.message || '认定未完成', 'err');
   } finally {
-    selection.mirrorSubmitting = false;
-    if (state.ctx) state.ctx.mirrorSubmitting = false;
-    if (state.ctx && !state.ctx.closed) syncContextSelection();
+    operation.release();
   }
 }
 
@@ -8676,7 +8708,7 @@ function renderContextModelTrial(wrap, selection, detail) {
         timeExclusion ? '原表交易时钟显示，所选出账早于所选入账。若这一时钟反映资金可用顺序，可排除这组入账为这些出账提供资金。' :
         value.reason === 'ledger_evidence_missing' ? '本方账面余额依据不足，区间保留待核。' :
         value.reason === 'source_unavailable' ? '原件无法核证，保留待核。' :
-        value.state === 'rule' ? '规则已有依据。' :
+        value.state === 'rule' ? '已有核对依据。' :
         value.state === 'proposal' ? '已定位建议复查的原行。' : value.state === 'pending' ? '证据不足，保留待核。' :
           '本机模型暂不可用，可继续手动核对。';
       if (value.reason === 'source_unavailable') return;
@@ -9567,10 +9599,10 @@ async function caseRequest(path, options = {}, binary = false) {
 }
 
 let managedCaseListRequest = 0;
-async function refreshManagedCases() {
+async function refreshManagedCases(canSwitch) {
   const request = ++managedCaseListRequest;
   const cases = await caseRequest('/api/cases');
-  if (request !== managedCaseListRequest) return cases;
+  if (request !== managedCaseListRequest || (canSwitch && !canSwitch())) return cases;
   state.cases = cases;
   const sel = $('#caseSelect');
   sel.innerHTML = cases.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('');
@@ -9581,18 +9613,25 @@ async function refreshManagedCases() {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  if (!isCurrentCase(context)) return false;
-  if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) { toast('流水导入尚未结束，请先在案件与导入核对', 'err'); return false; }
+  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  if (!current()) return false;
+  const startup = state.firstScreen?.startup;
+  if (startup && (!await startup || !current())) return false;
+  if (window.FundsImportWorkflow) {
+    const allowed = await window.FundsImportWorkflow.canWrite(context);
+    if (!current()) return false;
+    if (!allowed) { toast('流水导入尚未结束，请先在案件与导入核对', 'err'); return false; }
+  }
   if (window.FundsAccountActions?.blocked(context)) { toast('账户操作尚未确认，请先在账户与身份页面核对', 'err'); return false; }
   if (window.FundsDataToolsActions?.blocked(context)) { toast('本案件资料更新尚未确认，请先完成数据工具中的操作', 'err'); return false; }
   if (window.FundsMainAccountsActions?.blocked(context)) { toast('主账号标记尚未确认，请先在主账号管理中核对', 'err'); return false; }
   if (!options.discardApproved && hasNodeDrafts() && !await leaveNodeDrafts()) return false;
-  if (!isCurrentCase(context)) return false;
+  if (!current()) return false;
   if ([...accountDataWrites].some(write => String(write.caseId) === String(context.caseId)) || nodeWrites.size || pcState.binding || window.FundsCanvasEditor?.history?.status?.().busy) { toast('当前编辑正在保存，请稍后切换案件', 'err'); return false; }
   if (window.FundsCanvasActions?.blocked()) { toast('画布操作尚未确认，请先在画布管理中核对', 'err'); return false; }
   if (String(id) === String(state.caseId)) return true;
   if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
-  if (!isCurrentCase(context)) return false;
+  if (!current()) return false;
   selectCase(id);
   if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) window.FundsWorkspaceSession?.removeCase(context.caseId);
   const opened = caseContext();

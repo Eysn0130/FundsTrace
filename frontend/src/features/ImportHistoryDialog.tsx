@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RESUMED_LINE } from './resumed-import';
 import { UpgradeRereadPanel } from './UpgradeRereadPanel';
-import type { CleanupResult, ImportSession } from '../../../contracts/api-v1';
+import { canWithdrawColumn, sourceIssueMessage } from './import-workflow.mjs';
+import { fieldNames } from './import-fields';
+import type { CleanupResult, ColumnUseDecisions, ImportSession } from '../../../contracts/api-v1';
 import { Modal } from '../components/Modal';
 import { displayOperationalTime } from '../lib/format';
 import type { FundsCaseClientV1, FundsCaseContextV1, FundsHostActionsV1 } from '../panel/host';
@@ -9,10 +11,70 @@ import { linkAbortSignal } from '../panel/cancellation';
 
 const stages = { ready: '等待确认', parsing: '正在解析', importing: '正在写入', done: '已完成', error: '未完成' };
 
+// Inspect the saved revision without creating a new preview or scheduling any work.
+function ReadyFields({ client, signal, importId, revision, onCheck, onWithdraw, busy }: {
+  onCheck: (id: string, revision: string, valid: boolean) => void;
+  client: FundsCaseClientV1; signal: AbortSignal; importId: string; revision: string;
+  onWithdraw: (position: string) => void; busy: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<ColumnUseDecisions>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open || signal.aborted || !client.columnDecisions) return;
+    const controller = new AbortController();
+    const unlink = linkAbortSignal(signal, controller);
+    void client.columnDecisions(importId, revision, controller.signal).then(value => {
+      if (controller.signal.aborted) return;
+      if (value.revision !== revision || value.decisions.some(row =>
+        row.status === 'suggested' && row.scope.preview_revision !== revision)) {
+        onCheck(importId, revision, false);
+        setError('预览已更新，请刷新记录。');
+      } else {
+        onCheck(importId, revision, !value.source_issue);
+        if (value.source_issue) setError(sourceIssueMessage(value.source_issue));
+        else setStatus(value);
+      }
+    }, failure => {
+      if (controller.signal.aborted) return;
+      const code = failure?.code;
+      const expired = code === 'ready_evidence_expired';
+      if (expired || ['source_changed', 'source_missing', 'reread_source_changed', 'ready_evidence_stale'].includes(code)) {
+        onCheck(importId, revision, expired);
+        setError(sourceIssueMessage(code));
+      } else setError('暂时无法核对这次预览，请刷新记录。');
+    });
+    return () => { unlink(); controller.abort(); };
+  }, [client, signal, open, importId, revision, onCheck]);
+  const offers = status?.decisions.filter(row => row.status === 'suggested') ?? [];
+  const frozen = status?.decisions.filter(row => canWithdrawColumn(row) && row.agreement?.withdrawable === true) ?? [];
+  const questions = status?.questions?.filter(cell => cell.state !== 'decided'
+    && !offers.some(row => row.position === cell.position)) ?? [];
+  return <>
+    <button type="button" className="text-button" aria-expanded={open}
+      onClick={() => { setStatus(undefined); setError(''); setOpen(!open); }}>{open ? '收起字段进度' : '查看字段进度'}</button>
+    {open && <div role="status">
+      {error || (!status ? '正在读取字段进度…' : !status.planned ? '字段进度尚未返回，请稍后再查看。'
+        : !offers.length && !questions.length && !frozen.length ? '这次预览没有待确认或待核的字段。' : null)}
+      {status?.read_only && <p>原件曾变化或缺失，以下记录仅供查看。继续导入时将重新预览。</p>}
+      {frozen.map(row => <p key={row.position}>{row.scope.member_path} · 表头第 {row.scope.header_row} 行第 {row.column} 列 · {fieldNames[row.field]} · 原预览已采用
+        {!status?.read_only && <button type="button" className="text-button" disabled={busy} onClick={() => onWithdraw(row.position)}
+          aria-label={`撤回原预览的${fieldNames[row.field]}，${row.scope.member_path} 表头第 ${row.scope.header_row} 行第 ${row.column} 列`}>撤回这项</button>}</p>)}
+      {offers.map(row => <p key={row.position}>{row.scope.member_path} · 表头第 {row.scope.header_row} 行第 {row.column} 列 · {fieldNames[row.field]} · {status?.read_only ? '原建议' : '待确认'}</p>)}
+      {questions.map(cell => <p key={cell.position}>{cell.member_path} · 表头第 {cell.header_row} 行
+        {cell.column ? `第 ${cell.column} 列` : ` · ${fieldNames[cell.field]}`} · {cell.state === 'deciding' ? '判断中' : '待核'}</p>)}
+    </div>}
+  </>;
+}
+
 export function ImportHistoryDialog({ target, client, scopeSignal, importId, actions, onClose, onOpen, onShowAll }: {
   target: FundsCaseContextV1; client: FundsCaseClientV1; scopeSignal: AbortSignal; importId?: string; actions?: FundsHostActionsV1; onClose: () => void; onOpen: (session: ImportSession) => void; onShowAll?: () => void;
 }) {
   const [items, setItems] = useState<ImportSession[]>([]);
+  const [unavailable, setUnavailable] = useState<Record<string, string | undefined>>({});
+  const checked = useCallback((id: string, revision: string, valid: boolean) => {
+    setUnavailable(previous => ({ ...previous, [id]: valid ? undefined : revision }));
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -55,6 +117,32 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
     catch (reason) { if (!signal.aborted) setCleanError((reason as Error).message); }
     finally { if (!signal.aborted) setCleanBusy(false); }
   };
+  const withdrawing = useRef(false);
+  const withdrawField = async (item: ImportSession, position: string) => {
+    const signal = lifetime.current.signal, revision = item.request?.ready_revision;
+    if (signal.aborted || scopeSignal.aborted || withdrawing.current || !revision || item.stage !== 'ready'
+        || item.case_id !== target.caseId || !item.source_available) return;
+    withdrawing.current = true;
+    setActionBusy(item.import_id); setActionError('');
+    try {
+      const next = await client.repreview(item.import_id, { mode: item.mode, mapping: item.mapping, ready_revision: revision,
+        column_decisions: [{ receipt_id: position, rejected_by_user: true }] }, signal);
+      if (signal.aborted) return;
+      if (next.import_id !== item.import_id || next.case_id !== item.case_id
+          || !next.ready_evidence?.revision || next.ready_evidence.revision === revision) {
+        throw new Error('撤回结果尚未核实，请刷新记录。');
+      }
+      setReload(value => value + 1);
+    } catch (reason) {
+      if (!signal.aborted) {
+        setActionError((reason as Error).message);
+        setReload(value => value + 1);
+      }
+    } finally {
+      withdrawing.current = false;
+      if (!signal.aborted) setActionBusy('');
+    }
+  };
   const openLegacy = async (importId: string) => {
     if (!actions?.openLegacyImport) return;
     const signal = lifetime.current.signal;
@@ -86,11 +174,14 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
           {item.resumed_after_restart && item.stage === 'done' && <p className="source-note">{item.resumed_notice ?? RESUMED_LINE}。</p>}
           {!item.source_available && <p className="source-note">{item.source_state === 'cleaned' ? '原始上传已清理' : '原始上传不可用'}</p>}
           {item.stage === 'error' && <p className="source-note">{item.recoverable ? '任务未完成，原始文件可用于重新预览。' : '任务未完成，当前无法继续；请检查原始文件。'}</p>}
+          {item.surface === 'v1' && item.stage === 'ready' && item.source_available && item.request?.ready_revision && client.columnDecisions &&
+            <ReadyFields onCheck={checked} key={item.request.ready_revision} client={client} signal={scopeSignal} importId={item.import_id} revision={item.request.ready_revision}
+              busy={!!actionBusy || cleanBusy} onWithdraw={position => void withdrawField(item, position)} />}
         </div><div className="history-action">
           {item.surface === 'legacy' ? <div><button className="button secondary" disabled={!actions?.openLegacyImport || actionBusy === item.import_id} onClick={() => void openLegacy(item.import_id)}>在 G6 工作区查看 <span aria-hidden="true">↗</span></button>{!actions?.openLegacyImport && <p className="source-note">宿主未提供旧版工作区导航。</p>}</div>
             : item.stage === 'done' ? <button className="button secondary" onClick={() => onOpen(item)}>查看回执</button>
               : item.stage === 'parsing' || item.stage === 'importing' ? <button className="button secondary" onClick={() => onOpen(item)}>查看进度</button>
-                : item.source_available && (item.stage === 'ready' || item.recoverable) ? <button className="button secondary" aria-label={`继续导入 ${item.filename}`} onClick={() => onOpen(item)}>继续导入</button> : <span className="muted">无法继续</span>}
+                : item.source_available && (!item.request?.ready_revision || unavailable[item.import_id] !== item.request.ready_revision) && (item.stage === 'ready' || item.recoverable) ? <button className="button secondary" disabled={actionBusy === item.import_id} aria-label={`继续导入 ${item.filename}`} onClick={() => onOpen(item)}>继续导入</button> : <span className="muted">无法继续</span>}
         </div>
       </article>)}
     </div>

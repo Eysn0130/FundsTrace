@@ -1,13 +1,14 @@
 """The shared shape of a domain's check of a model conclusion, and the calibration table that opens a unit."""
-from dataclasses import replace
 import json
 
 import pytest
 
 from app import db
-from app.services.decisions import calibration, card_queue, claims, gates, queue
+from app.services.decisions import calibration, card_queue, claims, evidence_trace, queue
 from app.services.desktop_model_trial import Choice
-from test_product_card_queue import TEST_POLICY, _settled, _test_card, _trace, calibrate, local  # noqa: F401
+from test_destination_verification import record
+from test_product_card_queue import (TEST_POLICY, Local, _assert_trace_reads, _script_trace_review,
+                                     _settled, _test_card, _trace, calibrate, local)  # noqa: F401
 
 DIGEST = "a" * 64
 claims.register_kinds({"synthetic_sole_row"})
@@ -219,8 +220,8 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
     calibrate(monkeypatch, runtime, "trace", "TRACE-DEST", "synthetic_path", card_queue.question_version(TEST_POLICY))
     held = HELD
     original = card_queue._answer
-    monkeypatch.setattr(card_queue, "_answer", lambda *args: original(
-        *args[:9], lambda code: held if claims.checked(args[9](code)).supported else "refuted", *args[10:]))
+    monkeypatch.setattr(card_queue, "_answer", lambda *args, **kwargs: original(
+        *args[:9], lambda code: held if claims.checked(args[9](code)).supported else "refuted", *args[10:], **kwargs))
     _test_card(client, cid, anchor, target)
     row = _settled(client, cid, "trace")
     assert row["outcome"] == "adopted" and len(runtime.published) == 1
@@ -232,9 +233,9 @@ def test_claim_counts_reach_the_attempt_receipt(client, make_case, local, monkey
 def test_the_question_version_names_every_part_it_depends_on_in_order():
     from app.services.decisions import card_queue
 
-    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v4"
+    assert card_queue.question_version("mirror-pairs-v31") == "mirror-pairs-v31:card-v5"
     assert (card_queue.question_version("trace-v3", "trace-dossier-v1", "evidence-trace-v3", "verdict-v1")
-            == "trace-v3:card-v4|trace-dossier-v1|evidence-trace-v3|verdict-v1")
+            == "trace-v3:card-v5|trace-dossier-v1|evidence-trace-v3|verdict-v1")
     # Another tool set is another question.
     assert card_queue.question_version("p", "a", "b") != card_queue.question_version("p", "a", "c")
     for bad in ("", "a|b", 3):
@@ -242,53 +243,47 @@ def test_the_question_version_names_every_part_it_depends_on_in_order():
             card_queue.question_version("p", bad)
 
 
-class _Split:
-    """Two first answers on different options, each sure of its own."""
-    def __init__(self, choices):
-        self.choices = choices
-
-    def single_choice(self, tag, material, question, options):
-        return Choice(self.choices[tag], self.choices.get("confidence", .98))
-
-
-def _investigated(monkeypatch, vote, answer, confidence):
-    """A review round that names `vote` (two of three) and an investigation that ends on `answer`."""
-    from types import SimpleNamespace
-    from app.services.decisions import investigate, review
-
-    def with_review(provider, decision, *args, **kwargs):
-        named = gates.review_vote(decision.first, vote, threshold=card_queue._THRESHOLD, abstain=("DEFER",))
-        return replace(decision, review=vote, review_gate=named)
-
-    monkeypatch.setattr(review, "with_review", with_review)
-    monkeypatch.setattr(investigate, "agent", lambda *args, **kwargs: SimpleNamespace(
-        reason=None, answer=answer, confidence=confidence, counts={}))
-
-
-def _ask_split(check, first=None):
+def _ask_split(client, make_case, check, confidence, *, read=True):
+    cid, anchor, target = _trace(client, make_case)
+    value, _, revision = record(client, cid, anchor, target)
+    [original] = value["originals"]
+    cells = [[c["column"], c["header"], c["value"]] for c in original["cells"] if c["column"] in (7, 8)]
+    assert cells == [[7, "交易金额", "100.00"], [8, "交易币种", "CNY"]]
+    scope = {"case_id": cid, "analysis_revision": revision, "anchor_id": str(anchor)}
     options = {"C7": "第 7 列", "C8": "第 8 列", card_queue._ABSTAIN: "待核"}
-    provider = _Split(first or {"d1-2b": "C7", "d3-nano": "C8"})
-    return card_queue._answer(provider, "材料", "问题", options, DIGEST, {}, {}, {"case_id": 1}, lambda: True,
-                              check, UNIT)
+    provider = Local()
+    first = {"d1-2b": Choice("C7", .98), "d3-nano": Choice("C8", .98)}
+    reads = ("window_outflows",) if read else ()
+    calls = _script_trace_review(provider, first, "C8", "C7", confidence=confidence, tools=reads)
+    decision = card_queue._answer(
+        provider, json.dumps(cells, ensure_ascii=False), "哪一列写明交易金额？", options, DIGEST,
+        evidence_trace.TOOLS, {name: evidence_trace.schema(name) for name in evidence_trace.TOOLS},
+        scope, lambda: True, check, UNIT)
+    _assert_trace_reads(provider, calls, decision.counts, reads)
+    assert decision.review == "C8" and decision.investigation == Choice("C7", confidence)
+    return decision
 
 
-@pytest.mark.parametrize("confidence,passed,reason", [
-    (.7, False, "confidence_below_gate"),   # above the unit's .5, below the routing .75
-    (.8, True, None),
+@pytest.mark.parametrize("confidence,read,passed,reason", [
+    (.7, True, False, "confidence_below_gate"),   # above the unit's .5, below the routing .75
+    (.8, True, True, None),
+    (.8, False, False, "review_evidence_missing"),
 ])
-def test_the_investigation_threshold_never_falls_below_the_routing_threshold(monkeypatch, confidence, passed, reason):
-    monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.5),))
-    _investigated(monkeypatch, "C8", "C7", confidence)
-    decision = _ask_split(lambda code: HELD if code == "C7" else "insufficient")
+def test_the_investigation_threshold_never_falls_below_the_routing_threshold(
+        client, make_case, monkeypatch, confidence, read, passed, reason):
+    entry = _unit_entry(review_threshold=.5)
+    monkeypatch.setattr(calibration, "ENTRIES", (entry,))
+    decision = _ask_split(client, make_case, lambda code: HELD if code == "C7" else "insufficient",
+                          confidence, read=read)
     assert (decision.review_gate.passed, decision.review_gate.reason) == (passed, reason)
+    assert decision.payload == (entry if passed else None)
+    assert decision.counts["claim_rivals"] == decision.counts["claim_excluded"] == 1
 
 
-def test_each_lookup_reads_the_check_of_the_option_it_adopts(monkeypatch):
-    """The review's two of three named C8, whose check holds in a calibrated unit but below its review
-    threshold; the investigation then ended on C7, whose check holds on an uncalibrated path. C7 is
-    looked up by its own check, never by C8's."""
+def test_each_lookup_reads_the_check_of_the_option_it_adopts(client, make_case, monkeypatch):
+    """The blind choice C8 has a calibrated path. The investigation's C7 cannot borrow it."""
     monkeypatch.setattr(calibration, "ENTRIES", (_unit_entry(review_threshold=.99),))
-    _investigated(monkeypatch, "C8", "C7", .99)
     checks = {"C8": HELD, "C7": HELD._replace(path="other_path")}
-    decision = _ask_split(lambda code: checks[code])
+    decision = _ask_split(client, make_case, checks.__getitem__, .99)
     assert (decision.review_gate.passed, decision.review_gate.reason) == (False, "review_vote_unmeasured")
+    assert decision.payload is None

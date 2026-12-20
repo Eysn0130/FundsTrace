@@ -16,9 +16,26 @@ from .queue import OVER_BUDGET, Decision
 # Historical field questions. Keep their material digests reproducible.
 MATERIAL_VERSION = "import-columns-v1"
 FIVE_FIELD_VERSION = "import-column-use-v2"
-COLUMN_VERSION = "import-column-use-v3"
+PREVIOUS_COLUMN_VERSION = "import-column-use-v3"
+EXPANDED_COLUMN_VERSION = "import-column-use-v4"
+PROGRESS_COLUMN_VERSION = "import-column-use-v5"
+IDENTITY_COLUMN_VERSION = "import-column-use-v6"
+QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
+COLUMN_VERSION = "import-column-use-v12"
+TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v1"
+SCOPED_QUESTION_VERSION = "import-column-roles-v10"
+# Historical question digests remain checkable without granting a current measurement.
+_OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
+              EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
+              PROGRESS_COLUMN_VERSION: "import-column-roles-v3",
+              IDENTITY_COLUMN_VERSION: "import-column-roles-v4",
+              QUALIFIED_COLUMN_VERSION: "import-column-roles-v5",
+              "import-column-use-v8": "import-column-roles-v6",
+              "import-column-use-v9": "import-column-roles-v7",
+              "import-column-use-v10": "import-column-roles-v8",
+              "import-column-use-v11": "import-column-roles-v9"}
+PRIOR_COLUMN_VERSIONS = frozenset(_OLD_ROLES)
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
 # (this material, both first answers agreeing): for the five fields asked here
@@ -72,7 +89,7 @@ class Column(NamedTuple):
     str. `decided` is the field the rules already gave the column, if any.
     """
     column: int
-    heading: str
+    heading: str | None
     values: tuple
     decided: str | None
 
@@ -88,6 +105,9 @@ class Material(NamedTuple):
 
 
 class ColumnMaterial(NamedTuple):
+    """Shown columns include rule context. Review can inspect all granted
+    undecided columns, even those omitted for space. Only the target can win.
+    """
     text: str
     question: str
     options: dict
@@ -95,6 +115,17 @@ class ColumnMaterial(NamedTuple):
     sha256: str
     column: int
     open_columns: frozenset
+    shown_columns: frozenset
+    review_columns: frozenset
+
+
+def column_line(item, role, header_row, sample_rows):
+    """Render the same physical cells in the first packet and a budget follow-up."""
+    number = item.column
+    heading = json.dumps(item.heading, ensure_ascii=False)
+    values = " ".join(f"R{row}C{number}={json.dumps(value, ensure_ascii=False)}"
+                      for row, value in zip(sample_rows, item.values))
+    return f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
 
 
 def column_material(column, columns, fields, *, header_row, sample_rows, version=COLUMN_VERSION, region_fields=None):
@@ -111,7 +142,8 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
             or any(type(n) is not int or n <= header_row for n in sample_rows)
             or list(sample_rows) != sorted(set(sample_rows))
             or any(len(item.values) != len(sample_rows) for item in columns)
-            or version not in (FIVE_FIELD_VERSION, COLUMN_VERSION) or not set(fields) <= targets.keys()):
+            or version not in (FIVE_FIELD_VERSION, *_OLD_ROLES, COLUMN_VERSION)
+            or not set(fields) <= targets.keys()):
         raise ValueError("invalid physical column question")
     if by_column[column].decided is not None:
         return "column_already_decided"
@@ -122,15 +154,22 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     options[ABSTAIN] = "原件依据不足，待人工核对"
     question = f"第{column}列对应哪个待选字段？只选一项。明确无对应字段选NEW，无法判断选NONE。"
     intro = "只依据原表判断列用途。引号内是原文，null表示原行缺少该格。已定列仅供对照。"
+    progress = version not in (FIVE_FIELD_VERSION, PREVIOUS_COLUMN_VERSION, EXPANDED_COLUMN_VERSION)
+    if progress:
+        intro += ("规则已按原表头定位标为已定的列。并列候选仍待核，不能改派。"
+                  "待判原列尚无唯一用途，只核它与剩余选项的对应。样值不能证明整列。")
     remaining = MAX_MATERIAL_CHARS - len(intro) - len(question) - sum(len(k) + len(v) for k, v in options.items())
     lines = {}
     for number in sorted(by_column, key=lambda n: (abs(n - column), n)):
         item = by_column[number]
         role = "待判" if number == column else "已定" if item.decided is not None else "参照"
-        heading = json.dumps(item.heading, ensure_ascii=False)
-        values = " ".join(f"R{row}C{number}={json.dumps(value, ensure_ascii=False)}"
-                          for row, value in zip(sample_rows, item.values))
-        line = f"{role} R{header_row}C{number}表头={heading} 样值 {values}"
+        if progress and item.decided == TIED:
+            role = "并列候选"
+        elif progress and item.decided == "remembered":
+            role = "记忆待确认"
+        line = column_line(item, role, header_row, sample_rows)
+        if progress and item.decided in COLUMN_TARGETS:
+            line += " 规则定位=" + COLUMN_TARGETS[item.decided]
         if len(line) + 1 > remaining:
             if number == column:
                 return OVER_BUDGET
@@ -138,25 +177,35 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
         lines[number] = line
         remaining -= len(line) + 1
     text = "\n".join([intro, *(lines[n] for n in sorted(lines))])
-    opened = frozenset(n for n in lines if by_column[n].decided is None)
+    shown = frozenset(lines)
+    review = frozenset(n for n, item in by_column.items() if item.decided is None)
+    opened = shown & review
     packet = [version, text, question, options]
+    if version == EXPANDED_COLUMN_VERSION or progress:
+        # Two byte-identical first packets can grant different follow-up reads.
+        packet.append(sorted(review))
+    else:
+        review = opened
     if region_fields is not None:
         # Even identical visible options cannot turn a narrowed question into
         # a measured single-role question when the proof rebuilds the packet.
-        if version != COLUMN_VERSION or not set(fields) < set(region_fields) <= targets.keys():
+        if version == FIVE_FIELD_VERSION or not set(fields) < set(region_fields) <= targets.keys():
             raise ValueError("invalid regional column choices")
-        packet.extend((SCOPED_QUESTION_VERSION, region_fields))
+        scoped = _OLD_ROLES.get(version, SCOPED_QUESTION_VERSION)
+        packet.extend((scoped, region_fields))
     digest = sha256(json.dumps(packet, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     counts = {"columns_total": len(columns), "columns_sent": len(lines), "sample_rows": len(sample_rows),
               "columns_omitted": len(columns) - len(lines), "values_truncated": 0, "headings_truncated": 0}
-    return ColumnMaterial(text, question, options, counts, digest, column, opened)
+    if version == EXPANDED_COLUMN_VERSION or progress:
+        counts.update(review_columns=len(review), review_columns_omitted=len(review - shown))
+    return ColumnMaterial(text, question, options, counts, digest, column, opened, shown, review)
 
 
 def material(field, columns):
     """The first-answer material for one field, or the reason it is not asked."""
     if field not in _TARGETS:
         raise ValueError("no column question for this field")
-    shown = [column for column in columns if column.heading.strip()]
+    shown = [column for column in columns if column.heading and column.heading.strip()]
     if len(shown) > MAX_COLUMNS:
         return "too_many_columns"
     # One line per column is the layout that was measured; a heading that
@@ -218,6 +267,8 @@ def refusal(asked, decision):
     The adoption step refuses it, so the receipt keeps the gate and counts of
     two confident first answers that agreed on a wrong column.
     """
-    if decision.payload is not None and decision.payload["column"] not in asked.open_columns:
-        return "column_already_decided"
+    if decision.payload is not None:
+        column = decision.payload["column"]
+        if column not in asked.open_columns or isinstance(asked, ColumnMaterial) and column != asked.column:
+            return "column_already_decided"
     return None

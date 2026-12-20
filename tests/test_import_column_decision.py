@@ -126,6 +126,7 @@ def test_a_stale_or_foreign_choice_is_refused(client, make_case, models):
                                  "ready_revision": other_view["ready_evidence"]["revision"],
                                  "column_decisions": [choice]})
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
+    assert "模型" not in response.json()["error"]["message"]
     second = repreview(client, case, view, column_decisions=[choice]).raise_for_status().json()
     # The old preview's revision is gone.
     stale = repreview(client, case, view, column_decisions=[choice])
@@ -152,6 +153,7 @@ def test_a_choice_that_meets_a_rule_column_is_refused(client, make_case, models,
          [json.dumps(changed), decision["position"]])
     response = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"], "confirmed_by_user": True}])
     assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
+    assert "模型" not in response.json()["error"]["message"]
     request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
                                   [view["import_id"]])[0]["request_json"])
     assert "_column_decision_v1" not in request
@@ -498,3 +500,75 @@ def test_remembered_direction_is_checked_against_the_new_original(client, make_c
     assert attempts(other)["c3"] == ("undecided", "answer_shape_mismatch")
     assert any(asked_column(text) == "C3" for _, text in seen)
     assert "direction" not in later["mapping"]
+
+
+def test_stale_ready_history_cannot_undo_another_windows_confirmation(client, make_case, models):
+    case = make_case()
+    view, decision = ready(client, case, models[1])
+    url = f"/api/v1/cases/{case}/imports"
+    memory = "/api/v1/import-column-memory"
+
+    def history():
+        [item] = client.get(url).raise_for_status().json()["items"]
+        return item["request"] or item
+
+    first = history()
+    second = repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    assert import_queue.settle(client.app, 10)
+    assert second["table_summary"]["accepted"] == 3 and direction_evidence(second) == [(3, "manual_override")]
+    before = client.get(memory).raise_for_status().json()["entries"]
+    assert [(row["field"], row["column"]) for row in before] == [("direction", 3)]
+    body = {key: first[key] for key in ("mode", "mapping", "ready_revision") if key in first}
+    stale = client.post(f"{url}/{view['import_id']}/preview", json=body)
+    after = client.get(memory).raise_for_status().json()["entries"]
+    assert (stale.status_code, after == before, first.get("ready_revision")) == (
+        409, True, view["ready_evidence"]["revision"])
+    assert history()["ready_revision"] == second["ready_evidence"]["revision"]
+    assert history()["mapping"] == second["mapping"]
+    assert staged(client, case, second).raise_for_status().json()["decisions"][0]["status"] == "frozen"
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+def test_expired_ready_history_renews_only_its_unchanged_preview(client, make_case, database):
+    from test_import_tasks import expire
+
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION)
+    source = view["import_id"]
+    base = f"/api/v1/cases/{case}/imports"
+    expire(database, source)
+    database.x("""insert into import_file_gc(import_id,suffix,sha256,delete_after)
+                  select import_id,suffix,sha256,expires_at from import_sessions where import_id=?""", [source])
+    [history] = client.get(base).raise_for_status().json()["items"]
+    body = {key: history["request"][key] for key in ("ready_revision", "mode", "mapping")}
+    assert staged(client, case, view).status_code == 409
+    assert client.post(f"{base}/{source}/commit", json=body).status_code == 409
+    assert repreview(client, case, view, mapping={}).status_code == 409
+    renewed = client.post(f"{base}/{source}/preview", json=body).raise_for_status().json()
+    assert renewed["ready_evidence"]["revision"] != body["ready_revision"]
+    assert renewed["mapping"] == view["mapping"]
+    assert staged(client, case, renewed).status_code == 200
+    assert repreview(client, case, view).status_code == 409
+    assert not database.q_raw("select 1 from import_file_gc where import_id=?", [source])
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+    expire(database, source)
+    upload = database.DATA_DIR / "uploads" / f"{source}.csv"
+    upload.write_bytes(OPEN_DIRECTION.replace(b"SYN-A", b"SYN-X"))
+    assert repreview(client, case, renewed).status_code == 409
+    upload.write_bytes(OPEN_DIRECTION)
+    client.post(base + "/cleanup", json={"dry_run": False}).raise_for_status()
+    assert not upload.exists()
+    assert repreview(client, case, renewed).status_code == 409
+
+
+def test_retry_without_revision_cannot_replace_a_new_manual_mapping(client, make_case):
+    case = make_case()
+    view = preview(client, case, OPEN_DIRECTION)
+    changed = repreview(client, case, view, mapping={**view["mapping"], "direction": "标记"}).raise_for_status().json()
+    assert changed["table_summary"]["accepted"] == 3
+    url = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
+    assert repreview(client, case, view).status_code == 409
+    assert client.post(url, json={"mode": view["mode"], "mapping": view["mapping"]}).status_code == 409
+    assert staged(client, case, changed).status_code == 200
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0

@@ -177,3 +177,103 @@ def test_a_number_written_full_width_under_another_name_makes_it_reused(client, 
         _line("10:30:00", OURS, THIRD, "借", 2, 55),
         [*_line("11:00:00", OURS, THEIRS, "借", 1, 56)[:3], "⑤" + THIRD[1:], "合成戊", *_line("11:00:00", OURS, THEIRS, "借", 1, 56)[5:]]]))
     assert numbers.reused(cid, THIRD) is True
+
+
+def test_decimal_is_not_a_card_group_or_a_reason_to_drop_an_adjacent_account():
+    number = "6222 0000 5000 0005"
+    for text in ("收款账号 " + number + " 20.01元", "20.01 " + number, number + " -20.01元", number + " 20元"):
+        [found] = numbers.runs(text)
+        assert text[found[0]:found[1]] == number
+    for text in ("**** " + number + " 20.01元", "12345678.00", "12345678元", "20260430 20.01元"):
+        assert not numbers.runs(text)
+
+
+def test_compound_amounts_preserve_the_complete_physical_account_span():
+    account = "６２２２　００００　５０００　０００５"
+    for amount in ("20元01分", "２０元０角１分", "20 元 01 分", "20元01分转出",
+                   "20元零1分", "２０圆〇壹分", "20元壹角零伍分", "20元整", "20 元转入"):
+        for text in (f"汇给 {account} {amount}", f"{amount} {account}"):
+            assert [(text[left:right], key) for left, right, _, key in numbers.runs(text)] == [
+                (account, "6222000050000005")]
+
+
+def test_a_word_starting_with_a_currency_unit_does_not_erase_the_preceding_account():
+    for number in ("6222000050000005", "6222000050000005123", "6222 0000 5000 0005 123"):
+        for text in (number + " 分红", number + " 元旦转入"):
+            assert [key for _, _, _, key in numbers.runs(text)] == [number.replace(" ", "")]
+
+
+def test_joined_amount_veto_covers_both_written_roles_but_not_a_stated_balance():
+    value = "622200005000000520.01元"
+    for prefix in ("转 账 给 ", "转至：", "汇给", "来自 ", "转自", "付款人", "收款方卡号："):
+        assert numbers.ambiguous_amount(prefix + value, account_column=False)
+    assert not numbers.ambiguous_amount("余额 " + value, account_column=False)
+
+
+def test_the_last_group_is_not_a_separate_amount_or_a_complete_number_prefix():
+    from app.services.decisions import evidence_trace
+
+    for value in ("6222 0000 1000 000120.01元", "06222 0000 1000 000120元01分",
+                  "6222 0000 1000 000120元零1分", "6222 0000 1000 000120元零壹分转出",
+                  "06222 0000 1000 000120 元转入",
+                  "６２２２　００００　１０００　１２３４２０．０１元", "6222-0000-1000-12342001分",
+                  "6222 00001000000120.01元"):
+        assert numbers.ambiguous_amount(value, account_column=True)
+        assert numbers.ambiguous_amount("汇给：" + value, account_column=False)
+        assert not numbers.runs(value)
+        assert not evidence_trace._contains(value, "622200001000")
+        assert not evidence_trace._contains(value, "622200001000000120")
+    separate = "余额 20.01元，汇给：6222 0000 1000 0001 20.01元"
+    assert not numbers.ambiguous_amount(separate, account_column=False)
+    [(left, right, _, key)] = numbers.runs(separate)
+    assert separate[left:right] == "6222 0000 1000 0001" and key == "6222000010000001"
+    assert evidence_trace._contains(separate, key)
+
+
+def test_a_possible_alias_inside_an_amount_cannot_be_refuted_even_with_irregular_groups(monkeypatch):
+    own = {"9999000011112222", "6222000010000001", "6222000030000003123"}
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: own)
+    for alias in own:
+        for start in range(1, len(alias)):
+            for pad in ("", "0"):
+                for separator in (" ", " -", "　－"):
+                    written = pad + alias[:start] + separator + alias[start:] + "20.01元"
+                    assert not numbers.excludes_own(written, own)
+                    assert numbers.names_us(1, None, SimpleNamespace(counterpart=written)) == "blank"
+    assert numbers.excludes_own("6222 0000 2000 0002 20.01元", own)
+
+
+def test_the_projection_alone_cannot_refute_the_original_grouped_payer(monkeypatch):
+    from app.services.decisions import evidence_pair
+
+    payer = "6222 0000 1000 000120.01元"
+    ends = tuple(payer if field == "raw_payer_account" else "" for field in evidence_pair._ENDS)
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: {"6222000010000001"})
+    mirror = SimpleNamespace(counterpart="6222000020000002", way="in", ends=ends)
+    assert numbers.names_us(1, None, mirror) == "blank"
+
+
+def test_only_a_complete_independent_number_can_rule_out_a_shorter_alias(monkeypatch):
+    alias = "6222000010000001"
+    own = {"9999000011112222", alias}
+    monkeypatch.setattr(numbers, "own_numbers", lambda *_args: own)
+    for group in ("6222 0000 1000 0001", "０６２２２－００００－１０００－０００１", alias):
+        # A bare longer identifier can share digits with a known alias.
+        longer = group + "20"
+        assert numbers.excludes_own(longer, own)
+        assert numbers.names_us(1, None, SimpleNamespace(counterpart=longer)) == "other"
+        declared = "付款账号：" + longer
+        for suffix in ("，20.01元", "，金额：", "，元01分", "，摘要：20.01元", "，20元01分", "，金额=元分"):
+            assert not numbers.excludes_own(declared + suffix, own)
+            assert not numbers.numbers_in([(1, declared + suffix)], _all, own)
+        for label in ("付款账号：", "付款账号="):
+            for suffix in ("", "，金额：20.01元", "；交易金额=20.01", " 金额：20.01元", "，金额=20元01分"):
+                value = label + longer + suffix
+                [found] = numbers.numbers_in([(1, value)], _all, own)
+                assert value[found.start:found.end] == longer and numbers.excludes_own(value, own)
+                assert not numbers.excludes_own("非" + value, own)
+        for value in (longer + "块零1分", longer + "块", "1.01 " + longer + "块", longer + "（元）01分"):
+            assert not numbers.excludes_own(value, own)
+            assert numbers.names_us(1, None, SimpleNamespace(counterpart=value)) == "blank"
+            assert not numbers.numbers_in([(1, value)], _all, own)
+    assert numbers.excludes_own("6222 0000 2000 0002 20块零1分", own)

@@ -148,6 +148,32 @@ window.__ModuleLoader__.load({
         let restoreTokens = () => {};
 
         function binding(id) { return id ? ctx.sessions.binding(id) : undefined; }
+        // The public input store enters sending in the submission turn,
+        // before nextPaint and attachment encoding finish. Never resample
+        // the generation when that delayed RPC reaches the transport.
+        const generation = id => window.parent.FundsQueryGeneration?.(window, id);
+        const direct = new Map();
+        let submission;
+        function watchSubmission(b) {
+          const id = b.session.sessionId;
+          const store = ctx.conversation.input.for(b.ctx).state;
+          let sending = store.getSnapshot().phase === 'sending';
+          const stop = store.subscribe(() => {
+            const next = store.getSnapshot().phase === 'sending';
+            if (next === sending) return;
+            sending = next;
+            submission = next ? {id, generation:generation(id)} : null;
+          });
+          return () => { stop(); submission = null; };
+        }
+        if (!previewing) window.FundsQueryRequest = (method, request) => {
+          if (!current || request.sessionId !== current) return;
+          if (method === 'session/updateQueue') return generation(current);
+          if (direct.has(request.requestId)) return direct.get(request.requestId);
+          if (submission?.id !== current) return;
+          submission.requestId ??= request.requestId;
+          if (submission.requestId === request.requestId) return submission.generation;
+        };
         let annotations;
         if (!previewing) {
           void import('/__agent/ui/annotation-draft.js').then(({installAnnotations}) => {
@@ -328,7 +354,9 @@ window.__ModuleLoader__.load({
           if (b !== watched) {
             unwatch();
             watched = b;
-            unwatch = b ? b.session.subscribe(emit) : () => {};
+            const stopSession = b?.session.subscribe(emit);
+            const stopSubmission = b && !previewing ? watchSubmission(b) : null;
+            unwatch = () => { stopSession?.(); stopSubmission?.(); };
           }
           syncEventWatches();
           if (queued) return;
@@ -373,6 +401,7 @@ window.__ModuleLoader__.load({
           actKeys.clear();
           runSince.clear();
           listeners.clear();
+          delete window.FundsQueryRequest;
           delete window.FundsHarnessEmbed;
         }, 'fundstrace: bridge');
 
@@ -734,10 +763,14 @@ window.__ModuleLoader__.load({
             await this.open(id);
             return id;
           },
-          async send(id, text, mode = 'queue') {
-            const result = await (await face(id)).prompt([{type: 'text', text}], mode);
-            if (!result.ok) throw failure(result);
-            return true;
+          async send(id, text, mode = 'queue', submittedGeneration) {
+            const requestId = crypto.randomUUID();
+            direct.set(requestId, submittedGeneration);
+            try {
+              const result = await (await face(id)).prompt([{type: 'text', text}], mode, undefined, requestId);
+              if (!result.ok) throw failure(result);
+              return true;
+            } finally { direct.delete(requestId); }
           },
           async command(id, line) {
             const result = await (await face(id)).command(line);

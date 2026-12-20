@@ -1,0 +1,334 @@
+"""Synthetic HTTP replies on the model side of the product review gateway."""
+from contextlib import contextmanager
+import json
+from time import monotonic
+from types import SimpleNamespace
+
+import pytest
+
+from app import db
+from app.services import desktop_model_trial as models, official_review_gateway as gateway, official_review_wire as wire
+from app.services.decisions import evidence, import_queue, investigate, review
+from test_automatic_table_import import preview
+from test_decisions_import_queue import NO_DIRECTION, first_endpoints, staged
+from test_decisions_review import runtime  # noqa: F401
+from test_investigation_protocol import Host
+import test_official_review_mcp as gate
+from test_official_review_submit import GOOD, SPEC
+from test_official_review_tools import GROUP, _schema, calls
+
+
+def _reply(body, *, mime="text/event-stream", length=None, status=200):
+    length = len(body) if length is None else length
+    return gate.RawHTTPReply((f"HTTP/1.1 {status} Synthetic\r\nContent-Type: {mime}\r\n"
+                              f"Content-Length: {length}\r\n\r\n").encode() + body)
+
+
+def _chunked(body, *, complete=True):
+    # Even a complete SSE [DONE] in the first chunk does not finish an HTTP response.
+    return gate.RawHTTPReply(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + f"{len(body):x}\r\n".encode() + body + b"\r\n" + (b"0\r\n\r\n" if complete else b""))
+
+
+@contextmanager
+def _model(replies, firsts=None):
+    host = Host(lambda session: session.review(prompt=host.prompt), context_window=8192)
+    with gate._model(replies) as (port, seen):
+        endpoints = {**(firsts or {}), gate.MODEL: ("127.0.0.1", port)}
+        yield gateway.OfficialReviewProvider(endpoints, host, wire.CHAT), seen
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("failure", ["short", "interrupted", "length", "oversize"])
+def test_unfinished_native_pair_never_stages_or_survives_retry(client, make_case, runtime, side, failure):
+    body = json.dumps({"usage": {"input_tokens": 110, "output_tokens": 0},
+                       "answers": {"choice": {"choice": "direction", "confidence": .99}}}).encode()
+    ok = _reply(body, mime="application/json")
+    bad = {"short": _reply(body, length=len(body) + 1, mime="application/json"),
+           "interrupted": _chunked(body, complete=False),
+           "length": _reply(body, length=-1, mime="application/json"),
+           "oversize": _reply(body, length=models._MAX_BYTES + 1, mime="application/json")}[failure]
+    with (gate._model([bad if side == 0 else ok, ok]) as (one, a),
+          gate._model([bad, ok] if side else [ok]) as (two, b),
+          _model([], {"d1-2b": ("127.0.0.1", one), "d3-nano": ("127.0.0.1", two)}) as (provider, seen)):
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 15)
+        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+        assert (len(a), len(b)) == (1, side) and len(provider.first_transport) < 2
+        assert db.q_raw("select outcome,reason from model_attempts where case_id=? and position like '%:c3'",
+                        [case]) == [{"outcome": "failed", "reason": "model_error"}]
+        ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv",
+               "header_row": 1, "field": "C3"}
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 15)
+        assert (len(a), len(b)) == (2, side + 1) and len(set(a.raw + b.raw)) == 1 and not seen
+        [suggestion] = staged(client, case, view).raise_for_status().json()["decisions"]
+        assert (suggestion["field"], suggestion["admission"]) == ("direction", "confirm_required")
+
+
+def _split(tag, *_):
+    return models.Choice("direction" if tag == "d1-2b" else "NONE", .91)
+
+
+def test_physical_row_above_four_digits_does_not_widen_other_tool_arguments(client, make_case, runtime):
+    # Only four ledger rows. The last one is far below the first three samples.
+    data = NO_DIRECTION.replace(b"2026-01-01 10:09", b"\n" * 9995 + b"2026-01-01 10:09")
+    last = len(data.splitlines())
+    assert last == 10001
+    assert not wire.integer_rule({"type": "integer", "minimum": 1, "maximum": last})
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": last - 1}),
+               calls("column_cell", {"column": 3, "row": last}, "last"), gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        runtime(provider)
+        preview(client, make_case(), data)
+        assert import_queue.settle(client.app, 30) and len(seen) == 4
+        assert "不是本表区的流水行" in seen[2]["messages"][-1]["content"]
+        assert 'R10001C3="D"' in seen[3]["messages"][-1]["content"]
+        assert provider.official_review_receipt["tool_refused"] == 1
+
+
+@pytest.mark.parametrize("after_read", [False, True])
+def test_changed_original_revokes_mcp_delivery_and_subsequent_turns(client, make_case, runtime, tmp_path, after_read):
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
+               gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        returned, tokenized_before_change = [], []
+
+        def run(session):
+            read = session.call_tool
+
+            def change(call):
+                if after_read:
+                    response = read(call)
+                [source] = (tmp_path / "data" / "uploads").glob("*.csv")
+                assert source.read_bytes() == NO_DIRECTION
+                # The gate measures a successful result before returning it to MCP.
+                tokenized_before_change.extend(seen.tokenized)
+                source.write_bytes(NO_DIRECTION.replace(b"4.00,D", b"4.00,J"))
+                if not after_read:
+                    response = read(call)
+                returned.append(response)
+                return response
+
+            session.call_tool = change
+            return session.review(prompt=provider.host.prompt)
+
+        provider.host.script = run
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 15)
+        if after_read:
+            assert len(returned) == 1 and returned[0][0] == 200 and 'R6C3="D"' in returned[0][1]
+        else:
+            assert returned == [(409, None)] and "R6C3=" not in repr(seen.tokenized)
+        assert seen.tokenized == tokenized_before_change
+        assert len(seen) == 2 and "R6C3=" not in repr(seen)
+        assert provider.official_review_receipt is None
+        obsolete = staged(client, case, view)
+        assert obsolete.status_code == 409 and obsolete.json()["error"]["code"] == "source_changed"
+        assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+
+
+@pytest.mark.parametrize("failure", ["missing", "legacy", "schema"])
+def test_restored_import_tools_wait_for_explicit_retry(client, make_case, runtime, tmp_path, monkeypatch, failure):
+    from app import paths
+    from app.services.decisions import procedures
+
+    name = import_queue.COLUMN_PROCEDURE
+    original = procedures.path(name).read_bytes()
+    blind = gate.says({"choice": "NONE"})
+    replies = [blind, blind, calls("column_cell", {"column": 3, "row": 6}), gate.says({"answer": "NONE"})]
+    with first_endpoints(_split) as endpoints, _model(replies, endpoints) as (provider, seen):
+        runtime(provider)
+        case = make_case()
+        with monkeypatch.context() as patch:
+            if failure == "schema":
+                patch.setattr(wire, "integer_rule", lambda *a, **kw: False)
+            else:
+                patch.setattr(paths, "BUNDLE_DIR", tmp_path)
+            view = preview(client, case, NO_DIRECTION)
+            assert import_queue.settle(client.app, 15) and len(seen) == 1
+        [row] = db.q_raw("select outcome,reason,counts_json from model_attempts where case_id=? "
+                         "and position like '%:c3'", [case])
+        assert (row["outcome"], row["reason"]) == ("failed", "investigation_tool_failed")
+        counts = json.loads(row["counts_json"])
+        stage = "tool_schema_invalid" if failure == "schema" else "procedure_mismatch"
+        assert counts["review_stage_" + stage] == counts["review_asked"] == 1
+        assert counts["first_answers"] == 2
+        assert counts["review_terminal_matched"] == 0 and counts["columns_sent"] == 3
+        if failure == "legacy":
+            db.x("update model_attempts set outcome='undecided', counts_json='{}' where case_id=? "
+                 "and position like '%:c3'", [case])
+        assert procedures.path(name).read_bytes() == original
+        assert not staged(client, case, view).raise_for_status().json()["decisions"]
+        assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
+        assert import_queue.settle(client.app, 15) and len(seen) == 1
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        ask = {"revision": view["ready_evidence"]["revision"], "member_path": "table.csv",
+               "header_row": 1, "field": "C3"}
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 15) and len(seen) == 4
+        assert "R6C3=" in seen[-1]["messages"][-1]["content"] and provider.official_review_receipt
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+
+
+def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(client, make_case, runtime):
+    # Two open columns lend all three tools, leaving one turn after three reads.
+    raw = ("标记,另列,交易时间,交易金额,账号,对方账号,对方户名\n"
+           "J,SYN-B,2026-01-01 10:00:00,100.25,SYN-A,SYN-C,乙\n"
+           "D,SYN-D,2026-01-01 10:05:00,22.50,SYN-A,SYN-E,丙\n").encode()
+
+    received = {}
+
+    def choose(tag, material, question, options):
+        if question.startswith("第1列"):
+            received[tag] = {"state": material, "questions": {"choice": {
+                "type": "choice", "instructions": question, "criteria": options}}}
+        return models.Choice("direction" if tag == "d1-2b" and question.startswith("第1列") else "NONE", .95)
+
+    blind = gate.says({"choice": "NONE"})
+    replies = [blind, calls("column_profile", {"column": 1}),
+               calls("direction_balance", {"column": 1}, "c2"),
+               calls("compare_columns", {"column": 1, "other": 2}, "c3"),
+               gate.says([]), _chunked(gate.says({"answer": "direction"}), complete=False),
+               blind, gate.says({"answer": "NONE"})]
+    with first_endpoints(choose) as endpoints, _model(replies, endpoints) as (provider, seen):
+        runtime(provider)
+        case = make_case()
+        view = preview(client, case, raw)
+        assert import_queue.settle(client.app, 15)
+        assert provider.deadline > monotonic() and len(seen) == 6
+        assert "首判候选" not in seen[0]["messages"][0]["content"] and "tools" not in seen[0]
+        prompt = seen[1]["messages"][0]["content"]
+        assert "首判候选" in prompt
+        state, tail = prompt.removeprefix("首判请求 state 原文\n").split("\n首判请求 questions JSON\n", 1)
+        questions = json.loads(tail.splitlines()[0])
+        assert questions["choice"]["type"] == "choice" and "direction" in questions["choice"]["criteria"]
+        assert "可补查的参照列号" in tail and "SYN-A" not in prompt
+        restored = models._json({"state": state, "questions": questions}).encode()
+        assert set(received) == {"d1-2b", "d3-nano"}
+        assert all(models._json(request).encode() == restored for request in received.values())
+        assert "tools" in seen[4] and "tools" not in seen[5] and "json_schema" in seen[5]
+        assert seen[4]["messages"] == seen[5]["messages"]
+        assert [turn["tool_call_id"] for turn in seen[5]["messages"] if turn["role"] == "tool"] == [
+            "call_1", "c2", "c3"]
+
+        def attempt():
+            [row] = db.q_raw("select outcome, reason, counts_json from model_attempts where case_id=? "
+                             "and position like '%:c1'", [case])
+            return row["outcome"], row["reason"], json.loads(row["counts_json"])
+
+        outcome, reason, counts = attempt()
+        assert (outcome, reason, provider.last_review_stage) == (
+            "failed", "investigation_interrupted", "native_http_incomplete")
+        assert counts["review_stage_native_http_incomplete"] == counts["review_early_answer"] == 1
+        assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 3
+        assert counts["review_terminal_matched"] == counts["review_tool_calls"] == 0
+        assert provider.official_review_receipt is None
+        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions"
+        revision = view["ready_evidence"]["revision"]
+        assert not client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
+        assert import_queue.enqueue(client.app, case, view["import_id"], view) == 0
+        assert import_queue.settle(client.app, 15) and len(seen) == 6
+        assert attempt() == (outcome, reason, counts)
+        ask = {"revision": revision, "member_path": "table.csv", "header_row": 1, "field": "C1"}
+        assert client.post(url, json=ask).raise_for_status().json() == {"queued": True}
+        assert import_queue.settle(client.app, 15) and len(seen) == 8
+        outcome, reason, counts = attempt()
+        assert (outcome, reason) == ("undecided", "review_abstained")
+        assert counts["review_terminal_matched"] == 1 and counts["review_early_answer"] == 0
+        assert counts["review_tools_executed"] == counts["review_tools_forwarded"] == 0
+        assert not client.get(url, params={"revision": revision}).raise_for_status().json()["decisions"]
+        assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+
+
+_FINAL = gate.says(GOOD)
+_LIMIT = 128 * 1024
+
+
+def _investigate(provider):
+    def read(binding, target):
+        return evidence.Finding("合成原格", {}, (("source", 2, 1),), False)
+
+    tool = evidence.Tool(300, read, "读本题原格", _schema())
+    provider.begin_decision()
+    return investigate.agent(provider, SimpleNamespace(first={}), "合成卷宗", "去向",
+                             {"R1": "甲", "R2": "乙", "DEFER": "待核"}, {GROUP: tool},
+                             {GROUP: tool.target_schema}, {}, lambda: True, require_confidence=True,
+                             verdict=SPEC)
+
+
+@pytest.mark.parametrize("reply,stage,reason", [
+    (_chunked(_FINAL, complete=False), "native_http_incomplete", "investigation_interrupted"),
+    (_reply(_FINAL, length=len(_FINAL) + 1), "native_http_incomplete", "investigation_interrupted"),
+    (gate.RawHTTPReply(), "native_http_interrupted", "investigation_interrupted"),
+    (_reply(_FINAL, mime="text/event-stream-extra"), "native_stream_unreadable", "investigation_unserved"),
+    (_reply(_FINAL, length=-1), "native_stream_unreadable", "investigation_unserved"),
+    (gate.RawHTTPReply(b"not HTTP\r\n\r\n"), "native_stream_unreadable", "investigation_unserved"),
+    (_reply(_FINAL, status=503), "review_unavailable", "investigation_unserved"),
+    (_reply(_FINAL.ljust(_LIMIT + 1)), "native_response_over_budget", "input_over_budget"),
+    (_chunked(_FINAL.ljust(_LIMIT + 1)), "native_response_over_budget", "input_over_budget"),
+    (gate.says([]), "proposal_shape_invalid", "investigation_reply_invalid"),
+    (_reply(_FINAL.ljust(_LIMIT), mime="text/event-stream; charset=utf-8"), "terminal_matched", None),
+    (_chunked(_FINAL), "terminal_matched", None),
+], ids=["lost-chunk", "short-length", "disconnected", "wrong-type", "bad-length", "bad-status", "http-error",
+        "length-limit", "chunk-limit", "bad-proposal", "exact-limit", "complete"])
+def test_only_a_complete_bounded_resubmission_can_be_handed_in(reply, stage, reason):
+    with _model([calls(GROUP, "G1"), _FINAL, reply]) as (provider, seen):
+        result = _investigate(provider)
+    assert len(seen) == 3 and "tools" not in seen[-1]
+    assert seen[-1]["max_tokens"] == 8192 - 512 - len(seen.tokenized[-1]) // 2
+    assert (provider.last_review_stage, result.reason) == (stage, reason)
+    assert result.counts["review_early_answer"] == 1 and result.partial == (1, 1)
+    assert review.refused_answer(provider) is (reason == "investigation_reply_invalid")
+    if reason is None:
+        assert result.answer == "R1" and result.terminal_matched
+        assert provider.official_review_receipt["terminal_tool"] is False
+    else:
+        assert result.stage == stage and result.answer is result.verdict is provider.official_review_receipt is None
+        assert not result.terminal_matched and result.calls == 0
+
+
+@pytest.mark.parametrize("stop", ["socket_timeout", "deadline", "late_cleanup"])
+def test_time_of_failure_survives_host_cleanup(monkeypatch, stop):
+    replies = [calls(GROUP, "G1"), _FINAL, _chunked(_FINAL, complete=False)]
+    with _model(replies) as (provider, seen):
+        if stop == "socket_timeout":
+            class Timeout(gateway.HTTPConnection):
+                def getresponse(self):
+                    response = super().getresponse()
+                    if len(seen) == 3:
+                        response.close()
+                        raise TimeoutError
+                    return response
+            monkeypatch.setattr(gateway, "HTTPConnection", Timeout)
+        else:
+            # Simulate the deadline either at the truncated read or only once
+            # the host has already received the gateway's refusal.
+            def clock():
+                if len(seen) == 3 and (stop == "deadline" or returned):
+                    return provider.deadline
+                return monotonic()
+
+            def host_script(session):
+                nonlocal returned
+                answer = session.review(prompt=provider.host.prompt)
+                returned = True
+                return answer
+
+            returned = False
+            provider.host.script = host_script
+            monkeypatch.setattr(gateway, "monotonic", clock)
+        result = _investigate(provider)
+    assert len(seen) == 3 and result.partial == (1, 1)
+    assert result.answer is provider.official_review_receipt is None
+    assert result.counts["review_early_answer"] == 1 and not result.terminal_matched
+    if stop == "late_cleanup":
+        assert (result.stage, result.reason) == ("native_http_incomplete", "investigation_interrupted")
+    else:
+        assert (result.stage, result.reason) == ("native_http_timeout", "investigation_timeout")
