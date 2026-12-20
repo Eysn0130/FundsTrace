@@ -1335,6 +1335,7 @@ import json
 import re
 import sys
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 import duckdb
 
@@ -1404,7 +1405,9 @@ def verify():
             content = original.read_bytes()
             check("original-bytes", hashlib.sha256(content).hexdigest() == sha256)
             return content
-        def registration(cid, source_id, batch_id, package, sha, size, count, filename):
+        def registration(cid, source_id, batch_id, package, sha, size, filename, header, records, *, retired=False):
+            count = len(records)
+            gui = filename == "synthetic-installed-chain.csv"
             profile = "funds-trace-table-v69"
             key = [cid, source_id]
             registered = connection.execute("""select origin,filename,sha256,size_bytes,row_kind,sheet,parser_version
@@ -1415,19 +1418,66 @@ def verify():
                 from import_members where case_id=? and source_id=?""", key).fetchall()
             check("source-member", members == [("table.csv", "table", sha, size, "utf-8-sig", count)])
             sessions = connection.execute("""select surface,filename,suffix,sha256,size_bytes,stage,source_state,
-                json_extract_string(request_json,'$._table_profile'),result_json
+                json_extract_string(request_json,'$._table_profile'),mode,result_json
                 from import_sessions where case_id=? and import_id=?""", key).fetchall()
             if package:
                 check("package-session", not sessions)
             else:
                 check("upload-session", len(sessions) == 1 and sessions[0][:-1] ==
-                      ("v1", filename, ".csv", sha, size, "done", "retained", profile))
+                      ("v1", filename, ".csv", sha, size, "done", "retained", profile, "A"))
                 receipt = json.loads(sessions[0][-1] or "{}")
                 summary = receipt.get("table_summary") or {}
                 check("upload-session", receipt.get("source_id") == source_id and receipt.get("batch_id") == batch_id
                       and summary.get("profile") == profile and summary.get("members") == [
                           dict(member_path="table.csv", role="table", sha256=sha, size_bytes=size,
                                encoding="utf-8-sig", row_count=count)])
+                # These CSVs have no duplicate, skipped, cancelled or excluded rows.
+                totals = {}
+                for cells in records:
+                    currency = cells[-2]
+                    totals[currency] = totals.get(currency, Decimal(0)) + Decimal(cells[6])
+                check("receipt-amounts", summary.get("currency_totals") ==
+                      {currency: format(value, ".2f") for currency, value in totals.items()})
+                def counts(actual, expected):
+                    return all(type(actual.get(k)) is int and actual[k] == n for k, n in expected.items())
+                check("receipt-counts", receipt.get("feedback") is None
+                      and counts(receipt, dict(total=count, ok=count, skipped=0, rows_dup=0))
+                      and counts(summary, dict(record_total=count, accepted=count, effective_added=count,
+                                 cancelled=0, excluded_flows=0, unresolved=0, non_monetary=0, non_transaction=0, auxiliary=0))
+                      and summary.get("reason_counts") == {"transaction_valid": count})
+                roles = ["trade_no", "trade_time", "payer_name", "payer_account", "payee_name", "payee_account",
+                         "amount", *([] if gui else ["balance"]), "currency", "summary"]
+                check("source-columns", [(item["member_path"], item["header_row"], item["column_index"],
+                      item["column"], item["field"], item["unit_factor"]) for item in summary.get("mapping_evidence", [])]
+                      == [("table.csv", "1", str(i), name, field, "1")
+                          for i, (name, field) in enumerate(zip(header, roles, strict=True), 1)])
+            journal = connection.execute("""select record_no,member_path,source_row,disposition,reason_code,record_key,
+                json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row'),details_json
+                from import_records where case_id=? and source_id=? order by record_no""", key).fetchall()
+            disposition = ("removed", "flow_deleted") if retired else ("imported", "transaction_valid")
+            check("source-journal", len(journal) == len(records))
+            for i, record in enumerate(journal, 1):
+                physical = i + 1
+                identity = json.dumps(["funds-trace-table-v5", "table.csv", sha, physical], separators=(",", ":"))
+                check("source-journal", record[:-1] == (i, "table.csv", physical, *disposition,
+                      hashlib.sha256(identity.encode()).hexdigest(), "", str(physical)))
+                details = json.loads(record[-1])
+                cells = records[i-1]
+                number, time = cells[:2]
+                values = [*cells[:4], "", *cells[4:6], "", cells[6], None if gui else cells[7] or None, *cells[-2:], ""]
+                encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":")).encode()
+                check("source-amount", details.get("financial_effect") == "source_reported"
+                      and details.get("flow_sha256") == hashlib.sha256(encoded).hexdigest())
+                excerpts = json.loads(details.get("source_field_evidence", "null"))
+                clock = json.loads(details.get("source_time_evidence", "null"))
+                check("source-fields", not details.get("source_field_evidence_limited") and
+                      excerpts == [dict(field="trade_no", role="trade_no", column=header[0], column_index=1, raw=number)]
+                      and type(excerpts[0]["column_index"]) is int)
+                check("source-time", not details.get("source_time_evidence_limited") and
+                      clock == dict(policy="source-time-roles-v1", ordinary_time_role="transaction", values=[
+                          dict(role="transaction", column=header[1], column_index=2, raw=time, wall_clock=time,
+                               offset=None, utc=None, basis="source_wall_clock")])
+                      and type(clock["values"][0]["column_index"]) is int)
         seeds = {item["caseId"]: item for item in fixture["sources"]}
         check("original-cases", len(fixture["sources"]) == 2 and
               set(seeds) == {fixture["original"]["caseId"], fixture["isolated"]["caseId"]})
@@ -1480,33 +1530,19 @@ def verify():
             active = connection.execute("""select source_id,cast(batch_id as varchar) from import_source_operations
                 where case_id=? and active""", [cid]).fetchall()
             check("active-operation", active == [(active_id, batch_id)])
-            registration(cid, active_id, batch_id, package, seed["sha256"], len(content), len(records), filename)
+            batch = connection.execute("""select cast(id as varchar),filename,mode,rows_total,rows_imported,
+                rows_skipped,rows_dup from batches where case_id=?""", [cid]).fetchall()
+            check("batch-facts", batch == [(batch_id, filename, "A", len(records), len(records), 0, 0)])
+            registration(cid, active_id, batch_id, package, seed["sha256"], len(content), filename, header, records)
             if not package and active_id != seed["sourceId"]:
                 original_bytes(active_id, seed["sha256"])
                 # P5 retires the old operation, but keeps its original upload and receipt.
-                registration(cid, seed["sourceId"], previous["rows"][0]["batch_id"], False,
-                             seed["sha256"], len(content), len(records), filename)
-            journal = connection.execute("""select record_no,member_path,source_row,disposition,record_key,
-                json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row'),details_json
-                from import_records where case_id=? and source_id=? order by record_no""", [cid, active_id]).fetchall()
-            check("source-journal", len(journal) == len(records))
-            for i, record in enumerate(journal, 1):
-                physical = i + 1
-                identity = json.dumps(["funds-trace-table-v5", "table.csv", seed["sha256"], physical], separators=(",", ":"))
-                check("source-journal", record[:-1] == (i, "table.csv", physical, "imported",
-                      hashlib.sha256(identity.encode()).hexdigest(), "", str(physical)))
-                details = json.loads(record[-1])
-                number, time = records[i-1][:2]
-                excerpts = json.loads(details.get("source_field_evidence", "null"))
-                clock = json.loads(details.get("source_time_evidence", "null"))
-                check("source-fields", not details.get("source_field_evidence_limited") and
-                      excerpts == [dict(field="trade_no", role="trade_no", column=header[0], column_index=1, raw=number)]
-                      and type(excerpts[0]["column_index"]) is int)
-                check("source-time", not details.get("source_time_evidence_limited") and
-                      clock == dict(policy="source-time-roles-v1", ordinary_time_role="transaction", values=[
-                          dict(role="transaction", column=header[1], column_index=2, raw=time, wall_clock=time,
-                               offset=None, utc=None, basis="source_wall_clock")])
-                      and type(clock["values"][0]["column_index"]) is int)
+                old_batch = previous["rows"][0]["batch_id"]
+                retired = connection.execute("""select cast(batch_id as varchar),active from import_source_operations
+                    where case_id=? and source_id=?""", [cid, seed["sourceId"]]).fetchall()
+                check("retired-operation", old_batch != batch_id and retired == [(old_batch, False)])
+                registration(cid, seed["sourceId"], old_batch, False, seed["sha256"], len(content),
+                             filename, header, records, retired=True)
             new_id = {before[trade]["id"]: after[trade]["id"] for trade in before}
             trade_before = {row["id"]: row["trade_no"] for row in previous["rows"]}
             trade_after = {row["id"]: row["trade_no"] for row in rows}

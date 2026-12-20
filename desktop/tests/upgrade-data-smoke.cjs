@@ -191,13 +191,53 @@ function assertExcerpts(details, [number, time]) {
   });
   assert.ok(!details.source_field_evidence_limited && !details.source_time_evidence_limited);
 }
-// Each synthetic case has one CSV. Its journal starts at 1, its physical rows
-// at 2 (header). P5 and package restore may allocate all three IDs anew.
-async function verifyFlowSources(ready, { caseId, rows }, origin, kind = 'original') {
+function fixtureTable(kind) {
   const workbench = kind === 'workbench', filename = workbench ? WORKBENCH_FILE : CSV_NAME;
   const csv = workbench ? Buffer.from(installedCsv()) : fixtureCsv(kind === 'isolated'), sha256 = digest(csv);
   // These fixed fixtures have no quoted cells or embedded delimiters.
-  const records = csv.toString('utf8').split('\r\n').slice(1, -1).map(line => line.split(','));
+  const [header, ...records] = csv.toString('utf8').slice(1).split('\r\n').slice(0, -1).map(line => line.split(','));
+  const fields = ['trade_no', 'trade_time', 'payer_name', 'payer_account', 'payee_name', 'payee_account',
+    'amount', ...(workbench ? [] : ['balance']), 'currency', 'summary'];
+  const totals = workbench ? { CNY:'12345678901579.70' } : kind === 'isolated' ? { CNY:'777.77' }
+    : Object.fromEntries(TOTALS.map(({currency, amount}) => [currency, amount]));
+  return { workbench, filename, csv, sha256, header, records, fields, totals };
+}
+
+// The three fixed CSVs contain only accepted rows. Freeze their receipt
+// independently of the ledger, the upgrade snapshot and the active batch.
+function assertReceipt(result, count, totals) {
+  const summary = result.table_summary;
+  assert.ok(result.feedback == null);
+  assert.deepEqual([result.total, result.ok, result.skipped, result.rows_dup], [count, count, 0, 0]);
+  assert.deepEqual([summary.record_total, summary.accepted, summary.effective_added, summary.cancelled,
+    summary.excluded_flows, summary.unresolved, summary.non_monetary, summary.non_transaction, summary.auxiliary,
+    summary.reason_counts, summary.currency_totals], [count, count, count, 0, 0, 0, 0, 0, 0, {transaction_valid:count}, totals]);
+}
+
+// v69 stores the amount as part of the immutable row digest, even when
+// P5 has removed the flow link. Build that digest from the fixture cells.
+function assertJournalFacts(report, session, table, retired) {
+  if (session) {
+    assert.equal(session.mode, 'A');
+    assertReceipt(session.result, table.records.length, table.totals);
+    assert.deepEqual(session.result.table_summary.mapping_evidence.map(item => [item.member_path, item.header_row,
+      item.column_index, item.column, item.field, item.unit_factor]),
+      table.fields.map((field, i) => ['table.csv', '1', String(i + 1), table.header[i], field, '1']));
+  }
+  for (const [i, item] of report.items.entries()) {
+    const cells = table.records[i];
+    const facts = [...cells.slice(0, 4), '', ...cells.slice(4, 6), '', cells[6],
+      table.workbench ? null : cells[7] || null, ...cells.slice(-2), ''];
+    assert.deepEqual([item.reason_code, item.details.financial_effect, item.details.flow_sha256],
+      [retired ? 'flow_deleted' : 'transaction_valid', 'source_reported', digest(JSON.stringify(facts))]);
+  }
+}
+
+// Each synthetic case has one CSV. Its journal starts at 1, its physical rows
+// at 2 (header). P5 and package restore may allocate all three IDs anew.
+async function verifyFlowSources(ready, { caseId, rows }, origin, kind = 'original', checkJournal) {
+  const table = fixtureTable(kind);
+  const { workbench, filename, csv, sha256, records } = table;
   const base = `/api/v1/cases/${caseId}`;
   assert.equal(rows.length, records.length);
   const batchId = rows[0].batch_id;
@@ -225,18 +265,26 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, kind = 'origin
   }
   assert.equal(sources.size, 1);
   const [sourceId] = sources;
-  const members = [{ member_path:'table.csv', role:'table', sha256, size_bytes:csv.length, encoding:'utf-8-sig', row_count:rows.length }];
+  const link = { caseId, sourceId, batchId, sha256 };
+  await verifyJournal(ready, link, origin, table, rows, checkJournal);
+  return link;
+}
+
+async function verifyJournal(ready, {caseId, sourceId, batchId, sha256}, origin, table, rows, checkJournal) {
+  const base = `/api/v1/cases/${caseId}`, retired = rows === null;
+  const { filename, csv, records } = table;
+  const members = [{ member_path:'table.csv', role:'table', sha256, size_bytes:csv.length, encoding:'utf-8-sig', row_count:records.length }];
   const report = await json(ready, `${base}/sources/${sourceId}/report`);
   assert.deepEqual([report.case_id, report.source_id, report.filename, report.sha256, report.profile,
     report.source_available, report.source_files, report.members, report.items.length],
-    [caseId, sourceId, filename, sha256, CSV_PROFILE, origin === 'upload', 'not_included', members, rows.length]);
+    [caseId, sourceId, filename, sha256, CSV_PROFILE, origin === 'upload', 'not_included', members, records.length]);
   for (const [i, record] of report.items.entries()) {
     const physical = i + 2;
     // The occurrence key uses the stable table identity profile, independent of the reader version.
     const key = digest(JSON.stringify(['funds-trace-table-v5', 'table.csv', sha256, physical]));
     assert.deepEqual([record.record_no, record.flow_id, record.member_path, record.source_row, record.record_key,
       record.disposition, record.details?.sheet, record.details?.source_row],
-      [i + 1, rows[i].id, 'table.csv', physical, key, 'imported', '', String(physical)]);
+      [i + 1, retired ? null : rows[i].id, 'table.csv', physical, key, retired ? 'removed' : 'imported', '', String(physical)]);
     assertExcerpts(record.details, records[i]);
   }
   const sessions = await json(ready, `${base}/imports?import_id=${sourceId}`);
@@ -251,7 +299,17 @@ async function verifyFlowSources(ready, { caseId, rows }, origin, kind = 'origin
       session.result?.table_summary?.profile, session.result?.table_summary?.members],
       [caseId, sourceId, 'v1', filename, 'done', 'retained', true, sourceId, batchId, CSV_PROFILE, members]);
   }
-  return { caseId, sourceId, batchId, sha256 };
+  checkJournal?.(report, sessions.items[0], table, retired);
+}
+
+async function verifyCaseImport(ready, current, origin, kind = 'original') {
+  const link = await verifyFlowSources(ready, current, origin, kind, assertJournalFacts);
+  const batches = await json(ready, `/api/batches?case_id=${link.caseId}`);
+  const count = current.rows.length;
+  assert.deepEqual(batches.map(batch => [String(batch.case_id), String(batch.id), batch.filename, batch.mode,
+    batch.rows_total, batch.rows_imported, batch.rows_skipped, batch.rows_dup]),
+    [[link.caseId, link.batchId, kind === 'workbench' ? WORKBENCH_FILE : CSV_NAME, 'A', count, count, 0, 0]]);
+  return link;
 }
 
 // Package sources have no upload metadata endpoint, nor does the prior
@@ -320,14 +378,42 @@ async function settledRereads(ready, stored, { budgetMs = 90000, pollMs = 250 } 
     }
   }
 }
-async function verifyUpload(ready, current, kind, entry) {
-  const link = await verifyFlowSources(ready, current, 'upload', kind);
-  if (entry) assert.deepEqual([link.caseId, link.sha256], [entry.caseId, entry.sha256]);
-  const route = `/api/v1/cases/${link.caseId}/sources/${link.sourceId}`;
-  const metadata = await json(ready, `${route}/metadata`);
+// Only the newer backend exposes metadata and the original-cell review.
+// A retired upload has no active batch or accepted rows in this view, but
+// its historical receipt, all the original cells and their positions remain.
+async function verifyOriginalCells(ready, {caseId, sourceId, batchId, sha256}, table, rows) {
+  const base = `/api/v1/cases/${caseId}`, retired = rows === null;
+  const metadata = await json(ready, `${base}/sources/${sourceId}/metadata`);
   assert.deepEqual([metadata.case_id, metadata.source_id, metadata.active_batch_id, metadata.sha256,
-    metadata.source_available, metadata.withdrawn], [link.caseId, link.sourceId, link.batchId, link.sha256, true, false]);
-  if (entry && link.sourceId !== entry.sourceId) assert.equal(digest(await bytes(ready, `${route}/file`)), link.sha256);
+    metadata.filename, metadata.size_bytes, metadata.source_available, metadata.withdrawn],
+    [caseId, sourceId, retired ? null : batchId, sha256, table.filename, table.csv.length, true, retired]);
+  const review = await json(ready, `${base}/imports/${sourceId}/review?member_path=table.csv`);
+  const count = table.records.length;
+  assert.deepEqual([review.case_id, review.source_id, review.member_path, review.original_error, review.counts,
+    review.total, review.items.length], [caseId, sourceId, 'table.csv', null,
+    {all:count, review:0, accepted:retired ? 0 : count}, count, count]);
+  for (const [i, row] of review.items.entries()) {
+    assert.deepEqual([row.record_no, row.source_row, row.member_path, row.flow_id, row.disposition],
+      [i + 1, i + 2, 'table.csv', retired ? null : rows[i].id, retired ? 'removed' : 'imported']);
+    assertExcerpts(row.details, table.records[i]);
+    assert.deepEqual(row.original?.map(cell => [cell.column, cell.header_row, cell.header, cell.value, cell.fields, cell.present]),
+      table.records[i].map((value, j) => [j + 1, 1, table.header[j], value, [table.fields[j]], true]));
+  }
+}
+
+async function verifyUpload(ready, current, kind, entry, originalBatchId) {
+  const link = await verifyCaseImport(ready, current, 'upload', kind);
+  if (entry) assert.deepEqual([link.caseId, link.sha256], [entry.caseId, entry.sha256]);
+  const table = fixtureTable(kind);
+  await verifyOriginalCells(ready, link, table, current.rows);
+  if (entry && link.sourceId !== entry.sourceId) {
+    assert.match(originalBatchId, /^[1-9]\d*$/);
+    assert.notEqual(link.batchId, originalBatchId);
+    const retired = { ...entry, batchId:originalBatchId };
+    await verifyJournal(ready, retired, 'upload', table, null, assertJournalFacts);
+    await verifyOriginalCells(ready, retired, table, null);
+    assert.equal(digest(await bytes(ready, `/api/v1/cases/${link.caseId}/sources/${link.sourceId}/file`)), link.sha256);
+  }
   return link;
 }
 
@@ -364,7 +450,7 @@ function assertWorkbench(value) {
 async function readWorkbench(ready, dataDir, caseId, expected, revisions = new Map()) {
   assertCase((await json(ready, '/api/v1/cases')).items, caseId, WORKBENCH_CASE);
   const value = await capture(ready, caseId, assertWorkbenchEdges);
-  const link = await verifyUpload(ready, value, 'workbench', expected?.source);
+  const link = await verifyUpload(ready, value, 'workbench', expected?.source, expected?.value.rows[0].batch_id);
   assertWorkbench(value);
   if (expected) assertOriginalSnapshot(value, expected.value, true, revisions);
   const source = expected?.source ?? { ...link, relative:`uploads/${link.sourceId}.csv` };
@@ -414,9 +500,9 @@ async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = fa
     const kind = original === stored.isolated ? 'isolated' : 'original';
     const entry = stored.sources.find(item => item.caseId === current.caseId);
     assert.ok(entry);
-    if (allowCoverageAddition) links.push(await verifyUpload(ready, current, kind, entry));
+    if (allowCoverageAddition) links.push(await verifyUpload(ready, current, kind, entry, original.rows[0].batch_id));
     else {
-      const link = await verifyFlowSources(ready, current, 'upload', kind);
+      const link = await verifyCaseImport(ready, current, 'upload', kind);
       assert.deepEqual([link.sourceId, link.sha256], [entry.sourceId, entry.sha256]);
       links.push(link);
     }
@@ -461,7 +547,7 @@ async function verifyRestored(ready, restored) {
   for (const expected of restored) {
     const current = await capture(ready, expected.caseId);
     assertRestored(current, expected);
-    links.push(await verifyFlowSources(ready, current, 'package'));
+    links.push(await verifyCaseImport(ready, current, 'package'));
   }
   return links;
 }
@@ -724,4 +810,4 @@ if (require.main === module) main().catch(error => {
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
   fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources,
-  workbenchCheckpoint };
+  assertReceipt, workbenchCheckpoint };
