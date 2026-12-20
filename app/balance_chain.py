@@ -24,7 +24,9 @@ chain with the movement reversed.
 Stable API, version 2 (other rules call it; extend, do not change it):
 
 ``eligible_heading(heading) -> bool``
-    Whether a balance column may feed the chain (the vocabulary above).
+    The registered import reading, including its historical bracket handling.
+``proof_heading(heading) -> bool``
+    Whether a physical heading can support a derived book-balance proof.
 ``clock(stamp, utc=False) -> (domain, stamp, day_only) | None``
     The one date-only test for import and analysis alike: a wall-clock
     midnight without an offset may be a date only (time_precision.of).
@@ -148,16 +150,35 @@ _ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余�
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
                        "balance", "ledgerbalance", "bookbalance", "closingbalance", "runningbalance",
                        "currentbalance", "accountbalance"))
-_UNIT_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
+# Frozen import reading. It is also used to infer directions before registration.
+_READING_TAIL = re.compile(r"[(（\[【<《][^()（）\[\]【】<>《》]*[)）\]】>》]$")
+_COLUMN_SUFFIX = re.compile(r" \[列[1-9][0-9]*\]$")
 _CACHE, _CACHE_LIMIT, _CACHE_LOCK = OrderedDict(), 512, threading.Lock()
 
 
 def eligible_heading(heading):
-    """Whether a balance column may feed the chain: the ordinary vocabulary only."""
+    """Registered import reading. For derived proofs use proof_heading instead."""
     text = "".join(str(heading or "").split()).casefold()
-    while (stripped := _UNIT_TAIL.sub("", text)) != text:
+    while (stripped := _READING_TAIL.sub("", text)) != text:
         text = stripped
     return text in _ORDINARY
+
+
+def proof_heading(heading):
+    """Only a single, recognized monetary unit can qualify an ordinary balance."""
+    from . import table_import
+    text = "".join(str(heading or "").split()).casefold()
+    if text in _ORDINARY:
+        return True
+    # The reader scales round and square unit declarations. Other delimiters
+    # retain the base unit, so e.g. 【分】 cannot certify a cent conversion.
+    for left, right in ("()", "（）", "[]", "【】", "<>", "《》"):
+        name, _, suffix = text.partition(left)
+        if name in _ORDINARY and suffix.endswith(right):
+            unit = re.sub(r"^(?:单位[:：]?|unit[:：])", "", suffix[:-1])
+            factor = table_import._UNIT.get(table_import._unit_token(unit))
+            return factor is not None and (factor == 1 or left in "(（[")
+    return False
 
 
 def clock(stamp, utc=False):
@@ -293,12 +314,33 @@ def _scope(*parts):
                                      separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def _balance_heading(mapping_json):
+def _book_mapping(case_id, source_id, mapping_json):
+    """Test the selected source label, resolving only generated duplicate-column labels."""
     try:
         mapping = json.loads(mapping_json or "{}")
     except ValueError:
-        return None
-    return mapping.get("balance") if isinstance(mapping, dict) else None
+        return False
+    if not isinstance(mapping, dict):
+        return False
+    heading = mapping.get("balance")
+    if heading is None:
+        return True  # No explicit mapping, e.g. a native archive.
+    if isinstance(heading, str) and _COLUMN_SUFFIX.search(heading):
+        from . import db, table_import
+        sessions = db.q_raw("""select i.columns_json,s.parser_version from import_sessions i
+            join import_sources s on s.case_id=i.case_id and s.source_id=i.import_id and s.sha256=i.sha256
+            where s.case_id=? and s.source_id=?""", [case_id, source_id])
+        if not sessions:
+            return False
+        try:
+            columns = json.loads(sessions[0]["columns_json"] or "[]")
+        except ValueError:
+            return False
+        if (not isinstance(columns, list) or not all(isinstance(label, str) for label in columns)
+                or columns.count(heading) != 1):
+            return False
+        heading = table_import._mapping_headers(columns, sessions[0]["parser_version"])[columns.index(heading)]
+    return proof_heading(heading)
 
 
 STATEMENT_FIELD = "balance_statement"
@@ -444,7 +486,7 @@ def _member_streams(case_id, source_id, member_path):
         where s.row_kind in (select unnest(?::varchar[])) and op.active is distinct from false
         order by r.source_row,r.record_no""",
         [case_id, source_id, member_path, list(DATA_DISPOSITIONS), list(SOURCE_ROW_KINDS)])
-    if not rows or (heading := _balance_heading(rows[0]["mapping_json"])) is not None and not eligible_heading(heading):
+    if not rows or not _book_mapping(case_id, source_id, rows[0]["mapping_json"]):
         return {}
 
     def placed():
@@ -695,35 +737,42 @@ def closed_rows_by_time(case_id, account, currency, start, end, *, after=True):
     The recorded ledger must agree row for row with the effective one. A tie, an
     unresolved observation or a negative balance cannot settle a retention claim.
     """
+    return _time_reading(case_id, account, currency, start, end, after=after)[0]
+
+
+def _time_reading(case_id, account, currency, start, end, *, after):
+    """Keep a conflicting printed order distinct from missing time evidence."""
     from . import principal_ledger, time_precision
     found = _span_rows(case_id, account, currency, start, end, after)
     if not found:
-        return None
+        return None, None
     rows = sorted(found.values(), key=lambda row: row["trade_time"])
     stamps = {row["id"]: row["trade_time"] for row in rows}
     if (time_precision.day_only(case_id, stamps)
             or len({stamp.replace(microsecond=0) for stamp in stamps.values()}) != len(rows)
             or any(row["balance"] is None or row["balance"] < 0 for row in rows)):
-        return None
+        return None, None
     first, last = rows[0]["trade_time"], rows[-1]["trade_time"]
     ledger = principal_ledger.read(case_id, account, currency, first, last)
     if ledger["status"] != "ready" or [int(row["id"]) for row in ledger["rows"]] != list(stamps):
-        return None
+        return None, None
     if not _chains_by_time(rows, [(stamp, stamp) for stamp in stamps.values()], TIE_ORDERS):
-        return None
+        return None, None
     if unregistered(case_id, stamps):
         # Legacy own ledgers have no physical registration. Do not splice in any imported row.
-        return rows if after else None
+        return (rows, "time") if after else (None, None)
     if time_precision.whole_minutes(case_id, stamps):
-        return None
+        return None, None
     if not declared_order_allows(case_id, rows):
-        return None
+        return None, None
     for key, stream, positions in trace_streams(case_id, stamps, complete=True):
         if positions.keys() != stamps.keys():
             continue
         if after:
             # Retention requires the complete posting chain on both sides of the cutoff.
-            return rows if _closed(found, ledger_evidence(case_id, found)) == rows else None
+            return (rows, "time") if _closed(found, ledger_evidence(case_id, found)) == rows else (None, None)
+        if competing_order(stream, [positions[key] for key in stamps]):
+            return None, "readings_disagree"
         if not _whole_blocks(stream, positions, stamps):
             continue
         statements = _statements(case_id)
@@ -732,9 +781,9 @@ def closed_rows_by_time(case_id, account, currency, start, end, *, after=True):
             _, _, _, segments = _ledger_segments(case_id, stamps)
             segments["time"] = (*key, tuple((*_wall_span(row), row["id"]) for row in rows))
             if _withheld_segments(case_id, segments, statements):
-                return None
-        return rows
-    return None
+                return None, None
+        return rows, "time"
+    return None, None
 
 
 def declared_order_allows(case_id, rows):
@@ -757,25 +806,30 @@ def declared_order_allows(case_id, rows):
     return True
 
 
+def competing_order(stream, ordered):
+    """Do the selected rows, or their entire printed span, close in another order?"""
+    # A statement may be printed newest first. Try both directions, with
+    # and without the interleaved period. Only a *different* closing order
+    # competes with the chronological reading. Its clocks cannot veto it:
+    # the evidence at issue is precisely whether those clocks are reliable.
+    printed = sorted(ordered)
+    for sequence in (printed, range(printed[0], printed[-1] + 1)):
+        for alternative in (sequence, sequence[::-1]):
+            if len(alternative) == len(ordered) and all(a == b for a, b in zip(alternative, ordered)):
+                continue
+            if all(stream[i][1].balance is not None and stream[j][1].balance is not None
+                   and stream[j][1].balance - stream[i][1].balance in stream[j][1].movements
+                   for i, j in zip(alternative, alternative[1:])):
+                return True
+    return False
+
+
 def _whole_blocks(stream, positions, stamps):
     """Time may join whole printed blocks. It may not rearrange a block or skip an unknown seam."""
     ordered = [positions[key] for key in stamps]
     physical = set(ordered)
     if max(physical) - min(physical) + 1 == len(physical):
         return False
-    # A statement may be printed newest first. Try both directions, with
-    # and without the interleaved period. Only a *different* closing order
-    # competes with the chronological reading. Its clocks cannot veto it:
-    # the evidence at issue is precisely whether those clocks are reliable.
-    printed = sorted(physical)
-    for sequence in (printed, range(printed[0], printed[-1] + 1)):
-        for alternative in (sequence, sequence[::-1]):
-            if alternative == ordered:
-                continue
-            if all(stream[i][1].balance is not None and stream[j][1].balance is not None
-                   and stream[j][1].balance - stream[i][1].balance in stream[j][1].movements
-                   for i, j in zip(alternative, alternative[1:])):
-                return False
     for i, place in enumerate(ordered):
         if place - 1 in physical and (not i or ordered[i - 1] != place - 1):
             return False
@@ -797,16 +851,16 @@ def _whole_blocks(stream, positions, stamps):
 def closed_rows_read(case_id, account, currency, start, end, *, after=False):
     """Preserve the posting proof. A distinct closing time order must not decide the step."""
     physical = closed_rows(case_id, account, currency, start, end, after=after)
+    if not physical:
+        return _time_reading(case_id, account, currency, start, end, after=after)
     # With strictly increasing clocks there cannot be a second time order.
-    if physical and all(row.get("trade_time") is not None for row in physical) and all(
+    if all(row.get("trade_time") is not None for row in physical) and all(
             a["trade_time"] < b["trade_time"] for a, b in zip(physical, physical[1:])):
         return physical, "posting"
     timed = closed_rows_by_time(case_id, account, currency, start, end, after=after)
-    if physical:
-        if timed and [row["id"] for row in timed] != [row["id"] for row in physical]:
-            return None, "readings_disagree"
-        return physical, "posting"
-    return (timed, "time") if timed else (None, None)
+    if timed and [row["id"] for row in timed] != [row["id"] for row in physical]:
+        return None, "readings_disagree"
+    return physical, "posting"
 
 
 # Records at the nearest time outside an interval, read whole: past this many the span is not read as closed.
@@ -968,7 +1022,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
 
 # Keep one batch read for every proof window. Group by source so each
 # mapping is parsed once, and include only flows in the requested books.
-_SOURCE_BALANCES = f"""select any_value(s.mapping_json) balance_mapping,
+_SOURCE_BALANCES = f"""select fs.source_id balance_source, any_value(s.mapping_json) balance_mapping,
             list(fs.flow_id) balance_ids,
             list(fs.flow_id) filter (where r.details_json like '%{BOOK_KIND_FIELD}%'
                 and json_extract_string(r.details_json,'$.{BOOK_KIND_FIELD}')='{LIABILITY_BOOK}') liability_ids
@@ -981,13 +1035,12 @@ _SOURCE_BALANCES = f"""select any_value(s.mapping_json) balance_mapping,
         group by fs.source_id"""
 
 
-def _nonbook_rows(records):
+def _nonbook_rows(case_id, records):
     """A manual mapping preserves a balance value but cannot change its stated meaning."""
     for source in records:
         if not source["balance_ids"]:
             continue
-        heading = _balance_heading(source["balance_mapping"])
-        if heading is not None and not eligible_heading(heading):
+        if not _book_mapping(case_id, source["balance_source"], source["balance_mapping"]):
             yield from source["balance_ids"]
         elif source["liability_ids"]:
             yield from source["liability_ids"]
@@ -1013,7 +1066,7 @@ def _movement_index(case_id, by_ledger, *, account_claims=None, same_side=None):
         union all by name {_SOURCE_BALANCES}""", [accounts, case_id, case_id, case_id, case_id])
     statements = [data for row in records if row["statement_json"]
                   and (data := read_statement(row["statement_json"])) is not None]
-    nonbook = set(_nonbook_rows(records))
+    nonbook = set(_nonbook_rows(case_id, records))
     undated = set()
     if account_claims is None and any(row["resolution_policy"] for row in records):
         from . import mirror_relations
