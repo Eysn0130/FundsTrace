@@ -87,6 +87,19 @@ DOCUMENTS = {
 }
 
 
+def _open_window(client, prefix, assets):
+    """Use the binding delivered to this page, independent of other windows."""
+    script = (assets / "rail.js").read_text("utf8")
+    before, marker, after = script.partition("__FTKB_WINDOW__")
+    response = client.get(prefix + "/rail.js")
+    if not marker or marker in after or response.status_code != 200:
+        raise SystemExit("Knowledge entry unavailable")
+    window = response.text[len(before):len(response.text) - len(after)]
+    if not re.fullmatch("[0-9a-f]{32}", window) or response.text != before + window + after:
+        raise SystemExit("Knowledge entry differs from the built page")
+    return window
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine", type=Path, required=True)
@@ -160,7 +173,7 @@ def main():
         raise SystemExit("task timed out")
 
     try:
-        window = service.issued[-1] if client.get(prefix + "/rail.js").status_code == 200 else None
+        window = _open_window(client, prefix, paths.web_assets())
         bound = call("bind", {"window": window, "generation": 0, "request": 1, "case": "7", "scope": "case"})
         files = [("documents", (name, text.encode(), "text/plain")) for name, text in DOCUMENTS.items()]
         plan = client.post(prefix + "/plan", data={"case": "7", "session": bound["session"], "seq": "0"},

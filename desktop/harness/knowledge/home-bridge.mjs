@@ -35,7 +35,7 @@ function call(port,header,bootstrap,request) {
 export function homeRoute(options,port,header,bootstrap,origin){
   if((options.role||'case')!=='case')return undefined
   const {caseId,caseKey,signal}=options
-  const ask=body=>call(port,header,bootstrap,{...body,case:String(caseId)})
+  const ask=body=>call(port,header,bootstrap,{...body,case:String(caseId),case_key:caseKey})
   const policies=['qwen35-9b','general-qwen35-9b'].map(model=>({
     provider:'fundstrace-knowledge',model,headroomTokens:512,maxTokens:768
   }))
@@ -55,14 +55,13 @@ export function homeRoute(options,port,header,bootstrap,origin){
       const pending=new Map()
       function abort(id){
         pending.get(id)?.abort()
-        pending.delete(id)
       }
       const stop=()=>{for(const id of pending.keys())abort(id)}
       signal.addEventListener('abort',stop,{once:true})
       child.once('exit',()=>{signal.removeEventListener('abort',stop);stop()})
       child.on('message', async message=>{
         const id=message?.id
-        if(signal.aborted || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))return
+        if(signal.aborted || !child.connected || typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id))return
         if(message.type==='ftkb.cancel'){abort(id);return}
         if(message.type!=='ftkb.query'||pending.has(id)||typeof message.question!=='string'
           || message.question.length>1200||message.model!=='9b'
@@ -74,37 +73,56 @@ export function homeRoute(options,port,header,bootstrap,origin){
           if(!signal.aborted && !controller.signal.aborted && child.connected)
             child.send({type:'ftkb.result',id,text},()=>{})
         }
-        let done=false
+        const catalog=()=>ask({op:'catalog',id,scope:route})
+        let ticket,done=false
         try{
-          const scope=await ask({op:'catalog'})
-          if(!scope.enabled){done=true;reply(scope.text||'当前案件没有挂载知识库。');return}
-          if(scope.case_key!==caseKey){done=true;reply('案件已变更，请重新打开本案后再查证。');return}
-          if(!scope.nine){done=true;reply('本机 Qwen 模型尚未就绪，下载完成后即可查证。');return}
-          let res=await ask({op:'start',id,scope:route,question:message.question,model:message.model,skipped:message.skipped})
+          const scope=await catalog()
+          controller.signal.throwIfAborted()
+          if(!scope.enabled){reply(scope.text||'当前案件没有挂载知识库。');return}
+          if(scope.case_key!==caseKey){reply('案件已变更，请重新打开本案后再查证。');return}
+          if(!scope.nine){reply('本机 Qwen 模型尚未就绪，下载完成后即可查证。');return}
+          if(typeof scope.binding!=='string'||!/^[a-f0-9]{64}$/.test(scope.binding))throw Error('No binding')
+          ticket={id,scope:route,binding:scope.binding}
+          let res=await ask({...ticket,op:'start',question:message.question,model:message.model,skipped:message.skipped})
           while(res.busy){
             await sleep(850,undefined,{signal:controller.signal})
-            res=await ask({op:'status',id,scope:route})
+            res=await ask({...ticket,op:'status'})
           }
-          if(res.references?.length && res.scope!==route)throw Error('Stale source scope')
           done=true
-          // Only links assembled below are source controls. Never interpret a model-supplied
-          // Markdown link, image or HTML tag as a trusted citation.
+          controller.signal.throwIfAborted()
+          // A refusal has no sources. Before releasing a completed answer, check that this
+          // Host still owns the exact turn, including after an intervening undo/restore.
+          if(res.references!==undefined){
+            if(res.scope!==route||res.binding!==ticket.binding||!Array.isArray(res.references))
+              throw Error('Stale answer')
+            const current=await catalog()
+            if(!current.enabled||current.case_key!==caseKey||current.binding!==ticket.binding)
+              throw Error('Stale binding')
+          }
           const answer=res.text.replace(/[\\[\]<>]/g,'\\$&')
           let text=route==='general'?'**通用资料 · 仅供参考**\n\n'+answer:answer
-          // Links contain only the scope, revision, document number and optional numeric offsets.
-          if(res.references?.length&&/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)){
-            const links=res.references.map(({name,ordinal,position})=>{
-              const label=name.replace(/[\x60*_~<>\[\]\\]/g,'\\$&')
-              const location=position?'-b'+position.join('-'):''
-              return '['+label+']('+origin+'/api/knowledge/cite#'+route+'-v'+res.revision+'-r'+ordinal+location+')'
+          if(res.references?.length){
+            // DSH interprets relative destinations as files. This absolute identifier is
+            // consumed in capture phase, never registered as an OS or network protocol.
+            const gateway=new URL(origin)
+            if(gateway.origin!==origin||gateway.protocol!=='http:'||gateway.hostname!=='127.0.0.1'||!gateway.port)
+              throw Error('Invalid gateway')
+            const links=res.references.map(({name,ordinal,position,locator})=>{
+              const point=position?'-b'+position.join('-'):''
+              const prefix=route+'-v'+res.revision+'-r'+ordinal+point+'-'
+              if(typeof locator!=='string'||!locator.startsWith(prefix)||
+                !/^(case|general)-v[1-9]\d*-r\d+(?:-b\d+-\d+-\d+)?-[a-f0-9]{64}$/.test(locator))
+                throw Error('Invalid locator')
+              const label=name.replace(/[\r\n]/g,' ').replace(/[`*_~<>\[\]\\]/g,'\\$&')
+              return '['+label+'](ftkb:'+locator+')'
             })
             text+='\n\n'+res.caption+(route==='general'?' · 通用知识库 v':' · 本案知识库 v')+res.revision+'\n\n'+links.join('　')
           }
           reply(text)
         }catch{reply('本次查证未完成。请确认当前案件和知识库版本。')}
         finally{
+          if(ticket&&!done)await ask({...ticket,op:'cancel'}).catch(()=>{})
           pending.delete(id)
-          if(!done)await ask({op:'cancel',id,scope:route}).catch(()=>{})
         }
       })
     }

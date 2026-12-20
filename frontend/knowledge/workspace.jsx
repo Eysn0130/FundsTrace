@@ -100,6 +100,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   const [sourceQuery,setSourceQuery]=useState(data.sourceTerm||'')
   const [sourceBlock,setSourceBlock]=useState(data.sourceBlock??null)
   const [query,setQuery]=useState(''), [sort,setSort]=useState('rank'), [raw,setRaw]=useState(false)
+  const [checking,setChecking]=useState(null)
   const [source,setSource]=useState(originDocument||null),[showOutline,setOutline]=useState(0)
   const libraryName=data.scope==='general'?'通用知识库':'本案知识库'
   const [screen,setScreen]=useState(null),[graph,setGraph]=useState(false),[depth,setDepth]=useState(0)
@@ -131,8 +132,30 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   }
   /** @type {React.CSSProperties & {'--reading-size': string}} */
   const theme={'--reading-size':appearance.font+'px'}
-  function modal(type,info){setScreen({type,...info})}
-  const close=()=>setScreen(null)
+  // These screens (including full-text search) can open entirely from the
+  // local manifest. Check the same page before disclosing it, even between polls.
+  const opening=useRef(0)
+  async function modal(type,info){
+    const request=++opening.current
+    if(!await b.check?.()||request!==opening.current)return
+    if(type==='edit'){
+      const owner=book.byId.get(info.value.id)
+      if(owner)select(owner)
+      setGraph(false);setMulti([])
+    }
+    setScreen({type,...info})
+  }
+  const close=()=>{opening.current++;setScreen(null)}
+  async function checkSearch({target}){
+    if(!(target instanceof HTMLInputElement&&target.matches('[type=search],[role=combobox]')))return
+    // Keep the input mounted for typing and IME. Only the latest check can
+    // disclose matches, including when the palette was open before takeover.
+    const request=b.check?.()
+    if(!request||target!==searchRef.current&&!['command','search'].includes(versionMode))return
+    setChecking({request,list:target===searchRef.current})
+    await request
+    setChecking(current=>current?.request===request?null:current)
+  }
   const fail=e=>say(e.message||'操作失败，原版本保留。','error')
   const apiCall=(path,data)=>run(path,data).catch(fail)
   function organize(action, options={}){
@@ -258,10 +281,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     if(draft&&value!==draft){modal('resume',{value});return}
     if(!value.id&&value!==draft&&Array.from(value.content).length>24000)
       return say('这段原文超过单篇笔记的容量。请选取较短的文字，再记入笔记。','warning')
-    const owner=book.byId.get(value.id)
-    if(owner)select(owner)
-    setGraph(false);setMulti([])
-    const seeded=!owner&&value!==draft&&!!(value.title||value.content)
+    const seeded=!book.byId.has(value.id)&&value!==draft&&!!(value.title||value.content)
     modal('edit',{value,seeded,source:seeded?comparison:null})
   }
   function writeNote(text='',check=null){
@@ -272,6 +292,10 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     }
     edit(noteSeed(page,text,'',book))
   }
+  function editWiki(){
+    if(!page?.editable)return
+    edit({wiki:true,id:page.id,version:page.version,title:page.title,aliases:[],content:readable(page.content,book)})
+  }
   async function writeDraft(value){
     const stamp=++b.stamp
     lastStamp.current=stamp
@@ -281,8 +305,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   function attachQuote(block){
     edit(quotedNote(book,source,block),source)
   }
-  function findHere(){
+  async function findHere(){
     if(empty)return modal('search')
+    if(!await b.check?.())return
     if(graph||file){
       const box=self.current?.querySelector(graph?'.map-search input':'.paper .original input[type="search"]')
       if(box){box.focus();box.select();return}
@@ -320,7 +345,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   function cancel(){
     if(task.run)apiCall('cancel',{run:task.run})
   }
+  const writeLabel=page?.editable?'编辑提炼页':page?.manual?'编辑笔记':'新建关联笔记'
   const pageCommands=page?[
+      ...page.editable?[{name:writeLabel,icon:PencilLine,action:editWiki}]:[],
       {name:page.manual?'编辑笔记':'新建关联笔记',icon:PencilSimple,action:()=>writeNote()},
       {name:favorite?'取消收藏':'收藏当前条目',icon:Star,action:toggleStar,shortcut:'Ctrl D'},
       {name:desk.organized.includes(id)?'放回收件箱':'标记为已整理',icon:CheckCircle,action:()=>batch('organized',!desk.organized.includes(id),[id]),shortcut:'Ctrl E'},
@@ -347,7 +374,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   ]
   useEffect(()=>{
     function keys(e){
-      if(composing(e)||e.defaultPrevented||document.querySelector('dialog:modal')
+      if(self.current?.parentElement?.hidden||composing(e)||e.defaultPrevented||document.querySelector('dialog:modal')
         ||self.current?.getRootNode().querySelector('.library-menu:popover-open'))return
       if(e.key==='Escape'&&graph&&self.current?.querySelector('.map-search input')?.value)return
       const mod=e.ctrlKey||e.metaKey
@@ -392,6 +419,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
   }
   return <div className={'workspace theme-host'+(appearance.wide?' wide':'')+(graph?' mapping':'')} ref={self}
     style={theme}
+    aria-busy={!!checking} onInput={checkSearch}
     onDragEnter={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();dragDepth.current++;setDragging(!screen)}}}
     onDragOver={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();e.dataTransfer.dropEffect=screen?'none':'copy'}}}
     onDragLeave={()=>{if(--dragDepth.current<=0){dragDepth.current=0;setDragging(false)}}}
@@ -409,7 +437,7 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     </div>}
     {showList&&<div className="pane" style={{width:listW}}>
       <ListPane {...controller} sort={sort} setSort={setSort} selected={editing&&!screen.value.id?null:page} source={source} change={afterEdit(navigate)}
-        setQuery={setQuery} original={afterEdit(doc=>openFile(doc,true,query.trim()))} filtered={filtered} compact={appearance.compact} searchRef={searchRef}
+        setQuery={setQuery} original={afterEdit(doc=>openFile(doc,true,query.trim()))} filtered={checking?.list?[]:filtered} compact={appearance.compact} searchRef={searchRef}
         saveQuery={saveSearch} byFile={afterEdit(byFile)} add={add} create={editing?null:()=>edit(draft||noteSeed())}
         multi={multi} setMulti={setMulti} batch={editing?null:batch} toggleCompact={()=>changeReading({compact:!appearance.compact}).catch(fail)}/>
       <Splitter label="列表宽度" min={196} max={listMax} value={listW}
@@ -431,9 +459,9 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
         {page&&<>
           <IconButton icon={Star} active={favorite} className={favorite?'favorite':''} weight={favorite?'fill':'regular'}
             label={favorite?'取消收藏　Ctrl D':'收藏　Ctrl D'} onClick={toggleStar}/>
-          <button type="button" data-related="" className="paper-write" aria-label={page.manual?'编辑笔记':'新建关联笔记'} title={page.manual?'编辑这篇笔记':'新建关联笔记'} disabled={busy} onClick={()=>writeNote()}>
-            {page.manual?<PencilLine size={16} aria-hidden/>:<NotePencil size={17} aria-hidden/>}
-            <span>{page.manual?'编辑':'关联笔记'}</span></button>
+          <button type="button" data-related="" className="paper-write" aria-label={writeLabel} title={writeLabel} disabled={busy} onClick={page.editable?editWiki:()=>writeNote()}>
+            {page.manual||page.editable?<PencilLine size={16} aria-hidden/>:<NotePencil size={17} aria-hidden/>}
+            <span>{page.manual||page.editable?'编辑':'关联笔记'}</span></button>
           {raw&&<IconButton icon={KnowledgeBookIcon} label="返回阅读" active onClick={()=>setRaw(false)}/>}
           <PageMenu heading={title} commands={[
             ...pageCommands.map(c=>({label:c.name,icon:c.icon,key:c.shortcut,run:c.action,separator:c.separator})),
@@ -480,7 +508,8 @@ export function Workspace({data,b,api,name,run,task,say,recheck}){
     {busy&&!(editing&&task.action==='note')&&<Progress task={task} stop={stop}/>}
     {!busy&&data.embedding===false&&<ModelPending recheck={recheck}/>}
     {dragging&&<div className="drop"><FileArrowUp size={48} weight="duotone" aria-hidden/><b>松开以添加到当前知识库</b><span>确认模型后开始提炼</span></div>}
-    {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'} commands={commands} book={book} desk={desk} close={close}
+    {(versionMode==='command'||versionMode==='search')&&<Palette key={versionMode} searchOnly={versionMode==='search'}
+      commands={checking?[]:commands} book={checking?{pages:[],documents:[]}:book} desk={desk} close={close}
       choose={(p,term)=>{select(p);if(term&&(p.label+' '+p.summary).toLocaleLowerCase().includes(term.toLocaleLowerCase()))setFind({page:p,term})}}
       original={(doc,term)=>{setQuery('');openFile(doc,true,term)}}/>}
     {versionMode==='timeline'&&<Timeline data={data} run={run} close={close} busy={busy} draft={draft} api={api}/>}

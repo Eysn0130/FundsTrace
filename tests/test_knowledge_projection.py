@@ -5,7 +5,7 @@ import json
 import re
 
 import pytest
-from knowledge_fixtures import DRAFT, SECOND, edition
+from knowledge_fixtures import DRAFT, SECOND, document, edition, page
 
 from app import paths as app_paths
 from app.services.knowledge import evidence, library, materials, notes, offline, organize, paths, review, vault, wiki_links
@@ -86,6 +86,108 @@ def _reply(doc, chunk):
     body = (f'<chunk chunk_id="{chunk["id"]}" knowledge_id="{chunk["knowledge_id"]}" chunk_index="0">'
             f'<content>{chunk["content"]}</content></chunk>')
     return json.dumps([{"type": "text", "text": body}], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("value, held", [(100, False), (900, True), (901, True)])
+def test_amount_belongs_to_the_requested_contract_in_one_chunk(tmp_path, value, held):
+    source = "合同 AA-100，金额100元。\n合同 BB-200，金额900元。"
+    doc = document(tmp_path, 1, "合同.txt", source.encode())
+    claim = f"合同 AA-100 的金额为{value}元。"
+    answer, refs, blocked = evidence.verified_answer(
+        tmp_path, [doc], [_reply(doc, doc["chunks"][0])], "合同 AA-100 的金额是多少？", claim)
+    assert blocked is held
+    assert refs == [doc["id"]]
+    assert (claim == answer) is not held
+    assert review.ungrounded_claim(claim, source) is held
+
+
+@pytest.mark.parametrize("source, claim, held", [
+    ("AA-100 金额100元，BB-200 金额900元。", "AA-100 金额900元。", True),
+    ("AA-100 金额100元；BB-200 金额900元。", "AA-100 金额100元，BB-200 金额900元。", False),
+    ("AA-100 金额100元；BB-200 金额900元。", "AA-100 金额900元，BB-200 金额100元。", True),
+    ("AA-100 金额100元。\nAA-100 金额900元。", "AA-100 金额100元。", True),
+    ("AA-100 金额100元。\nAA-100 金额100.00元。", "AA-100 金额100元。", False),
+    ("AA-100 金额100美元。", "AA-100 金额100元。", True),
+    ("AA-100 金额100元。", "AA-100 金额100美元。", True),
+    ("AA-100 金额100美元。", "AA-100 金额为 USD 100。", False),
+    ("AA-100 金额100美元。\nAA-100 金额100元。", "AA-100 金额100元。", True),
+    ("AA-100 金额-100元。", "AA-100 金额100元。", True),
+    ("AA-100 金额9999999999999999.98元。", "AA-100 金额9999999999999999.99元。", True),
+    ("AA-100 金额1.25万元。", "AA-100 金额为人民币12,500.00元。", False),
+    ("AA-100 金额100元，已退款20元。", "AA-100 已退款100元。", True),
+    ("AA-100 金额100元，已退款20元。", "AA-100 已退款20元。", False),
+    ("AA-100 金额100元，已退款20元。", "AA-100 金额100元。", False),
+    ("AA-100 金额100元，已退款20元。", "AA-100 金额20元。", True),
+    ("AA-100 金额100元，BB-200 已到账。", "AA-100 的100元已到账。", True),
+    ("AA-100 金额100元，BB-200 已到账。", "AA-100 金额100元，已到账。", True),
+    ("AA-100 金额100元，已到账。", "AA-100 金额100元，已到账。", False),
+    ("AA-100 金额100元。", "AA-100 已支付100元。", True),
+    ("AA-100 金额100元？", "AA-100 金额100元。", True),
+    ("AA-100 金额100元（待核）。", "AA-100 金额100元。", True),
+    ("AA-100 申请退款100元，已到账20元。", "AA-100 已到账100元。", True),
+    ("AA-100 尚未到账100元。", "AA-100 已到账100元。", True),
+    ("AA-100 金额100元。\nBB-200 已到账100元。", "AA-100 已到账100元。", True),
+    ("AA-100 金额待核。\nBB-200 金额900元。", "AA-100 金额900元。", True),
+])
+def test_claim_needs_a_consistent_identifier_relation_currency_and_amount(tmp_path, source, claim, held):
+    doc = document(tmp_path, 1, "登记.txt", source.encode())
+    question = "AA-100 与 BB-200 金额？" if "BB-200" in claim else "AA-100 金额？"
+    _, _, blocked = evidence.verified_answer(tmp_path, [doc], [_reply(doc, doc["chunks"][0])], question, claim)
+    assert blocked is held
+    assert review.ungrounded_claim(claim, source) is held
+
+
+def test_an_implicit_subject_cannot_borrow_another_contract_amount(tmp_path):
+    doc = document(tmp_path, 1, "合同.txt", "AA-100 金额100元。\nBB-200 金额900元。".encode())
+    proof = [_reply(doc, doc["chunks"][0])]
+    for reply, held in [("100元。", False), ("900元。", True), ("BB-200 金额900元。", True)]:
+        assert evidence.verified_answer(tmp_path, [doc], proof, "AA-100 金额？", reply)[2] is held
+
+
+def test_answer_must_match_the_original_in_the_retrieved_section(tmp_path):
+    source = "AA-100 金额100元。\n" + "合成占位。\n" * 800 + "BB-200 金额900元。"
+    doc = document(tmp_path, 1, "分片.txt", source.encode())
+    first, last = doc["chunks"][0], doc["chunks"][-1]
+    assert first["knowledge_id"] != last["knowledge_id"]
+    question, claim = "BB-200 金额？", "BB-200 金额900元。"
+    proof = [_reply(doc, last)]
+    assert not evidence.verified_answer(tmp_path, [doc], proof, question, claim)[2]
+    locations = evidence.source_positions(evidence.matched_chunks([doc], proof), question)
+    block, start, end = locations[doc["id"]]
+    assert doc["locations"][block]["text"][start:end] == "BB-200"
+    wrong = _reply(doc, {**last, "knowledge_id": first["knowledge_id"]})
+    assert not evidence.matched_chunks([doc], [wrong])
+    # A view and reply can agree with one another while describing the wrong physical section.
+    last["content"] = first["content"]
+    assert evidence.verified_answer(tmp_path, [doc], [_reply(doc, last)], "AA-100 金额？", "AA-100 金额100元。")[2]
+
+
+def test_conflict_outside_the_retrieved_chunk_stays_unresolved(tmp_path):
+    source = "AA-100 金额100元。\nAA-100 金额900元。"
+    doc = document(tmp_path, 1, "异议.txt", source.encode())
+    doc["chunks"][0]["content"] = source.splitlines()[0]
+    assert evidence.verified_answer(tmp_path, [doc], [_reply(doc, doc["chunks"][0])],
+                                    "AA-100 金额？", "AA-100 金额100元。")[2]
+
+
+def test_wrong_contract_amount_stays_an_excerpt_even_after_review(workspace, assets):
+    root, _ = workspace
+    text = "AA-100 金额100元。\nBB-200 金额900元。"
+    doc = document(root / HEAD, 3, "合同.txt", text.encode())
+    wrong = "AA-100 金额900元。"
+    generated = page("p", "contract", "合同", "summary", wrong, [doc["id"]], [doc["chunks"][0]["id"]])
+    view = {"documents": [doc], "pages": [generated]}
+    projected = review.project(view, root / HEAD)
+    assert projected["pages"][0]["pending"] and projected["pages"][0]["risk"] == "amount"
+    view["resolutions"] = projected["_decision_keys"]
+    reviewed = review.project(view, root / HEAD)
+    claim = reviewed["pages"][0]
+    assert claim["reviewed"] and claim["draft"] == wrong and text in claim["content"]
+    folder = vault.export(root, 1, reviewed)
+    output = "\n".join(p.read_text("utf8") for p in folder.glob("*.md"))
+    assert wrong not in output and "AA-100 金额100元" in output
+    reader = offline.export(root, library.state(root), reviewed, {}).read_text("utf8")
+    assert wrong not in reader and "AA-100 金额100元" in reader
 
 
 def test_verified_answer_only_passes_claims_found_in_retrieved_originals(workspace):

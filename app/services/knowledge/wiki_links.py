@@ -8,10 +8,17 @@ from .engine import NO_WINDOW, clean_env
 _PATTERN = re.compile(r"\[\[([^\[\]\r\n]+)\]\]")
 
 
-def links(text):
+def links(text, *, allow_helper=True):
     matches = list(_PATTERN.finditer(text))
-    if not matches or not any(x in text for x in ("\x60", "~~~", "\t", "    ", "\\[[")):
+    # Code after the final link (e.g. an exported digest) cannot enclose it.
+    # Parse the full input if a fence could precede a candidate.
+    if not matches:
         return matches
+    prefix = text[:matches[-1].end()] if allow_helper else text
+    if not any(x in prefix for x in ("\x60", "~~~", "\t", "    ", "\\[[")):
+        return matches
+    if not allow_helper:
+        raise ValueError("Code-aware link parsing requires the reader")
     # Lezer is already pinned by CodeMirror. Ask for flags in match order,
     # avoiding UTF-16/code point offset disagreements for non-BMP text.
     scratch = paths.knowledge_root() / "scratch"
@@ -25,9 +32,9 @@ def links(text):
     return [m for m, flag in zip(matches, mask) if flag == ord("1")]
 
 
-def rewrite(text, replace):
+def rewrite(text, replace, *, allow_helper=True):
     parts, cursor = [], 0
-    for match in links(text):
+    for match in links(text, allow_helper=allow_helper):
         parts.extend((text[cursor:match.start()], replace(match)))
         cursor = match.end()
     return "".join([*parts, text[cursor:]])

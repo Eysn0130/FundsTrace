@@ -26,7 +26,7 @@ def projection(edition, view, sources, *, previews=False, tags=None):
         raise ValueError("Cannot export the engine snapshot")
     pages = [{k:p[k] for k in ("id","page_type","title","version","content","slug","out_links","in_links",
                                "source_refs","created_at","updated_at","masked","pending","navigation","manual",
-                               "part","excerpt","risk","reviewed","anchors","slices") if k in p}
+                               "part","excerpt","risk","reviewed","anchors","slices","edited") if k in p}
              for p in view["pages"]]
     for row in pages:
         if row.get("manual"):
