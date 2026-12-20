@@ -161,11 +161,29 @@ test('the persisted normal-bounds read uses the already bound preference snapsho
   const directory = path.join(path.sep, 'synthetic-owned-user');
   const read = vm.runInNewContext(`(${callback})`, { path, readWindowState,
     presentationPreferences:{file:path.join(directory,'preferences.json')},
-    rememberedPresentation:{bounds:normal},
+    scale:1, initial:{electronWindow:{...normal,width:normal.width-20}}, rememberedPresentation:{bounds:normal},
     readPresentationPreferences:async actualDirectory => {
       assert.equal(actualDirectory,directory);
       return {saved:{fund_window_state:saved(normal,false)}};
     },
   });
   assert.deepEqual(await read(), {bounds:normal,maximized:false});
+});
+
+test('a two-pixel native resize cannot freeze the preceding saved height', async () => {
+  const prefix = 'const savedNormal = await until(';
+  const start = appSource.indexOf(prefix), end = appSource.indexOf('},5000);', start);
+  assert.ok(start >= 0 && end > start);
+  const callback = appSource.slice(start + prefix.length, end + 1);
+  const initial = {electronWindow:{x:0,y:1,width:1024,height:725}};
+  const bounds = {x:0,y:0,width:1024,height:727};
+  let stored = {...bounds,height:725};
+  const read = vm.runInNewContext(`(${callback})`, {path,readWindowState,scale:1,initial,
+    presentationPreferences:{file:path.join(path.sep,'synthetic-owned-user','preferences.json')},
+    rememberedPresentation:{bounds},
+    readPresentationPreferences:async () => ({saved:{fund_window_state:saved(stored,false)}}),
+  });
+  assert.equal(await read(),false);
+  stored = bounds;
+  assert.deepEqual(await read(),{bounds,maximized:false});
 });
