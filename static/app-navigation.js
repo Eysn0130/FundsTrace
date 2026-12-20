@@ -8,6 +8,7 @@
   const frame = document.querySelector('#casesFrame'), graphPage = document.querySelector('#graphPage');
   let page = 'home', surface = 'cases', loaded = false, busyOwner = null, pendingImportOpen = null;
   const feedbackInstances = { workspace: null, analysis: null };
+  const navigationSources = { workspace: null, analysis: null };
   const feedbackModals = { workspace: false, analysis: false };
   let workbenchOpen = true, panelImports = null;
   function closePanelImports() {
@@ -282,6 +283,7 @@
   window.addEventListener('funds:account-state', syncOperationFeedback);
   window.addEventListener('pagehide', () => {
     workbenchOpen = false; closePanelImports();
+    if (busyOwner?.source) busyOwner = null;
     feedbackObserver?.dispose();
   });
   window.addEventListener('pageshow', event => { if (event.persisted) workbenchOpen = true; });
@@ -289,6 +291,8 @@
     if (key === 'workspace') closePanelImports();
     if (feedbackInstances[key]) feedbackObserver?.detachSource?.(key + ':' + feedbackInstances[key]);
     feedbackInstances[key] = null;
+    if (busyOwner?.source && busyOwner.source === navigationSources[key]) busyOwner = null;
+    navigationSources[key] = null;
   }
   for (const [key, target] of [['workspace', frame], ['analysis', analysisFrame]]) target.addEventListener('load', () => {
     detachFeedbackInstance(key); feedbackModals[key] = false; applyFeedbackModal();
@@ -337,8 +341,14 @@
     if (message.type==='ready') {
       const key = fromAnalysis ? 'analysis' : 'workspace';
       if (typeof message.instanceId === 'string' && /^[a-zA-Z0-9-]{12,80}$/.test(message.instanceId)) {
-        if (feedbackInstances[key] && feedbackInstances[key] !== message.instanceId) detachFeedbackInstance(key);
+        const sender = fromAnalysis ? analysisFrame : frame;
+        const child = sender.contentDocument;
+        const prior = navigationSources[key];
+        if (prior && (prior.id !== message.instanceId || prior.child !== child || prior.window !== event.source)) {
+          detachFeedbackInstance(key);
+        }
         feedbackInstances[key] = message.instanceId;
+        navigationSources[key] ??= { id: message.instanceId, window: event.source, child };
       }
       if(fromAnalysis) analysisLoaded=true; else loaded=true;
       sync(); flushImportOpen();
@@ -349,7 +359,19 @@
       return;
     }
     if (message.type!=='request' || typeof message.requestId!=='string' || message.requestId.length>160 || handled.has(message.requestId)) return;
-    const owner = {};
+    // A WindowProxy survives reload. Pin the handshake and its document,
+    // not whichever frame happens to be current when an await finishes.
+    const switching = message.action === 'select-case' || message.action === 'open-canvas';
+    const key = fromAnalysis ? 'analysis' : 'workspace', sender = fromAnalysis ? analysisFrame : frame;
+    const source = switching ? navigationSources[key] : null;
+    const sameSource = () => workbenchOpen && !window.closed && source && source === navigationSources[key]
+      && source.window === sender.contentWindow && !source.window.closed
+      && source.child !== null && source.child === sender.contentDocument;
+    if (switching && (!sameSource() || (message.instanceId !== undefined && message.instanceId !== source.id))) return;
+    const owner = { source };
+    const original = switching && caseContext();
+    const ownsNavigation = () => busyOwner === owner && sameSource();
+    const canSwitch = () => ownsNavigation() && isCurrentCase(original);
     const release = () => {
       if (busyOwner !== owner) return;
       busyOwner = null; sync();
@@ -360,6 +382,7 @@
       busyOwner = owner; sync();
     };
     const reply = (ok,error,details={}) => {
+      if (switching && (!sameSource() || (ok && busyOwner !== owner))) return;
       release();
       event.source?.postMessage({channel,version,type:'result',requestId:message.requestId,ok,...(error?{error}:{}),...details},location.origin);
     };
@@ -370,17 +393,10 @@
     if (handled.size > 2048) handled.delete(handled.values().next().value);
     if (busyOwner) { reply(false,'正在切换案件，请稍后操作'); return; }
     try {
-      if (message.action==='select-case' || message.action==='open-canvas') {
+      if (switching) {
         acquire();
         const startup = state.firstScreen?.startup;
-        if (startup) {
-          // Keep the request with its original frame while the host finishes opening.
-          const binding = caseContext(), sender = fromAnalysis ? analysisFrame : frame;
-          const child = sender.contentDocument;
-          if (!await startup || !isCurrentCase(binding) || !workbenchOpen || !child || child !== sender.contentDocument) {
-            throw new Error('工作台未就绪或已切换，请重新操作');
-          }
-        }
+        if (startup && (!await startup || !canSwitch())) throw new Error('工作台未就绪或已切换，请重新操作');
       }
       if (message.action==='source-copy') {
         const native=window.FundsDesktopSources, binding=caseContext(), payload=message.payload;
@@ -397,13 +413,12 @@
         } finally {sourceCopyRequests.delete(message.requestId);}
       } else if (message.action==='select-case') {
         if (typeof message.payload.caseId!=='string') throw new Error('案件标识无效');
-        const binding = caseContext();
-        const rows = await refreshManagedCases();
-        if (!isCurrentCase(binding)) throw new Error('案件已变化，请重新操作');
+        const rows = await refreshManagedCases(canSwitch);
+        if (!canSwitch()) throw new Error('案件已变化，请重新操作');
         const target = rows.find(item=>String(item.id)===message.payload.caseId);
         if (!target) throw new Error('案件已不存在，请刷新案件列表');
-        if (!await openManagedCase(target.id,binding)) throw new Error('当前操作未完成，请处理后再切换');
-        sync(); reply(true);
+        if (!await openManagedCase(target.id, original, { canSwitch })) throw new Error('当前操作未完成，请处理后再切换');
+        reply(true);
       } else if (message.action==='import-acquire') {
         const binding = caseContext();
         const reason = importBlocker(binding); if (reason) throw new Error(reason);
@@ -430,18 +445,19 @@
         });
         await refreshCanvasList(state.canvasId);reply(true,null,{result});
       } else if (message.action==='open-canvas') {
-        const binding=caseContext(), canvasId=message.payload.canvasId;
+        const binding=original, canvasId=message.payload.canvasId;
         const reason=accountReason(binding); if(reason || window.FundsCanvasActions?.blocked()) throw new Error(reason || '画布操作尚未确认，请先核对');
         if(typeof canvasId!=='string' || !/^[1-9]\d*$/.test(canvasId)) throw new Error('画布标识无效');
-        if(window.FundsAccountActions?.blocked(caseContext()) || !await window.FundsImportWorkflow.canWrite(caseContext())) throw new Error('当前写入尚未完成，请先核对');
-        if(!isCurrentCase(binding) || accountReason(binding) || window.FundsCanvasActions?.blocked()) throw new Error('案件或画布已变化，请重新打开');
-        show('home'); await loadCanvas(canvasId);
+        if(window.FundsAccountActions?.blocked(binding) || !await window.FundsImportWorkflow.canWrite(binding)) throw new Error('当前写入尚未完成，请先核对');
+        if(!canSwitch() || accountReason(binding) || window.FundsCanvasActions?.blocked()) throw new Error('案件或画布已变化，请重新打开');
+        await loadCanvas(canvasId, { canSwitch, beforeActivate: () => show('home') });
         const target=caseContext();
-        if(!isCurrentCase(binding,false) || String(target.caseId)!==String(binding.caseId) || String(target.canvasId)!==canvasId) throw new Error('画布已变化，请重新打开');
+        if(!ownsNavigation() || !isCurrentCase(binding,false) || target.canvasGeneration !== binding.canvasGeneration + 1 || String(target.canvasId)!==canvasId) throw new Error('画布已变化，请重新打开');
         await refreshCanvasList(target.canvasId);
-        if(!isCurrentCase(target)) throw new Error('画布已变化，请重新打开');
+        if(!ownsNavigation() || !isCurrentCase(target)) throw new Error('画布已变化，请重新打开');
         const flowId=message.payload.flowId;
         if(typeof flowId==='string' && /^[1-9]\d*$/.test(flowId)) { pendingFocusEdge=flowId; requestedCanvasId=state.canvasId; pendingGraphContext={...caseContext(),ready:false}; await applyPendingFocusEdge(); }
+        if (!isCurrentCase(target)) throw new Error('画布已变化，请重新打开');
         reply(true);
       } else if (message.action==='open-graph') { show('home'); reply(true); }
       else if (message.action==='account-action') {

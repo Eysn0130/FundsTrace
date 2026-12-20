@@ -3776,10 +3776,16 @@ async function readCanvasSnapshot(context) {
   return saved.snapshot;
 }
 
-async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = {}) {
+async function loadCanvas(id, { tableQuery = 'binding', openingCase = false, canSwitch, beforeActivate } = {}) {
   const context = caseContext();
-  if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
-  if (!isCurrentCase(context)) return;
+  // A different action may reach the same destination while this one waits.
+  // Tell the embedded caller it lost ownership before it can claim that canvas.
+  const current = () => {
+    if (canSwitch && !canSwitch()) throw new Error('画布已变化，请重新打开');
+    return isCurrentCase(context);
+  };
+  const approved = !hasNodeDrafts() || await leaveNodeDrafts();
+  if (!current() || !approved) return;
   let activated;
   if (tableQuery === 'caller') {
     // Startup already resolved the case's requested or scoped canvas.
@@ -3796,8 +3802,10 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
     // An embedded jump must verify its destination before leaving the
     // current canvas. Its caller updates the selector only after success.
     const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
-    if (!isCurrentCase(context)) return;
+    if (!current()) return;
     if (String(r.id) !== String(id)) throw new Error('返回的画布与请求不一致');
+    beforeActivate?.();
+    if (!current()) return;
     activateCanvas(r.id, { openingCase });
     activated = caseContext();
     state.canvasName = r.name;
@@ -9591,10 +9599,10 @@ async function caseRequest(path, options = {}, binary = false) {
 }
 
 let managedCaseListRequest = 0;
-async function refreshManagedCases() {
+async function refreshManagedCases(canSwitch) {
   const request = ++managedCaseListRequest;
   const cases = await caseRequest('/api/cases');
-  if (request !== managedCaseListRequest) return cases;
+  if (request !== managedCaseListRequest || (canSwitch && !canSwitch())) return cases;
   state.cases = cases;
   const sel = $('#caseSelect');
   sel.innerHTML = cases.map(item => `<option value="${item.id}">${esc(item.name)}</option>`).join('');
@@ -9605,20 +9613,25 @@ async function refreshManagedCases() {
 }
 
 async function openManagedCase(id, context, options = {}) {
-  if (!isCurrentCase(context)) return false;
+  const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
+  if (!current()) return false;
   const startup = state.firstScreen?.startup;
-  if (startup && (!await startup || !isCurrentCase(context))) return false;
-  if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) { toast('流水导入尚未结束，请先在案件与导入核对', 'err'); return false; }
+  if (startup && (!await startup || !current())) return false;
+  if (window.FundsImportWorkflow) {
+    const allowed = await window.FundsImportWorkflow.canWrite(context);
+    if (!current()) return false;
+    if (!allowed) { toast('流水导入尚未结束，请先在案件与导入核对', 'err'); return false; }
+  }
   if (window.FundsAccountActions?.blocked(context)) { toast('账户操作尚未确认，请先在账户与身份页面核对', 'err'); return false; }
   if (window.FundsDataToolsActions?.blocked(context)) { toast('本案件资料更新尚未确认，请先完成数据工具中的操作', 'err'); return false; }
   if (window.FundsMainAccountsActions?.blocked(context)) { toast('主账号标记尚未确认，请先在主账号管理中核对', 'err'); return false; }
   if (!options.discardApproved && hasNodeDrafts() && !await leaveNodeDrafts()) return false;
-  if (!isCurrentCase(context)) return false;
+  if (!current()) return false;
   if ([...accountDataWrites].some(write => String(write.caseId) === String(context.caseId)) || nodeWrites.size || pcState.binding || window.FundsCanvasEditor?.history?.status?.().busy) { toast('当前编辑正在保存，请稍后切换案件', 'err'); return false; }
   if (window.FundsCanvasActions?.blocked()) { toast('画布操作尚未确认，请先在画布管理中核对', 'err'); return false; }
   if (String(id) === String(state.caseId)) return true;
   if (window.FundsAgentOutputs?.confirmFileClose && !await window.FundsAgentOutputs.confirmFileClose()) return false;
-  if (!isCurrentCase(context)) return false;
+  if (!current()) return false;
   selectCase(id);
   if (options.discardApproved && !state.cases.some(item => String(item.id) === String(context.caseId))) window.FundsWorkspaceSession?.removeCase(context.caseId);
   const opened = caseContext();
