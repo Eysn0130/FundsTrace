@@ -500,3 +500,31 @@ def test_remembered_direction_is_checked_against_the_new_original(client, make_c
     assert attempts(other)["c3"] == ("undecided", "answer_shape_mismatch")
     assert any(asked_column(text) == "C3" for _, text in seen)
     assert "direction" not in later["mapping"]
+
+
+def test_stale_ready_history_cannot_undo_another_windows_confirmation(client, make_case, models):
+    case = make_case()
+    view, decision = ready(client, case, models[1])
+    url = f"/api/v1/cases/{case}/imports"
+    memory = "/api/v1/import-column-memory"
+
+    def history():
+        [item] = client.get(url).raise_for_status().json()["items"]
+        return item["request"] or item
+
+    first = history()
+    second = repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": True}]).raise_for_status().json()
+    assert import_queue.settle(client.app, 10)
+    assert second["table_summary"]["accepted"] == 3 and direction_evidence(second) == [(3, "manual_override")]
+    before = client.get(memory).raise_for_status().json()["entries"]
+    assert [(row["field"], row["column"]) for row in before] == [("direction", 3)]
+    body = {key: first[key] for key in ("mode", "mapping", "ready_revision") if key in first}
+    stale = client.post(f"{url}/{view['import_id']}/preview", json=body)
+    after = client.get(memory).raise_for_status().json()["entries"]
+    assert (stale.status_code, after == before, first.get("ready_revision")) == (
+        409, True, view["ready_evidence"]["revision"])
+    assert history()["ready_revision"] == second["ready_evidence"]["revision"]
+    assert history()["mapping"] == second["mapping"]
+    assert staged(client, case, second).raise_for_status().json()["decisions"][0]["status"] == "frozen"
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0

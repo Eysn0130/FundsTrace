@@ -569,3 +569,69 @@ def test_history_never_attaches_an_ambiguous_short_location_to_a_different_revis
     monkeypatch.setattr(import_queue, "_skipped", {})
     reply = staged(client, case, first).raise_for_status().json()
     assert reply["planned"] and not reply["questions"] and not reply["pending"]
+
+
+def test_withdrawn_original_invalidates_open_replacement(client, make_case, models):
+    from test_ordinary_role_headers import _commit, _query_ledger, lines
+
+    cid = make_case()
+    head, rows = _query_ledger("姓名(查询条件)")
+    view = preview(client, cid, lines(head, *rows))
+    old = view["import_id"]
+    result = _commit(client, cid, view)["result"]
+    assert result["ok"] == 2
+    base = f"/api/v1/cases/{cid}"
+    fresh = client.post(f"{base}/imports/{old}/column-decisions/apply", json={
+        "manual_review": True, "preview_only": True, "ready_revision": view["ready_evidence"]["revision"]
+    }).raise_for_status().json()["preview"]
+    assert import_queue.settle(client.app, 10)
+    assert staged(client, cid, fresh).status_code == 200
+    url = f"{base}/imports/{fresh['import_id']}"
+    revision = fresh["ready_evidence"]["revision"]
+    client.delete(f"{base}/sources/{old}/operation",
+                  params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+    before = len(models[0])
+    read = staged(client, cid, fresh)
+    ask = client.post(url + "/column-decisions", json={
+        "revision": revision, "member_path": "table.csv", "header_row": 1, "field": "C1"})
+    changed = repreview(client, cid, fresh, mapping={**fresh["mapping"], "self_name": head[0]})
+    assert import_queue.settle(client.app, 10)
+    assert (read.status_code, ask.status_code, changed.status_code, len(models[0]) - before) == (409, 409, 409, 0)
+    assert client.get(f"{base}/imports/{old}").json()["withdrawn"]
+    assert not active_sources(cid) and client.get(base + "/flows").json()["total"] == 0
+
+
+def test_withdrawal_revokes_the_original_retryable_cell_and_commit(client, make_case, models, monkeypatch):
+    from app.services.decisions import import_columns
+    case = make_case()
+    old, _ = imported_with_a_late_answer(client, case, models[1])
+    base = f"/api/v1/cases/{case}"
+    original = f"{base}/imports/{old['import_id']}"
+    batch = client.get(original).json()["result"]["batch_id"]
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic column failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(import_columns, "answer", fail)
+        fresh = client.post(original + "/column-decisions/apply", json={
+            "manual_review": True, "preview_only": True, "ready_revision": old["ready_evidence"]["revision"]
+        }).raise_for_status().json()["preview"]
+        assert import_queue.settle(client.app, 10)
+    [cell] = [q for q in staged(client, case, fresh).json()["questions"] if q["field"] == "C3"]
+    assert cell["state"] == "undecided" and cell["reason"] == "decision_error"
+    untouched = preview(client, case, OPEN_DIRECTION, "independent.csv")
+    assert import_queue.settle(client.app, 10)
+    client.delete(f"{base}/sources/{old['import_id']}/operation", params={"expected_batch_id": batch}).raise_for_status()
+    before = len(models[0])
+    url = f"{base}/imports/{fresh['import_id']}"
+    revision = fresh["ready_evidence"]["revision"]
+    ask = client.post(url + "/column-decisions", json={"revision": revision, "member_path": cell["member_path"],
+                                                        "header_row": cell["header_row"], "field": cell["field"]})
+    assert ask.status_code == 409
+    body = {"mode": fresh["mode"], "mapping": fresh["mapping"]}
+    assert client.post(url + "/preview", json=body).status_code == 409
+    assert client.post(url + "/commit", json={**body, "ready_revision": revision}).status_code == 409
+    assert import_queue.settle(client.app, 10) and len(models[0]) == before
+    assert staged(client, case, untouched).status_code == 200
+    assert client.get(base + "/flows").json()["total"] == 0

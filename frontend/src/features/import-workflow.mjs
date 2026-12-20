@@ -19,6 +19,7 @@ export function folderBatches(files) {
 // readable on the imported revision, but can never trigger a second write.
 const COLUMN_WAIT_MS = 30_000;
 const readyRevision = preview => preview?.ready_evidence?.revision ?? preview?.layout_review?.revision;
+const obsolete = failure => ['reread_source_changed', 'ready_evidence_stale', 'ready_evidence_unavailable'].includes(failure?.code);
 const revisionFor = item => readyRevision(item.preview) ?? item.resume?.request?.ready_revision;
 const clearedColumns = { columnDecisions: undefined, columnQuestions: undefined, columnsPending: 0,
   columnError: '', checkedColumns: [], autoHeld: false, autoSubmit: false };
@@ -32,9 +33,16 @@ export function hasFixedPdfLayout(preview) {
 // the bound source and verifies the decision before it changes the mapping.
 function verifiedSummary(row) {
   return row?.field === 'summary' && row.basis === 'model_header_choice' && row.admission === 'auto'
-    && row.gate?.material_version === 'import-column-use-v3' && row.agreement?.admitted === true
+    && row.gate?.material_version === 'import-column-use-v5' && row.agreement?.admitted === true
+    && row.gate.threshold_basis === 'summary_column_holdout' && /^[0-9a-f]{64}$/.test(row.gate.measurement_sha256)
     && row.proof?.kind === 'summary_column_agreement' && row.proof.version === 'summary-column-v3';
 }
+// Undo belongs to an existing frozen receipt, independent of today's admission gate.
+export function canWithdrawColumn(row) {
+  return row?.status === 'frozen' && (row.proof?.kind === 'three_vote_agreement'
+    || row.field === 'summary' && row.proof?.kind === 'summary_column_agreement');
+}
+
 export function createImportWorkflow(options) {
   const lifetime = new AbortController(), listeners = new Set();
   const receiptChecks = new WeakMap(), columnWatches = new WeakMap();
@@ -94,6 +102,11 @@ export function createImportWorkflow(options) {
       void watchColumns(item);
     }
   }
+  function retirePreview(item) {
+    columnWatches.delete(item);
+    update(item, { ...clearedColumns, phase: 'failed', preview: null, resume: null, replacement: undefined,
+      mapping: {}, dirty: false, referenceReview: undefined, error: '原批次或预览已变化，请刷新导入记录后重新核对。' });
+  }
   async function watchColumns(item, retry) {
     const revision = revisionFor(item), importId = item.importId;
     if (!options.client.columnDecisions || !revision || options.surface === 'legacy') return;
@@ -129,9 +142,10 @@ export function createImportWorkflow(options) {
         // first read is not evidence that every planned question has finished.
         const planned = new Set(questions.map(cell => cell.position));
         for (const row of decisions) if (row.status === 'suggested') planned.add(row.position);
-        const unplanned = !response.planned && !expired && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
-        const waitingForPlan = item.phase === 'done' && response.planned === false
-          || !expired && item.preview?.column_review_positions && !response.planned;
+        const unplanned = !response.planned && response.questions ? Math.max(0, (item.preview?.column_questions ?? 0) - planned.size) : 0;
+        // The submission deadline releases only the original rule result.
+        // Keep this single read-only observer across commit, but never poll a missing plan forever.
+        const waitingForPlan = response.planned === false && performance.now() < deadline + COLUMN_WAIT_MS;
         const pending = unplanned + (questions.length
           ? questions.filter(cell => cell.state === 'deciding').length : response.pending ?? 0);
         const [row] = decisions;
@@ -147,15 +161,20 @@ export function createImportWorkflow(options) {
           if (!pending && response.pending === 0 && questions.some(cell =>
             cell.position === row.position && cell.state === 'decided')) watch.summary = row.position;
           else if (!pending) item.autoHeld = false;
-        } else if (suggested || watch.awaitingSummary) item.autoHeld = item.autoSubmit = false;
+        } else if (suggested || watch.awaitingSummary) item.autoHeld = false;
         else if (item.autoHeld && (!pending || expired)) { item.autoHeld = false; item.autoSubmit = true; }
         const checkedColumns = item.checkedColumns?.filter(id => decisions.some(row => row.position === id && row.status === 'suggested'));
-        update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions, columnsPending: pending, columnError: '' });
+        const unpublished = response.planned === false && !waitingForPlan;
+        update(item, { checkedColumns, columnQuestions: questions, columnDecisions: decisions,
+          columnsPending: unpublished ? 0 : pending, columnError: unpublished ? '字段进度尚未返回，请稍后从导入记录查看。' : '' });
         if (item.autoSubmit || watch.summary) void drain();
-        if (!pending && !waitingForPlan) return;
+        if (unpublished || !pending && !waitingForPlan) return;
       }
     } catch (failure) {
       if (!valid()) return;
+      if (obsolete(failure) && item.phase === 'ready') return retirePreview(item);
+      // A column read must not settle an in-flight write. Keep the historical receipt.
+      if (obsolete(failure) && item.phase === 'done') item.job = { ...item.job, source_available: false };
       update(item, { ...clearedColumns, columnError: failure.message || '映射建议暂时无法读取，请重新打开导入记录。' });
     }
   }
@@ -240,7 +259,7 @@ export function createImportWorkflow(options) {
         if (job.stage === 'done') {
           if (!job.result || job.result.ok == null) throw new Error('导入完成回执不完整，请重新查询原任务。');
           if (!item.notified) dataVersion++;
-          if (job.withdrawn || job.source_available === false) {
+          if (job.withdrawn || job.source_available === false || job.result.source_id && job.result.source_id !== item.importId) {
             columnWatches.delete(item);
             Object.assign(item, clearedColumns);
           }
@@ -277,7 +296,10 @@ export function createImportWorkflow(options) {
       if (result.case_id !== options.target.caseId || result.import_id !== item.importId) throw new Error('导入确认与当前案件不一致。');
       await poll(item, token, false, pollSignal);
     } catch (failure) {
-      if (current(item, token)) { update(item, { phase: 'unknown', error: failure.message }); task(item); }
+      if (!current(item, token)) return;
+      if (obsolete(failure)) retirePreview(item);
+      else update(item, { phase: 'unknown', error: failure.message });
+      task(item);
     }
   }
   async function followImport(item, token, submitting = false) {
@@ -390,14 +412,15 @@ export function createImportWorkflow(options) {
   }
   async function repreview(id, choices) {
     const item = items.find(row => row.id === id);
-    if (!item || !alive() || running || withdrawing || items.some(active) || item.phase === 'unknown' || item.phase === 'done') return;
+    if (!item || !alive() || running || withdrawing || items.some(active) || !['ready', 'failed'].includes(item.phase)
+        || !item.preview && !item.resume?.source_available) return;
     await refreshPreview(item, choices);
     await drain();
   }
   async function refreshPreview(item, choices) {
     const token = ++item.request;
-    const revision = item.phase === 'ready' ? item.preview?.ready_evidence?.revision
-      ?? (item.resume?.replaces_source_id ? item.resume.request?.ready_revision : undefined) : undefined;
+    const revision = item.preview ? (item.phase === 'ready' ? readyRevision(item.preview) : undefined)
+      : item.resume?.stage === 'ready' ? item.resume.request?.ready_revision : undefined;
     item.timed = true; item.processingMs = 0; item.clockStart = null;
     columnWatches.delete(item);
     update(item, { phase: 'previewing', error: '', job: null, dirty: true, rowsRead: undefined, previewNote: undefined,
@@ -417,7 +440,11 @@ export function createImportWorkflow(options) {
         value = await options.client.repreview(item.importId, body, lifetime.signal, ...(previewId ? [previewId] : []));
       } finally { unwatch(); }
       if (current(item, token)) accept(item, value);
-    } catch (failure) { if (current(item, token)) update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message }); }
+    } catch (failure) {
+      if (!current(item, token)) return;
+      if (obsolete(failure)) retirePreview(item);
+      else update(item, { phase: item.preview ? 'ready' : 'failed', error: failure.message });
+    }
   }
   async function confirmColumns(id, receipts) {
     const item = items.find(row => row.id === id);
@@ -432,7 +459,8 @@ export function createImportWorkflow(options) {
     const item = items.find(row => row.id === id);
     if (!item || !alive() || running || withdrawing || items.some(active) || item.dirty) return;
     const previous = item.job?.result;
-    if (item.phase !== 'done' || !previous?.batch_id || previous.source_id !== item.importId || item.job.withdrawn
+    if (item.phase !== 'done' || item.loadingMembers || !previous?.batch_id || previous.source_id !== item.importId
+      || item.job.withdrawn || item.job.source_available !== true
       || !options.client.previewLateColumns || !revisionFor(item) || items.some(row => row.phase === 'unknown')) return;
     // Only prepare the replacement. Its new ID goes through the very same
     // host-authorized commit as a fresh file. Keep the old receipt on refusal.
@@ -452,7 +480,12 @@ export function createImportWorkflow(options) {
           rowsChanged: result.changed.includes('rows_changed') } });
       accept(item, value);
     } catch (failure) {
-      if (current(item, token)) update(item, { error: failure.message });
+      if (current(item, token)) {
+        if (failure.code === 'column_apply_source_missing' || obsolete(failure)) {
+          columnWatches.delete(item);
+          update(item, { ...clearedColumns, job: { ...item.job, source_available: false }, error: failure.message });
+        } else update(item, { error: failure.message });
+      }
     } finally { if (alive()) { running = false; publish(); } }
     await drain();
   }
@@ -511,12 +544,15 @@ export function createImportWorkflow(options) {
     items = [item]; selectedId = item.id; publish();
     if (source.stage === 'done') {
       if (!source.result || source.result.ok == null) { update(item, { phase: 'unknown', error: '历史导入回执不完整，请查询原任务。' }); return; }
-      update(item, { phase: 'done', notified: true, loadingMembers: true, job: { ...source, done: source.result?.ok ?? 0, total: source.result?.total ?? 0, message: '完成', error: null } });
+      update(item, { phase: 'done', notified: true, loadingMembers: true, job: { ...source, source_available: false, done: source.result?.ok ?? 0, total: source.result?.total ?? 0, message: '完成', error: null } });
       const token = ++item.request;
       try {
         const job = await options.client.job(item.importId, lifetime.signal);
         if (!current(item, token)) return;
-        if (job.case_id !== options.target.caseId || job.import_id !== item.importId || job.stage !== 'done') throw new Error('历史任务的成员处置尚无法确认。');
+        if (job.case_id !== options.target.caseId || job.import_id !== item.importId || job.stage !== 'done'
+          || job.result?.source_id !== source.result.source_id || job.result?.batch_id !== source.result.batch_id) {
+          throw new Error('历史任务的成员处置尚无法确认。');
+        }
         // Keep the original receipt; only the explicitly current member journal
         // is refreshed. A failed read cannot erase known durable completion.
         update(item, { loadingMembers: false, job: { ...item.job, member_results: job.member_results, withdrawn: job.withdrawn, source_available: job.source_available } });
@@ -609,7 +645,7 @@ export function createImportWorkflow(options) {
     async rejectColumn(id, receipt) {
       const item = items.find(row => row.id === id);
       const frozen = item?.columnDecisions?.find(row => row.position === receipt && row.status === 'frozen');
-      if (item?.phase !== 'ready' || item.dirty || (frozen?.proof.kind !== 'three_vote_agreement' && !verifiedSummary(frozen))) return;
+      if (item?.phase !== 'ready' || item.dirty || !canWithdrawColumn(frozen)) return;
       await repreview(id, [{ receipt_id: receipt, rejected_by_user: true }]);
     },
     async askColumn(id, position) {

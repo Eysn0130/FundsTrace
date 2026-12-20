@@ -204,7 +204,9 @@ def require_revision(session, revision):
     if (session["stage"] != "ready" or session["source_state"] != "retained"
             or not session["expires_at"] or session["expires_at"] <= imports._now()):
         raise ServiceError(409, "ready_evidence_unavailable", "导入预览已失效，请重新预览")
-    manifest = json.loads(session["request_json"] or "{}").get(_KEY)
+    request = json.loads(session["request_json"] or "{}")
+    imports.require_replacement(session, request)
+    manifest = request.get(_KEY)
     if not manifest or manifest["revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     return manifest

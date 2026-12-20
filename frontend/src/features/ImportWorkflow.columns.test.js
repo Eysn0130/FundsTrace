@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { createImportWorkflow } from './import-workflow.mjs';
 
 const revision = 'a'.repeat(32);
@@ -118,7 +118,8 @@ test.each(['direction', 'self_account', 'self_name', 'counter_account', 'counter
 
 function summaryResult() {
   const row = { ...suggestion('summary'), basis: 'model_header_choice', admission: 'auto',
-    gate: { material_version: 'import-column-use-v3' }, agreement: { admitted: true },
+    gate: { material_version: 'import-column-use-v5', threshold_basis: 'summary_column_holdout',
+      measurement_sha256: 'f'.repeat(64) }, agreement: { admitted: true },
     proof: { kind: 'summary_column_agreement', version: 'summary-column-v3' } };
   return { planned: true, pending: 0, decisions: [row], questions: [
     { position: row.position, ...row.scope, column: row.column, state: 'decided' },
@@ -161,9 +162,10 @@ test.each([true, false])('a staged summary must also settle in its original queu
   } finally { flow.dispose(); }
 });
 
-test.each(['wrong-proof', 'competition', 'location', 'cancel', 'edit', 'timeout', 'wrong-field', 'unmeasured'])(
+test.each(['wrong-proof', 'no-measurement', 'competition', 'location', 'cancel', 'edit', 'timeout', 'wrong-field', 'unmeasured'])(
   'verified summary cannot bypass %s', async reason => {
     const result = summaryResult();
+    if (reason === 'no-measurement') delete result.decisions[0].gate.measurement_sha256;
     if (reason === 'wrong-proof') result.decisions[0].proof.version = 'other';
     if (reason === 'competition') result.decisions.push(suggestion('direction'));
     if (reason === 'location') result.questions[0].column++;
@@ -237,7 +239,7 @@ test('reopens a completed import, prepares a replacement once, then commits only
           preview: preview('new', { ready_evidence: { revision: ready }, automatic: false }) };
       },
       commit: async (id, body) => { calls.push(['commit', id, body]); return { case_id: '1', import_id: id }; },
-      job: async id => ({ case_id: '1', import_id: id, stage: 'done', result: { ok: 1 } }),
+      job: async id => id === 'old' ? previous : ({ case_id: '1', import_id: id, stage: 'done', result: { ok: 1 } }),
     } });
   try {
     await flow.start();
@@ -309,6 +311,7 @@ test('manual review reopens with a fresh revision but never submits the old or n
     request: { ready_revision: revision, mark_accounts: [], self_accounts: [] } };
   const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume: previous,
     client: {
+      job: async () => previous,
       previewLateColumns: async (id, body) => {
         calls.push([id, body]);
         return { import_id: 'review', committed: false, changed: [],
@@ -372,4 +375,116 @@ test.each(['wrong case', 'different batch', 'different revision', 'withdrawn', '
       expect(flow.snapshot().items[0].columnError).toContain('回执已变化');
     }
   } finally { flow.dispose(); }
+});
+
+test('first upload at the wait limit follows the unfinished plan without another commit', async () => {
+  const offered = suggestion('direction');
+  const { flow, calls } = harness({ wait: 0, previews: { first: preview('first', { column_questions: 1 }) },
+    answers: [{ planned: false, pending: 0, questions: [], decisions: [] },
+      { planned: true, pending: 0, questions: [{ position: offered.position, state: 'decided' }], decisions: [offered] }] });
+  try {
+    await flow.upload(() => [{ name: 'first' }]);
+    await until(() => calls.reads >= 2);
+    expect(calls.commits).toEqual(['first']);
+    expect(flow.snapshot().items[0]).toMatchObject({ phase: 'done', columnDecisions: [offered] });
+    expect(calls.repreviews).toEqual([]);
+    expect(calls.reads).toBe(2);
+  } finally { flow.dispose(); }
+});
+
+test('continued ready history always uses the displayed revision including on retry', async () => {
+  const requests = [];
+  const resume = { ...preview('old'), surface: 'v1', stage: 'ready', source_available: true,
+    request: { mode: 'B', mapping: {}, ready_revision: revision } };
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume,
+    client: { repreview: async (id, body) => { requests.push(body.ready_revision); throw new Error('synthetic'); } } });
+  try {
+    await flow.start();
+    await flow.repreview('1');
+    expect(requests).toEqual([revision, revision]);
+  } finally { flow.dispose(); }
+});
+
+test('the historical receipt does not authorize review before the job reports withdrawal', async () => {
+  const job = Promise.withResolvers(), calls = [];
+  const resume = { ...preview('old'), surface: 'v1', stage: 'done', source_available: true,
+    result: { ok: 1, source_id: 'old', batch_id: '42', table_summary: { accepted: 1 } },
+    request: { ready_revision: revision } };
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume,
+    client: { job: () => job.promise, previewLateColumns: async () => { calls.push('preview'); throw new Error('withdrawn'); } } });
+  try {
+    const started = flow.start();
+    await flow.reviewMapping('1');
+    job.resolve({ ...resume, withdrawn: true });
+    await started;
+    await flow.reviewMapping('1');
+    expect(calls).toEqual([]);
+    expect(flow.snapshot().items[0].job.withdrawn).toBe(true);
+  } finally { flow.dispose(); }
+});
+
+test.each(['v3', 'v4'])('a historical %s suggestion has no automatic authority', async version => {
+  const result = summaryResult();
+  result.decisions[0].gate.material_version = 'import-column-use-' + version;
+  const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 2 }) }, answers: [result] });
+  try {
+    await flow.upload(() => [{ name: 'first' }]);
+    await until(() => calls.reads > 0);
+    expect(calls.repreviews).toEqual([]);
+    expect(calls.commits).toEqual([]);
+  } finally { flow.dispose(); }
+});
+
+test.each(['preview', 'commit', 'poll'])('a definite source conflict during %s retires the old controls', async step => {
+  const resume = { ...preview('old'), surface: 'v1', stage: 'ready', source_available: true, replaces_source_id: 'original',
+    request: { ready_revision: revision, mode: 'B', mapping: {} } };
+  const calls = [];
+  const conflict = code => { throw Object.assign(new Error('synthetic'), { code, status: 409 }); };
+  const flow = createImportWorkflow({ target: { caseId: '1' }, signal: new AbortController().signal, resume,
+    client: {
+      imports: async () => ({ case_id: '1', items: [{ case_id: '1', import_id: 'original', result: {
+        source_id: 'original', batch_id: '42', table_summary: { accepted: 1 } } }] }),
+      repreview: async id => {
+        calls.push('preview');
+        if (step === 'preview') conflict('ready_evidence_stale');
+        return preview(id, { column_questions: step === 'poll' ? 1 : 0 });
+      },
+      columnDecisions: async () => { calls.push('poll'); conflict('ready_evidence_stale'); },
+      commit: async () => { calls.push('commit'); conflict('reread_source_changed'); },
+    } });
+  try {
+    await flow.start();
+    if (step === 'commit') await flow.commit('1');
+    if (step === 'poll') await until(() => calls.includes('poll'));
+    expect(flow.snapshot().items[0]).toMatchObject({ phase: 'failed', preview: null, dirty: false });
+    await flow.repreview('1');
+    await flow.commit('1');
+    expect(calls).toEqual(step === 'preview' ? ['preview'] : ['preview', step]);
+  } finally { flow.dispose(); }
+});
+
+test.each(['missing', 'empty', 'undecided'])('after the original deadline the %s plan terminates read-only', async kind => {
+  vi.useFakeTimers();
+  const early = { planned: false, pending: 0, questions: [], decisions: [] };
+  const pending = { position: 'p', column: 3, state: 'undecided', reason: 'investigation_unserved' };
+  const { flow, calls } = harness({ previews: { first: preview('first', { column_questions: 1 }) },
+    answers: [early, kind === 'missing' ? early : { ...early, planned: true, questions: kind === 'empty' ? [] : [pending] }],
+    wait: 0 });
+  try {
+    await flow.upload(() => [{ name: 'first' }]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls.commits).toEqual(['first']);
+    expect(flow.snapshot().items[0].columnsPending).toBe(1);
+    await vi.advanceTimersByTimeAsync(31000);
+    const [done] = flow.snapshot().items;
+    expect(done.phase).toBe('done');
+    expect(done.columnsPending).toBe(0);
+    expect(done.columnQuestions).toEqual(kind === 'undecided' ? [pending] : []);
+    expect(!!done.columnError).toBe(kind === 'missing');
+    const reads = calls.reads;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls.reads).toBe(reads);
+    expect(calls.commits).toEqual(['first']);
+    expect(calls.repreviews).toEqual([]);
+  } finally { flow.dispose(); vi.useRealTimers(); }
 });

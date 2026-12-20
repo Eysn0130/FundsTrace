@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { ColumnQuestionState, ColumnUseDecision } from '../../../contracts/api-v1';
 import { fieldNames } from './import-fields';
-import type { ImportItem, ImportWorkflow } from './import-workflow.mjs';
+import { canWithdrawColumn, type ImportItem, type ImportWorkflow } from './import-workflow.mjs';
 import { ImportCellValue, ImportTable } from './ImportTable';
 import { ImportIcon } from './ImportTree';
 
@@ -89,7 +89,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     // Mapping evidence determines the displayed field. The matching receipt
     // only enables actions such as withdrawal, never a second status.
     const agreed = entries.find(row => row.basis === 'model_agreed');
-    const frozen = agreed && decisions.find(row => row.status === 'frozen' && row.field === agreed.field);
+    const frozen = agreed && decisions.find(row => canWithdrawColumn(row) && row.field === agreed.field);
     return { column, index, document, entries, suggestions, frozen, agreed };
   });
   // Legacy receipts have no trustworthy titles for later regions. Show
@@ -120,7 +120,7 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
   const editable = !disabled && !item.dirty && item.phase === 'ready';
   const multiple = documents.length > 1 || documents.some(d => Array.isArray(d.header_rows) && d.header_rows.length > 1);
   const canEditFile = editable && !multiple && !item.directory;
-  const canReopen = complete && canApply && !item.directory && !multiple && !item.job?.withdrawn
+  const canReopen = complete && canApply && !item.loadingMembers && item.job?.source_available && !item.directory && !multiple && !item.job?.withdrawn
     && item.job?.result?.batch_id && item.job.result.source_id === item.importId
     && (item.preview?.ready_evidence?.revision || item.resume?.request?.ready_revision)
     && documents.length === 1 && documents[0].header_row != null

@@ -555,3 +555,45 @@ test('a reopened separate group still exposes pair corrections without suggestin
   assert.doesNotMatch(html, /建议配对|sg-pair suggested/);
   assert.doesNotMatch(markupHtml([{ ...group, verdict: 'same' }]), /data-mirror-pair/);
 });
+
+for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]) {
+  test(`${side} A-B-A: a late ${succeeds ? 'success' : 'failure'} cannot settle the new judgment`, async () => {
+    const calls = [], pending = [], refreshed = [];
+    const state = { caseId: 1, canvasId: 0, canvasGeneration: 1, search: {} };
+    const mirrorJudgment = { decided: new Set() };
+    const context = vm.createContext({
+      state, mirrorJudgment, jsonOpts: body => ({ body }), $: () => ({ scrollTop: 0 }), $$: () => [],
+      isCurrentCase: binding => binding.canvasGeneration === state.canvasGeneration,
+      contextIsCurrent: (item, binding) => state.ctx === item && binding.canvasGeneration === state.canvasGeneration,
+      toast: () => refreshed.push('toast'), syncContextSelection() {},
+      loadGraph: async () => refreshed.push('graph'), doSearch: async () => refreshed.push('rows'),
+      loadContext: async () => refreshed.push('modal'),
+      api: url => { calls.push(url); const request = Promise.withResolvers(); pending.push(request); return request.promise; },
+    });
+    vm.runInContext(app.slice(app.indexOf('async function submitSameSideDecision('), app.indexOf('function closeContext(')), context);
+    const open = () => {
+      const groups = [group('g1', '10', '13')];
+      state.ctx = { context: { caseId: 1, canvasGeneration: state.canvasGeneration },
+        flowId: '10', data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } };
+    };
+    const submit = () => side === 'mirror' ? context.submitMirrorDecision(state.ctx, 'g1', 'same')
+      : context.submitSameSideDecision(state.ctx, 'g1', 'same', ['10', '13']);
+    open();
+    const first = submit();
+    state.ctx = null; state.canvasId = 2; state.canvasGeneration++;
+    state.canvasId = 0; state.canvasGeneration++; mirrorJudgment.decided = new Set();
+    open();
+    const second = submit();
+    if (succeeds) pending[0].resolve({ group_key: 'g1' });
+    else pending[0].reject(new Error('synthetic'));
+    await first;
+    void submit();
+    assert.equal(calls.length, 2, 'the second submit must stay locked');
+    assert.equal(mirrorJudgment.decided.size, 0);
+    assert.deepEqual(refreshed, []);
+    pending[1].resolve({ group_key: 'g1' });
+    await second;
+    assert.ok(!state.ctx.mirrorSubmitting);
+    assert.deepEqual(refreshed, ['graph', 'rows', 'modal']);
+  });
+}
