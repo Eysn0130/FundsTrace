@@ -203,6 +203,7 @@ def _api():
         function = getattr(dll, name)
         function.restype, function.argtypes = restype, argtypes
 
+    bind(k32, "CreateDirectoryW", BOOL, LPCWSTR, P(SECURITY_ATTRIBUTES))
     bind(k32, "CreateProcessW", BOOL, LPCWSTR, PVOID, PVOID, PVOID, BOOL, DWORD, PVOID, LPCWSTR, PVOID,
          P(PROCESS_INFORMATION))
     bind(k32, "InitializeProcThreadAttributeList", BOOL, PVOID, DWORD, DWORD, P(SIZE_T))
@@ -305,6 +306,26 @@ def _own_user_sid():
         return _sid_text(ctypes.cast(user, ctypes.POINTER(SID_AND_ATTRIBUTES))[0].Sid)
     finally:
         w.k32.CloseHandle(token)
+
+
+def private_workspace(parent):
+    """Create the review tree with access for the calling user only.
+
+    A Windows temp directory can give its creator WRITE_DAC but not WRITE_OWNER,
+    which the mandatory label on the workspace and its children requires. Keep
+    the parent's permissions untouched. Only grant() adds the container later.
+    """
+    w = _api()
+    path = parent / "r"
+    descriptor = PVOID()
+    _check(w.adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        f"D:P(A;OICI;FA;;;{_own_user_sid()})", SDDL_REVISION_1, ctypes.byref(descriptor), None))
+    try:
+        attributes = SECURITY_ATTRIBUTES(ctypes.sizeof(SECURITY_ATTRIBUTES), descriptor.value, 0)
+        _check(w.k32.CreateDirectoryW(str(path), ctypes.byref(attributes)))
+    finally:
+        w.k32.LocalFree(descriptor)
+    return path
 
 
 def container_sid(name=CONTAINER, *, create=True):

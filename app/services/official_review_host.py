@@ -433,6 +433,12 @@ class ReviewHost:
         cli = self._verified()
         with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
             workspace = Path(dirname).resolve()
+            if self._container is not None:
+                try:
+                    workspace = isolation.private_workspace(workspace)
+                except (OSError, isolation.Unavailable):
+                    self.facts = {"stopped": "container_access"}
+                    raise ReviewEnded(UNAVAILABLE) from None
             home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
             profile = home / "profiles" / runtime.PROFILE
             for folder in (cache, empty, profile):
