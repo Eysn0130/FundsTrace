@@ -671,7 +671,11 @@ function updateHeader() {
   // Missing statistics during recovery do not prove an empty case.
   const empty = (s.funds?.observation_count ?? s.flows) === 0 && !(s.source_ledger?.count > 0);
   $('#emptyHint').style.display = empty ? 'flex' : 'none';
-  $('#canvasWrap').classList.toggle('case-empty', empty);
+  // The case-empty class hides only the legend. Revoke it with the
+  // cleared graph, without inviting an import before statistics arrive.
+  const awaitingCase = state.graphLoading && !state.graphView.nodeItems.size
+    && (s.funds?.observation_count ?? s.flows) == null && !(s.source_ledger?.count > 0);
+  $('#canvasWrap').classList.toggle('case-empty', empty || awaitingCase);
   syncMinimapNavigation();
   exportWorkspace?.refresh();
   caseWorkspace?.refresh();
