@@ -20,14 +20,14 @@ if __package__:
     from .release_evidence import llama_declaration, verify_llama_receipt
     from .build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from .release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from .upgrade_baseline import (STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+    from .upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
                                    valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 else:
     import candidate_recheck
     from release_evidence import llama_declaration, verify_llama_receipt
     from build_desktop_backend import SOURCE_DOCUMENT_NAMES
     from release_evidence import prepare_evidence, verify_evidence, standard_evidence_files, fresh_declaration, fresh_evidence_files
-    from upgrade_baseline import (STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
+    from upgrade_baseline import (GRAPH_CHECKS, STARTUP_CLOSE_CHECKS, dual_library, parse_baseline, same_identity,
                                   valid_startup_close_diagnostic, validate_installer_identity, validate_upgrade_checks)
 
 REPO = "Eysn0130/FundsTrace"
@@ -46,16 +46,6 @@ KNOWLEDGE_OUTPUTS = frozenset("static/knowledge/" + name for name in (
 MARKED_SCRIPT = "static/knowledge/marked.umd.js"
 KNOWLEDGE_SOURCES = {MARKED_SCRIPT, "static/knowledge/MARKED-LICENSE"}
 BACKEND_PREFIX = candidate_recheck.PAYLOAD + "resources/backend/_internal/"
-GRAPH_CHECKS = (
-    "installedGraphModulesLoaded", "installedCsvPreviewMapping", "installedCsvCommittedExact",
-    "installedQueryExact", "installedFirstTrackExact", "installedSecondTrackVisible",
-    "installedAutomaticNodeLabelRecovery",
-    "installedPartialViewportNodeLabels",
-    "installedAnnotationDialogSave", "installedAnnotationUndoRedo", "installedAnnotationOffsetDrag",
-    "installedAnnotationNodeFollow", "installedCanvasSaveRestoreAnnotation",
-    "installedContextTrackedConsistent", "installedNeighborhoodTrackVisible", "installedCanvasCloneExact",
-    "installedCanvasSaveRestoreTypes", "installedCanvasUndoRedoTypes", "installedKeyboardUndoRedoOutsideGraph", "installedCaseIsolationAndReturn",
-)
 
 
 def gh(*args):

@@ -15,29 +15,27 @@ import zipfile
 
 if __package__:
     from .release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
-    from .upgrade_baseline import (dual_library, load_baseline, require_true, same_identity, validate_installer_identity,
-                                   valid_native_close, valid_startup_close_diagnostic, validate_startup_close,
-                                   validate_upgrade_checks)
+    from .upgrade_baseline import (FORMAT_CHECKS, dual_library, load_baseline, passed_report, require_true, same_identity,
+                                   valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
+                                   validate_packaged_backend, validate_upgrade_account)
 else:
     from release_evidence import LLAMA_RECEIPT, LLAMA_ROOT, llama_declaration, verify_llama_receipt
-    from upgrade_baseline import (dual_library, load_baseline, require_true, same_identity, validate_installer_identity,
-                                  valid_native_close, valid_startup_close_diagnostic, validate_startup_close,
-                                  validate_upgrade_checks)
+    from upgrade_baseline import (FORMAT_CHECKS, dual_library, load_baseline, passed_report, require_true, same_identity,
+                                  valid_startup_close_diagnostic, validate_fresh_account, validate_installer_identity,
+                                  validate_packaged_backend, validate_upgrade_account)
 
 REPOSITORY = "Eysn0130/FundsTrace"
 WORKFLOW = ".github/workflows/windows-candidate.yml"
 PREFIX = "build/desktop/"
 PAYLOAD = PREFIX + "electron/win-unpacked/"
 SOURCE_KIND = "same candidate Actions artifact"
-FRESH_STARTUP_CHECKS = frozenset({
-    "freshStateInitiallyAbsent", "installedExecutableStarted", "authenticatedWorkspaceLoaded", "defaultCaseEmpty",
-    "activationFree", "noPageExceptions", "normalClose", "backendReleasedAfterClose", "clientCreatedDefaultData",
-})
-FORMAT_CHECKS = frozenset({
-    "fourFormatsExact", "deterministicControls", "sourceReportsAndTraces", "publicRawPackageFacts",
-    "cancellationChainExact", "lateConflictExact", "suffixlessPackageExact", "cleanProcessRestore",
-    "reimportAddsZero", "desktopAuthentication", "activationFree", "ownedRuntime", "eofShutdown", "cleanup",
-})
+CURRENT_RECEIPT_FILES = {
+    "preparation.json", "standard-user/compatibility.json", "standard-user/standard-user-environment.json",
+    "fresh-standard-user/compatibility.json", "fresh-standard-user/standard-user-environment.json",
+    "fresh-standard-user/fresh-startup-smoke.json", "fresh-standard-user/installed-formats-smoke.json",
+} | {prefix + name for prefix in ("", "standard-user/", "fresh-standard-user/") for name in (
+    "native-installer-smoke.json", "native-installed-app-smoke.json", "native-import-recovery-smoke.json",
+)}
 
 
 def require(condition, message):
@@ -227,19 +225,23 @@ def verify_artifact(root, version, target_sha256, target_bytes, baseline):
     native_value = read_json(native)
     require(native_value.get("platform") == "win32" and native_value.get("arch") == "x64" and
             native_value.get("protocol") == 1, "Original backend identity differs")
-    require(checks.get("freshInstallerLifecycle") == "passed" and
-            digest(base / "fresh-standard-user/compatibility.json") == candidate.get("freshUserCompatibilitySha256"),
+    require(checks.get("freshInstallerLifecycle") == "passed"
+            and PREFIX + "fresh-standard-user/compatibility.json" in actual
+            and sums[PREFIX + "fresh-standard-user/compatibility.json"] == candidate.get("freshUserCompatibilitySha256"),
             "Original fresh-user declaration or digest missing")
     fresh = read_json(base / "fresh-standard-user/compatibility.json")
-    require(fresh.get("status") == "passed" and fresh.get("mode") == "fresh" and
+    require(isinstance(fresh, dict) and fresh.get("status") == "passed" and fresh.get("mode") == "fresh" and
             fresh.get("targetVersion") == version and fresh.get("currentInstallerSha256") == target_sha256 and
             fresh.get("currentInstallerBytes") == target_bytes, "Original fresh-user identity differs")
     if dual_library(version):
-        for key, name in (("installerReportSha256", "native-installer-smoke.json"),
+        for key, name in (("smokeReportSha256", "native-backend-smoke.json"),
+                          ("installerReportSha256", "native-installer-smoke.json"),
                           ("installedAppReportSha256", "native-installed-app-smoke.json"),
+                          ("importRecoveryReportSha256", "native-import-recovery-smoke.json"),
                           ("standardUserCompatibilitySha256", "standard-user/compatibility.json")):
             require(PREFIX + name in actual and candidate.get(key) == sums[PREFIX + name],
                     f"Original candidate report digest differs: {name}")
+        validate_packaged_backend(candidate, read_report(base, "native-backend-smoke.json"))
         verify_upgrade_reports(base, baseline, target_sha256, target_bytes,
                                private_update=candidate.get("inAppUpdateFixture"))
         verify_fresh_reports(base, baseline, target_sha256, target_bytes)
@@ -283,9 +285,16 @@ def validate_receipt(value):
             value["sourceRun"] != value["testRun"] and type(value.get("artifactId")) is int and
             value["artifactId"] > 0 and value.get("artifactName") ==
             f"fundstrace-windows-x64-candidate-{value['sourceRun']}", "Recheck receipt identity differs")
-    require(value.get("status") == "passed" and value.get("reports") and
-            all(re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) and type(item["bytes"]) is int
-                for item in value["reports"].values()), "Recheck subreport digests missing")
+    reports = value.get("reports")
+    require(value.get("status") == "passed" and isinstance(reports, dict) and reports and
+            all(isinstance(item, dict) and isinstance(item.get("sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) and type(item.get("bytes")) is int
+                for item in reports.values()), "Recheck subreport digests missing")
+    if dual_library(value.get("targetVersion")):
+        require(type(value.get("schemaVersion")) is int and value["schemaVersion"] == 1
+                and value.get("failedCheck") is None and CURRENT_RECEIPT_FILES <= reports.keys()
+                and all(reports[key]["bytes"] > 0 for key in CURRENT_RECEIPT_FILES),
+                "Incomplete recheck receipt")
     require(all(isinstance(value.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", value[key]) for key in
                 ("targetSha256", "originalManifestSha256", "originalChecksumsSha256", "nativeManifestSha256")) and
             type(value.get("targetBytes")) is int and value["targetBytes"] > 0 and
@@ -301,44 +310,18 @@ def verify_preparation(root, receipt):
     fields = ("schemaVersion", "status", "source", "rebuilt", "sourceRun", "sourceCommit", "artifactId",
               "artifactName", "testRun", "testCommit", "targetVersion", "targetSha256", "targetBytes",
               "originalManifestSha256", "originalChecksumsSha256", "upgradeBaseline")
-    require(isinstance(prepared, dict) and all(same_identity(prepared.get(k), receipt[k]) for k in fields),
+    require(isinstance(prepared, dict) and prepared.get("failedCheck") is None
+            and all(same_identity(prepared.get(k), receipt[k]) for k in fields),
             "Recheck preparation differs from source or run")
     candidate = read_json(Path(receipt["evidenceRoot"]) / "windows-candidate.json")
     require(prepared.get("extractedApplicationSha256") == records(candidate)[PAYLOAD + "FundsTrace.exe"]["sha256"],
             "Recheck preparation differs from original application")
 
 
-def verify_first_preferences(fresh):
-    """Keep the first real GUI's bounded original JSON, not only its digest."""
-    encoded = fresh.get("firstStartupPreferencesBase64")
-    size = fresh.get("firstStartupPreferencesBytes")
-    expected_sha = fresh.get("firstStartupPreferencesSha256")
-    require(isinstance(encoded, str) and 0 < len(encoded) <= 21848 and
-            type(size) is int and 0 < size <= 16384 and isinstance(expected_sha, str) and
-            re.fullmatch(r"[0-9a-f]{64}", expected_sha), "First startup preferences original evidence missing")
-    try:
-        original = base64.b64decode(encoded, validate=True)
-        require(base64.b64encode(original).decode("ascii") == encoded and len(original) == size and
-                hashlib.sha256(original).hexdigest() == expected_sha, "First startup preferences bytes or SHA differ")
-        def reject_constant(_):
-            raise ValueError("Non-JSON preference constant")
-        value = json.loads(original.decode("utf-8-sig"), parse_constant=reject_constant)
-        require(isinstance(value, dict), "First startup preferences must be a JSON object")
-    except (ValueError, UnicodeError) as error:
-        raise ValueError("First startup preferences original JSON is invalid") from error
-
-
-def passed_report(folder, name, *, installer=False):
+def read_report(folder, name):
     path = folder / name
     require(path.is_file() and not path.is_symlink(), f"Missing lifecycle report: {name}")
-    report = read_json(path)
-    require(isinstance(report, dict) and report.get("status") == "passed" and report.get("failedCheck") is None,
-            f"Failed lifecycle report: {name}")
-    flags = report.get("checks")
-    require(isinstance(flags, dict) and flags and
-            all((value == "passed" if installer else value is True) for value in flags.values()),
-            f"Incomplete lifecycle checks: {name}")
-    return report
+    return read_json(path)
 
 
 def verify_optional_close(folder):
@@ -350,8 +333,11 @@ def verify_optional_close(folder):
 
 def verify_production_update(folder, installer):
     # Only the published-release journey retains both old-client helpers.
-    prior = passed_report(folder, "native-prior-presentation-baseline.json")
-    update = passed_report(folder, "native-production-update.json")
+    def report(name):
+        return passed_report(read_report(folder, name), name, current=dual_library(installer["currentVersion"]))
+
+    prior = report("native-prior-presentation-baseline.json")
+    update = report("native-production-update.json")
     require(same_identity(prior.get("presentationBaseline"), installer["priorUiPresentationBaseline"]),
             "Production update prior preferences differ")
     for helper in (prior, update):
@@ -417,22 +403,14 @@ def verify_upgrade_reports(root, baseline, sha256, size, *, private_update=False
                     expected = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
     else:
         require(not (root / "published-upgrade-inputs.json").exists(), "Unexpected published upgrade inputs")
-    standard = root / "standard-user"
-    wrapper = passed_report(standard, "compatibility.json")
-    require("mode" not in wrapper, "Fresh wrapper cannot prove upgrade")
-    require_true(wrapper["checks"], ("standardAccount", "standardUserLifecycle", "cleanup"), "standard-user")
     update_digests = set()
-    for folder in (root, standard):
-        installer = passed_report(folder, "native-installer-smoke.json", installer=True)
-        app = passed_report(folder, "native-installed-app-smoke.json")
-        require("mode" not in installer and "fixtureOrigin" not in installer, "Fresh installer cannot prove upgrade")
-        validate_installer_identity(installer, baseline, sha256, size)
-        validate_upgrade_checks(installer, app, version, private_update=private_update, production_update=production_update)
+    for folder in (root, root / "standard-user"):
+        installer, app = validate_upgrade_account(
+            lambda name: read_report(folder, name), baseline, sha256, size, standard=folder != root,
+            private_update=private_update, production_update=production_update)
         verify_optional_close(folder)
         if private_update:
-            observed = app["updateCycle"]["installerSha256"]
-            require(observed not in (sha256, baseline["prior"]["sha256"]), "Private update reuses an earlier EXE")
-            update_digests.add(observed)
+            update_digests.add(app["updateCycle"]["installerSha256"])
         if production_update:
             update_digests.add(verify_production_update(folder, installer))
         else:
@@ -455,6 +433,7 @@ def collect_reports(report_root, source):
             require(not file.is_symlink() and file.suffix in {".json", ".png"}, "Unexpected recheck output file")
             if file.suffix == ".json":
                 parsed = read_json(file)
+                require(isinstance(parsed, dict), "Malformed recheck child report")
                 if "status" in parsed:
                     require(parsed["status"] == "passed", "Recheck child report did not pass")
             reports[file.relative_to(report_root).as_posix()] = {"bytes": file.stat().st_size, "sha256": digest(file)}
@@ -472,49 +451,18 @@ def collect_reports(report_root, source):
             installer = read_json(report_root / (prefix + "native-installer-smoke.json"))
             validate_installer_identity(installer, baseline, source["targetSha256"], source["targetBytes"])
             require(installer.get("checks", {}).get("cleanup") == "passed", "Upgrade lifecycle cleanup missing")
-        wrapper = passed_report(report_root / "standard-user", "compatibility.json")
+        wrapper = passed_report(read_report(report_root / "standard-user", "compatibility.json"),
+                                "compatibility.json", current=False)
         require(wrapper["checks"].get("cleanup") is True, "User cleanup incomplete")
     verify_fresh_reports(report_root, baseline, source["targetSha256"], source["targetBytes"])
     return reports
 
 
 def verify_fresh_reports(report_root, baseline, sha256, size):
-    version = baseline["targetVersion"]
     folder = report_root / "fresh-standard-user"
-    fresh = passed_report(folder, "native-installer-smoke.json", installer=True)
-    wrapper = passed_report(folder, "compatibility.json")
-    require(wrapper["checks"].get("cleanup") is True, "Fresh user cleanup incomplete")
-    for value in (fresh, wrapper):
-        require(value.get("mode") == "fresh" and value.get("targetVersion") == version and
-                value.get("currentInstallerSha256") == sha256 and type(value.get("currentInstallerBytes")) is int and
-                value["currentInstallerBytes"] == size, "Fresh lifecycle identity differs")
-    require(fresh.get("fixtureOrigin") == "current-seeded" and
-            all(fresh["checks"].get(key) == "passed" for key in
-                ("freshInstalled", "freshStartup", "frozenBackendFormats", "cleanup")) and
-            all(fresh["checks"].get(key) != "passed" for key in
-                ("priorInstalled", "upgradedExistingCaseData", "legacyCasePackageCompatible")),
-            "Fresh lifecycle or cleanup incomplete")
-    verify_first_preferences(fresh)
-    startup = passed_report(folder, "fresh-startup-smoke.json")
-    formats = passed_report(folder, "installed-formats-smoke.json")
-    require(startup.get("mode") == "fresh-startup", "Fresh first startup evidence incomplete")
-    require_true(startup["checks"], FRESH_STARTUP_CHECKS, "fresh startup")
-    require_true(formats["checks"], FORMAT_CHECKS, "frozen formats")
-    if dual_library(version):
-        require(fresh.get("currentVersion") == version and same_identity(fresh.get("upgradeBaseline"), baseline),
-                "Fresh installed version or baseline differs")
-        fixture = fresh.get("presentationPreferenceFixture")
-        require(isinstance(fixture, dict) and fixture.get("beforeSha256") == fresh["firstStartupPreferencesSha256"]
-                and isinstance(fixture.get("afterSha256"), str) and re.fullmatch(r"[a-f0-9]{64}", fixture["afterSha256"])
-                and fixture["afterSha256"] != fixture["beforeSha256"] and fixture.get("otherClientKeysPreserved") is True
-                and fixture.get("mergedKeys") == ["fund_case", "fund_edge_labels", "fund_edge_type",
-                                                  "fund_show_ids", "fund_show_photos"],
-                "Fresh presentation fixture differs from first startup")
-        validate_startup_close(fresh)
+    validate_fresh_account(lambda name: read_report(folder, name), baseline, sha256, size)
+    if dual_library(baseline["targetVersion"]):
         verify_optional_close(folder)
-        require_true(startup["checks"], ("firstWorkspaceEntered", "defaultCaseSelected"), "fresh startup")
-        require(valid_native_close(startup.get("nativeClose")),
-                "Fresh native close not bound to installed process")
 
 
 def gh_json(endpoint):

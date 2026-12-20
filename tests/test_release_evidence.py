@@ -424,8 +424,8 @@ def startup_report(native_captures=()):
     }
 
 
-def startup_candidate(candidate, *, main_native=(), standard_native=()):
-    base, old_installer = modern_candidate(candidate)
+def startup_candidate(candidate, *, main_native=(), standard_native=(), update=True):
+    base, old_installer = modern_candidate(candidate, update=update)
     installer = {**old_installer, "path": "build/desktop/electron/FundsTrace-0.1.10-windows-x64-unsigned.exe"}
     standard = standard_contents(base)
     for account, native in (("main", main_native), ("standard", standard_native)):

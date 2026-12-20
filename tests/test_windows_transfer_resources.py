@@ -11,8 +11,9 @@ import pytest
 
 from scripts import build_desktop_backend as builder
 from scripts import transfer_windows_candidate as transfer
-from scripts.release_evidence import UPDATE_SCREENSHOTS
-from test_candidate_recheck import CLOSE_FLAGS, current_lifecycle, make_artifact, rebind_original
+from test_candidate_recheck import (
+    CLOSE_FLAGS, FRESH_FAULTS, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
+)
 from test_fresh_release_evidence import fresh_candidate
 from test_release_evidence import (
     CANDIDATE_REPORTS, EVIDENCE_FILES, LLAMA_PIN, bind_llama, candidate as release_candidate,
@@ -171,32 +172,17 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
     """Populate both synthetic accounts in the layout uploaded by the Windows workflow."""
     base = artifact["base"]
     identity = {"bytes": artifact["bytes"], "sha256": artifact["sha"]}
-    reports, _, fresh = fresh_candidate((release_candidate[0], identity), version="0.2.1")
-    standard = standard_contents(reports)
     private = fault != "without-update"
-    if not private:
-        for name in UPDATE_SCREENSHOTS:
-            del standard[name]
-
-    # Keep the exact icon, screenshot and startup declarations alongside the 0.2.1 lifecycle.
-    def combine(path, content):
-        if path.name in ("native-installer-smoke.json", "native-installed-app-smoke.json"):
-            previous, current = json.loads(content), transfer.data(path)
-            previous["checks"].update(current.pop("checks"))
-            write_json(path, {**previous, **current})
-        elif path.name in ("compatibility.json", "fresh-startup-smoke.json"):
-            assert path.is_file()
-        else:
-            path.write_bytes(content)
-
+    reports, _, fresh = fresh_candidate((release_candidate[0], identity), version="0.2.1",
+                                        baseline=artifact["baseline"], update=private)
+    standard = standard_contents(reports)
     for file in reports.glob("native-*"):
-        if private or file.name not in UPDATE_SCREENSHOTS:
-            combine(base / file.name, file.read_bytes())
+        (base / file.name).write_bytes(file.read_bytes())
     for account, files in (("standard-user", standard), ("fresh-standard-user", fresh)):
         folder = base / account
         folder.mkdir(exist_ok=True)
         for name, content in files.items():
-            combine(folder / name, content)
+            (folder / name).write_bytes(content)
         if fault != "historical":
             helper = startup_close_diagnostic()
             if fault == "failed-" + account:
@@ -222,39 +208,12 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
         installer = transfer.data(file)
         if fault == "bad-gate-" + folder.name:
             installer["startupCloseChecks"]["installedStartupCloseCleanExit"] = False
-        if folder.name == "fresh-standard-user":
             write_json(file, installer)
-            continue
-        app_file = folder / "native-installed-app-smoke.json"
-        app = transfer.data(app_file)
-        app["checks"].update(dict.fromkeys(transfer.GRAPH_CHECKS, True))
-        if not private:
-            write_json(app_file, app)
-            continue
-        installer["checks"].pop("installedMaximizedWindowRecovery")
-        installer["checks"]["installedInAppUpdate"] = "passed"
-        installer["inAppUpdateDataChecks"] = installer["upgradedDataChecks"].copy()
-        write_json(file, installer)
-        del app["presentationMemory"]
-        app["checks"] = {k: v for k, v in app["checks"].items() if not k.startswith("installedPresentation")}
-        app["checks"].update(dict.fromkeys(("installedUpdateAvailableFromTrustedPrivateHttps",
-            "installedInterruptedUpdateRejected",
-            "installedCorruptUpdateRejected", "installedUpdateProgressAndReady", "installedUpdateLaterRetainsApplication",
-            "installedUpdateConfirmedRestart", "installedUpdateAutoRelaunch", "installedUpdateExactResources",
-            "installedUpdateRelaunchNormalClose"), True))
-        app["updateRelaunchClose"] = dict.fromkeys(CLOSE_FLAGS, True)
-        app["updateCycle"] = {"currentVersion": "0.2.1", "nextVersion": "0.2.2", "privateFixtureOnly": True,
-                              "productionFeedModified": False, "tlsVerificationDisabled": False, "installerSha256": "d" * 64,
-                              "requests": dict.fromkeys(("manifest", "truncate", "corrupt", "valid"), 1)}
-        write_json(app_file, app)
     if isinstance(fault, tuple):
-        folder, name, section, key, wrong = fault
+        folder, name, *fields, wrong = fault
         path = base / folder / name
         report = transfer.data(path)
-        if wrong is None:
-            del report[section][key]
-        else:
-            report[section][key] = wrong
+        change_report(report, ".".join(fields), wrong)
         write_json(path, report)
     original["checks"]["nativeIconResources"] = "passed"
     original.update(inAppUpdateFixture=private, iconResourcesReportSha256=transfer.digest(base / "native-icon-resources.json"),
@@ -300,6 +259,8 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
 
 @pytest.mark.parametrize("fault", [
     None, "historical", "wrong-payload", "missing-from-both", "failed-standard-user", "failed-fresh-standard-user",
+    *UPGRADE_FAULTS, *FRESH_FAULTS,
+    ("", "native-backend-smoke.json", "checks", "syntheticCasePersistedAfterCrash", None),
     "bad-gate-standard-user", "bad-gate-fresh-standard-user", "changed-after-checksum",
     ("fresh-standard-user", "fresh-startup-smoke.json", "checks", "firstWorkspaceEntered", None),
     ("fresh-standard-user", "fresh-startup-smoke.json", "checks", "defaultCaseSelected", None),

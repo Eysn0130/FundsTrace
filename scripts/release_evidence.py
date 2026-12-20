@@ -4,14 +4,17 @@ No Git or network operations are performed here.  Callers publish the verified
 directory to the dedicated evidence branch before changing Release assets.
 """
 from pathlib import Path, PurePosixPath
-import base64
-import binascii
 import hashlib
 import json
 import re
 import shutil
 import stat
 import zipfile
+
+if __package__:
+    from . import upgrade_baseline
+else:
+    import upgrade_baseline
 
 
 REPO = "Eysn0130/FundsTrace"
@@ -393,59 +396,32 @@ def verify_llama_receipt(candidate, raw, sums, *, pin=None):
                          for name, entry in source["files"].items()), "Source llama runtime pin mismatch")
 
 
-def _fresh_reports(candidate, tag, contents, installer, sums):
-    """Bind the separate fresh lifecycle to this exact EXE and original artifact."""
-    compatibility = _json_value(contents["compatibility.json"])
-    lifecycle = _json_value(contents["native-installer-smoke.json"])
-    for report in (compatibility, lifecycle):
-        _require(isinstance(report, dict) and report.get("status") == "passed"
-                 and report.get("mode") == "fresh" and report.get("targetVersion") == tag[1:]
-                 and report.get("currentInstallerSha256") == installer["sha256"]
-                 and type(report.get("currentInstallerBytes")) is int
-                 and report["currentInstallerBytes"] == installer["bytes"], "Fresh lifecycle identity mismatch")
-    checks = compatibility.get("checks")
-    _require(isinstance(checks, dict) and checks.get("cleanup") is True
-             and all(value is True for value in checks.values()), "Fresh account cleanup did not pass")
-    checks = lifecycle.get("checks")
-    _require(lifecycle.get("fixtureOrigin") == "current-seeded"
-             and isinstance(checks, dict) and all(checks.get(key) == "passed" for key in (
-                 "freshInstalled", "freshStartup", "frozenBackendFormats", "cleanup"))
-             and all(value == "passed" for value in checks.values())
-             and not any(checks.get(key) == "passed" for key in (
-                 "priorInstalled", "upgradedExistingCaseData", "legacyCasePackageCompatible")),
-             "Fresh lifecycle must prove current installation and cleanup")
-    encoded = lifecycle.get("firstStartupPreferencesBase64")
-    _require(isinstance(encoded, str) and 0 < len(encoded) <= 21_848,
-             "Fresh startup preferences bytes are missing")
-    try:
-        original = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        raise ValueError("Invalid fresh startup preferences encoding") from None
-    def invalid_constant(value):
-        raise ValueError("Fresh startup preferences must contain regular JSON numbers")
-    preferences = json.loads(original.decode("utf-8-sig"), parse_constant=invalid_constant)
-    _require(base64.b64encode(original).decode("ascii") == encoded and 0 < len(original) <= 16_384
-             and type(lifecycle.get("firstStartupPreferencesBytes")) is int
-             and len(original) == lifecycle["firstStartupPreferencesBytes"]
-             and hashlib.sha256(original).hexdigest() == lifecycle.get("firstStartupPreferencesSha256")
-             and isinstance(preferences, dict), "Fresh startup preferences bytes differ")
-    for name in FRESH_REPORTS:
-        report = _json_value(contents[name])
-        _require(isinstance(report, dict) and report.get("status") == "passed"
-                 and isinstance(report.get("checks"), dict) and report["checks"]
-                 and all(value is True for value in report["checks"].values()),
-                 f"Fresh helper checks did not pass: {name}")
-    formats = _json_value(contents["installed-formats-smoke.json"])
-    _require(all(formats["checks"].get(key) is True for key in (
-        "fourFormatsExact", "deterministicControls", "sourceReportsAndTraces", "publicRawPackageFacts",
-        "cancellationChainExact", "lateConflictExact", "suffixlessPackageExact", "cleanProcessRestore",
-        "reimportAddsZero", "desktopAuthentication", "activationFree", "ownedRuntime", "eofShutdown", "cleanup")),
-        "Frozen-backend import acceptance is incomplete")
-    startup = _json_value(contents["fresh-startup-smoke.json"])
-    _require(startup.get("mode") == "fresh-startup" and all(startup["checks"].get(key) is True for key in (
-        "freshStateInitiallyAbsent", "installedExecutableStarted", "authenticatedWorkspaceLoaded",
-        "defaultCaseEmpty", "activationFree", "noPageExceptions", "normalClose",
-        "backendReleasedAfterClose", "clientCreatedDefaultData")), "Fresh startup acceptance is incomplete")
+def _lifecycle_reports(candidate, summary, evidence, standard, contents, installer, sums):
+    """Verify the archived reports again, without trusting the transfer's verdict."""
+    version = summary["tag"][1:]
+    baseline = {"targetVersion": version}
+    if upgrade_baseline.dual_library(version):
+        pair = candidate.get("upgradeBaseline")
+        _require(isinstance(pair, dict), "Missing candidate upgrade baseline")
+        baseline = upgrade_baseline.validate_baseline(
+            {key: pair.get(key) for key in ("schemaVersion", "targetVersion", "prior")}, version)
+        _require(all(upgrade_baseline.same_identity(record.get("upgradeBaseline"), baseline)
+                     and record.get("installerUpgradeFrom") == baseline["prior"]["version"]
+                     for record in (candidate, summary)) and candidate["checks"].get("installerLifecycle") == "passed",
+                 "Upgrade baseline or lifecycle differs from candidate")
+        private = candidate.get("inAppUpdateFixture")
+        _require(type(private) is bool, "Invalid update declaration")
+        upgrade_baseline.validate_packaged_backend(candidate, _json(evidence / "native-backend-smoke.json"))
+        updates = set()
+        for account, read in ((False, lambda name: _json(evidence / name)),
+                              (True, lambda name: _json_value(standard[name]))):
+            _, app = upgrade_baseline.validate_upgrade_account(
+                read, baseline, installer["sha256"], installer["bytes"], standard=account, private_update=private)
+            if private:
+                updates.add(app["updateCycle"]["installerSha256"])
+        _require(len(updates) <= 1, "Update installer differs between accounts")
+    upgrade_baseline.validate_fresh_account(lambda name: _json_value(contents[name]), baseline,
+                                            installer["sha256"], installer["bytes"])
     for name, value in contents.items():
         _require(hashlib.sha256(value).hexdigest() == sums.get("build/desktop/fresh-standard-user/" + name),
                  f"Fresh-user original checksum mismatch: {name}")
@@ -701,7 +677,7 @@ def verify_evidence(directory: Path) -> dict:
         _require(_sha(summary.get("freshUserArchiveSha256"))
                  and _digest(evidence / FRESH_ARCHIVE) == summary["freshUserArchiveSha256"],
                  "Fresh-user ZIP checksum mismatch")
-        _fresh_reports(candidate, manifest["tag"], fresh, installer, sums)
+        _lifecycle_reports(candidate, summary, evidence, standard, fresh, installer, sums)
     if optional in files:
         _snapshot(_json(evidence / "release.original.json"), manifest["tag"], installer,
                   {name: files["evidence/" + name] for name in required})
