@@ -108,7 +108,8 @@ def test_a_v8_preview_cannot_commit_changed_directions(client, make_case, monkey
     # reversed twenty others. It remains reproducible for old ready sessions.
     assert amount_sign_history.saved(8, table_amount_sign.VERSION) == 8
     assert amount_sign_history.saved(9, table_amount_sign.VERSION) == 9
-    assert amount_sign_history.saved(10, table_amount_sign.VERSION) is True
+    assert amount_sign_history.saved(10, table_amount_sign.VERSION) == 10
+    assert amount_sign_history.saved(11, table_amount_sign.VERSION) is True
     assert _read(lines, 8) == [WAIT, *(_payment(row, inverse=i != 10) for i, row in enumerate(lines[1:], 1))]
     old = _preview_as(client, case, data, 8, monkeypatch)
     assert old["table_summary"]["currency_totals"] == {"CNY": "23.10"}
@@ -219,3 +220,14 @@ def test_only_verified_spelling_can_supply_a_physical_link(name, expected):
     streams = table_amount_sign.posting_streams(rows, fact_for=facts.get)
     assert [move for stream in streams.values()
             for move in balance_chain.analyse(e for _, e in stream).movement if move] == expected
+
+
+@pytest.mark.parametrize("variant", [ACCOUNT, "0001-9999"])
+def test_a_single_shared_holder_cannot_authorize_inversion(variant):
+    lines = _book()
+    for i, row in enumerate(lines):
+        row[4], row[7] = variant if i % 2 else ACCOUNT, CARD
+        row.append("合成乙" if i > 1 and i % 2 else "合成甲")
+    header = [*HEAD, "本方户名"]
+    assert _read(lines, 10, header=header) == [WAIT, *(_payment(row, inverse=True) for row in lines[1:])]
+    assert _read(lines, header=header) == [_payment(row) for row in lines]

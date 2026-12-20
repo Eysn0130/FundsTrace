@@ -22,6 +22,7 @@ def _posting(currency="入账币种", unit="入账单位"):
 
 
 @pytest.mark.parametrize("currency,unit,zipped", [
+    ("币种(本方入账)", "单位（入账金额）", False), ("幣別(記帳)", "計量單位(記帳金額)", True),
     ("入账币种", "入账计量单位", False), ("入账币代码", "入账单位", False),
     ("入帐货币", "入帐金额计量单位", True), ("記帳幣別", "記帳單位(元/分/角)", True),
 ])
@@ -57,6 +58,7 @@ def test_opposite_closings_keep_all_flags_and_no_disputed_balance(client, make_c
 
 
 @pytest.mark.parametrize("heading", [
+    "交易后本账户余额", "当前账户余额", "当前本账户余额",
     "本方账户余额", "交易后本端帐户余额", "入帐后帐户账面余额", "記賬後賬戶餘額", "账后余额",
 ])
 def test_other_own_closings_can_refute_but_never_replace_the_selected_book(heading):
@@ -94,7 +96,8 @@ def test_transaction_and_posting_each_use_their_own_currency_and_scale(original)
     ("入账货币/币别", "", "invalid_currency"), ("记帐金额计量单位", "角", "conflicting_unit"),
     ("入账计量单位", "厘", "unknown_unit"), ("入账金额币代码", "未知", "invalid_currency"),
     ("入账币种1", "HKD", "invalid_currency"), ("入账计量单位(待确认)", "千", "unknown_unit"),
-    ("原交易币代码", "EUR", "invalid_currency"),
+    ("原交易币代码", "EUR", "invalid_currency"), ("币种(入账/记账)", "USD", "invalid_currency"),
+    ("单位（入账金额）", "元", "conflicting_unit"), ("币种（入账）", "EUR", "invalid_currency"),
 ])
 def test_unreadable_or_conflicting_declarations_never_use_a_default(label, value, expected):
     header, row = _posting()
@@ -153,7 +156,7 @@ def test_a_default_cny_posting_cannot_rule_out_a_competing_book(posting_currency
         assert all(row["balance"] is None for row in plan["rows"])
 
 
-@pytest.mark.parametrize("label", ["入帐币代码", "入账货币", "记账币别"])
+@pytest.mark.parametrize("label", ["入帐币代码", "入账货币", "记账币别", "币种（入账金额）"])
 def test_pre_table_posting_currency_is_not_a_transaction_declaration(label):
     header, row = _posting()
     header.pop(8)
@@ -221,7 +224,7 @@ def test_old_registration_and_frozen_commit_use_the_same_final_postings(
     assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
     result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
     if interrupted:
-        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v10"
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v11"
         client.delete(base + f"/sources/{key}/operation",
                       params={"expected_batch_id": result["batch_id"]}).raise_for_status()
         cold_reopen(database)
@@ -264,7 +267,7 @@ def test_each_repeated_header_locates_the_declarations_again():
         ("SYN-P", "SYN-A", "1.00", "USD"), "repeated_header", ("SYN-P", "SYN-A", "1.20", "EUR")]
 
 
-@pytest.mark.parametrize("heading", ["入账币代码", "账户币代码", "交易币代码"])
+@pytest.mark.parametrize("heading", ["入账币代码", "账户币代码", "交易币代码", "币种（入账）"])
 def test_an_unbound_foreign_code_is_not_a_missing_currency(heading):
     header, row = _posting()
     # No separate posting: a foreign code is evidence against the ordinary default.
@@ -287,3 +290,44 @@ def test_original_and_posted_scales_with_separate_foreign_codes_round_trip(clien
     details = records[2]["details"]
     assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.35", "EUR")
     assert _parse(header, [row])["rows"][0]["balance"] == Decimal("10.10")
+
+
+@pytest.mark.parametrize("code,unit,old_amount,old_currency", [
+    ("入账币种", "单位（入账金额）", "100.00", "USD"),
+    ("币种(入账)", "入账单位", "1.00", "CNY"),
+])
+def test_v10_keeps_the_old_reading_but_cannot_commit_it(
+        client, make_case, monkeypatch, code, unit, old_amount, old_currency):
+    case = make_case()
+    header, row = _posting(code, unit)
+    header[7] = "本方入账金额"
+    data = _csv(header, [row])
+    old = _preview_as(client, case, data, 10, monkeypatch)
+    assert old["table_summary"]["currency_totals"] == {old_currency: old_amount}
+    job = complete(client, case, old, ready=True)
+    assert (job["stage"], job["error_code"]) == ("error", table_amount_sign.REPREVIEW)
+    assert not _observations(client, case)
+    _, records = _check(client, case, data, [("SYN-P", "SYN-A", "1.00", "USD")])
+    original = records[2]["details"]
+    assert (original["source_transaction_amount"], original["source_transaction_currency"]) == ("7.00", "CNY")
+
+
+@pytest.mark.parametrize("code,display,expected", [
+    (None, "[$€-407]", "invalid_currency"), ("¥", "[$$-409]", "invalid_currency"),
+    (None, "[$¥-804]", "CNY"), ("人民币", "[$€-407]", "CNY"), ("USD", "[$$-409]", "USD"),
+])
+def test_posted_amount_cell_has_its_own_display_format(client, make_case, database, code, display, expected):
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    header, row = _posting()
+    book = Workbook()
+    sheet = book.active
+    sheet.append(header[:9 if code else 8])
+    sheet.append(row[:7] + [100] + ([code] if code else []))
+    sheet["H2"].number_format = display + "#,##0.00"
+    data = BytesIO()
+    book.save(data)
+    book.close()
+    result = expected if expected == "invalid_currency" else ("SYN-P", "SYN-A", "100.00", expected)
+    _check(client, make_case(), data.getvalue(), [result], name="currency.xlsx", database=database)

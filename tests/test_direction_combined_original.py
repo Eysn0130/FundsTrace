@@ -17,12 +17,13 @@ from test_flag_inverted_dots import HEADING, _dots, _graph, _graph_edges, _impor
 def _book(extra, *, text=False, peer=False, swap=False, second=CARD):
     book = Workbook()
     sheet = book.active
-    headers = HEADING.strip().split(",") + ([extra] if extra else [])
+    cells = second if isinstance(second, list) else [second] if extra else []
+    headers = HEADING.strip().split(",") + [extra] * len(cells)
     if swap:
         headers[4], headers[6] = headers[6], headers[4]
     sheet.append(headers)
     for n, line in enumerate(_lines(), 2):
-        row = line.split(",") + ([second] if extra else [])
+        row = line.split(",") + cells
         row[4] = "0000123" if text else 123
         if peer:
             row[5] = 500 + n
@@ -133,3 +134,18 @@ def test_combined_direction_needs_active_registration_and_exact_identity_cells(c
         entry["page"] = client.get(locator["review_url"]).raise_for_status().json()
         assert set(_readings(_row(entry))) == {6}
     assert _check(entries) == [None] * 3
+
+
+@pytest.mark.parametrize("joined", [["0000000"], ["-"], [CARD, CARD], [CARD, "-"]])
+def test_placeholder_and_repeated_joined_cells_keep_their_own_original(client, make_case, joined):
+    pages = _pages(client, make_case(), "joined.xlsx", _book("交易账卡号", second=joined))
+    assert _check(pages) == [_row(entry)["original"] for entry in pages]
+    for entry in pages:
+        item = _row(entry)
+        assert _readings(item) == {5: OWN}
+        assert [cell["value"] for cell in item["original"][6:]] == joined
+        assert json.loads(item["details"]["source_ledger_evidence"])["own_card"] == ""
+    subprocess.run(["node", "tests/direction_combined_original.mjs"], input=json.dumps(pages[0]),
+                   text=True, check=True, timeout=15)
+    _row(pages[1])["original"][-1]["header"] = "交易账卡号 [列5]"
+    assert _check([pages[1]]) == [None]

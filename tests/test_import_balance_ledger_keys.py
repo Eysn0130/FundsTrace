@@ -92,3 +92,18 @@ def test_two_different_numbers_keep_their_own_closed_books(client, make_case, ca
 def test_an_inconsistent_holder_cannot_complete_a_shared_chain(client, make_case):
     v = preview(client, make_case(), _numbered(OPEN_DIRECTION, card=False, split=False, holder=True))
     assert not frozen(v)
+
+
+@pytest.mark.parametrize("same_spelling", [False, True])
+def test_one_matching_holder_does_not_cancel_the_other_names(client, make_case, database, same_spelling):
+    head, *rows = csv.reader(_numbered(OPEN_DIRECTION, card=False, split=False, holder=True).decode().splitlines())
+    rows[1][-1] = "合成甲"
+    if same_spelling:
+        for row in rows:
+            row[3] = "00334455"
+    case = make_case()
+    view = preview(client, case, _csv(head, rows))
+    assert not frozen(view) and view["table_summary"]["reason_counts"] == {"missing_direction": 26}
+    assert complete(client, case, view, ready=True)["result"]["ok"] == 0
+    cold_reopen(database)
+    assert _observations(client, case) == []

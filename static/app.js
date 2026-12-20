@@ -6300,14 +6300,17 @@ function directionOriginal(page, record, workspace) {
         || (evidence.own_card && !claims.some(c => c.role === 'card' && c.value === evidence.own_card))) throw new Error();
       for (const [i, c] of claims.entries()) {
         const cell = own[i];
-        if (!['account', 'card', 'joined_account', 'joined_card'].includes(c.role)
+        if (!['account', 'card', 'joined_account', 'joined_card', 'joined_placeholder'].includes(c.role)
           || cell.column !== c.column || cell.header !== c.header || cell.header_row !== record.header_row
           || cell.present !== true || cell.value !== c.raw || cell.kind !== c.kind
           || cell.fields.length !== 1 || cell.fields[0] !== (c.role === 'card' ? 'self_card' : 'self_account')) throw new Error();
-        if (c.role === 'card' || c.role === 'joined_card') {
+        if (c.role === 'card' || c.role === 'joined_card' || c.role === 'joined_placeholder') {
           if (cell.account_reading != null) throw new Error();
-          if (c.role === 'joined_card' && excerpts.some(e => e.column_index === c.column
-            && (e.field !== 'self_account' || e.column !== c.header || e.raw.trim() !== c.raw.trim()))) throw new Error();
+          if (c.role !== 'card') {
+            const cited = excerpts.filter(e => e.column_index === c.column);
+            if (cited.length !== 1 || cited[0].field !== 'self_account' || cited[0].raw.trim() !== c.raw.trim()
+              || (cited[0].column !== c.header && c.header !== `${cited[0].column} [列${c.column}]`)) throw new Error();
+          }
         } else if ((cell.account_reading?.value ?? cell.value.trim()) !== account) throw new Error();
       }
       continue;

@@ -31,8 +31,8 @@ from typing import NamedTuple
 
 from . import balance_chain
 
-# v5 could split one physical account or card into two independently closing spellings.
-POLICY = "import-balance-proof-v6"
+# v6 allowed a shared holder to mask other conflicting names on the same book.
+POLICY = "import-balance-proof-v7"
 MIN_STEPS = 20
 MIN_AMOUNTS = 5
 

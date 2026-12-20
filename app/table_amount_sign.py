@@ -60,22 +60,24 @@ SESSION_KEY = "_amount_sign_interpretation"
 # 8: separate book and transaction units and respect uncertain card and clock order.
 # 9: check competing spellings, unplaced postings and competing closing balances.
 # 10: resolve original, posted and closing amounts and their denominations by physical column.
-VERSION = 10
+# 11: check all holder declarations, closing balances and posted denominations.
+VERSION = 11
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
-READING = "amount-sign-reading-v10"
+READING = "amount-sign-reading-v11"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
 # The readings that run the strict cancellation pairing on every complete
 # 32-column table, a standalone one included (v2 on, F65/F69).
 STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3",
                              "amount-sign-reading-v4", "amount-sign-reading-v5", "amount-sign-reading-v6",
-                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9", READING))
+                             "amount-sign-reading-v7", "amount-sign-reading-v8", "amount-sign-reading-v9",
+                             "amount-sign-reading-v10", READING))
 
 
 def uses_posting_facts(reading):
     """v6 introduced the posted book, UTC clocks and independent direction witnesses."""
-    return reading is True or reading in (6, 7, 8, 9)
+    return reading is True or reading in (6, 7, 8, 9, 10)
 
 
 def session_read(request):
@@ -487,7 +489,7 @@ def _unassigned_cards(keys):
             and (not key[2] or not table_import._literal_identity(key[2]) or counterparty.is_placeholder(key[2]))}
 
 
-def _book_keys(key_names):
+def _book_keys(key_names, *, reading=True):
     """Locate postings in one region. F15's letter/digit key finds possible
     competitors, but only compatible spellings can prove a common balance.
 
@@ -531,6 +533,12 @@ def _book_keys(key_names):
     # An explicit "" means the original states no name, as in F15.
     uncertain = set()
     for book, variants in spellings.items():
+        # A shared name cannot override another declaration, even when the
+        # number has only one spelling. Do not change case-wide identity.
+        if (reading is True or reading >= 11) and len({
+                name for key in variants for name in key_names[key] if name}) > 1:
+            uncertain.add(book)
+            continue
         if len(variants) == 1:
             continue
         if any(None in key_names[key] for key in variants):
@@ -553,7 +561,7 @@ def _gap_scopes(book):
     return (book[:2], (None, *book[1:])) if book[2] else (book[:2],)
 
 
-def _physical_books(rows, fact_for):
+def _physical_books(rows, fact_for, reading):
     from . import balance_chain
 
     # The precision pass supplies a digest of the written account. Resolve
@@ -571,7 +579,7 @@ def _physical_books(rows, fact_for):
     # No transient fact (e.g. a paired reversal) and no matching account
     # elsewhere: the digest cannot disprove another spelling of the account.
     raw = {key: (originals.get(key[0], "") if fact_for else key[0], key[1], key[2] or "") for key in names}
-    books, missing, uncertain = _book_keys({raw[key]: values for key, values in names.items()})
+    books, missing, uncertain = _book_keys({raw[key]: values for key, values in names.items()}, reading=reading)
     gaps, last = Counter(), {}
     for key, item, entry in rows:
         if key is None:
@@ -586,7 +594,7 @@ def _physical_books(rows, fact_for):
                 gaps[scope] += 1
             continue
         book = books[literal]
-        if book in uncertain and last.get(book) != literal:
+        if book in uncertain and (reading is True or last.get(book) != literal):
             gaps[book] += 1
             last[book] = literal
         if missing or uncertain:
@@ -618,7 +626,8 @@ def posting_streams(rows, *, fact_for=None, reading=True):
             # Preserve a global break (unknown account or currency).
             yield (*key, gaps[key[:2]]) if key else None, item, entry
 
-    streams = balance_chain.streams(_physical_books(rows, fact_for) if reading is True or reading == 9 else historical())
+    physical = reading is True or reading in (9, 10)
+    streams = balance_chain.streams(_physical_books(rows, fact_for, reading) if physical else historical())
     if fact_for is not None:
         for stream in streams.values():
             _break_overlaps(stream, fact_for)
@@ -704,7 +713,7 @@ def _chain_movements(facts, unlocated, breaks, ranks=None, *, reading):
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
         streams = (posting_streams(rows, fact_for=lambda fact: fact, reading=reading)
-                   if reading is True or reading in (8, 9) else balance_chain.streams(rows))
+                   if reading is True or reading in (8, 9, 10) else balance_chain.streams(rows))
         for number, stream in enumerate(streams.values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
             for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
@@ -825,12 +834,12 @@ def _ordered_steps(facts, gaps, precise, rivals):
         yield fact, tied, blocked, agrees
 
 
-def _posting_books(members):
+def _posting_books(members, reading):
     """Group one physical region by the same F15 identities for both checks."""
     names = defaultdict(set)
     for fact in members:
         names[fact["own"], fact["currency"], fact.get("card") or ""].add(fact.get("own_name"))
-    books, unassigned, uncertain = _book_keys(names)
+    books, unassigned, uncertain = _book_keys(names, reading=reading)
     located, missing = defaultdict(list), defaultdict(list)
     for fact in members:
         key = fact["own"], fact["currency"], fact.get("card") or ""
@@ -853,7 +862,7 @@ def _flag_only(fact):
             and fact.get("chain_balance") and fact.get("amount") is not None)
 
 
-def balance_disputes(facts, unlocated, precision_candidates):
+def balance_disputes(facts, unlocated, precision_candidates, *, reading=True):
     """Veto only disagreeing cells of a still possible closing balance.
 
     A different opening level is a competing reading even if all subsequent
@@ -881,7 +890,7 @@ def balance_disputes(facts, unlocated, precision_candidates):
         if region in unlocated or any(not row.get("time") for row in members):
             compare(members, ())
             continue
-        books, missing, uncertain = _posting_books(members)
+        books, missing, uncertain = _posting_books(members, reading)
         gaps = {}
         for scope, rows in missing.items():
             compare(rows, ())
@@ -956,7 +965,7 @@ def flag_inverted_segments(members, breaks=(), version=VERSION):
     if any(not fact.get("own") or not fact.get("currency") or not fact.get("time") for fact in members):
         return {}  # Cannot place this row relative to the others.
     if current:
-        segments, missing, uncertain = _posting_books(members)
+        segments, missing, uncertain = _posting_books(members, version)
         if None in missing:
             return {}
     else:

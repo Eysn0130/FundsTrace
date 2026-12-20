@@ -143,13 +143,15 @@ from .cases import ServiceError
 #      a competing account. Preserve both cells without inferring a binding.
 #  36  amount-sign-reading-v10 and bank-endpoints-v5: verify each region's
 #      physical posting and balance units, endpoint roles and conflicting cells.
-REREAD_GENERATION = 36
+#  37  amount-sign-reading-v11 and bank-endpoints-v6: check posting formats,
+#      both orders of declarations, rival balances, holders and all same-role columns.
+REREAD_GENERATION = 37
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {36: "94a1b7f1bb85fd66f22e8c15206ac8bc"}
+READINGS_PINNED = {37: "ab3260c875e89c9e4ba0bc6da6a281f5"}
 
 
 def readings_digest():

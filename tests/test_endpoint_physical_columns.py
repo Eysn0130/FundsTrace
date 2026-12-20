@@ -22,7 +22,7 @@ def _post(client, database, cid, view, expected):
     receipt = job["result"]
     base = f"/api/v1/cases/{cid}"
     assert client.get(base + f"/imports/{view['import_id']}").raise_for_status().json()["result"] == receipt
-    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v5"
+    assert receipt["readings"]["bank_endpoints"] == "bank-endpoints-v6"
     rows = sorted(_observations(client, cid), key=lambda r: r["trade_time"])
     assert [(r["raw_payer_account"], r["raw_payee_account"], r["currency"], r["amount"])
             for r in rows] == expected
@@ -263,3 +263,60 @@ def test_checked_numbers_cannot_disagree_behind_a_blank_primary(client, make_cas
     second = [*GOOD[:-1], GOOD[1], GOOD[1], CARD]
     view = preview(client, make_case(), _csv(head, [first, second]))
     assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1, "transaction_valid": 1}
+
+
+@pytest.mark.parametrize("carrier", ["csv", "xlsx", "zip_csv", "dir_csv"])
+def test_repeating_an_account_heading_preserves_physical_vetoes(client, database, make_case, carrier):
+    cid = make_case()
+    head = [HEAD[0], "本人账号", *HEAD[2:], "本人账号"]
+    rows = [[*LEG, "暂无"], [OTHER, ACCOUNT, "20260721 10:16:00", *LEG[3:], ACCOUNT],
+            [CARD, ACCOUNT, "20260721 10:17:00", *LEG[3:], OTHER]]
+    view = _open(client, cid, carrier, head, rows)
+    receipt, records = _post(client, database, cid, view, [(ACCOUNT, PEER, "USD", "12.34")])
+    assert [records[n]["reason_code"] for n in (3, 4)] == ["conflicting_field"] * 2
+    assert {int(e["column_index"]) for e in receipt["table_summary"]["mapping_evidence"]
+            if e["field"] == "self_account"} == {1, 2, 9}
+    assert not database.q_raw("select 1 from flow_source_cards where case_id=?", [cid])
+    _withdraw(client, cid, view, receipt)
+
+
+def test_repeated_near_end_account_still_vetoes_a_manual_override(client, database, make_case):
+    cid = make_case()
+    header = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "本端账号", "本端账号", "往来编号"]
+    row = ["2026-07-01 10:00:00", "111111", "222222", "123.41", "付", "333333", "333333", "444444"]
+    view = preview(client, cid, _csv(header, [row]))
+    assert view["table_summary"]["reason_counts"] == {"conflicting_field": 1}
+    url = f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview"
+    edited = client.post(url, json=_selection(view, self_account="往来编号")).raise_for_status().json()
+    receipt, records = _post(client, database, cid, edited, [])
+    assert records[2]["reason_code"] == "conflicting_field"
+    _withdraw(client, cid, edited, receipt)
+
+
+@pytest.mark.parametrize("carrier,heading,value", [
+    ("csv", "对方账户开户行", "合成行"), ("xlsx", "对方账户余额单位", "分"),
+    ("zip_csv", "对方账户币种", "USD"), ("dir_csv", "对方账户余额（角）", "300"),
+])
+def test_peer_attributes_cannot_clear_a_verified_account(client, database, make_case, carrier, heading, value):
+    cid = make_case()
+    view = _open(client, cid, carrier, [*COUNTER, heading], [[*row[:-1], value] for row in (BAD, GOOD)])
+    receipt, _ = _post(client, database, cid, view, [
+        ("000101", "000201", "CNY", "1.02"), ("000202", "000101", "USD", "2.01")])
+    _withdraw(client, cid, view, receipt)
+
+
+def test_a_book_balance_cannot_replace_the_peer_on_repreview(client, database, make_case):
+    cid = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易后账户余额", "交易流水号", "凭证号"]
+    rows = [["2026-07-01 10:00:00", "111111", "222222", "123.41", "付", "4444.25", "T1", "T1"],
+            ["2026-07-01 10:01:00", "111111", "222222", "1.00", "付", "4443.25", "T2", "V2"]]
+    view = preview(client, cid, _csv(head, rows))
+    assert not view["automatic"]
+    api = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    for field in ("counter_account", "self_card"):
+        bad = _selection(view, **{field: head[5]})
+        assert client.post(api + "/preview", json=bad).status_code == 422
+        assert client.post(api + "/commit", json=bad).status_code == 409
+    receipt, records = _post(client, database, cid, view, [("111111", "222222", "CNY", "123.41")])
+    assert records[3]["flow_id"] is None
+    _withdraw(client, cid, view, receipt)

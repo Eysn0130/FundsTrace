@@ -5180,11 +5180,22 @@ def _attach_direction_accounts(item, identities, formats, member, bindings):
         kinds = ("account", "card", "joined") if side == "self" else ("account",)
         positions = [(proof[k + "_column"], k, proof[k + "_value"]) for k in kinds
                      if proof[k + "_column"] and proof[k + "_value"]]
-        positions.extend((e["column"], e["kind"], e["value"]) for e in json.loads(proof["others_json"] or "[]")
-                         if e["kind"] in kinds and e["value"])
-        recorded = {col: (kind, value) for col, kind, value in positions}
+        others = json.loads(proof["others_json"] or "[]")
+        positions.extend((e["column"], e["kind"], e["value"]) for e in others if e["kind"] in kinds and e["value"])
+        # Registration stores a placeholder as an empty joined value. Only
+        # that exact physical cell may explain a nonblank original this way.
+        empty_joined = set()
+        if side == "self":
+            if proof["joined_column"] and proof["joined_value"] == "" and proof["joined_shape"] is None:
+                empty_joined.add(proof["joined_column"])
+            empty_joined.update(e["column"] for e in others if e["kind"] == "joined" and e["value"] == "")
         fields = {field, "self_card"} if side == "self" else {field}
         candidates = [cell for cell in item["original"] if fields.intersection(cell["fields"]) and cell["value"].strip()]
+        for cell in candidates:
+            if (cell["column"] in empty_joined and cell["kind"] in ("text", "number")
+                    and table_import.identity_placeholder_text(cell["value"])):
+                positions.append((cell["column"], "joined", ""))
+        recorded = {col: (kind, value) for col, kind, value in positions}
         if (len(recorded) != len(positions) or len(candidates) != len(recorded)
                 or {cell["column"] for cell in candidates} != recorded.keys()):
             continue
@@ -5196,16 +5207,21 @@ def _attach_direction_accounts(item, identities, formats, member, bindings):
             if (cell.get("header_row") != ledger["header_scope"] or cell["fields"] != [mapped]
                     or not cell.get("present") or (mapped, str(cell["header_row"]), str(column), cell["header"]) not in bindings):
                 break
+            heading = cell["header"].removesuffix(f" [列{column}]")
+            if side == "self" and (table_import._OWN_IDENTITY_FIELDS.get(
+                    table_import._norm(heading)) == "self_mixed") != (role == "joined"):
+                break
+            if role == "joined" and not original:
+                own_cells.append(dict(column=column, header=cell["header"], role="joined_placeholder",
+                                      raw=cell["value"], kind=cell["kind"]))
+                continue
             value, mask = _direction_identifier(cell, original, mapped, formats.get((item["source_row"], column)))
             if not value:
                 break
             if side == "self":
                 # A joined heading is mapped to self_account, but only its
                 # registered physical column may carry a non-account value.
-                joined = table_import._OWN_IDENTITY_FIELDS.get(table_import._norm(cell["header"])) == "self_mixed"
-                if joined != (role == "joined"):
-                    break
-                if joined:
+                if role == "joined":
                     shape = table_import._identifier_shape(original)
                     if ((column == proof["joined_column"] and shape != proof["joined_shape"])
                             or (mask and (shape == "card") != (table_import._identifier_shape(value) == "card"))):

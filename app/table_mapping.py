@@ -128,6 +128,10 @@ def counter_instrument_role(header, *, variants=False, physical=False):
         if not header.startswith(side):
             continue
         attribute = header[len(side):]
+        if physical >= 6 and re.fullmatch(
+                r"(?:银行)?(?:账户|[账帐]号|卡号)(?:(?:可用|账面)?(?:余额|结余)(?:\([^()]+\)|计量单位|单位|币种|币别)?"
+                r"|币种|币别|货币|计量单位|单位|开户行|开户银行|开户机构|开户网点|类型)", attribute):
+            return "attribute"
         if physical and re.fullmatch(r"(?:银行)?(?:账户|[账帐]号|卡号)(?:可用)?余额(?:\((?:元|分|万元)\))?", attribute):
             return "balance"
         if kind := _bank_attribute(attribute):
