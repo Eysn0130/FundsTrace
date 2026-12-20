@@ -215,3 +215,19 @@ def test_amount_projection_keeps_the_correct_citation_and_exports_no_wrong_draft
     html = offline.export(root, library.state(root), projected, {}).read_text("utf8")
     for payload in (markdown, html):
         assert right in payload and wrong not in payload and "合同001，未记载金额" in payload
+
+
+@pytest.mark.parametrize("source,claim,hold", [
+    ("A4　🚀AA-100-X | D4　AA-100 金额100元。", "AA-100 金额100元。", False),
+    ("A4　合同AA-100-X | D4　AA-100 金额100元。", "合同AA-100-X 金额100元。", True),
+    ("A4　合同AA-100 | D4　合同BB-200 | E4　金额100元。", "合同BB-200 金额100元。", True),
+    ("A4　合同AA-100 | D4　金额100元。", "合同AA-100 金额100元。", False),
+    ("A4　合同AA-100 未记载金额 | D4　合同BB-200 金额100元。", "合同AA-100 金额100元。", True),
+    ("A4　合同AA-100 金额100元 | D4　合同BB-200 金额900元。", "合同AA-100 金额900元。", True),
+    ("A4　合同AA-100 金额100元 | D4　合同BB-200 金额900元。", "合同BB-200 金额900元。", False),
+    ("A4　合同AA-100 金额100元 | D4　合同AA-100 金额900元。", "合同AA-100 金额100元。", True),
+    ("第 1 列　合同001 | 第 2 列　合同002 金额100元。", "合同002 金额100元。", False),
+    ("第 1 列　合同001 | 第 2 列　合同002 金额100元。", "合同001 金额100元。", True),
+])
+def test_cell_identifies_its_own_amount_without_borrowing_a_nearby_identifier(tmp_path, source, claim, hold):
+    check(tmp_path, source, claim.split()[0] + " 金额？", claim, hold)

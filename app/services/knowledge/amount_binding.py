@@ -165,7 +165,26 @@ def facts(text):
             prior_subject = next(mentions(row), None) is not None
 
 
+# The original reader prefixes worksheet and Word table cells with their
+# physical coordinates. Keep these boundaries when several identifiers
+# occur on one line. The coordinate itself is never a record identifier.
+_CELL = re.compile(r"(?:^| \| )(?:[A-Z]{1,3}[1-9]\d*|第 [1-9]\d* 列)　")
+
+
 def _row_facts(row, owners):
+    cells = _CELL.split(row)
+    if len(cells) > 2 and not cells[0].strip():
+        # A self-contained assertion in D4 belongs to its own subject. A
+        # detached amount needs one unambiguous owner on the entire row.
+        fields = [(text, subjects(text)) for text in cells[1:]]
+        row_owners = frozenset().union(*(names for _, names in fields))
+        for text, names in fields:
+            yield from _clause_facts(text, names or row_owners or owners)
+        return
+    yield from _clause_facts(row, owners)
+
+
+def _clause_facts(row, owners):
     role = last_role = ""
     for clause in re.split(r"，|,(?!\d{3}(?!\d))|但是|然而|实际上", row):
         pending = set()
