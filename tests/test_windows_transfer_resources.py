@@ -13,6 +13,7 @@ from scripts import build_desktop_backend as builder
 from scripts import transfer_windows_candidate as transfer
 from test_candidate_recheck import (
     CLOSE_FLAGS, FRESH_FAULTS, ONLINE, PNG, UPGRADE_FAULTS, change_report, current_lifecycle, make_artifact, rebind_original,
+    replace_normal_with_small,
 )
 from test_fresh_release_evidence import fresh_candidate
 from test_release_evidence import (
@@ -209,6 +210,8 @@ def stage_lifecycle_reports(artifact, original, sources, release_candidate, faul
         if fault == "bad-gate-" + folder.name:
             installer["startupCloseChecks"]["installedStartupCloseCleanExit"] = False
             write_json(file, installer)
+    if fault == "normal-is-small":
+        replace_normal_with_small(base / "standard-user")
     if isinstance(fault, tuple):
         folder, name, *fields, wrong = fault
         path = base / folder / name
@@ -269,7 +272,7 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
 
 @pytest.mark.parametrize("fault", [
     None, "historical", "wrong-payload", "missing-from-both", "failed-standard-user", "failed-fresh-standard-user",
-    "replayed-attempt",
+    "replayed-attempt", "normal-is-small",
     ("", "packaged-host-resources.json", "appArchiveSha256", sha(b"another archive")),
     ("", "packaged-host-resources.json", "checks", "packageIdentity", None),
     ("", "packaged-host-resources.json", "checks", "preferencesAndPreloadIncluded", False),
@@ -277,6 +280,8 @@ def test_legacy_transfer_keeps_the_original_data_contract_without_dual_library_p
     ("", "native-installed-app.startup-small.png", PNG[:9]),
     ("standard-user", "native-installed-app.graph.png", PNG[:9]),
     ("fresh-standard-user", "native-installed-app.png", PNG[:-12]),
+    ("fresh-standard-user", "native-installed-app.png", PNG),
+    ("standard-user", "native-installed-app.graph.png", PNG),
     ("standard-user", "native-installed-app-smoke.json", "workspaceWindowIcons.taskbarCapture.width", 2),
     *UPGRADE_FAULTS, *FRESH_FAULTS,
     *[(account, "native-installed-app.update-" + phase + ".png", None)
@@ -379,6 +384,7 @@ def test_transfer_entry_uses_the_selected_commit_and_original_artifact(candidate
     monkeypatch.setattr(transfer, "upload_verified_installer", record_upload)
     if fault not in (None, "historical", "without-update"):
         message = ("Lifecycle identity" if fault == "replayed-attempt" else
+                   "PNG" if fault == "normal-is-small" else
                    None if isinstance(fault, tuple) else "resource" if fault in ("wrong-payload", "missing-from-both")
                    else "checksum" if fault == "changed-after-checksum" else "Startup-close")
         with pytest.raises((AssertionError, ValueError), match=message):

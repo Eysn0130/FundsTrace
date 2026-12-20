@@ -225,6 +225,11 @@ def test_reopen_rejects_rebound_host_and_screenshot_evidence(candidate, tmp_path
 
 @pytest.mark.parametrize("fault,reason", [
     (("main", "native-installed-app-smoke.json", "startup.waiting.screenshots.0.width", 2), "PNG"),
+    (("standard", "native-installed-app-smoke.json", "startup.waiting.screenshots.1.deviceScaleFactor", 1.25), "PNG"),
+    (("fresh", "native-installed-app-smoke.json", "startup.waiting.matrix", None), "startup"),
+    (("main", "native-installed-app-smoke.json", "startup.waiting.matrix.19.resources.iconLoaded", False), "startup"),
+    (("standard", "native-installed-app-smoke.json", "startup.waiting.matrix.19.overflow.width", 743), "startup"),
+    (("fresh", "native-installed-app-smoke.json", "startup.waiting.matrix.19.surface.height", 240), "startup"),
     (("fresh", "native-installed-app-smoke.json", "workspaceWindowIcons.taskbarCapture.height", 2), "PNG"),
     (("standard", "compatibility.json", "limits.networkIsolation", ONLINE), "network isolation"),
     (("main", "native-installed-app-smoke.json", "updateCycle.requests.manifest", 1), "manifest rechecks"),

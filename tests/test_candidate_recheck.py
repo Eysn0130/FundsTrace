@@ -1,6 +1,8 @@
 """Synthetic source/artifact controls; never install or contact GitHub."""
 import hashlib
 import base64
+from functools import cache
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,16 @@ APPLICATION_EXE = b"MZ synthetic installed EXE"
 OFFLINE = "installed Electron and backend outbound firewall block; loopback retained"
 ONLINE = "installed backend outbound block; Electron online for official update feed"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+STARTUP_SIZES = {"normal": (1440, 880), "minimum": (960, 580), "small": (683, 284)}
+
+
+@cache
+def renderer_png(size):
+    """Encode each fixed DPR 1 viewport once, at one bit per pixel."""
+    from PIL import Image
+    data = io.BytesIO()
+    Image.new("1", size).save(data, "PNG")
+    return data.getvalue()
 
 
 def json_bytes(value):
@@ -295,7 +307,8 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
                        if taskbar else dict(status="unavailable", reason="SHELL_TASKBAR_UNAVAILABLE"))
     startup = startup_report()
     for capture in startup["waiting"]["screenshots"]:
-        capture.update(width=1, height=1, deviceScaleFactor=1)
+        width, height = STARTUP_SIZES[capture["label"]]
+        capture.update(width=width, height=height, deviceScaleFactor=1)
     for capture in startup["nativeWindows"].values():
         capture.update(status="unavailable", failedCheck="nativeWindowCapture", processBound=True)
     startup["nativeWindows"]["step"] = "completed"
@@ -370,10 +383,13 @@ def current_reports(baseline, digest, size, manifest, *, run="123", attempt="1",
         role = name.split("/")[0] if "/" in name else "main"
         binding = dict(testRun=run, testAttempt=attempt, testCommit=commit or COMMIT,
                        accountRole=role, targetSha256=digest)
-        bound[name] = json_bytes({**json.loads(data), "lifecycle": binding})
+        # The same 20 viewport records travel through each account and recheck.
+        bound[name] = json.dumps({**json.loads(data), "lifecycle": binding}, separators=(",", ":")).encode()
+    sizes = {"": (960, 500), ".graph": (1600, 1000)}
+    sizes.update({".startup-" + label: size for label, size in STARTUP_SIZES.items()})
     for prefix in ("", "standard-user/", "fresh-standard-user/"):
-        for suffix in ("", ".graph", ".startup-normal", ".startup-minimum", ".startup-small"):
-            bound[prefix + "native-installed-app" + suffix + ".png"] = PNG
+        for suffix, size in sizes.items():
+            bound[prefix + "native-installed-app" + suffix + ".png"] = renderer_png(size)
         if taskbar:
             bound[prefix + "native-installed-app.taskbar.png"] = PNG
     return bound
@@ -888,6 +904,32 @@ def check_missing_images(folder, verify):
         image.write_bytes(data)
 
 
+def replace_normal_with_small(folder):
+    path = folder / "native-installed-app-smoke.json"
+    app = checks.read_json(path)
+    by_label = {item["label"]: item for item in app["startup"]["waiting"]["screenshots"]}
+    normal, small = by_label["normal"], by_label["small"]
+    normal.update(width=683, height=284)
+    (folder / normal["path"]).write_bytes((folder / small["path"]).read_bytes())
+    path.write_bytes(json_bytes(app))
+
+
+def test_receipt_rejects_relabelled_startup_png(receipt_command):
+    root, _, output = receipt_command
+    replace_normal_with_small(root / "standard-user")
+    with pytest.raises(ValueError, match="PNG"):
+        checks.main()
+    assert not output.exists()
+
+
+def test_published_update_rejects_relabelled_startup_png(published_upgrade, tmp_path, monkeypatch):
+    args, *_ = published_command(published_upgrade, tmp_path, True)
+    monkeypatch.setattr(sys, "argv", args)
+    replace_normal_with_small(published_upgrade[0] / "standard-user")
+    with pytest.raises(ValueError, match="PNG"):
+        checks.main()
+
+
 def test_recheck_requires_actual_account_screenshots_and_declared_capture_digests(receipt_command):
     root, _, output = receipt_command
     for folder in (root, root / "standard-user", root / "fresh-standard-user"):
@@ -911,10 +953,11 @@ def test_recheck_requires_actual_account_screenshots_and_declared_capture_digest
             checks.main()
         image.write_bytes(PNG)
     image = path.parent / "native-installed-app.graph.png"
+    original = image.read_bytes()
     image.write_bytes(b"not an image")
     with pytest.raises(ValueError, match="PNG"):
         checks.main()
-    image.write_bytes(PNG)
+    image.write_bytes(original)
     assert not output.exists()
     checks.main()
     receipt = checks.read_json(output)
@@ -993,6 +1036,10 @@ def png_with_data(data):
         "filter", "short-stream", "long-row"])
 def test_receipt_requires_complete_decodable_png(receipt_command, invalid):
     root, _, output = receipt_command
+    # Keep exercising the full decoder even when the fixed graph dimensions
+    # alone would reject the damaged 1x1 fixture before reading its IDAT.
+    with pytest.raises(ValueError, match="Invalid PNG evidence"):
+        checks.release_evidence.validate_png(invalid, "damaged.png")
     (root / "standard-user/native-installed-app.graph.png").write_bytes(invalid)
     with pytest.raises(ValueError, match="PNG"):
         checks.main()
@@ -1139,6 +1186,11 @@ def change_report(report, field, value):
 
 
 UPGRADE_FAULTS = [
+    ("standard-user", "native-installed-app-smoke.json", "startup.waiting.matrix", None),
+    ("standard-user", "native-installed-app-smoke.json", "startup.waiting.matrix.19.resources.iconLoaded", False),
+    ("standard-user", "native-installed-app-smoke.json", "startup.waiting.matrix.19.overflow.width", 743),
+    ("standard-user", "native-installed-app-smoke.json", "startup.waiting.matrix.19.surface.height", 240),
+    ("", "native-installed-app-smoke.json", "startup.waiting.screenshots.0.deviceScaleFactor", True),
     ("standard-user", "compatibility.json", "limits.networkIsolation", None),
     ("standard-user", "native-import-recovery-smoke.json", "synthetic", None),
     ("", "native-import-recovery-smoke.json", "limits", None),

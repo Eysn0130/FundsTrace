@@ -181,6 +181,24 @@ def test_workflow_rejects_mixed_or_incomplete_manual_modes_before_windows_jobs(i
     assert (result.returncode == 0) is accepted
 
 
+def startup_layout(width, height, dpr):
+    # Synthetic CSS rectangles. The Node producer independently checks these below.
+    scale = min(1.12, (height - 48) / 351)
+    top = min(height / 2 - 66 * scale, height - 24 - 351 * scale)
+
+    def box(w, h, y):
+        return dict(x=(width - w * scale) / 2, y=top + y * scale, width=w * scale, height=h * scale)
+
+    return dict(width=width, height=height, deviceScaleFactor=dpr, phase="waiting", motion="full",
+                viewport=dict(width=width, height=height, dpr=dpr), overflow=dict(width=width, height=height),
+                surface=dict(x=0, y=0, width=width, height=height), intrinsic=dict(width=380, height=351),
+                brand=box(380, 351, 0), scale=scale, fonts=dict(cn=44, en=17.5), loadingSlot=54,
+                resources=dict(iconLoaded=True, stylesheetLoaded=True, rendererInitialized=True),
+                boxes={"mark": box(132, 132, 0), "caption": box(240, 111, 156), "cn-name": box(106, 49, 156),
+                       "wordmark": box(128, 24, 213), "subtitle": box(240, 18, 249), "wait": box(320, 54, 297),
+                       "wait-track": box(320, 32, 297), "wait-telemetry": box(180, 18, 333)})
+
+
 def startup_evidence(app):
     """Complete the shared current_reports journey, leaving capture declarations intact."""
     app["checks"].update(installedReactWorkspaceOpened=True, installedEmbeddedAnalysisCaseLinked=True,
@@ -193,6 +211,9 @@ def startup_evidence(app):
         lifetimeCoupling=dict(analysisBodyGone=True, analysisCaptionGone=True, primaryBodyAlive=True,
                               primaryCaptionAlive=True))
     startup = app["startup"]
+    viewports = [(1440, 880), (1302, 604), (960, 580), (960, 440), (683, 284)]
+    startup["waiting"].update(simulatedCssViewportOnly=True, actualSystemDpiValidated=False,
+                              matrix=[startup_layout(w, h, dpr) for w, h in viewports for dpr in (1, 1.25, 1.5, 2)])
     native = startup["nativeWindows"]
 
     def window(width, height):
@@ -285,6 +306,68 @@ def installed_reports():
                                                         standard=bool(prefix), private_update=False)
 
     return values, verify
+
+
+def test_startup_matrix_matches_installed_probe(installed_reports):
+    _, verify = installed_reports
+    _, app = verify()
+    stage = app["startup"]["waiting"]
+    last = stage["matrix"][-1]
+    # Legitimate fractional CSS geometry, scroll rounding and measured DPR drift.
+    last["surface"].update(x=-.25, height=283.75)
+    last["viewport"]["dpr"] = 1.9995
+    last["overflow"]["height"] = 285
+    last["boxes"]["wordmark"]["y"] += .4
+    last["scale"] = round(last["scale"], 5)
+    verify()
+    script = """
+    const assert = require('node:assert/strict');
+    const {assertLayout, VIEWPORTS, DEVICE_SCALES} = require('./desktop/tests/installed-startup-journey.cjs');
+    const matrix = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    let reference, i = 0;
+    for (const [width, height] of VIEWPORTS) for (const dpr of DEVICE_SCALES) {
+      const row = matrix[i++];
+      assert.deepEqual([row.width, row.height, row.deviceScaleFactor], [width, height, dpr]);
+      const result = assertLayout(row, {width, height, dpr, reference});
+      reference ||= result;
+    }
+    assert.equal(i, matrix.length);
+    const last = matrix.at(-1);
+    for (const change of [v => v.resources.iconLoaded = false, v => v.overflow.width += 60,
+                          v => v.surface.height -= 44, v => v.boxes.wordmark.y += 4]) {
+      const row = structuredClone(last);
+      change(row);
+      assert.throws(() => assertLayout(row, {width:683, height:284, dpr:2, reference}), /STARTUP_/);
+    }
+    """
+    subprocess.run(["node", "-e", script], cwd=ROOT, input=json.dumps(stage["matrix"]), text=True, check=True)
+
+
+@pytest.mark.parametrize("field,wrong", [
+    ("phase", "complete"), ("deviceScaleFactor", 1.5), ("viewport.width", 684), ("viewport.dpr", 1.998),
+    ("resources.stylesheetLoaded", 1), ("resources.rendererInitialized", False), ("overflow.height", 286),
+    ("surface.x", 2), ("surface.width", 1366), ("scale", 1.12), ("intrinsic.width", 381),
+    ("brand.y", 12), ("boxes.mark.height", 132), ("boxes.wordmark.y", 168), ("boxes.cn-name", None),
+    ("boxes.wait-telemetry.x", False), ("fonts.cn", 38), ("fonts.en", 18), ("loadingSlot", 0),
+])
+def test_startup_matrix_rejects_bad_measurement(installed_reports, field, wrong):
+    from test_candidate_recheck import change_report
+    values, verify = installed_reports
+    stage = values["fresh-standard-user/native-installed-app-smoke.json"]["startup"]["waiting"]
+    change_report(stage["matrix"][-1], field, wrong)
+    with pytest.raises(ValueError, match="startup"):
+        verify("fresh-standard-user/")
+
+
+def test_startup_matrix_requires_each_combination_once(installed_reports):
+    _, verify = installed_reports
+    _, app = verify()
+    stage = app["startup"]["waiting"]
+    rows = stage["matrix"]
+    for invalid in (rows[:-1], rows + rows[:1], rows[:-1] + rows[:1]):
+        stage["matrix"] = invalid
+        with pytest.raises(ValueError, match="startup"):
+            verify()
 
 
 def test_format_generator_receipts(installed_reports):
