@@ -2749,7 +2749,7 @@ def _before_reference_rule(source, session, request, proof):
         _close_staging(baseline)
 
 
-def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False, trial_roles=False,
+def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_physical_layout=False, trial_roles=False,
                trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False, subaccount_choice=None, posting_ballot=None):
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
@@ -2862,7 +2862,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                     (trial_roles, trial_layout_decision, field_note_policy, reference_trial, subaccount_choice,
                      financial_scope)):
                 raise ServiceError(422, "column_decision_unsupported", "此来源暂不支持采用映射建议")
-            import_column_decision.admit(case_id, import_id, session, request, column_choice, revision)
+            import_column_decision.admit(case_id, import_id, session, request, column_choice, revision,
+                                         replay_frozen=replay_frozen)
         refresh_short_header = profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE
         if refresh_short_header:
             profile = table_import.CSV_SHORT_HEADER_BANK_PROFILE
@@ -3159,15 +3160,15 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             _close_staging(parsed)
 
 
-def repreview(case_id, import_id, body, preview_id=None):
+def repreview(case_id, import_id, body, preview_id=None, *, replay_frozen=False):
     """``preview_id``: a client-chosen id whose progress reports the rows read while this runs."""
     preview_id = _register_preview((case_id, preview_id) if preview_id else None)
     if preview_id is None:
-        return _repreview(case_id, import_id, body, "v1")
+        return _repreview(case_id, import_id, body, "v1", replay_frozen=replay_frozen)
     _preview_progress[preview_id]["admitted"][0] = True
     try:
         with import_progress.reporting(_preview_progress[preview_id]["rows"]):
-            return _repreview(case_id, import_id, body, "v1")
+            return _repreview(case_id, import_id, body, "v1", replay_frozen=replay_frozen)
     finally:
         with _preview_progress_lock:
             _preview_progress.pop(preview_id, None)

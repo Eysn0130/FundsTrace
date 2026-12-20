@@ -95,7 +95,7 @@ def _rows_changed(old, preview):
     return [] if before is not None and str(before) == str(after) else ["rows_changed"]
 
 
-def _freeze(case_id, new_id, preview, items, origin):
+def _freeze(case_id, new_id, preview, items, origin, *, replay_frozen=False):
     """Stage (decision, receipt, confirmed) on the preview's revision and freeze them through the write entry."""
     from app.api.models import ColumnDecisionChoice, RepreviewRequest
 
@@ -110,7 +110,7 @@ def _freeze(case_id, new_id, preview, items, origin):
     return imports.repreview(case_id, new_id, RepreviewRequest(
         mode=preview["mode"], mapping=preview["mapping"], ready_revision=revision,
         column_decisions=[ColumnDecisionChoice(receipt_id=receipt, confirmed_by_user=mine)
-                          for _decision, receipt, mine in items]))
+                          for _decision, receipt, mine in items]), replay_frozen=replay_frozen)
 
 
 def _restage(case_id, new_id, revision, sources):
@@ -166,7 +166,7 @@ def apply_sync(cancelled, case_id, import_id, choices, preview_only=False, ready
             # First the columns frozen in the import itself: the import's own reading.
             current = _freeze(case_id, new_id, current, [(entry["decision"], entry["receipt_id"],
                                                          entry["basis"] == import_column_decision.CONFIRMED)
-                                                        for entry in earlier], import_id)
+                                                        for entry in earlier], import_id, replay_frozen=True)
         if current.get("mode") != frozen.get("mode") or current.get("mapping") != expected:
             raise _needs_review()
         changed = _rows_changed(old, current)

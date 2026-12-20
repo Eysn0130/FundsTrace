@@ -111,7 +111,7 @@ def release_unqualified_summary(request):
     return bool(expired)
 
 
-def admit(case_id, import_id, session, request, choices, revision):
+def admit(case_id, import_id, session, request, choices, revision, *, replay_frozen=False):
     """Freeze the staged choices of preview `revision` into `request`, and drop
     the agreed ones the user withdrew, all or none."""
     if revision is None:
@@ -151,7 +151,9 @@ def admit(case_id, import_id, session, request, choices, revision):
     imports.require_replacement(session, request)
     _store(request, decisions, list(current.get("superseded", ())), rejected[-64:])
     for entry in entries:
-        if (entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
+        # Reconstructing the committed reading is not a new user choice.
+        # Never restore a deleted memory or overwrite a later confirmation.
+        if (not replay_frozen and entry["basis"] == CONFIRMED and entry["field"] in table_import.MODEL_COLUMN_FIELDS
                 and entry["decision"].get("header_sha256")):
             _remember(entry)
     for _receipt, staged in withdrawn:

@@ -555,8 +555,9 @@ def test_cold_weak_direction_requires_its_actual_investigation_attempt(client, m
 
 
 @pytest.mark.parametrize("second", [.68, .95])
+@pytest.mark.parametrize("forget", [True, False])
 def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
-        client, make_case, database, runtime, second):
+        client, make_case, database, runtime, second, forget):
     from test_cross_source_support import cold_reopen
     from test_decisions_import_queue import staged
     from test_folder_evidence import complete
@@ -565,6 +566,15 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
 
     case = make_case()
     provider = Answers({"d1-2b": ("direction", .90), "d3-nano": ("direction", second)}, {"choice": "direction"})
+    first_calls = []
+    original_choice = provider.single_choice
+
+    def single_choice(tag, material, question, options):
+        if question.startswith("第3列"):
+            first_calls.append(tag)
+        return original_choice(tag, material, question, options)
+
+    provider.single_choice = single_choice
     runtime(provider)
     original = preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 15)
@@ -577,6 +587,11 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     assert import_queue.settle(client.app, 15)
     result = complete(client, case, current, ready=True)["result"]
     assert result["ok"] == 2 and result["model_mapping"][0]["basis"] == "manual_override"
+    [saved] = db.q_raw("select * from import_column_memory")
+    if forget:
+        assert client.delete(f"/api/v1/import-column-memory/{saved['header_sha256']}/direction").status_code == 204
+    before = db.q_raw("select * from import_column_memory")
+    assert before == ([] if forget else [saved])
     cold_reopen(database)
     source = original["import_id"]
     url = f"/api/v1/cases/{case}/imports/{source}/column-decisions/apply"
@@ -588,3 +603,13 @@ def test_frozen_manual_direction_is_rechecked_as_the_users_decision(
     assert not response["committed"] and response["preview"]["mapping"]["direction"] == current["mapping"]["direction"]
     assert active_sources(case) == [source]
     assert len(db.q_raw("select id from flows where case_id=?", [case])) == 2
+
+    assert response["preview"]["ready_evidence"]["revision"] not in (first, latest)
+    assert db.q_raw("select * from import_column_memory") == before
+    assert import_queue.settle(client.app, 15)
+    first_calls.clear()
+    another = make_case("SYN subsequent header")
+    preview(client, another, NO_DIRECTION)
+    assert import_queue.settle(client.app, 15)
+    assert sorted(first_calls) == (list(gates.FIRST) if forget else [])
+    assert db.q_raw("select * from import_column_memory") == before
