@@ -6215,6 +6215,28 @@ function directionWorkbookScalar(raw, xml) {
   return xml === sign + text.slice(0, -places) + '.' + text.slice(-places).replace(/0+$/, '');
 }
 
+// Only replay a zero mask supplied for this numeric workbook cell. Account
+// strings themselves (including text cells) must always match literally.
+function directionAccountReading(cell, record) {
+  const {field, number_format: mask, value} = cell.account_reading;
+  if (!['self_account', 'counter_account'].includes(field)
+    || !Array.isArray(cell.fields) || cell.fields.length !== 1 || cell.fields[0] !== field
+    || cell.kind !== 'number' || cell.present !== true || cell.header_row !== record.header_row
+    || !/(?:^|\/)worksheets\/\d{4}$/.test(record.member_path)
+    || typeof mask !== 'string' || !/^0{2,}$/.test(mask) || typeof value !== 'string'
+    || mask.length !== value.length || cell.value.length > 16384) return false;
+  // XML may spell an integer as 502.00 or 5.02E2. Require exact divisibility
+  // before formatting it, even when a neighbouring decimal rounds to 502.
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d{1,3}))?$/.exec(cell.value.trim());
+  if (!match) return false;
+  const [, whole, fraction = '', exponent = '0'] = match;
+  const power = BigInt(exponent) - BigInt(fraction.length);
+  const digits = BigInt(whole + fraction), divisor = power < 0n ? 10n ** -power : 1n;
+  if (!digits || digits % divisor) return false;
+  const integer = (digits / divisor * (power > 0n ? 10n ** power : 1n)).toString();
+  return integer.length <= 15 && integer.length < mask.length && integer.padStart(mask.length, '0') === value;
+}
+
 function directionOriginal(page, record, workspace) {
   const row = page?.items?.[0], issue = page?.issue;
   if (page?.case_id !== String(workspace.context.caseId) || page.source_id !== record.source_id
@@ -6253,17 +6275,29 @@ function directionOriginal(page, record, workspace) {
   }
   if (evidence.kind !== 'context' || evidence.header_scope !== record.header_row
     || evidence.row.payer_account !== workspace.source || evidence.row.payee_account !== workspace.target
+    || !['in', 'out'].includes(evidence.direction)
+    || evidence.row.self_account !== (evidence.direction === 'in' ? workspace.target : workspace.source)
     || question.policy !== 'amount-sign-question-v1' || question.field !== 'direction'
     || typeof question.reason !== 'string' || !question.reason
     || !Array.isArray(question.cells) || !question.cells.some(c => c.role === 'flag' && c.raw)
     || !question.cells.some(c => c.role === 'amount' && c.raw)
     || !question.cells.every(matchesCell)) throw new Error();
-  // Check explicit account cells where present. A missing value may have
-  // been supplied by the registered card or header, never infer it here.
+  for (const cell of row.original) {
+    if (cell.account_reading != null && ('identity_conflict' in row.details
+      || !directionAccountReading(cell, record))) throw new Error();
+  }
   for (const side of ['self', 'counter']) {
     const account = side === 'self' ? evidence.row.self_account
       : evidence.direction === 'in' ? workspace.source : workspace.target;
     const cells = row.original.filter(c => c.fields.includes(side + '_account') && c.value.trim());
+    // Every populated column on a formatted side must independently agree.
+    // A card or an identical number in another column cannot supply its mask.
+    if (cells.some(c => c.account_reading != null || (c.kind === 'number' && /^0\d+$/.test(account)))) {
+      if (!cells.every(c => c.present === true && c.header_row === record.header_row && c.fields.length === 1
+        && (c.account_reading?.value ?? c.value.trim()) === account)) throw new Error();
+      continue;
+    }
+    // Ordinary records may have obtained a missing account from a card or header.
     if (cells.length && !cells.some(c => c.value.trim() === account)
       && !row.original.some(c => c.fields.includes(side + '_card') && c.value.trim() === account)) throw new Error();
   }
@@ -6323,8 +6357,12 @@ function bindDirectionRecords(workspace, item, records, fromDot) {
       await confirmPair();
       if (!live()) return;
       note.textContent = `${reason}，本行缺少能证明收付方向的余额变化，未计入资金统计。`;
-      original.innerHTML = `<dl>${cells.map(cell =>
-        `<dt>第 ${cell.column} 列 · ${esc(cell.header)}</dt><dd>${cell.value === '' ? '<span>空白</span>' : esc(cell.value)}</dd>`).join('')}</dl>`;
+      original.innerHTML = `<dl>${cells.map(cell => {
+        const reading = cell.account_reading;
+        const raw = cell.value === '' ? '<span>空白</span>' : esc(cell.value);
+        const basis = reading ? `<span class="source-ledger-note">按格式 ${esc(reading.number_format)} 采用账号 ${esc(reading.value)}</span>` : '';
+        return `<dt>第 ${cell.column} 列 · ${esc(cell.header)}</dt><dd>${raw}${basis}</dd>`;
+      }).join('')}</dl>`;
     } catch (_) {
       if (live()) note.textContent = '无法核对当前画布与原行，请刷新图谱后重试。';
     }

@@ -522,6 +522,26 @@ if (process.env.FT_DIRECTION_ORIGINAL) {
 
   const settle = () => new Promise(resolve => setImmediate(resolve));
 
+  test('direction account masks explain the adopted endpoints on their own cells only', async () => {
+    const {h, click, respond, text} = directionDrawer();
+    click(); await settle();
+    assert.match(text(), /未计入资金统计/);
+    const cells = h.document.querySelectorAll('.edge-original dd');
+    assert.equal(cells[4].textContent, '123按格式 0000000 采用账号 0000123');
+    assert.equal(cells[5].textContent, '502按格式 00000000 采用账号 00000502');
+    assert.equal(cells[6].textContent, '502');
+    assert.equal(h.requests.length, 3);
+    // The same endpoint is visible, but the revision changed during the reread.
+    h.network((path, options) => {
+      const value = respond(path, options);
+      return h.requests.length === 6 ? {...value, analysis_revision: '0'.repeat(32)} : value;
+    });
+    await h.document.querySelector('.edge-direction button').click(); await settle();
+    assert.equal(h.requests.length, 6);
+    assert.match(text(), /无法核对/);
+    assert.equal(h.document.querySelectorAll('.edge-original dd').length, 0);
+  });
+
   test('direction original rejects invalid locators locally and does not use detached buttons', async () => {
     for (const invalid of [{source_id:'../other'}, {issue_index:0}, {source_row:1}, {record_key:'bad'}]) {
       const {h, edge, click, text} = directionDrawer();
