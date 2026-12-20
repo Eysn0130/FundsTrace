@@ -199,34 +199,48 @@ def index():
 
 @app.get("/api/stats")
 def stats(case_id: int = 1):
-    # Borrow write headroom for a large case's projections (see services.cases.stats).
-    with db.memory_headroom("case_stats"), db._lock:
-        from . import funds_projection
-        # Accounts are counted below (account_count); the facts need only these columns.
-        result = db.q(funds_projection.cte(
-            "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
-            select
-              (select count(*) from ordinary_facts) as flows,
-              0 as accounts,
-              (select count(*) from batches where case_id = ?) as batches
-        """, [case_id, case_id])[0]
-        result["import_coverage"] = import_coverage(case_id)
-        if not db.q_raw("select 1 from cases where id=?", [case_id]):
-            return result  # Preserve the legacy empty response for a missing case.
-        from . import event_resolution, analysis_snapshot
-        result["event_summary"] = event_resolution.summary(case_id)
-        result["analysis_revision"] = analysis_snapshot.revision(case_id)
-        current_resolution = evidence_resolution.summary(case_id)
-        if current_resolution:
-            result["resolution"] = current_resolution
-            result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
-        result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
-        result["statistics_policy"] = funds_projection.SELECTION_POLICY
-        from . import source_ledger
-        result["source_ledger"] = source_ledger.summary(case_id)
-        from .services.cases import account_count
-        result["accounts"] = account_count(case_id)
-        return result
+    # One committed view, as the graph reads it: a write in progress (a background reading of the
+    # ledgers, a re-read, an interrupted import done again) does not keep the first screen waiting.
+    from . import analysis_snapshot
+    try:
+        with db.read_snapshot():
+            known = bool(db.q_raw("select 1 from cases where id=?", [case_id]))
+        with analysis_snapshot.case_read_snapshot(case_id) if known else db.read_snapshot():
+            return _stats(case_id)
+    except db.duckdb.OutOfMemoryException:
+        # The interactive budget is short for this case's projections: borrow the write headroom,
+        # which only a writer can (see services.cases.stats), and read under the lock as before.
+        with db.memory_headroom("case_stats"), db._lock:
+            return _stats(case_id)
+
+
+def _stats(case_id):
+    from . import funds_projection
+    # Accounts are counted below (account_count); the facts need only these columns.
+    result = db.q(funds_projection.cte(
+        "select case_id,id,amount,currency,balance from (select * from effective_flows where case_id=?) _funds_input") + """
+        select
+          (select count(*) from ordinary_facts) as flows,
+          0 as accounts,
+          (select count(*) from batches where case_id = ?) as batches
+    """, [case_id, case_id])[0]
+    result["import_coverage"] = import_coverage(case_id)
+    if not db.q_raw("select 1 from cases where id=?", [case_id]):
+        return result  # Preserve the legacy empty response for a missing case.
+    from . import event_resolution, analysis_snapshot
+    result["event_summary"] = event_resolution.summary(case_id)
+    result["analysis_revision"] = analysis_snapshot.revision(case_id)
+    current_resolution = evidence_resolution.summary(case_id)
+    if current_resolution:
+        result["resolution"] = current_resolution
+        result.update(statistics_policy=evidence_resolution.POLICY, resolution_revision=result["resolution"]["revision"])
+    result["funds"] = funds_projection.summary("select * from effective_flows where case_id=?", [case_id])
+    result["statistics_policy"] = funds_projection.SELECTION_POLICY
+    from . import source_ledger
+    result["source_ledger"] = source_ledger.summary(case_id)
+    from .services.cases import account_count
+    result["accounts"] = account_count(case_id)
+    return result
 
 
 @app.get("/api/cases")
@@ -234,9 +248,11 @@ def list_cases():
     from .services import book_scope
 
     if books := book_scope.active:
-        return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
-                    [books.canvas_id, books.case_id])
-    return db.q("select id, name, created_at from cases order by id")
+        with db.read_snapshot():
+            return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
+                        [books.canvas_id, books.case_id])
+    with db.read_snapshot():
+        return db.q("select id, name, created_at from cases order by id")
 
 
 @contextmanager
