@@ -166,16 +166,21 @@ def remember_preview(import_id, result):
     # The question position uses the original member index. Layouts may
     # omit empty sheets, so their iteration order cannot reconstruct it.
     ordinal = {m["member_path"]: i for i, m in enumerate(summary["members"])}
-    widths = {doc["member_path"]: {str(header): len(labels) for header, labels
-                                   in doc.get("region_columns", {}).items()}
-              for doc in summary["documents"]}
+    widths = {}
+    for doc in summary["documents"]:
+        sizes = widths[doc["member_path"]] = {}
+        for header, labels in doc.get("region_columns", {}).items():
+            if labels == "same_as_first":
+                labels = doc["columns"]
+            if isinstance(labels, list):
+                sizes[str(header)] = len(labels)
     for entry in (*manifest["regions"], *layout_members):
         member = entry["scope"]["member_path"]
         entry["member_index"] = ordinal[member]
         # A member can have a later, wider table. Store sizes, never
         # duplicate the original labels or expand this manifest's grants.
         if widths.get(member):
-            entry["document"]["region_widths"] = {
+            entry["document"]["physical_widths"] = {
                 str(header): widths[member][str(header)] for header in entry["document"]["header_rows"]
                 if str(header) in widths[member]}
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])

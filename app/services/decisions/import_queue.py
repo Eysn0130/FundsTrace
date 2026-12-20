@@ -1419,7 +1419,7 @@ def _terminal_positions(case_id, import_id, revision):
             [int(case_id), import_id, "$." + COMMITTED_REVISION, prefix,
              "$." + import_ready_evidence._KEY + ".revision", prefix]):
         return {}
-    documents = {}
+    documents, legacy = {}, {}
     if session["stage"] == "ready":
         manifest = json.loads(session["request_json"])[import_ready_evidence._KEY]
         # Earlier single text-file previews have exactly one member.
@@ -1430,6 +1430,8 @@ def _terminal_positions(case_id, import_id, revision):
                 doc = entry["document"]
                 for header in doc.get("header_rows", ()):
                     documents[index, header] = entry["scope"]["member_path"], doc
+                    if header != doc.get("header_row") and str(header) not in doc.get("physical_widths", {}):
+                        legacy[index, header] = entry
     else:
         summary = json.loads(session["result_json"] or "{}").get("table_summary") or {}
         indices = {entry["member_path"]: n for n, entry in enumerate(summary.get("members", ()))}
@@ -1448,7 +1450,19 @@ def _terminal_positions(case_id, import_id, revision):
         member, doc = documents[index, header]
         if code[1:].isdigit():
             labels = doc.get("region_columns", {}).get(str(header))
-            width = doc.get("region_widths", {}).get(str(header))
+            width = doc.get("physical_widths", {}).get(str(header))
+            if (index, header) in legacy:
+                # Older manifests stored only the first width, or even
+                # the string length of a repeated-header marker. Verify
+                # the header on this member, not the user's visible page.
+                entry = legacy.pop((index, header))
+                with imports._source(session, snapshot=True) as snapshot:
+                    cells = import_ready_evidence._cells(snapshot, session, entry, {header},
+                                                        imports._table_profile(session), physical_presence=True)
+                width = max((cell["column"] for cell in cells.get(header, ()) if cell.get("present", True)), default=0)
+                if not width or not _live(case_id, import_id, revision):
+                    raise ServiceError(409, "ready_evidence_unreadable", "无法核对原表区，请检查原件并重新预览")
+                doc.setdefault("physical_widths", {})[str(header)] = width
             if width is None:
                 width = len(labels if isinstance(labels, list) else doc.get("columns", ()))
             if int(code[1:]) > width:
@@ -1468,8 +1482,8 @@ def _progress(case_id, import_id, revision, ready, planned, queued, planning, de
     if not planned:
         return {"planned": ready, "questions": [], "pending": 0}
     if decisions is None:
-        decisions, live = _staged_for_display(case_id, import_id, revision)
-        if not live:
+        decisions, issue = _staged_for_display(case_id, import_id, revision)
+        if issue:
             return {"planned": ready, "questions": [], "pending": 0}
     suggestions = {row["position"] for row in decisions if row["status"] == "suggested"}
     found = registry.latest(case_id, DOMAIN, planned.values())
@@ -1503,9 +1517,9 @@ def poll(app, case_id, import_id, revision):
     # cannot be paired with an older database view missing its suggestions.
     inputs = _poll_inputs(app, case_id, import_id, revision)
     with db.read_snapshot():
-        decisions, live = _staged_for_display(case_id, import_id, revision)
+        decisions, issue = _staged_for_display(case_id, import_id, revision)
         progress = (_progress(case_id, import_id, revision, *inputs, decisions)
-                    if live else {"planned": True, "questions": [], "pending": 0})
+                    if issue is None else {"source_issue": issue, "planned": True, "questions": [], "pending": 0})
         return {"revision": revision, "decisions": decisions, **progress}
 
 
@@ -1554,7 +1568,7 @@ def _staged_for_display(case_id, import_id, revision):
         # Preserve the receipt for inspection without offering the old
         # position, any confirmation or authority to replace the batch.
         return [{**json.loads(row["decision_json"]), "position": row["position"], "status": "superseded"}
-                for row in rows], False
+                for row in rows], error.code
     if _bound_revision(_session_state(case_id, import_id)) != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
     request = json.loads(session["request_json"] or "{}")
@@ -1564,7 +1578,7 @@ def _staged_for_display(case_id, import_id, revision):
         current = import_column_decision.suggestion(session, revision, row["position"], original)
         decisions.append({"position": row["position"], **(current or original),
                           "status": "suggested" if current else "superseded"})
-    return decisions + import_column_decision.listed(request), True
+    return decisions + import_column_decision.listed(request), None
 
 
 def _prune(case_id):

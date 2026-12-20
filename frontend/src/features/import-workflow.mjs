@@ -132,6 +132,9 @@ export function createImportWorkflow(options) {
         if (!valid()) return;
         const response = await options.client.columnDecisions(importId, revision, lifetime.signal);
         if (!valid()) return;
+        if (response.source_issue && response.revision === revision) {
+          throw Object.assign(new Error('原件已变化或无法读取，请核对原件后重新预览。'), { code: response.source_issue });
+        }
         // Frozen choices retain the revision they originally came from. Only new
         // suggestions must have been issued for this precise revision.
         const decisions = response.decisions.filter(row => row.status === 'suggested' || row.status === 'frozen');

@@ -1251,6 +1251,22 @@
           "revision": {
             "title": "Revision",
             "type": "string"
+          },
+          "source_issue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "source_changed",
+                  "source_missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only historical receipts remain available. No current field location or operation is authorized.",
+            "title": "Source Issue"
           }
         },
         "required": [
