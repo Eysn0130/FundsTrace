@@ -6,7 +6,7 @@ import { AccountWorkspace } from './accounts/AccountWorkspace';
 import type { AccountWorkspaceActions } from './accounts/types';
 import { Modal } from './components/Modal';
 import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker';
-import { changeChannel, createHttpFundsSession, notifyChange } from './adapters/http';
+import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
 import { FUNDS_PANEL_VERSION, FundsPanel, type FundsCaseContextV1, type FundsHostActionsV1 } from './panel';
 import type { FundsQueryDraft } from './panel/FundsPanel';
@@ -38,6 +38,8 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [surface, setSurface] = useState<'cases'|'accounts'>(new URLSearchParams(window.location.search).get('surface') === 'accounts' ? 'accounts' : 'cases');
   const [accountRevision, setAccountRevision] = useState(0);
   const [dataRevision, setDataRevision] = useState(0);
+  const withdrawals = useRef(new Map<string, Map<string, WithdrawalCheck>>());
+  const [checkingWithdrawals, setCheckingWithdrawals] = useState(new Set<WithdrawalCheck>());
   const [localImports, setLocalImports] = useState<(PendingImport & { caseId: string })[]>([]);
   const [importError, setImportError] = useState<{ caseId: string; importId: string; message: string } | null>(null);
   const [checkingImport, setCheckingImport] = useState<string | null>(null);
@@ -128,13 +130,47 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     renderedRevision.current = embedded ? panelAccess({ caseId: selectedId, generation })?.revision : dataRevision;
   }, [embedded, selectedId, generation, dataRevision]);
   useEffect(() => {
-    if (embedded || !selectedId || typeof window.BroadcastChannel !== 'function') return;
-    const channel = new window.BroadcastChannel(changeChannel);
-    channel.onmessage = ({ data }) => {
-      if (data?.caseId === selectedId) setDataRevision(value => value + 1);
+    if (embedded) return;
+    // Keep the original operation across case switches. Only its own
+    // terminal notification retires it, even with several writers.
+    const receive = (data: { caseId?: string; kind?: string; withdrawal?: WithdrawalCheck }) => {
+      const caseId = data?.caseId, check = data?.withdrawal;
+      if (!caseId || typeof caseId !== 'string') return;
+      const active = currentBinding.current?.session.context.caseId === caseId;
+      if (check && typeof check.id === 'string' && check.id && typeof check.batchId === 'string' && check.batchId
+          && (check.sourceId === undefined || typeof check.sourceId === 'string' && check.sourceId)) {
+        const pending = withdrawals.current.get(caseId) ?? new Map<string, WithdrawalCheck>();
+        const key = JSON.stringify([check.id, check.sourceId, check.batchId]);
+        if (data.kind === 'withdrawal-pending') {
+          if (pending.has(key)) return;
+          pending.set(key, check);
+          withdrawals.current.set(caseId, pending);
+        } else if (data.kind === 'data' || data.kind === 'withdrawal-not-applied') {
+          if (pending.delete(key) && active) {
+            if (data.kind === 'withdrawal-not-applied') {
+              setImportError({ caseId, importId: check.sourceId ?? check.id, message: '本次撤回未生效，原批次仍在。请重新核对后再操作。' });
+            } else setImportError(current => current?.caseId === caseId
+              && (current.importId === check.id || current.importId === check.sourceId) ? null : current);
+          }
+          if (!pending.size) withdrawals.current.delete(caseId);
+        }
+      }
+      if (active) {
+        renderedRevision.current = undefined;
+        setDataRevision(value => value + 1);
+      }
     };
-    return () => channel.close();
-  }, [embedded, selectedId]);
+    const channel = typeof window.BroadcastChannel === 'function' ? new window.BroadcastChannel(changeChannel) : null;
+    const local = (event: Event) => {
+      event.preventDefault();
+      const data = (event as CustomEvent).detail;
+      receive(data);
+      channel?.postMessage(data);
+    };
+    window.addEventListener('funds:withdrawal', local);
+    if (channel) channel.onmessage = ({ data }) => receive(data);
+    return () => { channel?.close(); window.removeEventListener('funds:withdrawal', local); };
+  }, [embedded]);
   useEffect(() => {
     if (!selected) { setConnection(null); return; }
     const context = { caseId: selected.id, name: selected.name };
@@ -152,7 +188,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       setImportError(current => current?.caseId === context.caseId && current.importId === importId ? null : current);
     };
     const canWrite = () => {
-      if (!embedded) return true;
+      if (!embedded) return !withdrawals.current.has(context.caseId) && renderedRevision.current !== undefined;
       const access = panelAccess({ caseId: context.caseId, generation });
       return isOwnContext() && !!access?.writable && access.canvasGeneration === canvasGeneration
         && access.revision === renderedRevision.current;
@@ -240,6 +276,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       onWithdrawn: async (result, signal) => {
         const { case_id: caseId, source_id: sourceId } = result;
         if (!embedded || !isOwnContext()) {
+          if (!embedded) setImportError(current => current?.caseId === caseId && current.importId === sourceId ? null : current);
           notifyChange(caseId, 'data');
           return;
         }
@@ -388,6 +425,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
   };
   const pendingImports = [...new Map([...localImports.filter(item => item.caseId === selectedId), ...(hostContext?.pendingImports ?? [])].map(item => [item.importId, item])).values()];
+  const pendingWithdrawal = withdrawals.current.get(selectedId)?.values().next().value;
+  const checkWithdrawal = async () => {
+    if (!pendingWithdrawal || checkingWithdrawals.has(pendingWithdrawal) || !session || session.signal.aborted) return;
+    setCheckingWithdrawals(checks => new Set(checks).add(pendingWithdrawal));
+    const outcome = await withdrawalOutcome(api, selectedId, pendingWithdrawal).catch(() => undefined);
+    setCheckingWithdrawals(checks => {
+      const remaining = new Set(checks);
+      remaining.delete(pendingWithdrawal);
+      return remaining;
+    });
+    if (withdrawals.current.get(selectedId)?.values().next().value !== pendingWithdrawal) return;
+    if (outcome) notifyChange(selectedId, outcome === 'withdrawn' ? 'data' : 'withdrawal-not-applied', pendingWithdrawal);
+    else if (!session.signal.aborted) setImportError({ caseId: selectedId, importId: pendingWithdrawal.id, message: '撤回结果仍待核对，请稍后重新读取。' });
+  };
   const checkImport = async (importId: string) => {
     if (!bridge.current || checkingImport) return;
     const owner = bridge.current, starting = owner.context;
@@ -502,6 +553,10 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     </aside>
     <main className="standalone-main">
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setListReload(value => value + 1)}>重新加载案件</button></div>}
+      {pendingWithdrawal && <section className="warning-banner" aria-label="待核对撤回">
+        <p role="status">本案撤回结果尚未确认，核对期间只可查看。</p>
+        <button type="button" disabled={checkingWithdrawals.has(pendingWithdrawal)} onClick={() => void checkWithdrawal()}>核对撤回结果</button>
+      </section>}
       {pendingImports.length > 0 && <section aria-label="待核对导入" className="warning-banner"><p>本案导入尚未结束或提交结果未确认；请核对原任务后继续写入。</p>{pendingImports.map(item => <button key={item.importId} disabled={!!checkingImport} onClick={() => void checkImport(item.importId)}>{checkingImport === item.importId ? '正在核对…' : '核对导入结果'} · {item.importId}</button>)}</section>}
       {importError?.caseId === selectedId && <p role="alert" className="warning-banner">{importError.message}</p>}
       <FundsPanel feedback={session ? connection?.feedback.port : undefined} active={pageActive && surface === 'cases'} revision={dataRevision} host={{ version: FUNDS_PANEL_VERSION, session }} workspace={{ importSettlement: importSettlement?.caseId === selectedId && importSettlement.generation === generation ? importSettlement : undefined, openImportRequest: openImportRequest?.caseId === selectedId && openImportRequest.generation === generation ? openImportRequest : undefined, initialDraft: queryDrafts.current.get(selectedId), onDraftChange: draft => { if (selectedId) queryDrafts.current.set(selectedId, draft); }, caseActions, retained: retainedCaseIds.includes(selectedId), navigationPending: hostContext?.navigationPending ?? false }} />

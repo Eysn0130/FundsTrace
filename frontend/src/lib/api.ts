@@ -117,8 +117,16 @@ export const api = {
     request<ImportJob>(`${casePath(id)}/imports/${encodeURIComponent(importId)}`, { signal }),
   importSourceMetadata: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<ImportSourceMetadata>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/metadata`, { signal }),
-  withdrawImportSource: (id: string, sourceId: string, batchId: string, signal?: AbortSignal) =>
-    request<WithdrawnImport>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/operation?${new URLSearchParams({ expected_batch_id: batchId })}`, { method: 'DELETE', signal }),
+  withdrawImportSource: (id: string, sourceId: string, batchId: string, signal?: AbortSignal, operationId?: string) =>
+    request<WithdrawnImport>(`${casePath(id)}/sources/${encodeURIComponent(sourceId)}/operation?${new URLSearchParams({ expected_batch_id: batchId })}`,
+      { method: 'DELETE', signal, headers: operationId ? { 'X-FundsTrace-Withdrawal': operationId } : undefined }),
+  withdrawalStatus: async (caseId: string, batchId: string, operationId: string, sourceId: string | undefined, signal: AbortSignal) => {
+    const query = new URLSearchParams({ case_id: caseId, operation_id: operationId, ...(sourceId ? { source_id: sourceId } : {}) });
+    const response = await fetch(`/api/batches/${encodeURIComponent(batchId)}/withdrawal?${query}`, { signal });
+    if (!response.ok) throw new Error('撤回结果暂时无法核对。');
+    return await response.json() as { state: string; case_id?: string; batch_id?: string; source_id?: string | null;
+      operation_id?: string; analysis_revision?: string };
+  },
   imports: (id: string, signal?: AbortSignal, importId?: string) =>
     request<ImportSessionList>(`${casePath(id)}/imports?${importId === undefined ? 'limit=100' : 'import_id=' + encodeURIComponent(importId)}`, { signal }),
   importRecords: (id: string, sourceId: string, page = 1, signal?: AbortSignal, memberPath?: string, sourceRow?: number, pdfPage?: number) =>
@@ -167,5 +175,5 @@ export const api = {
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'withdrawalStatus' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'columnDecisions' | 'askColumn' | 'previewLateColumns' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

@@ -281,7 +281,7 @@ def _case_transaction(case_id):
 
 def _require_canvas(case_id, canvas_id):
     if canvas_id != 0 and not db.q("select id from canvases where id=? and case_id=?", [canvas_id, case_id]):
-        raise HTTPException(404, "画布不存在")
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
 
 
 def _require_flows(case_id, flow_ids, *, effective=False):
@@ -374,9 +374,20 @@ def batches(case_id: int = 1):
 
 
 @app.delete("/api/batches/{batch_id}")
-def del_batch(batch_id: int, case_id: int = Query(...)):
+def del_batch(batch_id: int, case_id: int = Query(...), x_fundstrace_withdrawal: str | None = Header(None)):
     try:
-        return import_service.withdraw_batch(case_id, batch_id)
+        with import_service.withdrawal_attempt(x_fundstrace_withdrawal, case_id, batch_id):
+            return import_service.withdraw_batch(case_id, batch_id)
+    except ServiceError as error:
+        detail = "案件不存在" if error.code == "case_not_found" else error.message
+        raise HTTPException(error.status, detail) from None
+
+
+@app.get("/api/batches/{batch_id}/withdrawal")
+def withdrawal_status(batch_id: int, case_id: int, operation_id: str, response: Response, source_id: str | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return import_service.withdrawal_status(operation_id, case_id, batch_id, source_id)
     except ServiceError as error:
         detail = "案件不存在" if error.code == "case_not_found" else error.message
         raise HTTPException(error.status, detail) from None
@@ -1185,10 +1196,7 @@ def canvas_save(body: CanvasSaveIn):
             raise HTTPException(400, "画布名称不能为空")
         snap = json.dumps(body.snapshot, ensure_ascii=False)
         if body.canvas_id:
-            row = db.q("select id from canvases where id = ? and case_id = ?",
-                       [body.canvas_id, body.case_id])
-            if not row:
-                raise HTTPException(404, "画布不存在")
+            _require_canvas(body.case_id, body.canvas_id)
             db.x("update canvases set name = ?, snapshot = ?, updated_at = current_timestamp where id = ?",
                  [name, snap, body.canvas_id])
             return {"ok": True, "canvas_id": body.canvas_id, "name": name}
@@ -1243,7 +1251,7 @@ def canvas_load(canvas_id: int, case_id: int = 1):
         row = db.q("select id, name, snapshot from canvases where id = ? and case_id = ?",
                    [canvas_id, case_id])
     if not row:
-        raise HTTPException(404, "画布不存在")
+        raise HTTPException(404, "画布不存在", headers={"X-FundsTrace-Canvas-Error": "missing"})
     return {"id": row[0]["id"], "name": row[0]["name"],
             "snapshot": json.loads(row[0]["snapshot"])}
 
@@ -1373,7 +1381,7 @@ def restore_track_state(body: TrackStateIn):
             "select flow_id from tracked_flows where case_id=? and canvas_id=?",
             [body.case_id, body.canvas_id])}
         if current != set(body.expected_ids):
-            raise HTTPException(409, "画布追踪已变更，请刷新后重试")
+            raise HTTPException(409, "画布追踪已变更，请刷新后重试", headers={"X-FundsTrace-Canvas-Error": "membership"})
         desired = set(_require_flows(body.case_id, body.desired_ids))
         removed, added = sorted(current - desired), sorted(desired - current)
         review = None
@@ -1439,7 +1447,7 @@ def track_bulk(body: BulkTrackIn):
                 "select flow_id from tracked_flows where case_id=? and canvas_id=?",
                 [body.case_id, body.canvas_id])}
             if current != set(body.expected_ids):
-                raise HTTPException(409, "画布追踪已变更，请刷新后重试")
+                raise HTTPException(409, "画布追踪已变更，请刷新后重试", headers={"X-FundsTrace-Canvas-Error": "membership"})
         _require_flows(body.case_id, body.flow_ids, effective=True)
         from . import source_ledger
         if source_ledger.information(body.case_id, body.flow_ids):
@@ -2813,7 +2821,8 @@ def _check_canvas_membership(case_id, canvas_id, membership):
     Tracking on a canvas does not move the case's analysis revision; the digest
     /api/graph returned is the canvas's own version. Call under db._lock."""
     if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
-        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
+        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出",
+                            headers={"X-FundsTrace-Canvas-Error": "membership"})
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):

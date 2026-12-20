@@ -4,31 +4,49 @@ import type { FundsCaseContextV1, FundsHostActionsV1, FundsPanelSessionV1, Funds
 
 export const changeChannel = 'fundstrace:reread:v1';
 
-interface WithdrawalCheck { id: string; sourceId: string; batchId: string }
+export interface WithdrawalCheck { id: string; sourceId?: string; batchId: string }
 
-export function notifyChange(caseId: string, kind: 'data' | 'reread' | 'withdrawal-pending', withdrawal?: WithdrawalCheck) {
+export function notifyChange(caseId: string, kind: 'data' | 'reread' | 'withdrawal-pending' | 'withdrawal-not-applied', withdrawal?: WithdrawalCheck) {
+  const change = withdrawal ? { caseId, kind, withdrawal } : { caseId, kind };
+  // A page which owns a listener can apply the change synchronously and
+  // notify peers on that same channel, without receiving its own message.
+  if (withdrawal && !window.dispatchEvent(new CustomEvent('funds:withdrawal', { detail: change, cancelable: true }))) return;
   if (typeof window.BroadcastChannel !== 'function') return;
   const channel = new window.BroadcastChannel(changeChannel);
-  channel.postMessage(withdrawal ? { caseId, kind, withdrawal } : { caseId, kind });
+  channel.postMessage(change);
   channel.close();
 }
 
 // A lost DELETE response is not a receipt. Check the exact historical batch
 // and the current registration between two reads of the same case revision.
 // Use imports, not job: the latter can also settle a pending import lease.
-export async function withdrawnAtCurrentRevision(api: FundsApi, caseId: string, sourceId: string, batchId: string) {
-  if (!api.importSourceMetadata) return false;
+export async function withdrawalOutcome(api: FundsApi, caseId: string, check: WithdrawalCheck) {
+  const { sourceId, batchId, id } = check;
   const signal = AbortSignal.timeout(120_000);
   const before = await api.stats(caseId, signal);
-  if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision ?? '')) return false;
-  const history = await api.imports(caseId, signal, sourceId);
-  const item = history.items[0];
-  if (history.case_id !== caseId || history.items.length !== 1 || item.case_id !== caseId || item.import_id !== sourceId
-    || item.stage !== 'done' || item.result?.source_id !== sourceId || item.result.batch_id !== batchId) return false;
-  const source = await api.importSourceMetadata(caseId, sourceId, signal);
-  if (source.case_id !== caseId || source.source_id !== sourceId || source.withdrawn !== true || source.active_batch_id !== null) return false;
+  if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision ?? '')) return;
+  let withdrawn = false;
+  if (sourceId) {
+    if (!api.importSourceMetadata) return;
+    const history = await api.imports(caseId, signal, sourceId);
+    const item = history.items[0];
+    if (history.case_id !== caseId || history.items.length !== 1 || item.case_id !== caseId || item.import_id !== sourceId
+      || item.stage !== 'done' || item.result?.source_id !== sourceId || item.result.batch_id !== batchId) return;
+    const source = await api.importSourceMetadata(caseId, sourceId, signal);
+    if (source.case_id !== caseId || source.source_id !== sourceId) return;
+    withdrawn = source.withdrawn === true && source.active_batch_id === null;
+    if (!withdrawn && (source.withdrawn !== false || source.active_batch_id !== batchId)) return;
+  }
+  if (!withdrawn) {
+    const result = await api.withdrawalStatus?.(caseId, batchId, id, sourceId, signal);
+    if (!result || result.case_id !== caseId || result.operation_id !== id || result.source_id !== (sourceId ?? null)
+        || result.batch_id !== batchId || result.analysis_revision !== before.analysis_revision) return;
+    if (!sourceId && result.state === 'withdrawn') withdrawn = true;
+    else if (result.state !== 'not_applied') return;
+  }
   const after = await api.stats(caseId, signal);
-  return after.case_id === caseId && after.analysis_revision === before.analysis_revision;
+  if (after.case_id !== caseId || after.analysis_revision !== before.analysis_revision) return;
+  return withdrawn ? 'withdrawn' : 'not_applied';
 }
 
 export class FundsSessionRevokedError extends Error {
@@ -149,19 +167,26 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
           throw new Error('该原件的导入状态已变化，请重新核对文件信息。');
         }
         offer = undefined;
+        const check = { id: crypto.randomUUID(), sourceId, batchId };
         let result: WithdrawnImport | undefined;
         try {
           // Only the UI is revocable after dispatch. The original case owns
           // the response even when its dialog or session has already gone.
-          result = await withdrawImportSource(caseId, sourceId, batchId);
+          result = transport.withdrawalStatus
+            ? await withdrawImportSource(caseId, sourceId, batchId, undefined, check.id)
+            : await withdrawImportSource(caseId, sourceId, batchId);
           if (result?.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) {
             throw new Error('撤回回执与当前原件不一致，请重新核对文件信息。');
           }
         } catch (error) {
           if (error instanceof ApiError && error.status !== undefined && [400, 403, 404, 409, 422].includes(error.status)) throw error;
-          const check = { id: crypto.randomUUID(), sourceId, batchId };
           notifyChange(caseId, 'withdrawal-pending', check);
-          if (!await withdrawnAtCurrentRevision(transport, caseId, sourceId, batchId).catch(() => false)) {
+          const outcome = await withdrawalOutcome(transport, caseId, check).catch(() => undefined);
+          if (outcome === 'not_applied') {
+            notifyChange(caseId, 'withdrawal-not-applied', check);
+            throw new Error('本次撤回未生效，原批次仍在。请重新核对后再操作。', { cause: error });
+          }
+          if (!outcome) {
             if (result) throw error;
             throw new Error('撤回结果尚未确认，请重新打开原件信息核对。', { cause: error });
           }

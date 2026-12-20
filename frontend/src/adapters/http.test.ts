@@ -266,3 +266,43 @@ describe('case-bound HTTP adapter', () => {
     expect(previewDirectory).toHaveBeenCalledOnce();
   });
 });
+
+it.each(['active', 'finished', 'other operation', 'different revision'])(
+  'checks a 500 against the exact source attempt and the active registration (%s)', async outcome => {
+    const { api } = await import('../lib/api');
+    const sourceId = '0123456789abcdef', batchId = '9007199254740994', revision = 'a'.repeat(32);
+    const post = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class { postMessage = post; close() {} });
+    let operation = '', reads = 0, writes = 0;
+    const fetcher = vi.fn(async (path: string, options: RequestInit) => {
+      if (options.method === 'DELETE') {
+        writes++;
+        expect(path).toBe('/api/v1/cases/1/sources/' + sourceId + '/operation?expected_batch_id=' + batchId);
+        operation = new Headers(options.headers).get('X-FundsTrace-Withdrawal')!;
+        return Response.json({ error: { code: 'internal_error', message: 'synthetic failure' } }, { status: 500 });
+      }
+      if (path.endsWith('/stats')) return Response.json({ ...statistics, analysis_revision:
+        ++reads === 2 && outcome === 'different revision' ? 'b'.repeat(32) : revision });
+      if (path.endsWith('/metadata')) return Response.json({ case_id: '1', source_id: sourceId, active_batch_id: batchId, withdrawn: false });
+      if (path.includes('/imports?')) return Response.json({ case_id: '1', items: [{ case_id: '1', stage: 'done', import_id: sourceId,
+        result: { source_id: sourceId, batch_id: batchId } }] });
+      expect(path).toBe('/api/batches/' + batchId + '/withdrawal?case_id=1&operation_id=' + operation + '&source_id=' + sourceId);
+      return Response.json({ state: outcome === 'active' ? 'unknown' : 'not_applied', case_id: '1', batch_id: batchId, source_id: sourceId,
+        operation_id: outcome === 'other operation' ? 'other' : operation, analysis_revision: revision });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const bound = createHttpFundsSession({ context: { caseId: '1', name: 'Synthetic' }, scopeKey: 'receipt', generation: 1, transport: api });
+    try {
+      const client = bound.session.client;
+      await client.importSourceMetadata!(sourceId);
+      const remove = client.withdrawImportSource!;
+      await expect(remove(sourceId, batchId)).rejects.toThrow(outcome === 'finished' ? '未生效' : '尚未确认');
+      expect(operation).toMatch(/^[a-f0-9-]{36}$/);
+      const withdrawal = { id: operation, sourceId, batchId };
+      expect(post).toHaveBeenNthCalledWith(1, { caseId: '1', kind: 'withdrawal-pending', withdrawal });
+      expect(post).toHaveBeenCalledTimes(outcome === 'finished' ? 2 : 1);
+      if (outcome === 'finished') expect(post).toHaveBeenLastCalledWith({ caseId: '1', kind: 'withdrawal-not-applied', withdrawal });
+      await expect(remove(sourceId, batchId)).rejects.toThrow('状态已变化');
+      expect(writes).toBe(1);
+    } finally { bound.revoke(); vi.unstubAllGlobals(); }
+  });

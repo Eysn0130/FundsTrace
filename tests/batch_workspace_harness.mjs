@@ -481,3 +481,37 @@ test('an explicit refusal never reports a withdrawal or starts verification', as
   assert.equal(writes(h).length, 1);
   assert.equal(h.requests.some(item => item.path.endsWith('/stats')), false);
 });
+
+test('a failed batch transaction only releases both menus after the exact rollback is checked', async () => {
+  const writer = harness(), peer = harness();
+  writer.connect(peer); peer.connect(writer);
+  let operation, finished = false;
+  const network = async (path, options) => {
+    if (options?.method === 'DELETE') {
+      operation = options.headers?.['X-FundsTrace-Withdrawal'];
+      throw Error('synthetic rollback');
+    }
+    if (path === '/api/v1/cases/1/stats') return { case_id: '1', batches: 1, analysis_revision: 'a'.repeat(32) };
+    if (path.endsWith('/reread')) return { case_id: '1', state: 'none' };
+    if (path.startsWith('/api/batches/17/withdrawal?')) {
+      return { case_id: '1', batch_id: '17', source_id: null, operation_id: finished ? operation : 'other',
+        state: 'not_applied', analysis_revision: 'a'.repeat(32) };
+    }
+    assert.equal(path, '/api/batches?case_id=1');
+    return [batch(17, { case_id: 1 })];
+  };
+  for (const h of [writer, peer]) { h.network(network); await h.switchTab('batches'); }
+  await menuFor(writer); await writer.click('batchDelete');
+  await peer.click('batchRetry'); await flush();
+  for (const h of [writer, peer]) assert.equal(h.rows().length, 0);
+  finished = true;
+  await writer.click('batchRetry'); await flush();
+  for (const h of [writer, peer]) {
+    assert.deepEqual(h.rows().map(row => row.dataset.batchId), ['17']);
+    assert.equal(h.element('batchRetry').hidden, true);
+    assert.equal(h.notices.some(n => n.message.includes('已删除')), false);
+    h.confirm(() => false); await menuFor(h); await h.click('batchDelete');
+    assert.match(h.confirmations.at(-1), /17/);
+  }
+  assert.equal(writes(writer).length, 1); assert.equal(writes(peer).length, 0);
+});

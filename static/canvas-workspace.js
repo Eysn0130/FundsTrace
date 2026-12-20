@@ -62,7 +62,10 @@
         if (uncertain(value, error)) {
           unknown = { ...value, reconciled: false };
           if (current(value)) options.failure?.('操作结果尚未确认。请读取画布列表并核对，避免重复提交。', true);
-        } else if (current(value)) options.failure?.(String(error?.message || '操作失败').slice(0, 300), false);
+        } else if (current(value)) {
+          if (value.sent) await options.rejected?.(error, context);
+          if (current(value)) options.failure?.(String(error?.message || '操作失败').slice(0, 300), false);
+        }
         return false;
       } finally {
         if (job === value) job = null;
@@ -101,6 +104,7 @@
       catch (error) {
         value.sent = !!error?.writeSent;
         if (uncertain(value, error)) unknown = { ...value, reconciled: false };
+        else if (value.sent && current(value)) await options.rejected?.(error, context);
         throw error;
       } finally { if (job === value) job = null; sync(); }
     }

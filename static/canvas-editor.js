@@ -185,11 +185,21 @@
     if(ids.size&&state.graphView.recentNodeIds?.size)updateGraphViewStatus();
   }
 
+  // A withdrawal or replacement screen retires this operation even when
+  // the case and canvas binding itself does not change.
+  function membershipOwner(context) {
+    const token = membershipToken;
+    return () => token === membershipToken && isCurrentCase(context)
+      && !state.screenRefreshRequired && !state.screenFailed && !state.firstScreen
+      && !window.FundsUnifiedImport?.pendingWithdrawal?.(context);
+  }
+
   function trackedWrite(context, write) {
-    const record = { context, promise: null };
+    const record = { context, current: membershipOwner(context), promise: null };
     // Retain the sent operation independently of any open table or history binding.
     record.promise = Promise.resolve().then(() => {
-      if (isCurrentCase(context)) revokeGraphReads();
+      if (!record.current()) throw new Error('画布已变化，请重新确认。');
+      revokeGraphReads();
       return write();
     }).finally(() => {
       // Includes compensation writes: no read taken before or during the
@@ -200,9 +210,7 @@
     return record.promise.finally(() => { trackedWrites.delete(record); }).catch(async error => {
       // Only the complete-set comparison on state/bulk proves the displayed
       // membership stale. A rejected command must never enter compensation.
-      if (isCurrentCase(context) && error.status === 409 && error.message === '画布追踪已变更，请刷新后重试') {
-        await refreshChangedScreen({ retry: true });
-      }
+      if (record.current()) await reconcileCanvasError(error, context);
       throw error;
     });
   }
@@ -225,13 +233,14 @@
         if (!isCurrentCase(scope)) return;
         try {
           await loadGraph(true, scope);
-          if (!isCurrentCase(scope)) return;
+          if (!isCurrentCase(scope) || state.graphLoading || state.screenRefreshRequired) return;
           window.FundsFeedback?.task({ id: 'canvas:tracking', scope, status: 'success', title: '画布状态已重新读取', detail: '请核对当前画布后继续操作。' });
         } catch (_) { if (isCurrentCase(scope)) toast('画布状态暂不可用，请稍后再次读取。', 'warn', scope); }
       } }] });
   }
 
   async function mutateTracked(context, write, prepare, before = capture()) {
+    const current = membershipOwner(context);
     const previous = { forceFit: state.forceFit, justAdded: state.justAdded,
       lastGraph: state.lastGraph, mainAccounts: state.mainAccounts, focusNodes: state.focusNodes };
     let result;
@@ -239,10 +248,10 @@
     catch (error) {
       // HTTP rejections are explicit failures. A missing fetch/JSON receipt may
       // follow a committed write, so the old graph cannot remain authoritative.
-      if (error.name === 'TypeError' || error.name === 'SyntaxError') uncertain(context);
+      if (current() && (error.name === 'TypeError' || error.name === 'SyntaxError')) uncertain(context);
       throw error;
     }
-    if (!isCurrentCase(context)) return null;
+    if (!current()) return null;
     const afterIds = result.tracked_ids;
     if (!Array.isArray(afterIds)) {
       uncertain(context);
@@ -251,26 +260,33 @@
     try {
       if (prepare) prepare(result);
       // The editor owns the one row refresh after checking the write receipt.
+      const previousPublication = publishedGraphSequence;
       await loadGraph(true, context, { tableQuery: 'caller' });
-      if (isCurrentCase(context) && JSON.stringify([...state.tracked].sort(order)) !== JSON.stringify([...afterIds].sort(order))) {
-        throw new Error('刷新期间追踪集合已变化，无法确认本次操作。');
+      if (!current()) return null;
+      if (publishedGraphSequence === previousPublication
+          || JSON.stringify([...state.tracked].sort(order)) !== JSON.stringify([...afterIds].sort(order))) {
+        // No publication or a competing membership is not a failed read
+        // of our own edit. Neither authorizes an inverse write.
+        uncertain(context);
+        return null;
       }
-      if (isCurrentCase(context)) await waitLayout(context);
+      await waitLayout(context);
     } catch (error) {
-      if (!isCurrentCase(context)) return null;
+      if (!current()) return null;
       try { await replaceTracked(context, afterIds, before.trackedIds); }
       catch (_) {
+        if (!current()) return null;
         uncertain(context);
         throw new Error('追踪状态无法确认，请重新加载当前画布。');
       }
-      if (!isCurrentCase(context)) return null;
+      if (!current()) return null;
       if (before.resolutionRevision !== (state.lastGraph.resolution_revision ?? null)) {
         // Compensation changes tracked membership only. It cannot undo newly
         // imported account evidence or make the previous graph authoritative.
         try {
           await loadGraph(false, context);
-          if (isCurrentCase(context)) applyGraphOverview();
-        } catch (_) { uncertain(context); }
+          if (current()) applyGraphOverview();
+        } catch (_) { if (current()) uncertain(context); }
         throw error;
       }
       // Failed reads leave the old drawing intact; layout/render failure can
@@ -300,42 +316,45 @@
       }
       throw error;
     }
-    if (!isCurrentCase(context)) return null;
+    if (!current()) return null;
     await refreshRows(context);
-    return result;
+    return current() ? result : null;
   }
 
   async function restore(target, expected) {
-    const context = caseContext();
+    const context = caseContext(), current = membershipOwner(context);
     const selectedIds = new Set(state.graphSelection?.ids || []);
-    if (!state.caseId || state.graphLoading) return false;
+    if (!current() || !state.caseId || state.graphLoading) return false;
+    // An old history entry cannot disprove an already-current display.
+    if (expected.trackedIds.length !== state.tracked.size || !expected.trackedIds.every(id => state.tracked.has(id))) return false;
     const revision = state.lastGraph.resolution_revision ?? null;
     if (target.resolutionRevision !== revision || expected.resolutionRevision !== revision) {
       invalidateResolution(); return false;
     }
     try { await replaceTracked(context, expected.trackedIds, target.trackedIds); }
     catch (error) {
-      if (error.name === 'TypeError' || error.name === 'SyntaxError') uncertain(context);
+      if (current() && (error.name === 'TypeError' || error.name === 'SyntaxError')) uncertain(context);
       throw error;
     }
-    if (!isCurrentCase(context)) return false;
+    if (!current()) return false;
     let read;
     try {
       do { read = await readGraphData(false, context); }
-      while (read && isCurrentCase(context) && read.sequence !== graphRequestSequence);
+      while (read && current() && read.sequence !== graphRequestSequence);
     }
     catch (error) {
-      if (isCurrentCase(context)) {
+      if (current()) {
         try {
           await replaceTracked(context, target.trackedIds, expected.trackedIds);
         } catch (_) {
+          if (!current()) return false;
           uncertain(context);
           throw new Error('恢复失败且未能确认追踪集合回滚，请重新打开当前画布。');
         }
       }
       throw error;
     }
-    if (!isCurrentCase(context)) return false;
+    if (!current()) return false;
     if (!read) return false;
     const graph = read.graph;
     if (!Array.isArray(graph.tracked_ids)
@@ -347,16 +366,16 @@
     try {
       if ((graph.resolution_revision ?? null) !== target.resolutionRevision) {
         await loadGraph(false, context);
-        if (isCurrentCase(context)) { invalidateResolution(); applyGraphOverview(); }
+        if (current()) { invalidateResolution(); applyGraphOverview(); }
         return false;
       }
       applyHistorySnapshot(target, read, selectedIds, expected);
       await refreshRows(context);
-      return isCurrentCase(context);
+      return current();
     } catch (error) {
       // The tracked-set write is already committed. Revoke a partial display
       // instead of retaining an undo chain or overwriting a concurrent writer.
-      uncertain(context);
+      if (current()) uncertain(context);
       throw error;
     }
   }
@@ -575,17 +594,22 @@
     do { read = await readGraphData(false, context); }
     while (read && current() && read.sequence !== graphRequestSequence);
     if (!current() || !read) return false;
+    const tracked = read.graph.tracked_ids;
+    if (!Array.isArray(tracked) || tracked.length !== state.tracked.size || !tracked.every(id => state.tracked.has(id))
+        || (state.lastGraph.membership_digest && state.lastGraph.membership_digest !== read.graph.membership_digest)
+        || state.lastGraph.analysis_revision !== read.graph.analysis_revision) {
+      await refreshChangedScreen({ retry: true });
+      return false;
+    }
     if ((read.graph.resolution_revision ?? null) !== change.resolutionRevision) {
       await loadGraph(false, context);
       if (isCurrentCase(context)) { invalidateResolution(); applyGraphOverview(); }
       return false;
     }
     const memberKey = ids => JSON.stringify([...ids].sort(order));
-    const tracked = read.graph.tracked_ids;
     const sameMembership = change.digest
-      ? change.digest === read.graph.membership_digest && change.digest === state.lastGraph.membership_digest
-      : Array.isArray(tracked) && memberKey(tracked) === memberKey(change.trackedIds);
-    if (!sameMembership || !Array.isArray(tracked) || memberKey(state.tracked) !== memberKey(tracked)) {
+      ? change.digest === read.graph.membership_digest : memberKey(tracked) === memberKey(change.trackedIds);
+    if (!sameMembership) {
       throw new Error('画布追踪已变更，请刷新后重试');
     }
 
@@ -944,7 +968,8 @@
     // callback still cannot publish into the newly created binding generation.
     const previous = [...trackedWrites].filter(record => record.context.caseId === context.caseId
       && record.context.canvasId === context.canvasId
-      && (record.context.generation !== context.generation || record.context.canvasGeneration !== context.canvasGeneration));
+      && (record.context.generation !== context.generation || record.context.canvasGeneration !== context.canvasGeneration
+        || !record.current()));
     if (previous.length) await Promise.allSettled(previous.map(record => record.promise));
     if (!isCurrentCase(context)) return;
     const result = await readGraph.call(this, retry, context);

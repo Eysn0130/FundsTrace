@@ -2,15 +2,15 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
 import { api, ApiError, type FundsApi } from '../lib/api';
-import { createHttpFundsSession, withdrawnAtCurrentRevision } from '../adapters/http';
+import { createHttpFundsSession, withdrawalOutcome } from '../adapters/http';
 import { createBrowserFundsActions } from './browserActions';
 import { createFeedbackChannel, FeedbackProvider, type FundsFeedbackEvent } from '../feedback/Feedback';
 import { ImportDialog } from '../features/ImportDialog';
 import { ImportMenuInvalidation } from '../features/ImportFileMenu';
 
 // The originating panel may already be closed when the workbench retries.
-export function checkSourceWithdrawal(caseId: string, sourceId: string, batchId: string) {
-  return withdrawnAtCurrentRevision(api, caseId, sourceId, batchId);
+export function checkSourceWithdrawal(caseId: string, sourceId: string, batchId: string, id: string) {
+  return withdrawalOutcome(api, caseId, { id, sourceId, batchId });
 }
 
 interface CanvasImportOptions {

@@ -152,10 +152,14 @@
       const pending = withdrawals.get(data.caseId) ?? new Map();
       const key = JSON.stringify([check.id, check.sourceId, check.batchId]);
       if (data.kind === 'withdrawal-pending') {
-        if (!pending.has(key)) pending.set(key, { check });
+        if (pending.has(key)) return;
+        pending.set(key, { check });
         withdrawals.set(data.caseId, pending);
-      } else if (data.kind === 'data') {
-        pending.delete(key);
+      } else if (data.kind === 'data' || data.kind === 'withdrawal-not-applied') {
+        const settled = pending.delete(key);
+        if (settled && data.kind === 'withdrawal-not-applied' && String(state.caseId) === data.caseId) {
+          toast('本次撤回未生效，原批次仍在。请重新核对后再操作。', 'warn');
+        }
         if (!pending.size) withdrawals.delete(data.caseId);
       }
     }
@@ -173,10 +177,16 @@
     if (data.kind === 'reread') void noticeReread(context, true);
   }
   if (changes) changes.onmessage = ({ data }) => receiveChange(data);
+  window.addEventListener('funds:withdrawal', event => {
+    event.preventDefault();
+    receiveChange(event.detail);
+    changes?.postMessage(event.detail);
+  });
   // A dispatched batch belongs to the original case, even after A → B → A.
   // Like a peer, a new local binding gets only a hint and reads its own data.
-  function notifyWithdrawal(context, pending = false, withdrawal) {
-    const data = { caseId: String(context.caseId), kind: pending ? 'withdrawal-pending' : 'data', withdrawal };
+  function notifyWithdrawal(context, pending = false, withdrawal, outcome) {
+    const kind = pending ? 'withdrawal-pending' : outcome === 'not_applied' ? 'withdrawal-not-applied' : 'data';
+    const data = { caseId: String(context.caseId), kind, withdrawal };
     changes?.postMessage(data);
     receiveChange(data);
   }
@@ -187,11 +197,11 @@
     try {
       // A read already dispatched belongs to the original case, just like
       // the DELETE. Never reuse an old panel's write callback for recovery.
-      const confirmed = check.sourceId
-        ? await (await importModule()).checkSourceWithdrawal(String(context.caseId), check.sourceId, check.batchId)
-        : await batchWithdrawalConfirmed(context, check.batchId);
-      if (confirmed && pendingWithdrawal(context) === entry) {
-        notifyWithdrawal(context, false, check);
+      const outcome = check.sourceId
+        ? await (await importModule()).checkSourceWithdrawal(String(context.caseId), check.sourceId, check.batchId, check.id)
+        : await batchWithdrawalOutcome(context, check);
+      if ((outcome === 'withdrawn' || outcome === 'not_applied') && pendingWithdrawal(context) === entry) {
+        notifyWithdrawal(context, false, check, outcome);
         return;
       }
     } catch { /* Keep the same read-only retry until the evidence is complete. */ }

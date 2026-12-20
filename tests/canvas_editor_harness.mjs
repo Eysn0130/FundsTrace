@@ -1032,6 +1032,7 @@ test('a concurrent tracked-set change observed by graph refresh is never admitte
   });
   assert.equal(await f.h.run('trackFlows([2])'), false);
   assert.deepEqual(f.tracked.get('1:0'), [1, 2, 99]);
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, 1);
   assert.equal(f.history.status().count, 0); assert.equal(f.state.graphLoading, true); assert.equal(f.state.tracked.size, 0);
 });
 
@@ -1753,4 +1754,118 @@ for (const offline of [false, true]) test('clear CAS rejection withdraws the old
   await f.h.element('#btnClearGraph').onclick();
   assert.deepEqual(f.tracked.get('1:0'), []);
   assert.equal(f.h.requests.filter(r => r.options?.method === 'PUT').length, 2);
+});
+
+function editorScreen(f) {
+  let rows = [...f.state.tracked];
+  f.env.window.FundsTableDrafts = { withdrawOpening() { rows = []; }, openingCurrent: () => true };
+  f.env.doSearch = async () => {
+    rows = [...f.state.tracked];
+    return f.state.firstScreen?.follow(Promise.resolve(true)) ?? true;
+  };
+  f.env.window.FundsAppNavigation = { invalidateCaseData() {} };
+  return () => rows;
+}
+
+for (const remove of [true, false]) for (const early of [false, true])
+test(`pending batch withdrawal retires a delayed row PUT, remove=${remove}, settlement first=${early}`, async () => {
+  const f = editor(), gate = deferred(), sent = deferred(), rows = editorScreen(f);
+  const before = remove ? [1, 2] : [2], after = remove ? [2] : [1, 2];
+  f.state.lastGraph.tracked_ids = before; f.state.tracked = new Set(before);
+  f.tracked.set('1:0', before);
+  let channel;
+  f.env.window.BroadcastChannel = class { constructor() { channel = this; } };
+  f.h.run(source('unified-import.js'));
+  const withdrawal = { id: 'untracked-other-batch', batchId: '31' };
+  const receive = kind => channel.onmessage({ data: { kind, caseId: '1', withdrawal } });
+  f.intercept((path, options) => {
+    if (path === '/api/track/state' && f.tracked.get('1:0') === before) {
+      const body = JSON.parse(options.body);
+      assert.deepEqual(body.expected_ids, before); assert.deepEqual(body.desired_ids, after);
+      f.tracked.set('1:0', after); sent.resolve();
+      return gate.promise.then(() => response({ ok: true, tracked_ids: after }));
+    }
+  });
+  const writing = f.h.run(remove ? 'untrackFlows([1])' : 'trackFlows([1])');
+  await sent.promise;
+  receive('withdrawal-pending');
+  if (early) { receive('data'); await flush(); }
+  assert.deepEqual(rows(), []);
+  assert.equal(f.h.requests.some(r => r.path.startsWith('/api/graph?')), false);
+  gate.resolve(); await writing;
+  const puts = () => f.h.requests.filter(r => r.options.method === 'PUT').map(r => JSON.parse(r.options.body).desired_ids);
+  assert.deepEqual(puts(), [after]);
+  assert.deepEqual(f.tracked.get('1:0'), after);
+  assert.equal(f.messages.some(m => /已移除|已上图/.test(m.message)), false);
+  if (!early) { assert.equal(f.state.tracked.size, 0); receive('data'); }
+  await flush();
+  assert.deepEqual([...f.state.tracked].sort(), after); assert.deepEqual(rows().sort(), after);
+  assert.deepEqual(puts(), [after]);
+});
+
+for (const reason of ['missing', 'moved', 'export conflict', 'unrelated', 'stale history']) test('held Excel and old screen after ' + reason, async () => {
+  const f = editor(), gate = deferred(), revision = 'a'.repeat(32);
+  const missing = reason === 'missing', unrelated = reason === 'unrelated', stale = reason === 'stale history';
+  if (missing) { f.h.run('activateCanvas(7)'); f.state.graphLoading = false; }
+  const graph = (ids, amounts) => ({ ...f.state.lastGraph, analysis_revision: revision, membership_digest: ids.join('-'),
+    tracked_ids: ids, edges: ids.map((id, index) => ({ source: 'SYN-A', target: 'SYN-' + id, ids: [id], amount: amounts[index] })) });
+  f.state.tracked = new Set([1, 2]); f.state.lastGraph = graph([1, 2], ['10.00', '15.00']);
+  if (reason === 'moved' || stale) {
+    f.state.graphView.nodeItems.set('SYN-A', { getModel: () => f.models[0] });
+    f.event('funds:selection-drag-start', { detail: { ids: ['SYN-A'] } });
+    f.models[0].x += 30;
+    f.event('funds:selection-drag-end', { detail: { committed: true, dx: 30 } });
+    assert.equal(f.history.status().count, 1);
+  }
+  f.intercept(path => {
+    if (path.startsWith('/api/export/tracked.xlsx')) return reason === 'export conflict'
+      ? { ...response({ detail: 'changed' }, 409), headers: { get: key => key === 'X-FundsTrace-Canvas-Error' ? 'membership' : null } }
+      : { ...response({}), blob: () => gate.promise };
+    if (path.startsWith('/api/graph?')) return response(graph([2, 4], ['15.00', '31.00']));
+    if (path === '/api/track/state') return response({ detail: missing ? '画布不存在' : '流水不存在' }, 404);
+  });
+  if (stale) await f.h.run('loadGraph(false, caseContext())');
+  const rows = editorScreen(f);
+  f.h.element('#exportActions').showModal = function () { this.open = true; };
+  f.h.run('exportWorkspace.open()');
+  const file = f.h.element('#btnExportXlsx').onclick(); await flush();
+  if (reason !== 'export conflict') {
+    assert.equal(f.h.run('exportWorkspace.status().pending'), true);
+    f.h.element('#btnExportCancel').onclick();
+    assert.equal(await f.h.element(reason === 'moved' || stale ? '#btnUndo' : '#btnClearGraph').onclick(), false);
+  }
+  gate.resolve(new Blob(['synthetic'])); await file; await flush();
+  assert.equal(f.h.downloads.length, unrelated || stale ? 1 : 0);
+  assert.equal(f.h.element('#exportFeedback').textContent, unrelated || stale ? '已开始下载' : '');
+  if (stale) { assert.equal(f.history.status().canUndo, true); assert.equal(f.history.status().canRedo, false); }
+  const expected = missing ? [] : unrelated ? [1, 2] : [2, 4];
+  assert.deepEqual([...f.state.tracked], expected); assert.deepEqual(rows(), expected);
+  assert.equal(f.h.requests.filter(r => r.options.method === 'PUT').length, missing || unrelated ? 1 : 0);
+  if (!missing && !unrelated) assert.deepEqual(f.state.lastGraph.edges.map(e => e.amount), ['15.00', '31.00']);
+});
+
+test('Excel needs the verified opening ledger and rechecks it at delivery', async () => {
+  const f = editor(), body = deferred();
+  let verified = false, pending = false, requests = 0;
+  f.state.firstScreen = { context: f.h.run('caseContext()'), dirty: false };
+  f.env.window.FundsTableDrafts = { openingCurrent: () => verified };
+  f.env.window.FundsUnifiedImport = { pendingWithdrawal: () => pending };
+  f.intercept(path => {
+    if (!path.startsWith('/api/export/tracked.xlsx')) return;
+    requests++;
+    return { ...response({}), blob: () => body.promise };
+  });
+  const start = () => f.h.element('#btnExportXlsx').onclick();
+  await start();
+  verified = true; f.state.firstScreen.dirty = true;
+  await start();
+  f.state.firstScreen.dirty = false; pending = true;
+  await start();
+  assert.equal(requests, 0);
+  pending = false;
+  const writing = start(); await flush();
+  assert.equal(requests, 1);
+  verified = false; body.resolve(new Blob(['synthetic'])); await writing;
+  assert.equal(f.h.downloads.length, 0);
+  assert.equal(f.h.element('#exportFeedback').textContent, '');
 });

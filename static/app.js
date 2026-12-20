@@ -95,7 +95,8 @@ async function api(path, opts = {}) {
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
       try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
-      throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope });
+      throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope,
+        canvasError: res.headers?.get?.('X-FundsTrace-Canvas-Error') });
     }
     const ct = res.headers.get('content-type') || '';
     if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
@@ -3795,14 +3796,38 @@ async function loadCanvas(id, { tableQuery = 'binding', openingCase = false } = 
 }
 
 function externalImportPending(context = caseContext()) { return !!window.FundsImportWorkflow?.externalStatus?.(context)?.length; }
+function forgetCanvas(context) {
+  window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
+  window.FundsUnifiedImport?.notifyCanvasDeleted?.(context);
+}
+
+function retireMissingCanvas(context) {
+  if (!context.canvasId || !isCurrentCase(context)) return;
+  retireScreen(new Error('画布已删除，请选择其他画布'), context, { missing: true });
+  const selected = $('#canvasSel').selectedOptions?.[0];
+  if (selected?.value === String(context.canvasId)) {
+    selected.textContent = '画布已删除，请选择其他画布';
+    selected.disabled = true;
+  }
+  forgetCanvas(context);
+}
+
+// Only a refusal about this canvas or its full membership disproves the
+// screen. A missing flow or rejected optional command does not.
+async function reconcileCanvasError(error, context) {
+  if (!isCurrentCase(context)) return;
+  if (error.status === 404 && (error.canvasError === 'missing' || error.message === '画布不存在')) {
+    retireMissingCanvas(context);
+  } else if (error.status === 409 && (error.canvasError === 'membership' || ['画布追踪已变更，请刷新后重试',
+      '画布上的流水已在其他窗口变化，请刷新画布后再导出', '来源或关联已更新，请重新分析后导出'].includes(error.message))) {
+    await refreshChangedScreen({ retry: true });
+  }
+}
+
 function bindCanvases() {
   let missingCanvas = null;
   const missingHere = () => missingCanvas && isCurrentCase(missingCanvas);
   const named = () => !!state.canvasId;
-  function forgetCanvas(context) {
-    window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
-    window.FundsUnifiedImport?.notifyCanvasDeleted?.(context);
-  }
   const ready = () => !state.screenFailed && !state.firstScreen && !externalImportPending() && !window.FundsAccountActions?.blocked(caseContext()) && !!state.caseId && !missingHere() && !layoutJob && !state.graphLoading
     && window.FundsInvestigation?.projectionReady?.() !== false
     && !window.FundsMainAccountsActions?.blocked(caseContext())
@@ -3838,23 +3863,24 @@ function bindCanvases() {
     context: caseContext, isCurrent: isCurrentCase, readName: () => state.canvasName,
     ready, canLeave: async context => isCurrentCase(context) && (!hasNodeDrafts() || await leaveNodeDrafts()) && isCurrentCase(context),
     ask: view.ask, collect: () => window.__collectSnapshot({ scope: 'all', embedPhotos: false }),
-    request: caseRequest, notify: toast, onState: sync,
+    request: caseRequest, notify: toast, onState: sync, rejected: reconcileCanvasError,
     dismiss: view.dismiss, complete: view.complete, failure: view.failure, showStatus: view.showStatus,
     reconciled: async (rows, context) => {
       // The complete list is for the operation's case. A later selection
       // cannot turn this acknowledgement into a deletion of another canvas.
-      const missing = context.canvasId && !rows.some(row => row.id === context.canvasId);
-      if (missing && state.caseId === context.caseId && state.canvasId === context.canvasId) {
-        retireScreen(new Error('画布已删除，请选择其他画布'), caseContext(), { missing: true });
+      const missing = id => id && !rows.some(row => row.id === id);
+      const currentMissing = state.caseId === context.caseId && missing(state.canvasId);
+      if (missing(context.canvasId) && (!currentMissing || state.canvasId !== context.canvasId)) forgetCanvas(context);
+      if (currentMissing) {
+        retireMissingCanvas(caseContext());
         // The screen binding was retired, but the unknown write still
         // belongs to the original case and needs a read-only acknowledgement.
         view.showStatus(actions.status(), $('#btnCanvasActions'));
       }
-      if (missing) forgetCanvas(context);
       if (state.caseId !== context.caseId) return;
       const select = $('#canvasSel');
       select.innerHTML = '<option value="0">默认画布</option>' + rows.map(row => `<option value="${row.id}">${esc(row.name)}</option>`).join('');
-      if (missing && state.canvasId === context.canvasId) {
+      if (currentMissing) {
         missingCanvas = caseContext();
         const option = document.createElement('option'); option.value = String(state.canvasId);
         option.textContent = '画布已删除，请选择其他画布'; option.disabled = true;
@@ -9178,17 +9204,26 @@ function openBatchMenu(trigger, batch, context) {
   $('#batchDelete').focus();
 }
 
-async function batchWithdrawalConfirmed(context, id) {
+async function batchWithdrawalOutcome(context, check) {
   const caseId = String(context.caseId), options = { signal: AbortSignal.timeout(120000) };
   const stats = () => batchRequest('/api/v1/cases/' + encodeURIComponent(caseId) + '/stats', options);
   const before = await stats();
   if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision)) return false;
   const rows = await batchRequest('/api/batches?case_id=' + encodeURIComponent(caseId), options);
   if (!Array.isArray(rows) || rows.length !== before.batches
-      || rows.some(row => String(row.case_id) !== caseId || row.id == null || String(row.id) === String(id))
+      || rows.some(row => String(row.case_id) !== caseId || row.id == null)
       || new Set(rows.map(row => String(row.id))).size !== rows.length) return false;
+  const active = rows.some(row => String(row.id) === check.batchId);
+  if (active) {
+    const result = await batchRequest('/api/batches/' + encodeURIComponent(check.batchId)
+      + '/withdrawal?case_id=' + encodeURIComponent(caseId) + '&operation_id=' + encodeURIComponent(check.id), options);
+    if (result.state !== 'not_applied' || result.operation_id !== check.id || result.case_id !== caseId
+        || result.batch_id !== check.batchId || result.source_id !== null
+        || result.analysis_revision !== before.analysis_revision) return false;
+  }
   const after = await stats();
-  return after.case_id === caseId && after.batches === rows.length && before.analysis_revision === after.analysis_revision;
+  if (after.case_id !== caseId || after.batches !== rows.length || before.analysis_revision !== after.analysis_revision) return false;
+  return active ? 'not_applied' : 'withdrawn';
 }
 
 async function deleteBatch(batch, context) {
@@ -9212,16 +9247,23 @@ async function deleteBatch(batch, context) {
     if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
     task.sent = true;
     const caseId = encodeURIComponent(context.caseId);
+    const operation = crypto.randomUUID();
     let answer;
     try {
-      answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`, { method: 'DELETE' });
+      answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`,
+        { method: 'DELETE', headers: { 'X-FundsTrace-Withdrawal': operation } });
     } catch (error) {
       if (error.status >= 400 && error.status < 500) throw error;
-      task.check = { id: crypto.randomUUID(), batchId: String(task.id) };
+      task.check = { id: operation, batchId: String(task.id) };
       window.FundsUnifiedImport?.notifyWithdrawal?.(context, true, task.check);
       // Check the complete original list between two reads of one case
       // revision. A missing row on a filtered page is not a receipt.
-      if (!await batchWithdrawalConfirmed(context, task.id).catch(() => false)) throw error;
+      const outcome = await batchWithdrawalOutcome(context, task.check).catch(() => false);
+      if (!outcome) throw error;
+      if (outcome === 'not_applied') {
+        window.FundsUnifiedImport?.notifyWithdrawal?.(context, false, task.check, outcome);
+        return;
+      }
       answer = null;
     }
     deleted = true;
@@ -9443,6 +9485,7 @@ async function caseRequest(path, options = {}, binary = false) {
     try { detail = await response.text(); try { detail = JSON.parse(detail).detail || detail; } catch (_) { /* text response */ } } catch (_) { /* status is still known */ }
     const failure = new Error(String(detail || `操作失败（HTTP ${response.status}）`).slice(0, 300));
     failure.status = response.status;
+    failure.canvasError = response.headers?.get?.('X-FundsTrace-Canvas-Error');
     throw failure;
   }
   return binary ? response.blob() : response.json();
@@ -10262,13 +10305,16 @@ function bindUI() {
 
   window.__collectSnapshot = collectGraphSnapshot;   // 供调试/自动化取快照
 
-  async function exportResponse(response, current) {
+  async function exportResponse(response, current, context) {
     if (!current()) return null;
     if (!response.ok) {
       let detail = '';
       try { detail = await response.text(); try { detail = JSON.parse(detail).detail || detail; } catch (_) { /* plain text */ } } catch (_) { /* HTTP status remains useful */ }
       if (!current()) return null;
-      throw new Error(String(detail || `文件生成失败（HTTP ${response.status}）`).slice(0, 300));
+      const error = Object.assign(new Error(String(detail || `文件生成失败（HTTP ${response.status}）`).slice(0, 300)),
+        { status: response.status, canvasError: response.headers?.get?.('X-FundsTrace-Canvas-Error') });
+      await reconcileCanvasError(error, context);
+      throw error;
     }
     const blob = await response.blob();
     return current() ? blob : null;
@@ -10286,7 +10332,11 @@ function bindUI() {
       // Closing the dialog alone does not retire it.
       task.isCurrent = () => {
         if (!active()) return false;
-        if (!state.screenRefreshRequired && !state.firstScreen
+        // Excel covers the full tracking set. A display-only projection
+        // may still be pending after the table verified this exact graph.
+        const opening = state.firstScreen;
+        if (!state.screenRefreshRequired && !state.screenFailed && !window.FundsUnifiedImport?.pendingWithdrawal?.(context)
+            && (!opening || (!opening.dirty && isCurrentCase(opening.context) && window.FundsTableDrafts?.openingCurrent?.()))
             && expected === state.lastGraph.analysis_revision && membership === state.lastGraph.membership_digest
             && members.length === state.tracked.size && members.every(id => state.tracked.has(id))) return true;
         exportWorkspace.revoke();
@@ -10294,7 +10344,7 @@ function bindUI() {
       };
       if (!task.isCurrent()) return;
       const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
-      const blob = await exportResponse(response, task.isCurrent);
+      const blob = await exportResponse(response, task.isCurrent, context);
       if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);
       return;
     }
@@ -10311,7 +10361,7 @@ function bindUI() {
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
       const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0,
         ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
-      const blob = await exportResponse(response, current);
+      const blob = await exportResponse(response, current, context);
       if (!assertGraph()) return;
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);
       return;
@@ -10323,7 +10373,7 @@ function bindUI() {
     task.setPhase('generating');
     const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, canvas_id:context.canvasId || 0, flow_ids:flowIds,
       expected_revision:state.lastGraph.analysis_revision, ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
-    const blob = await exportResponse(response, current);
+    const blob = await exportResponse(response, current, context);
     if (!assertGraph()) return;
     if (blob) downloadBlob(blob, `${filename}.${format}`);
   }

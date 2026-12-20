@@ -1140,3 +1140,102 @@ it('passes the original revert request through and notifies its original case af
     expect(revert).toHaveBeenCalledOnce();
   } finally { vi.unstubAllGlobals(); h.close(); }
 });
+
+it('keeps a peer withdrawal read-only when reopening a standalone receipt menu', async () => {
+  let channel: { onmessage?: (event: { data: unknown }) => void };
+  vi.stubGlobal('BroadcastChannel', class {
+    onmessage?: (event: { data: unknown }) => void;
+    constructor() { channel = this; }
+    postMessage() {}
+    close() {}
+  });
+  const api = fakeApi(), sourceId = preview.import_id, batchId = completed.result!.batch_id;
+  const result = { ...completed.result!, source_id: sourceId };
+  api.imports = async id => ({ case_id: id, items: [session({ stage: 'done', result })] });
+  api.job = async () => ({ ...completed, result });
+  const withdraw = api.withdrawImportSource = vi.fn(async () => ({ case_id: '1', source_id: sourceId, batch_id: batchId }));
+  api.importSourceMetadata = vi.fn(async () => ({
+    case_id: '1', source_id: sourceId, filename: preview.filename, sha256: 'a'.repeat(64), size_bytes: 9,
+    registered_at: '2026-11-19T09:00:00Z', material_name: null, source_available: true, active_batch_id: batchId, withdrawn: false,
+  }));
+  const withdrawal = { id: 'pending-one', sourceId, batchId };
+  const receive = async (kind: string, check?: typeof withdrawal) => act(async () => {
+    channel.onmessage?.({ data: { caseId: '1', kind, withdrawal: check } });
+  });
+  try {
+    render(<App api={api} embedded={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: '导入记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看回执' }));
+    const file = await screen.findByRole('treeitem', { name: /synthetic\.csv/ });
+    const menu = async () => {
+      fireEvent.contextMenu(file, { clientX: 100, clientY: 120 });
+      return screen.findByRole<HTMLButtonElement>('menuitem', { name: '删除文件…' });
+    };
+    await receive('withdrawal-pending', withdrawal);
+    await receive('data');
+    await receive('data', { ...withdrawal, id: 'other' });
+    const remove = await menu();
+    fireEvent.click(remove);
+    const confirm = screen.queryByRole('button', { name: '删除导入' });
+    if (confirm) fireEvent.click(confirm);
+    await act(async () => {});
+    expect(api.importSourceMetadata).toHaveBeenCalled();
+    expect(withdraw).not.toHaveBeenCalled();
+    expect(remove.disabled).toBe(true);
+    fireEvent.keyDown(remove, { key: 'Escape' });
+    expect(remove.isConnected).toBe(false);
+    await receive('withdrawal-not-applied', withdrawal);
+    expect(screen.getByText(/本次撤回未生效/)).toBeTruthy();
+    const fresh = await menu();
+    expect(fresh.disabled).toBe(false);
+    expect(api.importSourceMetadata).toHaveBeenCalledTimes(2);
+    expect(withdraw).not.toHaveBeenCalled();
+    fireEvent.click(fresh);
+    fireEvent.click(screen.getByRole('button', { name: '删除导入' }));
+    await waitFor(() => expect(file.isConnected).toBe(false));
+    expect(withdraw).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/本次撤回未生效/)).toBeNull();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('keeps a standalone check with its case and releases only the verified rollback', async () => {
+  let receive!: (event: { data: unknown }) => void;
+  const post = vi.fn(), api = fakeApi();
+  vi.stubGlobal('BroadcastChannel', class {
+    set onmessage(listener: typeof receive) { receive = listener; }
+    postMessage = post;
+    close() {}
+  });
+  const id = 'synthetic-attempt', batchId = '9007199254740994', revision = 'a'.repeat(32);
+  const check = { id, batchId };
+  let completed = false;
+  api.stats = async caseId => ({ ...stats(caseId), analysis_revision: revision });
+  api.flows = async caseId => ({ ...page(caseId), analysis_revision: revision });
+  api.withdrawalStatus = vi.fn(async () => ({ state: 'not_applied', case_id: '1', source_id: null, batch_id: batchId,
+    operation_id: completed ? id : 'another', analysis_revision: revision }));
+  const retry = () => screen.queryByRole('button', { name: '核对撤回结果' });
+  try {
+    render(<App api={api} embedded={false} />);
+    const choose = async (index: number) => {
+      fireEvent.click(await screen.findByRole('button', { name: cases[index].name }));
+      await screen.findByRole('button', { name: '核对流水 SYN-' + cases[index].id });
+    };
+    await choose(0);
+    act(() => receive({ data: { caseId: '1', kind: 'withdrawal-pending', withdrawal: check } }));
+    expect(retry()).not.toBeNull();
+    await choose(1);
+    expect(retry()).toBeNull();
+    act(() => receive({ data: { caseId: '2', kind: 'data', withdrawal: check } }));
+    await choose(0);
+    fireEvent.click(retry()!);
+    await screen.findByText(/撤回结果仍待核对/);
+    expect(post).not.toHaveBeenCalled();
+    completed = true;
+    fireEvent.click(retry()!);
+    await screen.findByText(/本次撤回未生效/);
+    expect(retry()).toBeNull();
+    expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'withdrawal-not-applied', withdrawal: check });
+    expect(api.withdrawalStatus).toHaveBeenCalledTimes(2);
+    expect(api.withdrawalStatus).toHaveBeenCalledWith('1', batchId, id, undefined, expect.any(AbortSignal));
+  } finally { vi.unstubAllGlobals(); }
+});

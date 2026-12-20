@@ -1,5 +1,8 @@
 """Public batch withdrawal retains observations with another active source."""
 import hashlib
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -142,3 +145,56 @@ def test_mixed_batch_and_cross_case_with_three_supports(client, database, make_c
     # retain duplicates, while ignoring only this incidental SQL row order.
     assert {**other_after, "nodes": sorted(other_after["nodes"], key=lambda node: node["account"])} == {
         **other_before, "nodes": sorted(other_before["nodes"], key=lambda node: node["account"])}
+
+
+@pytest.mark.parametrize("by_source", [False, True])
+def test_withdrawal_rollback_requires_the_original_finished_operation(client, make_case, monkeypatch, by_source):
+    cid = make_case("Synthetic withdrawal completion")
+    first, _, tracked = setup_pair(client, cid)
+    batch, source = first["batch_id"], first["source_id"]
+    path = f"/api/batches/{batch}?case_id={cid}"
+    if by_source:
+        path = f"/api/v1/cases/{cid}/sources/{source}/operation?expected_batch_id={batch}"
+    operation = str(uuid.uuid4())
+    headers = {"X-FundsTrace-Withdrawal": operation}
+    query = {"case_id": cid, "operation_id": operation}
+    if by_source:
+        query["source_id"] = source
+
+    def check(**changes):
+        return client.get(f"/api/batches/{batch}/withdrawal", params={**query, **changes}).raise_for_status().json()
+
+    metadata = f"/api/v1/cases/{cid}/sources/{source}/metadata"
+    held, release = threading.Event(), threading.Event()
+
+    def fail(*args, **kwargs):
+        held.set()
+        assert release.wait(30)
+        raise RuntimeError("synthetic rebuild failure")
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(1) as pool:
+        patch.setattr(evidence_resolution, "rebuild", fail)
+        future = pool.submit(client.delete, path, headers=headers)
+        try:
+            assert held.wait(20)
+            assert client.get(metadata).json()["active_batch_id"] == batch
+            assert check()["state"] == "unknown"
+        finally:
+            release.set()
+        if by_source:
+            assert future.result().status_code == 500
+        else:
+            with pytest.raises(RuntimeError, match="synthetic rebuild failure"):
+                future.result()
+    assert check(operation_id=str(uuid.uuid4()))["state"] == "unknown"
+    assert check(source_id="0" * 32)["state"] == "unknown"
+    assert check(case_id=make_case("Synthetic unrelated case"))["state"] == "unknown"
+    revision = client.get(f"/api/v1/cases/{cid}/stats").json()["analysis_revision"]
+    assert check() == {"case_id": str(cid), "operation_id": operation, "batch_id": batch,
+                       "source_id": source if by_source else None, "state": "not_applied",
+                       "analysis_revision": revision}
+    assert client.get(metadata).json()["active_batch_id"] == batch
+    assert set(client.get(f"/api/graph?case_id={cid}").json()["tracked_ids"]) == set(tracked)
+    assert client.delete(path, headers={"X-FundsTrace-Withdrawal": str(uuid.uuid4())}).is_success
+    assert client.get(metadata).json()["withdrawn"]
+    assert check()["state"] != "not_applied"

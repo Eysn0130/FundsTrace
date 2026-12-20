@@ -4665,6 +4665,60 @@ def _withdrawal(case_id):
         yield cid
 
 
+# Only a finished request can distinguish a rollback from the old committed
+# snapshot of a writer still in progress. Keep no credentials or row data.
+# Eviction and service restart give "unknown", never permission to replay.
+_withdrawal_lock = threading.Lock()
+_withdrawal_results = {}
+
+
+@contextlib.contextmanager
+def withdrawal_attempt(operation_id, case_id, batch_id, source_id=None):
+    if not operation_id:
+        yield
+        return
+    if not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", operation_id):
+        raise ServiceError(422, "invalid_request", "撤回操作标识无效")
+    key = (operation_id, str(case_id), str(batch_id), source_id)
+    with _withdrawal_lock:
+        if key in _withdrawal_results:
+            raise ServiceError(409, "withdrawal_repeated", "请先核对原撤回结果")
+        _withdrawal_results[key] = None
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        with _withdrawal_lock:
+            _withdrawal_results[key] = completed
+            if len(_withdrawal_results) > 1024:
+                oldest = next(k for k, value in _withdrawal_results.items() if value is not None)
+                del _withdrawal_results[oldest]
+
+
+def withdrawal_status(operation_id, case_id, batch_id, source_id):
+    from .. import analysis_snapshot
+    key = (operation_id, str(case_id), str(batch_id), source_id)
+    with _withdrawal_lock:
+        completed = _withdrawal_results.get(key)
+    if completed is None:
+        return {"state": "unknown"}
+    with db.read_snapshot():
+        cid = _cid(case_id)
+        active = bool(db.q_raw("select 1 from batches where case_id=? and id=?", [cid, batch_id]))
+        if source_id is not None:
+            original = _registered_original(cid, source_id)
+            if active and str(original["active_batch_id"]) != str(batch_id):
+                return {"state": "unknown"}
+            if not active and original["active"] is not False:
+                return {"state": "unknown"}
+        if active and completed:
+            return {"state": "unknown"}
+        return {"case_id": str(cid), "batch_id": str(batch_id), "source_id": source_id,
+                "operation_id": operation_id, "analysis_revision": analysis_snapshot.revision(cid),
+                "state": "not_applied" if active else "withdrawn"}
+
+
 def withdraw_source(case_id, source_id, expected_batch_id):
     _report_committed()
     with _withdrawal(case_id) as cid:

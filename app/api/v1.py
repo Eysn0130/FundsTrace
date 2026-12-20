@@ -144,8 +144,10 @@ def source_metadata(case_id: CaseId, source_id: ImportId):
 
 
 @router.delete("/cases/{case_id}/sources/{source_id}/operation", response_model=WithdrawnImport, operation_id="v1_withdraw_source")
-def withdraw_source(case_id: CaseId, source_id: ImportId, expected_batch_id: str = Query(..., pattern=r"^[1-9][0-9]{0,18}$")):
-    return imports.withdraw_source(case_id, source_id, expected_batch_id)
+def withdraw_source(case_id: CaseId, source_id: ImportId, request: Request,
+                    expected_batch_id: str = Query(..., pattern=r"^[1-9][0-9]{0,18}$")):
+    with imports.withdrawal_attempt(request.headers.get("X-FundsTrace-Withdrawal"), case_id, expected_batch_id, source_id):
+        return imports.withdraw_source(case_id, source_id, expected_batch_id)
 
 
 @router.post("/cases/{case_id}/mirror-decisions", response_model=MirrorDecisionResult, operation_id="v1_mirror_decision")

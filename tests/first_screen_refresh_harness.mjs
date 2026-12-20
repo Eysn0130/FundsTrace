@@ -1012,7 +1012,7 @@ for (const settle of ['receipt', 'retry']) test('queries remain blocked until so
   const checks = [];
   c.loadImportModule = async () => ({ checkSourceWithdrawal: async (...args) => {
     checks.push(args);
-    return epoch === reverted;
+    return epoch === reverted ? 'withdrawn' : false;
   } });
   vm.runInContext(source('unified-import').replace("import('/workspace/assets/import-entry.js')", 'loadImportModule()'), c);
   await h.start(); check(h, after);
@@ -1029,7 +1029,7 @@ for (const settle of ['receipt', 'retry']) test('queries remain blocked until so
   await flush(); blocked();
   const paints = h.paints.length;
   await h.element('btnSearch').onclick(); blocked();
-  assert.deepEqual(checks, [[String(cid), first.sourceId, first.batchId]]);
+  assert.deepEqual(checks, [[String(cid), first.sourceId, first.batchId, first.id]]);
   receive('data'); receive('withdrawal-pending', second);
   receive('data', first); receive('data', second, 'another');
   receive('data', { ...second, batchId: '18' });
@@ -1043,7 +1043,7 @@ for (const settle of ['receipt', 'retry']) test('queries remain blocked until so
   if (settle === 'receipt') receive('data', second);
   else {
     await h.element('btnSearch').onclick();
-    assert.deepEqual(checks.at(-1), [String(cid), second.sourceId, second.batchId]);
+    assert.deepEqual(checks.at(-1), [String(cid), second.sourceId, second.batchId, second.id]);
     assert.deepEqual(sent, [{ caseId: String(cid), kind: 'data', withdrawal: second }]);
   }
   await flush(); check(h, reverted);
@@ -1053,7 +1053,7 @@ for (const settle of ['receipt', 'retry']) test('queries remain blocked until so
 // Use actual API responses before and after the same batch withdrawal.
 // A successful ordinary list read cannot stand in for the two locked stats.
 test('both workbenches recover the remaining 31.00 and its batch after repeated read failures', async () => {
-  const { cid, batchId, before, after } = wire.batches;
+  const { cid, batchId, before, after, rollback } = wire.batches;
   let epoch = before, stats = 0;
   const pages = [], channels = [];
   for (let n = 0; n < 2; n++) {
@@ -1071,6 +1071,9 @@ test('both workbenches recover the remaining 31.00 and its batch after repeated 
         if (++stats <= 2) throw Error('stats offline');
         return { ok: true, json: async () => epoch.confirmed };
       }
+      if (path === '/api/batches/' + batchId + '/withdrawal?case_id=' + cid + '&operation_id=' + rollback.operation_id) {
+        return { ok: true, json: async () => rollback };
+      }
       assert.equal(path, '/api/batches?case_id=' + cid);
       return { ok: true, json: async () => epoch.batches };
     };
@@ -1081,6 +1084,16 @@ test('both workbenches recover the remaining 31.00 and its batch after repeated 
     pages.push(h);
   }
   const writer = pages[0], scope = writer.context.caseContext();
+  stats = 2;
+  writer.context.window.FundsUnifiedImport.notifyWithdrawal(scope, true, { id: rollback.operation_id, batchId });
+  for (const h of pages) assert.deepEqual(h.rows(), []);
+  await pages[1].element('batchRetry').onclick(); await flush();
+  for (const h of pages) {
+    check(h, before);
+    assert.equal(h.element('batchRetry').hidden, true);
+    assert.ok(h.notices.some(line => line.includes('撤回未生效')));
+  }
+  stats = 0;
   writer.context.window.FundsUnifiedImport.notifyWithdrawal(scope, true, { id: 'withdrawal', batchId });
   epoch = after;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1099,5 +1112,47 @@ test('both workbenches recover the remaining 31.00 and its batch after repeated 
     assert.equal(h.element('batchRetry').hidden, true);
     assert.match(h.element('batchList').innerHTML, new RegExp('data-batch-id="' + after.batches[0].id + '"'));
     assert.deepEqual(h.rows().map(row => row.amount), ['31.00']);
+  }
+});
+
+for (const reason of ['404', 'other missing', 'other remains']) test('named deletion checks current canvas independently: ' + reason, async () => {
+  const { canvas, fresh, canvases, cid } = wire.swap;
+  const h = workbench(key => key === 'canvases/' + canvas ? wire.swap.saved : fresh[key] ?? wire.swap[key]), c = h.context, sent = [];
+  c.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
+  await h.start();
+  vm.runInContext(source('canvas-workspace'), c);
+  c.window.FundsCanvasWorkspace = { ...c.window.FundsCanvasWorkspace,
+    createView: () => ({ ask: async () => true, attach() {}, onState() {}, showStatus() {} }) };
+  c.window.FundsUnifiedImport = { notifyCanvasDeleted: context => sent.push(context.canvasId) };
+  const other = canvas + 100;
+  let writes = 0;
+  c.caseRequest = async (path, options) => {
+    if (options?.method === 'DELETE') {
+      writes++;
+      if (reason === '404') throw Object.assign(new Error('画布不存在'), { status: 404 });
+      throw new Error('receipt lost');
+    }
+    assert.equal(path, '/api/canvases?case_id=' + cid);
+    return reason === 'other remains' ? [...canvases, { id: other, name: 'Other' }] : canvases;
+  };
+  h.installCanvases();
+  const actions = c.window.FundsCanvasActions;
+  await actions.run('delete');
+  if (reason !== '404') {
+    assert.ok(actions.status().unknown);
+    c.activateCanvas(other);
+    await c.loadGraph(false, c.caseContext(), { tableQuery: 'caller' });
+    assert.ok(h.state.tracked.size);
+    await actions.reconcile();
+    assert.ok(actions.acknowledge());
+  }
+  assert.equal(writes, 1);
+  if (reason === 'other remains') {
+    assert.deepEqual(sent, []); assert.ok(h.state.tracked.size);
+  } else {
+    assert.deepEqual(sent, [reason === '404' ? canvas : other]);
+    assert.equal(h.state.tracked.size, 0);
+    assert.deepEqual(h.rows(), []);
+    assert.equal(h.element('btnCanvasSave').disabled, true);
   }
 });

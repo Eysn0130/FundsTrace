@@ -2,6 +2,11 @@
 import json
 from pathlib import Path
 import subprocess
+import uuid
+
+import pytest
+
+from app import evidence_resolution
 
 from app.services import upgrade_reread
 from test_canvas_management import create_canvas
@@ -53,8 +58,11 @@ def named_swap(client, make_case):
     # mutation compares the whole current set before accepting that command.
     stale = dict(binding, expected_ids=[b, c], desired_ids=[b])
     conflict = client.put("/api/track/state", json=stale)
-    assert conflict.status_code == 409
+    assert conflict.status_code == 409 and conflict.headers["X-FundsTrace-Canvas-Error"] == "membership"
     assert conflict.json()["detail"] == "画布追踪已变更，请刷新后重试"
+    denied = client.get("/api/export/tracked.xlsx", params=dict(binding, membership_digest=old["graph"]["membership_digest"]))
+    assert denied.status_code == 409 and denied.headers["X-FundsTrace-Canvas-Error"] == "membership"
+    assert denied.json()["detail"] == "画布上的流水已在其他窗口变化，请刷新画布后再导出"
     # An Excel export still uses the entire verified tracking set, even
     # when the saved time window draws only the first of those members.
     exported = records(workbook(client, cid, canvas)["追踪流水"])
@@ -68,13 +76,19 @@ def named_swap(client, make_case):
         restore = dict(binding, expected_ids=current["tracked_ids"], desired_ids=[b, d])
         client.put("/api/track/state", json=restore).raise_for_status()
     assert client.get("/api/flows", params=binding).json()["membership_digest"] == fresh["graph"]["membership_digest"]
+    removed = create_canvas(client, cid, "Expired")
+    client.delete(f"/api/canvases/{removed}?case_id={cid}").raise_for_status()
+    for missing in (client.put("/api/track/state", json={**stale, "canvas_id": removed}),
+                    client.delete(f"/api/canvases/{removed}?case_id={cid}")):
+        assert missing.status_code == 404 and missing.headers["X-FundsTrace-Canvas-Error"] == "missing"
+    assert client.get("/api/flows", params={"case_id": cid}).json() == default
     return dict(cid=cid, canvas=canvas, old=old, fresh=fresh,
                 stats=client.get(f"/api/stats?case_id={cid}").raise_for_status().json(),
                 canvases=client.get(f"/api/canvases?case_id={cid}").raise_for_status().json(),
                 saved=client.get(f"/api/canvases/{canvas}?case_id={cid}").raise_for_status().json())
 
 
-def batch_screens(client, make_case):
+def batch_screens(client, make_case, monkeypatch):
     cid = make_case("SYN batch withdrawal")
     headers = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"]
     first = imported(client, cid, headers, [
@@ -94,13 +108,35 @@ def batch_screens(client, make_case):
     client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).raise_for_status()
     before = read()
     assert sorted(row["amount"] for row in before["flows"]["rows"]) == ["10.00", "15.00", "31.00"]
-    client.delete(f"/api/batches/{first['batch_id']}?case_id={cid}").raise_for_status()
+    target = f"/api/batches/{first['batch_id']}"
+    operation = str(uuid.uuid4())
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic rebuild failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence_resolution, "rebuild", fail)
+        with pytest.raises(RuntimeError, match="synthetic rebuild failure"):
+            client.delete(target, params={"case_id": cid}, headers={"X-FundsTrace-Withdrawal": operation})
+    rollback = client.get(target + "/withdrawal", params={"case_id": cid, "operation_id": operation}).raise_for_status().json()
+    assert rollback["state"] == "not_applied" and rollback["analysis_revision"] == before["confirmed"]["analysis_revision"]
+
+    def comparable(screen):
+        # The graph endpoint groups nodes and edges without an ordering
+        # guarantee. Compare every field and preserve multiplicity.
+        graph = screen["graph"]
+        return {**screen, "graph": {**graph, "nodes": sorted(graph["nodes"], key=lambda node: node["account"]),
+                                    "edges": sorted(graph["edges"], key=lambda edge: (edge["source"], edge["target"])),
+                                    "tracked_ids": sorted(graph["tracked_ids"])}}
+
+    assert comparable(read()) == comparable(before)
+    client.delete(target, params={"case_id": cid}).raise_for_status()
     after = read()
     assert [str(row["id"]) for row in after["batches"]] == [keep["batch_id"]]
     assert [row["amount"] for row in after["flows"]["rows"]] == ["31.00"]
     assert [edge["total"] for edge in after["graph"]["edges"]] == ["31.00"]
     assert after["stats"]["analysis_revision"] != before["stats"]["analysis_revision"]
-    return dict(cid=cid, batchId=first["batch_id"], before=before, after=after)
+    return dict(cid=cid, batchId=first["batch_id"], before=before, after=after, rollback=rollback)
 
 
 def test_opening_joins_current_graph_table_and_projections(
@@ -141,10 +177,40 @@ def test_opening_joins_current_graph_table_and_projections(
     harness = (here / "workspace_session_harness.mjs").read_text(encoding="utf-8")
     driver = (here / "first_screen_refresh_harness.mjs").read_text(encoding="utf-8")
     swap = named_swap(client, make_case)
-    batches = batch_screens(client, make_case)
+    batches = batch_screens(client, make_case, monkeypatch)
     data = dict(cid=cid, cases=client.get("/api/cases").json(), swap=swap, batches=batches, before=before, after=after,
                 reverted=reverted, edited=edited)
     program = harness[:harness.index("const data = (ids")] + "const wire = " + json.dumps(data) + ";\n" + driver
     result = subprocess.run(["node", "--input-type=module"], cwd=here, input=program, capture_output=True,
                             encoding="utf-8", timeout=25)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_withdrawing_untracked_batch_preserves_the_last_row_edit(client, make_case, database, remove):
+    cid = make_case("SYN independent batch")
+    headers = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"]
+    imported(client, cid, headers, [
+        ["2026-03-01 10:00:00", "SYN-1", "SYN-A", "SYN-B", "10.00", "CNY"],
+        ["2026-03-01 11:00:00", "SYN-2", "SYN-A", "SYN-C", "15.00", "CNY"]])
+    other = imported(client, cid, headers, [
+        ["2026-03-01 12:00:00", "SYN-3", "SYN-A", "SYN-D", "31.00", "CNY"]])
+    ids = {row["amount"]: row["id"] for row in client.get(f"/api/flows?case_id={cid}").json()["rows"]}
+    a, b = ids["10.00"], ids["15.00"]
+
+    def change(expected, desired):
+        body = dict(case_id=cid, canvas_id=0, expected_ids=expected, desired_ids=desired)
+        result = client.put("/api/track/state", json=body).raise_for_status()
+        assert sorted(result.json()["tracked_ids"]) == sorted(desired)
+
+    change([], [a, b])
+    if not remove:
+        change([a, b], [b])
+    desired = [b] if remove else [a, b]
+    change([a, b] if remove else [b], desired)
+    client.delete(f"/api/batches/{other['batch_id']}?case_id={cid}").raise_for_status()
+    graph = client.get(f"/api/graph?case_id={cid}").raise_for_status().json()
+    assert sorted(graph["tracked_ids"]) == sorted(desired)
+    assert sorted(edge["total"] for edge in graph["edges"]) == (["15.00"] if remove else ["10.00", "15.00"])
+    manual = database.q("select flow_id from untracked_flows where case_id=? and canvas_id=0", [cid])
+    assert manual == ([{"flow_id": a}] if remove else [])
