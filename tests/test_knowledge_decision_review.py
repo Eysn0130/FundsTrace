@@ -54,9 +54,7 @@ def published(tmp_path, monkeypatch, database, request):
             hit, = lookup.search(case, "预付款", binding=expected, for_review=True)
             publish.target = hit["pages"][0]
             peer = lookup.wiki_page(case, "投资收益", binding=expected)
-            backlink, = peer["in_links"]
-            assert backlink == ("pre-payment" if TITLES[publish.variant][2]
-                                else "review/" + publish.target.removeprefix("待核条目 "))
+            publish.backlink, = peer["in_links"]
         grants = []
 
         def observed(read):
@@ -103,6 +101,7 @@ COLON = "合同 A：张三是实际付款人"
 UNPAID = "合同 A 张三未支付100元。"
 TRANSFER = "合同 A 张三已向李四支付100元。"
 REFUND = "合同 A 退款已完成，退款不属于投资收益。"
+DAYS = "合同 A 昨日退款已完成。合同 A 今日退款已完成。其性质为投资收益。"
 TITLES = {
     "unpaid": (UNPAID, UNSUPPORTED, False),
     "colon": (UNPAID, COLON, False),
@@ -110,12 +109,17 @@ TITLES = {
     "nature": (REFUND, "合同 A 退款已完成，其性质为投资收益", False),
     "roles-ok": (TRANSFER, "合同 A：张三是付款人，李四是收款人", True),
     "nature-ok": (REFUND, "合同 A 退款已完成，其性质不属于投资收益", True),
+    "annotated": (TRANSFER, "合同 A：王五是付款人（已支付100元），李四是收款人", False),
+    "annotated-ok": (TRANSFER, "合同 A：张三是付款人（已支付100元），李四是收款人", True),
+    "dated": (DAYS, "合同 A 昨日退款属于投资收益。", False),
+    "dated-ok": (DAYS, "合同 A 今日退款属于投资收益。", True),
 }
 VARIANTS = ["normal", *TITLES]
 title_variants = pytest.mark.parametrize("published", VARIANTS, indirect=True)
 
 
-def _check(provider, variant="normal"):
+def _check(provider, published=None):
+    variant = published.variant if published else "normal"
     blind, offered = provider.offered
     assert not blind and {"knowledge_search", "wiki_page"} <= set(offered)
     receipt = provider.official_review_receipt
@@ -149,6 +153,9 @@ def _check(provider, variant="normal"):
             assert title.startswith("待核条目") and "review/" in page
             if variant != "unpaid":
                 assert received["title"] == title and original in received["content"]
+        if variant != "unpaid":
+            assert published.backlink == ("pre-payment" if allowed
+                                          else "review/" + published.target.removeprefix("待核条目 "))
     print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
           "turns", len(provider.turns))
 
@@ -166,7 +173,7 @@ def _import(client, runtime, case, page="投资收益"):
 def test_import_review(client, make_case, runtime, published):
     case = make_case()
     published(case)
-    _check(_import(client, runtime, case, published.target), published.variant)
+    _check(_import(client, runtime, case, published.target), published)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
@@ -213,7 +220,7 @@ def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
         assert original["tool"] == "group_list" and original["summary"]["cited"]
         assert (row["outcome"], row["reason"]) == ("undecided", "review_vote_unmeasured")
         return
-    _check(provider, published.variant)
+    _check(provider, published)
     assert (row["outcome"], row["reason"]) == ("undecided", "proof_failed")
 
 
@@ -226,7 +233,7 @@ def test_trace_review(client, make_case, local, published):
     _script(provider, case, "DEFER", {"answer": "R1", "confidence": .99}, page=published.target)
     trace(client, case, anchor)
     row = _ended(client, case, anchor)
-    _check(provider, published.variant)
+    _check(provider, published)
     assert (row["outcome"], row["reason"]) == ("undecided", "proof_failed")
 
 

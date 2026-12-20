@@ -151,6 +151,7 @@ _NUMBER = re.compile(r"(?<![\d.+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\
 _UNITLESS = re.compile(r"\s*[，,]\s*[+-]?\d+(?:\.\d+)?(?=\s*(?:[。；;（(]|$))")
 _TOTAL = re.compile(r"合计|共计|共(?!同)|总计|之和|合并")
 _GROUP_AMOUNT = re.compile(rf"{_TOTAL.pattern}|总额|总金额|总价")
+_EACH = re.compile(r"每一?[份笔项单个]|各|分别")
 _LIST_GAP = re.compile(r"(?:\s|[:：、与及和或]|以及|或者|还有|连同|加上|并列|跟|同|[+＋])*")
 _NOTE = re.compile(r"[（(]([^()（）]*)[）)]")
 _RECORD_STATUS = re.compile(r"\s*[（(]\s*((?:已经?|尚未|未)?(?:签署|签订|批准))\s*[）)]")
@@ -191,7 +192,7 @@ def _allocation(owners, field):
     """An identical list of IDs does not imply an identical basis for the sum."""
     if len(owners) < 2:
         return ""
-    each = bool(re.search(r"每一?[份笔项单个]|各|分别", field))
+    each = bool(_EACH.search(field))
     total = bool(_GROUP_AMOUNT.search(field))
     if each == total:
         return "unknown"
@@ -267,6 +268,7 @@ _DOUBT = re.compile(r"未|不能|是否|无法|并非|不是|不为|不属|没�
                     r"|不超过|不低于|不少于|至多|至少|上限|下限|预计|估算|预估|有误")
 _QUALIFIER = r"(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|存疑|有误|不详)"
 _OUTCOME_TAIL = re.compile(rf"(?:但|却)?(?:{_QUALIFIER}|{FAILURE})\s*[）)]?\s*$")
+_ACTION_REFERENCE = re.compile(rf"(?:该|此|这|上述)笔?(支付|付款|退款|入账|到账)\s*({_QUALIFIER}|{FAILURE})")
 _NO_VALUE = re.compile(r"(?:未|没有|无法)(?:记载|注明|列明|确认|核实)(?:该)?金额|没有金额|金额(?:未|不详|无记录|待核)"
                        rf"|^\s*{_QUALIFIER}\s*$")
 
@@ -309,7 +311,7 @@ def _bound_clause(text):
     end = first.end()
     while marker := _COMPARISON.match(field, end):
         end = marker.end()
-    return end == len(field)
+    return end == len(field) or field[end:].lstrip().startswith("(")
 
 
 def _comparison(before, tail):
@@ -322,11 +324,21 @@ def _comparison(before, tail):
     ambiguous = (prefix and ((suffix and prefix.lastgroup != suffix.lastgroup) or _COMPARISON.search(before))
                  or re.search(r"介于|[\d元]\s*[-~—至到与和]\s*$", before)
                  or re.match(r"\s*(?:[-~—至到与和]\s*\d|之间)", tail)
-                 or re.search(r"不含本数|为限", tail))
+                 or "为限" in tail)
+    direction = marker.lastgroup if marker else ""
     if suffix:
         tail = tail[_bound_end(tail, suffix):].lstrip(" )")
         ambiguous = ambiguous or _COMPARISON.match(tail)
-    return (marker.lastgroup if marker else ""), before, tail, bool(ambiguous)
+    if boundary := re.match(r"\s*\(\s*(不?)含本数\s*\)", tail):
+        if boundary[1]:
+            direction = {"le": "lt", "ge": "gt"}.get(direction, direction)
+            ambiguous = ambiguous or direction not in ("lt", "gt")
+        else:
+            ambiguous = ambiguous or direction not in ("le", "ge")
+        tail = tail[boundary.end():]
+    elif "不含本数" in tail or (suffix and tail.startswith("(")):
+        ambiguous = True
+    return direction, before, tail, bool(ambiguous)
 
 
 # A payer and a recipient are different fields, regardless of word order.
@@ -427,6 +439,12 @@ def action_facts(clause):
     return tuple(_clause_facts(clause, frozenset(), False, action=True))
 
 
+def action_scope(prefix):
+    """Identify the actor and time of a predicate without its record label."""
+    segment = list(_segments(prefix))[-1][1]
+    return frozenset(re.findall(WHEN, segment)), _parties(segment)
+
+
 def payment_clauses(row):
     """Keep adjacent trailing party fields with their payment, before emitting any amount."""
     clauses = []
@@ -434,6 +452,11 @@ def payment_clauses(row):
     for part in re.split(r"，|,(?!\d{3}(?!\d))|但是|然而|实际上|并且|且", row):
         field = _party_field(part)
         tail = unicodedata.normalize("NFKC", part.strip())
+        if clauses and (ref := _ACTION_REFERENCE.fullmatch(tail)):
+            # The reference qualifies this action, not the last attached
+            # name or an unrelated predicate on the same record.
+            if _role(clauses[-1].partition("，")[0]) == _role(ref[1]):
+                part = tail = ref[2]
         if clauses and (_OUTCOME_TAIL.fullmatch(tail.lstrip("(")) or _bound_clause(tail)):
             # Put the qualifier on the predicate, before any attached roles.
             action, comma, fields = clauses[-1].partition("，")
@@ -641,8 +664,11 @@ def sentences(line):
     agreement = None
     # An explicit reference to the preceding scalar can also follow a full
     # stop. Do not carry the record over a line or a different assertion.
-    line = re.sub(r"。(?=(\s*(?:该|此|这|上述)笔?(?:金额|款项)[^，,。；;！？!?]*))",
-                  lambda m: "，" if _bound_clause(unicodedata.normalize("NFKC", m[1])) else "。", line)
+    def continuation(match):
+        field = unicodedata.normalize("NFKC", match[1].strip())
+        return "，" if _bound_clause(field) or _ACTION_REFERENCE.fullmatch(field) else "。"
+
+    line = re.sub(r"。(?=(\s*(?:该|此|这|上述)[^，,。；;！？!?]*))", continuation, line)
     for sentence in re.finditer(r"([^。；;！？!?]+)([。！？!?]?)", line):
         row, stop = sentence.groups()
         term = _return_term(row, agreement) if "预付款" in row and stop not in ("?", "？") else None
@@ -743,14 +769,21 @@ def _clause_facts(row, owners, carrier, *, action=False):
             # A member's parenthetical amount does not finish the outer
             # enumeration. Consume it locally before attributing the sum.
             if (owner and (len(pending) > 1 or not described)
-                    and (note := _NOTE.match(segment.lstrip())) and not subjects(note[1])):
+                    and (note := _NOTE.match(segment.lstrip())) and not subjects(note[1])
+                    and not (_GROUP_AMOUNT.search(note[1]) or _EACH.search(note[1]))):
                 inner = list(_amounts(note[1], False))
                 if inner:
                     for fact in inner:
                         yield fact._replace(owners=frozenset({owner}), uncertain=qualified or fact.uncertain)
                     segment = segment.lstrip()[note.end():]
+            # Normalize the subject before parsing a parenthesized action.
+            # Otherwise the amount branch can consume the verb but lose
+            # the name that precedes its role label.
+            segment = re.sub(rf"^\s*{_NAMED_ROLE}(?=\s*[（(])",
+                             lambda m: _party_field(m[0]) or m[0], segment)
             amounts = list(_amounts(segment, bool(owner)))
             if not amounts:
+                qualified = qualified or bool(_DOUBT.search(segment))
                 # Keep both sides even when the first name precedes its
                 # role and the next field has already been normalized.
                 fields = []
@@ -774,7 +807,6 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 if (action or not _NONPERFORMANCE.search(segment)) and re.search(rf"{_PARTY_FIELD}|{_PAYMENT}", segment):
                     parties |= _parties(segment, standalone=True)
                     completed = completed or bool(_COMPLETED.search(segment))
-                qualified = qualified or bool(_DOUBT.search(segment))
                 plain = unicodedata.normalize("NFKC", segment)
                 if re.search(_CURRENCY_FIELD, plain):
                     owners = frozenset(pending) or owners
@@ -1134,6 +1166,13 @@ def supported(claims, evidence, question):
                 if fact.revision != wanted_revision:
                     continue
             elif fact.revision == "更正前":
+                continue
+            # Explicitly different actors distinguish independent actions,
+            # even if the other action's performance is unconfirmed. Never
+            # use this to choose a name for a bare role question.
+            if role in ("支付", "退款") and fact.role == role and direction and fact.parties and any(
+                    (side, name) not in fact.parties and sum(s == side for s, _ in fact.parties) == 1
+                    for side, name in direction):
                 continue
             if party_only:
                 if relation and fact.role != relation:

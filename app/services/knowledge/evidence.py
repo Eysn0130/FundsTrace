@@ -179,21 +179,31 @@ _CONTINUED_PREDICATE = re.compile(
     rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_NATURE}|{_CLASSIFY})")
 
 
+class Action(NamedTuple):
+    verb: str
+    dates: frozenset
+    parties: frozenset
+
+
 def _predicates(row, action):
-    """Expand an omitted action only inside the same statement and record."""
+    """Keep the referent separate from the predicate asserted about it."""
     row = re.sub(rf"[（(]\s*(其?{_NATURE}[^()（）]+)[）)]", r"，\1", row)
     for part in amount_binding.payment_clauses(row):
-        for clause in re.split(rf"(?<=\S)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
+        for clause in re.split(rf"(?<=\S)(?<!性质)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
             if not clause.strip():
                 continue
             if action and (continuation := _CONTINUED_PREDICATE.match(clause)) and not subjects(clause):
-                clause = action + clause[continuation.start("predicate"):]
-            verbs = set(_ACTION.findall(clause))
-            action = next(iter(verbs)) if len(verbs) == 1 else None
+                clause = action.verb + clause[continuation.start("predicate"):]
+            else:
+                verbs = list(_ACTION.finditer(clause))
+                action = None
+                if len(verbs) == 1:
+                    verb, = verbs
+                    action = Action(verb[0], *amount_binding.action_scope(clause[:verb.end()]))
             yield clause, action
 
 
-def attributed_statements(text):
+def _scoped_statements(text):
     """A continuation can refer only to the immediately preceding record in the same block."""
     for line in visible_text(FILE.sub(" ", text)).splitlines():
         previous = frozenset()
@@ -211,13 +221,25 @@ def attributed_statements(text):
                 clause, notes = amount_binding.record_statuses(part)
                 # Strip the individual notes before looking for an outer
                 # denial or reservation. B's 未签署 does not qualify A.
-                if notes and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause)
-                                  or re.search(r"否认|并非|不属实", clause)):
-                    yield from notes
+                if notes:
+                    # An independent payment has its own status. Its failure
+                    # or reservation says nothing about the signature.
+                    scope = clause
+                    if verb := _FINANCIAL.search(clause):
+                        scope = re.sub(r"未能(?:确认)?\s*$", "", clause[:verb.start()])
+                    if not (_UNCERTAIN.search(scope) or re.search(_RESERVATION, scope)
+                            or re.search(r"否认|并非|不属实", scope)):
+                        for note, refs in notes:
+                            yield note, refs, None
                 explicit = subjects(clause)
                 previous |= explicit
                 owners = explicit or owners
-                yield clause, owners
+                yield clause, owners, action
+
+
+def attributed_statements(text):
+    for clause, owners, _ in _scoped_statements(text):
+        yield clause, owners
 
 
 def statements(text):
@@ -289,7 +311,7 @@ class PaymentDetail(NamedTuple):
 
 
 def results(text):
-    for clause, codes in attributed_statements(text):
+    for clause, codes, occurrence in _scoped_statements(text):
         facts = None
         matches = list(_RESULT.finditer(clause))
         # A recognized outcome never certifies an unparsed second assertion.
@@ -341,7 +363,9 @@ def results(text):
             if match.lastgroup == "classification":
                 action, relation, category = _CLASSIFIED.fullmatch(match[0]).groups()
                 positive = positive and not re.search("不|非", relation)
-                place = action, category
+                if not occurrence or occurrence.verb != action:
+                    occurrence = Action(action, *amount_binding.action_scope(clause[:match.start() + len(action)]))
+                place = occurrence, category
             elif isinstance(place, PaymentDetail):
                 positive = positive and not place.failure
             yield (match.lastgroup, positive, codes, place), match[0]
@@ -377,6 +401,42 @@ class Records(NamedTuple):
                        self.amounts & other.amounts)
 
 
+def _classification_support(place, target, found, question):
+    """A category must belong to the same occurrence. Count also the
+    occurrences that have no category of their own before resolving ellipsis.
+    """
+    action, category = place
+    dates, parties = action.dates, action.parties
+    if verb := _ACTION.search(question):
+        if verb[0] == action.verb:
+            asked_dates, asked_parties = amount_binding.action_scope(question[:verb.end()])
+            dates |= asked_dates
+            parties |= asked_parties
+    kind = {"退款": "refund", "支付": "payment"}.get(action.verb)
+    related, times, people = set(), set(), set()
+    for name, polarity, refs, detail in found:
+        if (target and not same_subject(target, refs)) or (not target and refs):
+            continue
+        if name == "classification" and detail[0].verb == action.verb:
+            occurrence, other = detail
+            when, actors = occurrence.dates, occurrence.parties
+        elif name == kind:
+            other = None
+            when = {detail.when} if detail.when else set()
+            actors = detail.parties
+        else:
+            continue
+        if (dates and dates != when) or (parties and not parties.issubset(actors)):
+            continue
+        times.update(when)
+        people.update(actors)
+        if other == category:
+            related.add(polarity)
+    if len(times) > 1 or len({side for side, _ in people}) != len(people):
+        return set()
+    return related
+
+
 def unsupported_result(text, found, question=""):
     asked = subjects(question)
     classification = ""
@@ -384,16 +444,16 @@ def unsupported_result(text, found, question=""):
         target = codes or asked
         if codes and asked and not any(same_subject(codes, {s}) for s in asked):
             return phrase
+        if kind == "classification":
+            # Report an unsupported payment first if both claims fail.
+            if _classification_support(place, target, found, question) != {positive}:
+                classification = phrase
+            continue
         related = set()
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
-            if not target and refs and kind in ("arrival", "missing", "performance", "classification"):
-                continue
-            if kind == "classification":
-                # A separate classification is not evidence for or against this one.
-                if place == location:
-                    related.add(polarity)
+            if not target and refs and kind in ("arrival", "missing", "performance"):
                 continue
             if isinstance(place, PaymentDetail):
                 if place.parties and not place.parties.issubset(location.parties):
@@ -414,11 +474,6 @@ def unsupported_result(text, found, question=""):
             if not place or place == location:
                 related.add(polarity)
         if related != {positive}:
-            # Keep the page pending, but show an unsupported payment first
-            # if both the classification and performance lack a local source.
-            if kind == "classification":
-                classification = phrase
-                continue
             return phrase
     return classification
 
