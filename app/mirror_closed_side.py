@@ -101,6 +101,54 @@ def _written(value):
             and not account_keys.partial_number(value) and not re.fullmatch(r"[0-9]*[Xx]{2,}[0-9]*", key))
 
 
+def _account_rows(case_id, groups):
+    """Check E3 once per observation, never by a case-wide number-to-entity alias."""
+    rows = {key: row for group in groups for key, row in group.rows.items()}
+    if not rows:
+        return set()
+    # A card or mixed column may supply the very same text as the other
+    # ledger's account. Only separate account cells support a typed row.
+    cells = set()
+    rejected = set()
+    for item in db.q_raw("""select distinct f.flow_id, s.account_value own, c.account_value peer,
+                s.key_from='account' and c.key_from='account' and s.account_column<>c.account_column explicit
+            from flow_sources f
+            join import_identity_cells s on s.case_id=f.case_id and s.source_id=f.source_id
+                and s.record_no=f.source_row and s.side='self'
+            join import_identity_cells c on c.case_id=f.case_id and c.source_id=f.source_id
+                and c.record_no=f.source_row and c.side='counter'
+            where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))""", [case_id, sorted(rows)]):
+        row = rows[item["flow_id"]]
+        peer = "payee" if row["self_account"] == row["payer_account"] else "payer"
+        if (item["explicit"] and item["own"] == row["raw_self_account"]
+                and item["peer"] == row["raw_" + peer + "_account"]):
+            cells.add(row["id"])
+        else:
+            rejected.add(row["id"])
+
+    # The original and the effective keys coincide for plain books. A
+    # directory instead needs three independent bindings in this case,
+    # including the booking ledger itself, to resolved bank accounts.
+    typed = {key for key, row in rows.items() if row["resolution_policy"]}
+    roles = ("self", "payer", "payee")
+    eligible = {key for key in rows.keys() - typed
+                if all(rows[key][side + "_account"] == rows[key]["raw_" + side + "_account"] for side in roles)}
+    if typed:
+        bound = {(e["flow_id"], e["role"], e["entity_id"], e["endpoint_account"])
+                 for e in db.q_raw("""select e.flow_id,e.role,e.entity_id,e.endpoint_account,a.bank
+                    from resolved_endpoints e join resolution_entities a
+                      on a.case_id=e.case_id and a.entity_id=e.entity_id and a.account_number=e.endpoint_account
+                    where e.case_id=? and e.flow_id in (select unnest(?::bigint[]))
+                      and e.state='resolved' and e.reason='explicit_account' and e.card_state<>'conflict'
+                      and a.kind='account' and json_extract_string(a.details_json,'$.status')='resolved'""",
+                                    [case_id, sorted(typed)])
+                 if counterparty.given(e["bank"])}
+        eligible.update(key for key in typed & cells if all(
+            (key, role, rows[key][role + "_account"], rows[key]["raw_" + role + "_account"]) in bound
+            for role in roles))
+    return eligible - rejected
+
+
 def _wall(row, stamp):
     """A comparison-clock instant on the row's own ledger clock."""
     return mirror_pairs._clamped(stamp, row["trade_time"] - mirror_pairs._clock(row))
@@ -221,18 +269,27 @@ def _rivals(movements, own, peer, direction, windows, units, value, names):
                     yield key
 
 
+def _scan_books(own, sample):
+    """A rival may have only the original number, including in the unposted journal."""
+    return {own, sample["raw_self_account"]} - {"", None}
+
+
 def _competitors(case_id, own, peer, sample, low, high, names, snapshot=None, pending=None, *, foreign=False):
     """Same movement, with the given peer or one that cannot be distinguished from it."""
     direction = "out" if sample["self_account"] == sample["payer_account"] else "in"
     windows = _scan_windows(sample, low, high)
+    books = _scan_books(own, sample)
+    peers = {peer, sample["raw_payee_account" if direction == "out" else "raw_payer_account"]}
     if snapshot is None:
         bounds = {}
-        _include(bounds, (own, sample["currency"], sample["amount"]), windows)
-        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id), peers=[peer])
+        for account in books:
+            _include(bounds, (account, sample["currency"], sample["amount"]), windows)
+        movements = _movements(case_id, bounds, pending or mirror_pairs._unresolved_movements(case_id), peers=peers)
     else:
         movements = snapshot.movements
     units = (sample["currency"], "", None) if foreign else (sample["currency"], "")
-    return set(_rivals(movements, own, peer, direction, windows, units, sample["amount"], names))
+    return {key for account in books for other in peers
+            for key in _rivals(movements, account, other, direction, windows, units, sample["amount"], names)}
 
 
 def currency_conflicts(case_id, rows, dated, pending, horizon):
@@ -283,6 +340,7 @@ class Snapshot(NamedTuple):
     runs: dict
     movements: dict
     defaulted: set
+    account_rows: set
 
 
 def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
@@ -298,7 +356,8 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
     pending = pending or mirror_pairs._unresolved_movements(case_id)
     if str(pending.case_id) != str(case_id):
         raise ValueError("Pending movements belong to another case")
-    closed, runs = _closures(case_id, groups, HORIZON, pending)
+    account_rows = _account_rows(case_id, groups)
+    closed, runs = _closures(case_id, groups, HORIZON, pending, account_rows)
     if reversals is None:
         reversals = mirror_pairs._reversals(case_id)
     held = _held(case_id, ids)
@@ -309,13 +368,15 @@ def snapshot(case_id, groups, scan=SCAN, *, reversals=None, pending=None):
         windows = closure_spans(group, scan)
         for side, rows in (("payer", group.payers), ("payee", group.payees)):
             sample = rows[0]
-            key = sample["self_account"], sample["currency"], sample["amount"]
-            _include(bounds, key, _scan_windows(sample, *windows[side][2:]))
+            for account in _scan_books(sample["self_account"], sample):
+                key = account, sample["currency"], sample["amount"]
+                _include(bounds, key, _scan_windows(sample, *windows[side][2:]))
     defaulted = balance_chain._defaulted_postings(case_id, (r for g in groups for r in g.rows.values()))
-    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds, pending), defaulted)
+    return Snapshot(case_id, groups, scan, closed, reversals, held, runs, _movements(case_id, bounds, pending), defaulted,
+                    account_rows)
 
 
-def _closures(case_id, groups, horizon, pending):
+def _closures(case_id, groups, horizon, pending, account_rows):
     """Both W5 and the shorter run use the same admissible balances and other-book checks.
     Only W5 needs a posting strictly beyond each end of the proof window."""
     windows = [(group, closure_spans(group, horizon)) for group in groups if group.payers and group.payees]
@@ -324,6 +385,25 @@ def _closures(case_id, groups, horizon, pending):
         return {}, {}
     ledgers = {(own, currency) for own, currency, _, _ in spans}
     closes, reach = balance_chain._window_checks(case_id, ledgers, pending=pending)
+    # Also check plain third-party statements naming a directory account.
+    # This is a veto only: don't change the book on which any entry posts
+    # or let a number shared by two institutions select one of them.
+    books = {}
+    for group, _ in windows:
+        for key, row in group.rows.items():
+            if key in account_rows and row["resolution_policy"]:
+                books.setdefault(row["raw_self_account"], set()).add(row["self_account"])
+    if books:
+        from . import mirror_relations
+        claims = mirror_relations.ledger_claims(case_id)[1]
+        claims.update({number: book for number, targets in books.items() if len(targets) == 1 for book in targets})
+        check, _ = balance_chain._window_checks(case_id, ledgers, account_claims=claims, pending=pending)
+        original = closes
+
+        def closes(span, **kwargs):
+            return original(span, **kwargs) and (span[0] not in scoped or check(span, **kwargs))
+
+        scoped = set(claims.values())
     # The opposite book is already checked independently for rivals.
     # A third book naming this side is independent evidence of a gap.
     scopes = {(sides[own], sides[peer][0]) for _, sides in windows
@@ -458,12 +538,17 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         return _refused("several_relations", numbers)
     first = payers[0]
     payer_account, payee_account = first["payer_account"], first["payee_account"]
-    # E3 on the registered observations: both ends written whole by each record, each on its own ledger.
+    # E3 needs both reciprocal numbers on the originals and the same two
+    # actual ledgers (_rule_key). Neither comparison substitutes for the other.
+    written = first["raw_payer_account"], first["raw_payee_account"]
+    accounts = snapshot.account_rows if snapshot is not None else _account_rows(case_id, [group])
+    if (payer_account == payee_account or written[0] == written[1] or not all(map(_written, written))
+            or not rows.keys() <= accounts):
+        return _refused("ends_not_written", numbers)
     for row in rows.values():
         own = "payer_account" if row["id"] in group.payer_ids else "payee_account"
-        if (row["self_account"] != row[own] or row["raw_self_account"] != row[own] or payer_account == payee_account
-                or any(not _written(row[key]) or row[key] != row["raw_" + key] for key in ("payer_account", "payee_account"))):
-            # An end read through an identity relation (a card for an account, a name) is not written here.
+        if (row["self_account"] != row[own] or row["raw_self_account"] != row["raw_" + own]
+                or (row["raw_payer_account"], row["raw_payee_account"]) != written):
             return _refused("ends_not_written", numbers)
     ids = set(rows)
     reversals = snapshot.reversals if snapshot is not None else mirror_pairs._reversals(case_id)
@@ -485,7 +570,7 @@ def prove(case_id, group, *, horizon=HORIZON, skew=SKEW, scan=SCAN, established=
         closed, runs = snapshot.closed, snapshot.runs
     else:
         pending = mirror_pairs._unresolved_movements(case_id)
-        closed, runs = _closures(case_id, [group], horizon, pending)
+        closed, runs = _closures(case_id, [group], horizon, pending, accounts)
     defaulted = snapshot.defaulted if snapshot is not None else balance_chain._defaulted_postings(case_id, rows.values())
     for name, own_rows, other_rows, own, peer in sides:
         sample = own_rows[0]
