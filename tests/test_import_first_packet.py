@@ -179,3 +179,60 @@ def test_first_packet_keeps_physical_rows_when_only_an_identity_cell_is_written(
         state = json.loads(text)["state"]
         assert "SYN-" not in state and "对端名称" not in state
         assert 'R2C3="" R3C3="J" R4C3="J"' in state and "R5C3" not in state
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_empty_fields_and_terminal_metadata_do_not_offer_a_missing_direction(
+        client, make_case, models, extra):
+    seen, rule = models
+    rule["answer"] = lambda role, text: ("direction", .97)
+    # No receipt confirms the direction. A dash in a device address is not a debit.
+    labels = ["交易时间", "交易金额", "账号", "余额", "外部编号", "交易机构名称",
+              "柜员IP地址", "终端MAC地址", "设备网络地址", "其他编号", "交易参考编号"]
+    if extra:
+        labels.append("标记")
+    lines = [",".join(labels)]
+    for i in range(4):
+        values = [f"2026-01-01 10:0{i}:00", "12.00", "SYN-A", str(500 + i), "",
+                  "SYN-branch", "-", "-", "-", "", ""]
+        lines.append(",".join(values + (["J" if i % 2 else "D"] if extra else [])))
+    cid = make_case()
+    view = preview(client, cid, ("\n".join(lines) + "\n").encode())
+    assert view["table_summary"]["reason_counts"] == {"missing_direction": 4}
+    assert import_queue.settle(client.app, 20)
+    assert [asked_column(text) for _, text in seen] == (["C12", "C12"] if extra else [])
+    for _, text in seen:
+        assert "SYN-branch" not in text and all(label not in text for label in labels[5:9])
+        assert 'R2C12="D" R3C12="J" R4C12="D"' in json.loads(text)["state"]
+    response = staged(client, cid, view).raise_for_status().json()
+    assert len(response["questions"]) == view["column_questions"]
+    assert response["pending"] == 0
+    assert "direction" not in view["mapping"]
+    assert not db.q_raw("select 1 from flows where case_id=?", [cid])
+
+
+def test_empty_prefix_never_proves_a_column_is_empty(client, make_case, models):
+    seen, _ = models
+    lines = ["交易时间,交易金额,账号,标记"] + [
+        f"2026-01-01 10:{i:02}:00,12.00,SYN-A,{'' if i < 10 else 'D'}" for i in range(11)]
+    preview(client, make_case(), ("\n".join(lines) + "\n").encode())
+    assert import_queue.settle(client.app, 20)
+    assert [asked_column(text) for _, text in seen] == ["C4", "C4"]
+
+
+@pytest.mark.parametrize("heading", [
+    "IP 地址（来源）", "MAC地址", "终端网络地址", "交易机构名称", "交易网点名", "开户机构名称",
+    "客户联系地址", "预留手机号", "设备识别号", "电子邮箱", "交易终端IP", "device_id",
+])
+def test_contact_device_and_institution_columns_are_outside_both_grants(heading):
+    cols = [import_columns.Column(1, "标记", ("J",), None),
+            import_columns.Column(2, heading, ("SYN-private",), None)]
+    material = import_queue._question(1, cols, ("direction",), 1, [2])
+    assert material.shown_columns == material.review_columns == {1}
+    assert "SYN-private" not in material.text
+    assert import_queue._question(2, cols, ("direction",), 1, [2]) == import_queue.RULE_ONLY
+
+
+@pytest.mark.parametrize("heading", ["渠道名称", "交易摘要", "机构备注", "账户余额", "交易金额(分)", "手续费"])
+def test_business_context_is_not_filtered_as_identity(heading):
+    assert not import_identity.private(heading)

@@ -38,6 +38,9 @@ _ATTRIBUTE = re.compile(
     r"|(?:^|本端|本方|我方|对端|对方|对手方?|[收付]款?方?)单位"
     r"|(?:收|付)款[人方]?|[收付]方|[汇转][入出]方)(?:名称|名字|名)"
     r"|(?:本端|本方|对端|对方|对手方?|付款人|收款人)$"
+    r"|(?:银行|网点|机构|支行|分行|营业部|交易行|开户行)(?:名称|全称|名$)"
+    r"|(?:ip|mac|网络|通讯|通信|联系|居住|家庭|邮寄|电子邮件)地址|电子邮箱|手机(?:号|号码)|联系电话"
+    r"|(?:设备|终端|机器)(?:标识|识别号|编号|序列号|ip$|mac$)|(?:ip|mac)address|device(?:id|number)"
     r"|merchant(?:id|no(?![a-z])|number|name)|(?:account|acct)(?:id|no(?![a-z])|number|name|holder|$)"
     r"|card(?:no(?![a-z])|number|holder|$)|(?:payer|payee|customer|counterparty|cpty|sender|recipient|holder)name")
 

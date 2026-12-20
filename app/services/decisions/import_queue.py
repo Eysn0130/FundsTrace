@@ -369,7 +369,11 @@ def plan(case_id, import_id, preview, *, layout=None):
         # Reuse the bounded scan, including rows beyond the three sent as examples.
         complete = ((member, header) in ends and header < last <= header + _SCAN_ROWS and rows <= cells.keys())
         empty_columns = set()
-        if set(fields) <= {"summary", "channel", "trade_no"} and complete:
+        # An empty column cannot tell us which way money moved. Check
+        # the whole physical region, never just the three examples. A
+        # spreadsheet formula can have a value outside the quoted cells.
+        text_direction = fields == ("direction",) and entry["encoding"] in import_originals.CSV_ENCODINGS
+        if complete and (set(fields) <= {"summary", "channel", "trade_no"} or text_direction):
             written = {cell["column"] for r in rows if r != header for cell in cells[r]
                        if cell["value"] is not None and str(cell["value"]).strip()}
             empty_columns = headings.keys() - written
@@ -378,7 +382,7 @@ def plan(case_id, import_id, preview, *, layout=None):
         # Mixed real markers still go through the full direction and memory checks.
         nonbinary = set()
         summary = preview["table_summary"]
-        if (fields == ("direction",) and complete and entry["encoding"] in import_originals.CSV_ENCODINGS
+        if (text_direction and complete
                 and len(ends) == 1 and header == 1
                 and len(summary["documents"]) == 1 and summary["record_total"] == last - header
                 and set(summary["reason_counts"]) <= {"transaction_valid", "missing_direction", "invalid_direction"}):
