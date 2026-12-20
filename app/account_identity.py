@@ -1,4 +1,4 @@
-"""Which identifiers name one ledger (``ledger-identity-v4``).
+"""Which identifiers name one ledger (``ledger-identity-v5``).
 
 A node of the canvas is one ledger: one running balance. An account number
 and a card number are identifiers of it. A ledger may carry several (a
@@ -28,7 +28,7 @@ from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, time
 from decimal import Decimal
-from itertools import combinations, product
+from itertools import chain, combinations, product
 import json
 import os
 import re
@@ -43,7 +43,8 @@ from . import balance_chain, counterparty
 # same_side_folds; a case read under v1 (stored only) is read again.
 # v3: retain separate judgments, original serial roles, competing postings and independent holder evidence.
 # v4: recheck previously stored v3 comparisons, including formerly folded legs.
-POLICY = "ledger-identity-v4"
+# v5: recheck bank ID conflicts and postings linked through partial exports.
+POLICY = "ledger-identity-v5"
 
 
 class Bar(NamedTuple):
@@ -845,6 +846,42 @@ def _serial_conflict(left, right, issued):
     return any(a[leg] != b[leg] for leg in a.keys() & b.keys())
 
 
+def _linked_clash(links, members, flows, minutes, issued, references):
+    """A missing field can agree with two mutually exclusive observations.
+
+    Include the repeated movements that _leg_folds may connect even
+    without a direct comparison. Its movement key omits the counterparty.
+    Read each clock before copies() widened a pair to the weaker precision.
+    """
+    from .services.import_posting_overlap import _number_reading
+
+    tied = {flow for left, right, _ in links for flow in (left, right)}
+    movements = {leg._replace(counter="") for member in members for leg, ids in flows[member].items()
+                 if not tied.isdisjoint(ids)}
+    originals, first, repeated = {}, {}, []
+    for member in members:
+        for leg, ids in flows[member].items():
+            movement = leg._replace(counter="")
+            if movement not in movements:
+                continue
+            for flow in ids:
+                originals[flow] = leg._replace(to_second=flow not in minutes)
+                if flow != first.setdefault(movement, flow):
+                    repeated.append((flow, first[movement]))
+    for ids in _linked_groups(repeated, links):
+        if len({_number_reading(originals[flow].serial) for flow in ids if flow in issued}) > 1:
+            return "number_differs"
+        if reason := _number_conflict(references, ids):
+            return reason
+        legs = {originals[flow] for flow in ids}
+        if len({leg.counter.strip() for leg in legs if leg.counter.strip()}) > 1:
+            return "counterparty_differs"
+        for one, other in combinations(legs, 2):
+            if not (_one_writing(one._replace(serial=None), other._replace(serial=None)) or _one_dating(one, other)):
+                return "clock_differs"
+    return None
+
+
 def _joined(case_id, withheld):
     """``({member: (ledger, basis)}, {(left, right): (verdict, records, detail)}, [(flow, flow, aside)])``:
     the keys two exports prove one ledger, every coinciding pair with ``same`` or the reason no rule
@@ -981,15 +1018,7 @@ def _joined(case_id, withheld):
                           for reason in [verdicts[left, right][0] if (left, right) in verdicts else apart(left, right)]
                           if reason in CLASHES or (reason or "").startswith(_SET_APART)), None)
             inside = [pair for pair, verdict in verdicts.items() if verdict[0] is None and pair[0] in members]
-            if clash:
-                for pair in inside:
-                    verdicts[pair] = ("class_" + clash, *verdicts[pair][1:])
-                continue
-            # The ledger is named by an account number where one is written, before a card and
-            # before a key the import made up for a ledger that states none.
-            made_up = {member for member in members if member.startswith("fte_")}
-            ledger = min(members - cards - made_up or members - made_up or members)
-            records = sum(verdicts[pair][1] for pair in inside)
+            proposed = []
             for pair in inside:
                 # Equal legs of one key are taken in the order of their records.
                 turn = Counter()
@@ -1000,7 +1029,19 @@ def _joined(case_id, withheld):
                         stated = flows[pair[side]][posting]
                         link.append(stated[turn[side, posting] % len(stated)])
                         turn[side, posting] += 1
-                    links.append((*link, None if aside is None else link[aside]))
+                    proposed.append((*link, None if aside is None else link[aside]))
+            if proposed and not clash:
+                clash = _linked_clash(proposed, members, flows, minutes, issued, references)
+            if clash:
+                for pair in inside:
+                    verdicts[pair] = ("class_" + clash, *verdicts[pair][1:])
+                continue
+            links.extend(proposed)
+            # The ledger is named by an account number where one is written, before a card and
+            # before a key the import made up for a ledger that states none.
+            made_up = {member for member in members if member.startswith("fte_")}
+            ledger = min(members - cards - made_up or members - made_up or members)
+            records = sum(verdicts[pair][1] for pair in inside)
             for member in members - {ledger}:
                 found[member] = (ledger, f"与 {ledger} 的明细是同一本账的两份导出：共同时段内 {records} 笔的时刻、方向、"
                                          "金额、余额、对方逐笔相同（写了流水号的流水号也相同），其余各行接得上同一条余额链（规则）")
@@ -1465,6 +1506,18 @@ def _linked(found, links, written):
         for flow_id, (leg, *_) in found.items():
             named[leg] = min(named.get(leg, flow_id), flow_id, key=lambda one: (written.get(one, last), one))
         return {flow_id: (named[leg], *rest) for flow_id, (leg, *rest) in found.items()}
+    copies = ((flow_id, leg) for flow_id, (leg, *_) in found.items())
+    result = {}
+    for records in _linked_groups(copies, links):
+        kept = min(records, key=lambda one: (written.get(one, last), one))
+        held = next((found[one][1] for one in records if one in found and found[one][1]), None)
+        ledger = next((found[one][2] for one in records if one in found), None)
+        result.update(dict.fromkeys(records, (kept, held, ledger)))
+    return result
+
+
+def _linked_groups(copies, links):
+    """Connected observations, including every copy of either end of a link."""
     parent = {}
 
     def find(key):
@@ -1472,15 +1525,12 @@ def _linked(found, links, written):
             parent[key] = key = parent[parent[key]]
         return key
 
-    for one, other, *_ in (*((flow_id, leg) for flow_id, (leg, *_) in found.items()), *links):
+    for one, other, *_ in chain(copies, links):
         parent[find(one)] = find(other)
     groups = {}
     for flow_id in sorted(parent):
         groups.setdefault(find(flow_id), []).append(flow_id)
-    return {flow_id: (min(records, key=lambda one: (written.get(one, last), one)),
-                      next((found[one][1] for one in records if one in found and found[one][1]), None),
-                      next((found[one][2] for one in records if one in found), None))
-            for records in groups.values() for flow_id in records}
+    return groups.values()
 
 
 def _store(case_id, table, columns, after):
@@ -1700,21 +1750,23 @@ def retire_obsolete():
     if not rows:
         return
     # The new checks concern existing comparisons and repeated legs. An
-    # empty completed reading has no evidence to apply or to withdraw.
+    # empty completed reading has no evidence to apply or to withdraw,
+    # except that earlier builds could restore a package's old drawings
+    # even without finding a pair.
     empty = db.q_raw("""update ledger_identity_state s set policy=?
-        where policy<>? and policy in (?,?,?,?) and recheck is null and print='0:None'
+        where policy<>? and policy in (?,?,?,?,?) and recheck is null and print='0:None'
         and not exists(select 1 from ledger_identity_pairs p where p.case_id=s.case_id)
         and not exists(select 1 from ledger_identities i where i.case_id=s.case_id)
         and not exists(select 1 from ledger_leg_folds l where l.case_id=s.case_id)
-        and (policy<>? or not exists(select 1 from trace_requests t where t.case_id=s.case_id))
-        returning case_id""", [reading, reading, "ledger-identity-v3", POLICY, POLICY + "+off", POLICY + "+shadow",
-                               "ledger-identity-v3"])
+        and (policy not in (?,?) or not exists(select 1 from trace_requests t where t.case_id=s.case_id))
+        returning case_id""", [reading, reading, "ledger-identity-v3", "ledger-identity-v4",
+                               POLICY, POLICY + "+off", POLICY + "+shadow", "ledger-identity-v3", "ledger-identity-v4"])
     unchanged = {row["case_id"] for row in empty}
     for row in rows:
         case_id, previous = row["case_id"], row["policy"]
         if case_id in unchanged:
             continue
-        with db.transaction():
+        with db.case_headroom("ledger_retirement", case_id), db.import_transaction(single_thread=True):
             # Old shadow builds could still have live folds. An inactive
             # reading of this build, in contrast, never went into the counts.
             if previous in (POLICY + "+off", POLICY + "+shadow", POLICY + _TAKING_UP):

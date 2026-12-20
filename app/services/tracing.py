@@ -1258,6 +1258,57 @@ def restore_requests(con, case_id, path, flow_mapping, canvas_mapping):
                                            str(withdrawn)[:64] if origin == "auto" and withdrawn else None])
 
 
+def retire_restored_drawings(case_id):
+    """The package carries requests, not the ledger identities behind them.
+
+    Check the saved steps against the restored, still separate books before
+    the case becomes visible. Only retract here. A later ledger join uses
+    the same requests to draw again. Return True if a previously current
+    case needs a refresh after commit. Existing owed work stays pending.
+    """
+    requests = db.q("""select r.canvas_id,r.anchor_id,r.direction,r.origin,r.drawn_ids,p.candidate_ids
+        from trace_requests r left join trace_pending p using(case_id,canvas_id,anchor_id,direction)
+        where r.case_id=? and r.drawn_ids<>'[]'""", [case_id])
+    if not requests:
+        return False
+    anchors = {row["id"]: _anchor(row) for row in db.q(f"""
+        select f.*,cast(f.trade_time as varchar) _precise_time from {db.case_flows(case_id)} f
+        where f.id in (select unnest(?::bigint[]))""", [sorted({r["anchor_id"] for r in requests})])}
+    judgments = _judgments(case_id, anchors)
+    mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
+    current = not needs_refresh(case_id)
+    retired = False
+    for request in requests:
+        canvas, key, direction = request["canvas_id"], request["anchor_id"], request["direction"]
+        drawn = set(json.loads(request["drawn_ids"]))
+        judgment = judgments.get((key, direction))
+        if judgment and judgment["state"] == "active" and drawn <= set(judgment["chosen"]) | {key}:
+            continue
+        anchor = anchors.get(key)
+        account = anchor and anchor["payee_account" if direction == "target" else "payer_account"]
+        decision = (decide(case_id, account, anchor, direction) if account in mains else
+                    {"status": "none", "rule": "not_main_account", "rows": []})
+        if request["origin"] == "auto":
+            decision = _auto_decision(case_id, decision, mains, _removed(case_id, canvas))
+        allowed = {int(row["id"]) for row in decision["rows"]}
+        if decision["status"] == "pending" and request["candidate_ids"] and request["origin"] == "user":
+            # A local route travels as a question, without its local
+            # authority. Its saved selection must still be in that window.
+            window = {int(row["id"]) for row in decision["candidates"]}
+            if window == set(json.loads(request["candidate_ids"])):
+                allowed = window
+        if request["origin"] == "auto" and decision["status"] in ("proven", "judged"):
+            allowed.add(key)
+        if drawn <= allowed:
+            continue
+        requested(case_id, canvas, key, direction, {"status": "none", "rule": "destination_withdrawn", "rows": []},
+                  origin=request["origin"])
+        retired = True
+    if retired:
+        mark_stale(case_id)
+    return retired and current
+
+
 def packaged_status(case_id):
     """The case's tracing state as it stands: the rule that decided it and whether it waits (Low 1 of the
     review of 2a9c0a7). A case never traced is current under this rule."""

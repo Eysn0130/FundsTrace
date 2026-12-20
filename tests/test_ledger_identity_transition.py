@@ -6,12 +6,15 @@ from io import BytesIO
 from threading import Event
 
 from openpyxl import load_workbook
+import pytest
 
 from app import account_identity, db
 from app.services import imports
-from test_cross_source_support import cold_reopen, register
+from test_cross_source_support import cold_reopen, register, withdraw
 from test_ledger_identity import ACCOUNT, COUNTERS, THIRD, _book, _busy
 from test_ledger_mirror_pairs import payee_ledger, payer_ledger
+from test_mirror_pair_naming import name_pair
+from test_mirror_recheck_fixes import modal_groups, track_all
 from test_proven_destinations import A, B, C, E, graph, judged_case, main_book, rows_by, trace
 from test_trace_review import review
 
@@ -82,7 +85,52 @@ def test_each_cold_start_uses_only_the_selected_ledger_reading(client, database,
     assert _stats(client, cid, 6, "427.00") == previous["analysis_revision"]
 
 
-def test_an_old_join_cannot_keep_its_destination_after_the_books_split(client, database, make_case, monkeypatch):
+def test_a_completed_v4_join_is_retired_even_without_aliases(client, database, make_case, monkeypatch):
+    cid = make_case()
+    # Simulate the old reader missing one bank-number conflict. The two
+    # original columns stay registered and the disputed cells stay intact.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(account_identity, "_transaction_serial", lambda cells, serial: False)
+        for own in (ACCOUNT, THIRD):
+            name, data = _book(own + ".csv", "本方账号", own, _busy(100))
+            if own == THIRD:
+                data = data.replace(b"SYN-L-001", b"SYN-OPPOSE")
+            last = register(client, cid, (name, data))
+        assert account_identity.wait_idle(30)
+        before = track_all(client, cid)
+        _workbook(client, cid, before, 100, "10260.00", 200)
+    db.x("update ledger_identity_state set policy='ledger-identity-v4' where case_id=?", [cid])
+
+    def split(reason):
+        view = graph(client, cid)
+        assert view["ledgers_unread"] == reason
+        assert _export(client, cid, before).status_code == 409
+        assert view["analysis_revision"] == _stats(client, cid, 200, "20520.00")
+        _workbook(client, cid, view, 200, "20520.00", 200)
+        return view["analysis_revision"]
+
+    def interrupted(*args, **kwargs):
+        raise MemoryError("synthetic retirement interruption")
+
+    _reopen(database, monkeypatch, "on")
+    first = split("pending")
+    with monkeypatch.context() as failure:
+        failure.setattr(account_identity, "_take_up", interrupted)
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(30)
+    assert split("memory") == first
+    for _ in range(2):
+        _reopen(database, monkeypatch, "on")
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(30)
+        assert split(None) != first
+        assert db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid]) == [
+            {"verdict": "number_differs"}]
+    assert withdraw(client, cid, last) == 200 and account_identity.wait_idle(30)
+    _stats(client, cid, 100, "10260.00")
+
+
+def _joined_step(client, make_case):
     cid = make_case()
     rows = _busy(6)
     amount = Decimal("100.03")
@@ -101,6 +149,11 @@ def test_an_old_join_cannot_keep_its_destination_after_the_books_split(client, d
     client.post("/api/track", json={"case_id": cid, "flow_ids": [int(manual)]}).raise_for_status()
     before = graph(client, cid)
     assert set(before["tracked_ids"]) == set(map(int, (anchor, out, manual)))
+    return cid, ids, anchor, out, manual, before
+
+
+def test_an_old_join_cannot_keep_its_destination_after_the_books_split(client, database, make_case, monkeypatch):
+    cid, ids, anchor, out, manual, before = _joined_step(client, make_case)
     # Keep the current same-side and mirror versions. Only the old ledger policy needs a new reading.
     db.x("update ledger_identity_state set policy='ledger-identity-v3' where case_id=?", [cid])
     monkeypatch.setattr(account_identity, "SET_APART", (lambda left, right: "set_apart_synthetic",))
@@ -176,7 +229,8 @@ def test_manual_judgment_and_unrelated_case_survive_a_mode_change(client, databa
     assert _stats(client, other, 6, "427.00") == untouched
 
 
-def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, database, make_case, monkeypatch):
+@pytest.mark.parametrize("manual", [False, True])
+def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, database, make_case, monkeypatch, manual):
     cid = make_case()
     for key in (ACCOUNT, THIRD):
         register(client, cid, _book(key + ".csv", "本方账号", key, _busy(6), holder="乙"))
@@ -194,6 +248,16 @@ def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, da
     register(client, cid, payer_ledger("2026-01-06 10:00:00", numbered=True))
     register(client, cid, payee_ledger("2026-01-06 10:00:03", numbered=True))
     assert account_identity.wait_idle(30)
+    if manual:
+        ids = rows_by(client, cid)
+        p, q = ids[THIRD, C, "100.00"], ids[ACCOUNT, C, "100.00"]
+        view = track_all(client, cid)
+        group = next(item for item in modal_groups(client, cid, p) if set(item["member_ids"]) == {p, q})
+        name_pair(client, cid, group, p, q, "same", view["analysis_revision"]).raise_for_status()
+        assert account_identity.wait_idle(30)
+        decision = db.q_raw("select * from mirror_decisions where case_id=?", [cid])
+        assert len(decision) == 1 and decision[0]["verdict"] == "same"
+        before = graph(client, cid)
     old = _stats(client, cid, 12, "760.00")
     _reopen(database, monkeypatch, "off")
     waiting, release = Event(), Event()
@@ -208,8 +272,61 @@ def test_only_the_mirror_depending_on_the_join_expires_before_refresh(client, da
         try:
             assert waiting.wait(10)
             assert _stats(client, cid, 19, "1287.00") != old
+            if manual:
+                assert _export(client, cid, before).status_code == 409
+                _workbook(client, cid, graph(client, cid), 19, "1287.00", 20)
+                assert not db.q_raw("select 1 from mirror_group_members where case_id=? and flow_id in (?,?)",
+                                    [cid, p, q])
+                [answer] = modal_groups(client, cid, p)
+                assert answer["verdict"] == "same" and answer["facts"]["dormant"]
         finally:
             release.set()
         startup.result(timeout=30)
     assert account_identity.wait_idle(30)
     _stats(client, cid, 19, "1287.00")
+    if manual:
+        _reopen(database, monkeypatch, "on")
+        account_identity.ensure_all()
+        assert account_identity.wait_idle(30)
+        assert db.q_raw("select * from mirror_decisions where case_id=?", [cid]) == decision
+        [answer] = modal_groups(client, cid, p)
+        assert answer["verdict"] == "same" and not answer["facts"].get("dormant")
+        _workbook(client, cid, graph(client, cid), 12, "760.00", 20)
+
+
+@pytest.mark.parametrize("outcome", ["rejected", "no_pair", "failed", "confirmed"])
+def test_package_drawings_wait_for_the_restored_ledger(client, database, make_case, monkeypatch, outcome):
+    cid, *_ = _joined_step(client, make_case)
+    package = client.get(f"/api/cases/{cid}/export").raise_for_status().content
+
+    def interrupted(*args, **kwargs):
+        raise MemoryError("synthetic comparison failure")
+
+    if outcome == "rejected":
+        monkeypatch.setattr(account_identity, "SET_APART", (lambda left, right: "set_apart_synthetic",))
+    elif outcome == "no_pair":
+        monkeypatch.setattr(account_identity, "_coinciding", lambda case_id: {})
+    elif outcome == "failed":
+        monkeypatch.setattr(account_identity, "_compared", interrupted)
+    restored = client.post("/api/cases/import", files={"file": ("step.fundcase", package)}).raise_for_status()
+    case = restored.json()["case_id"]
+    assert account_identity.wait_idle(30)
+    ids = rows_by(client, case)
+    anchor, out = ids[COUNTERS[1], ACCOUNT, "100.03"], ids[THIRD, COUNTERS[3], "100.03"]
+    manual = ids[COUNTERS[0], ACCOUNT, "42.00"]
+    confirmed = outcome == "confirmed"
+    for stage in ("first", "refresh", "cold"):
+        if stage == "cold":
+            _reopen(database, monkeypatch, "on")
+            account_identity.ensure_all()
+            assert account_identity.wait_idle(30)
+        if stage == "refresh":
+            client.post("/api/track/refresh", json={"case_id": case}).raise_for_status()
+        view = graph(client, case)
+        assert view["ledgers_unread"] == ("memory" if outcome == "failed" else None)
+        wanted = {int(anchor), int(manual)} | ({int(out)} if confirmed else set())
+        assert set(view["tracked_ids"]) == wanted
+        _workbook(client, case, view, len(wanted), "242.06" if confirmed else "142.03", len(wanted))
+        assert db.q_raw("select unnest(drawn_ids::bigint[]) id from trace_requests where case_id=?", [case]) == (
+            [{"id": int(out)}] if confirmed else [])
+    assert trace(client, case, anchor)["picked_ids"] == ([out] if confirmed else [])

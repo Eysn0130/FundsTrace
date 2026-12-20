@@ -908,7 +908,7 @@ create table if not exists account_partial_matches (
     primary key (case_id, flow_id, raw, account)
 );
 -- Identifiers the originals prove to be one ledger (account_identity,
--- ledger-identity-v4). Each member is read as the ledger key of its class and
+-- ledger-identity-v5). Each member is read as the ledger key of its class and
 -- basis states the evidence in a sentence. Derived, never packaged.
 create table if not exists ledger_identities (
     case_id integer not null, member varchar not null, ledger varchar not null, basis varchar not null,
@@ -1565,14 +1565,24 @@ def con():
                     from source_effective_flows f
                     {endpoint_joins}
                     {key_joins}""")
-                # During a policy transition look up just the endpoints that
-                # carry a fold. Use the same keys as ledger_key_flows without
+                # During a policy transition include pending groups and
+                # originals behind representatives, even when the old
+                # representative is unaffected. Use ledger_key_flows' keys without
                 # replaying the case's source journals on the first screen.
                 candidate.execute(f"""create or replace temp macro retiring_ledger_keys(cid) as table
                     with aliases as materialized (select * from card_account_aliases where case_id=cid)
                     select f.id,{account_keys_sql}
                     from (select * from flows where case_id=cid and id in (
-                        select flow_id from mirror_pairs where case_id=cid)) f
+                        select flow_id from mirror_pairs where case_id=cid
+                        union all select flow_id from mirror_group_members where case_id=cid
+                        union all select flow_id from same_side_group_members where case_id=cid
+                        union all select flow_id from event_members where case_id=cid
+                        -- Related numbers can support a same-side fold
+                        -- without ever creating a pending group.
+                        union all select flow_id from same_side_folds where case_id=cid and (
+                            exists(select 1 from source_number_cells where case_id=cid and kind='issued')
+                            or kept_id in (select flow_id from mirror_pairs where case_id=cid
+                                union all select flow_id from mirror_group_members where case_id=cid)))) f
                     {endpoint_joins}
                     {key_joins}""")
                 candidate.execute("create or replace view effective_flows as " + effective_projection)

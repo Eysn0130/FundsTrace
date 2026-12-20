@@ -4921,12 +4921,11 @@ def fact_groups(case_id, flow_ids):
                 # open same-side pair): only the later answer holds until they
                 # are judged one; then both say the same and neither is dormant.
                 target = frozenset(classes.rep(flow_id) for flow_id in pair)
-                if any(len(classes.of(flow_id)) > 1 for flow_id in pair) and (
-                        len(target) < 2 or mapped.get(target, (None,))[0] != relation
-                        or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
-                    group["facts"]["dormant"] = SAME_SIDE_DORMANT
+                if any(len(classes.of(flow_id)) > 1 for flow_id in pair):
+                    if (len(target) < 2 or mapped.get(target, (None,))[0] != relation
+                            or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
+                        group["facts"]["dormant"] = SAME_SIDE_DORMANT
                 elif (relation == "same" and not any(row["confirmed"] for row in members)
-                      and all(members[0][key] == members[1][key] for key in ("raw_payer_account", "raw_payee_account"))
                       and _applies(pair, facts[pair], rows, decisions, classes) is None):
                     group["facts"]["dormant"] = "两侧账号已无法唯一对应，原同笔认定暂不生效，两条记录分别计数"
                 result.append(group)

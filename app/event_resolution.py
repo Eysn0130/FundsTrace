@@ -248,22 +248,24 @@ def retire_ledger_folds(case_id):
     just the non-representative legs would leave transitive folds pointing at
     a retired representative. Never remove the decisions that formed them.
     """
-    # A payment outside the common period may have met its opposite
-    # ledger only through the old identity. Retire both sides together.
-    # Explicit decisions are still applied by the ordinary rebuild.
-    if db.q_raw("select 1 from mirror_pairs where case_id=? and rule<>'decided_same' limit 1", [case_id]):
-        db.x("""delete from mirror_pairs where case_id=$cid and kept_id in (
-            with marked as (
-                select member number from ledger_identities where case_id=$cid
-                union select ledger from ledger_identities where case_id=$cid
-                union select ledger from ledger_leg_folds where case_id=$cid and held is null)
-            select p.kept_id from mirror_pairs p join retiring_ledger_keys($cid) k on k.id=p.flow_id
-            where p.case_id=$cid and p.rule<>'decided_same' and (
-                k.self_account in (select number from marked)
-                or k.payer_account in (select number from marked)
-                or k.payee_account in (select number from marked)
-                or k.id in (select flow_id from ledger_leg_folds where case_id=$cid and held is null)))""",
-             {"cid": case_id})
+    # A judgment is a fact about the original observations. Whether it
+    # applies, including through a different same-side representative, is
+    # a property of the current endpoints. Replay the ordinary readers for
+    # affected groups before exposing the split. A partial DELETE cannot
+    # tell which members still have independent support.
+    if db.q_raw("""with marked as (
+            select member number from ledger_identities where case_id=$cid
+            union select ledger from ledger_identities where case_id=$cid
+            union select ledger from ledger_leg_folds where case_id=$cid and held is null)
+        select 1 from retiring_ledger_keys($cid) k where
+            k.self_account in (select number from marked)
+            or k.payer_account in (select number from marked)
+            or k.payee_account in (select number from marked)
+            or k.id in (select flow_id from ledger_leg_folds where case_id=$cid and held is null)
+        limit 1""", {"cid": case_id}):
+        rebuild(case_id, force_full=True, ledgers_read=True)
+        return
+    # A class of ledger copies alone has no dependent verdict to replay.
     db.x("""delete from same_side_folds where case_id=? and kept_id in (
             select s.kept_id from same_side_folds s join ledger_leg_folds l
               on l.case_id=s.case_id and l.flow_id=s.flow_id

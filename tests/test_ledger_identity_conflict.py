@@ -1,4 +1,5 @@
 """Synthetic statement copies through preview, commit and the ordinary case readers."""
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -6,8 +7,81 @@ import pytest
 from app import account_identity, db
 from test_cross_source_support import cold_reopen, register, withdraw
 from test_ledger_fold_evidence import _check
-from test_ledger_identity import ACCOUNT, THIRD, _book, _busy
+from test_ledger_identity import ACCOUNT, CARD, COUNTERS, THIRD, _book, _busy
+from test_ledger_identity_export import _sheets
 from test_ledger_identity_readers import _exported
+from test_ledger_identity_transition import _export, graph
+
+
+@pytest.mark.parametrize("difference,reverse", [
+    ("none", False), ("none", True), ("payer_clock", True), ("peer", False), ("serial", True),
+    ("serial_and_peer", False), ("serial_and_peer", True),
+])
+def test_a_sparse_middle_export_cannot_erase_a_conflict(client, database, make_case, tmp_path, difference, reverse):
+    cid = make_case()
+    # The left and right books overlap only at the 89.00 debit. The full
+    # statement writes that debit to the minute and omits both numbers.
+    rows = _busy(121)
+    stamp, peer, side, amount, balance, serial = rows[59]
+    left, right = rows[:60], rows[59:]
+    rows[59] = stamp, "", side, amount, balance, ""
+    other = COUNTERS[2] if "peer" in difference else peer
+    number = "SYN-OPPOSE" if "serial" in difference else serial
+    right[0] = stamp + timedelta(seconds=int(difference == "payer_clock")), other, side, amount, balance, number
+    name, data = _book("middle.csv", "本方账号", CARD, rows)
+    middle = name, data.replace(str(stamp).encode(), str(stamp)[:-3].encode())
+    books = [_book("left.csv", "本方账号", ACCOUNT, left), _book("right.csv", "本方账号", THIRD, right), middle]
+    for book in books[::-1] if reverse else books:
+        source = register(client, cid, book)
+        if book == middle:
+            bridge = source
+
+    def check():
+        joined = difference == "none"
+        count, total = (121, "12497.00") if joined else (243, "25083.00")
+        view = _check(client, cid, count, 243, total)
+        assert len({ACCOUNT, THIRD, CARD} & set(view["nodes"])) == (1 if joined else 3)
+        snapshot = graph(client, cid)
+        sheets = _sheets(_export(client, cid, snapshot), tmp_path / f"{snapshot['analysis_revision']}.xlsx")
+        assert len(sheets["原始账簿观察"]) == 244
+        header, *exported = sheets["追踪流水"]
+        assert (len(exported), sum(Decimal(row[header.index("交易金额")]) for row in exported)) == (count, Decimal(total))
+        if not joined:
+            assert {ACCOUNT, THIRD, CARD} <= view["marks"].keys()
+            columns = [header.index(key) for key in ("交易流水号", "付款账号", "收款账号")]
+            assert {(serial, ACCOUNT, peer), (number, THIRD, other)} <= {
+                tuple(row[index] for index in columns) for row in exported}
+
+    check()
+    cold_reopen(database)
+    account_identity.ensure_all()
+    check()
+    assert withdraw(client, cid, bridge) == 200
+    _check(client, cid, 122, 122, "12586.00")
+    register(client, cid, middle)
+    check()
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_two_different_partial_prints_can_connect_the_same_movement(client, make_case, conflict):
+    # Two pairs of books share only one debit. Each pair has a partial
+    # print, one without either number, one without the serial. A fifth
+    # book connects the pairs elsewhere, without that debit.
+    cid = make_case()
+    rows = _busy(180)
+    stamp, peer, side, amount, balance, serial = rows[59]
+    other = COUNTERS[2] if conflict else peer
+    left = stamp, "", side, amount, balance, ""
+    right = stamp, other, side, amount, balance, ""
+    full = stamp, other, side, amount, balance, "SYN-OPPOSE" if conflict else serial
+    for own, entries in ((ACCOUNT, rows[:60]), (CARD, [*rows[:59], left, *rows[60:120]]),
+                         ("6222000099990012", [right, *rows[120:]]), (THIRD, [full, *rows[120:]])):
+        register(client, cid, _book(own + ".csv", "本方账号", own, entries))
+    before = _check(client, cid, 181, 302, "18492.00")
+    bridge = register(client, cid, _book("bridge.csv", "本方账号", "6222000099990011", rows[60:]))
+    _check(client, cid, 422 if conflict else 180, 422, "43062.00" if conflict else "18403.00")
+    assert withdraw(client, cid, bridge) == 200
+    assert _check(client, cid, 181, 302, "18492.00") == before
 
 
 @pytest.mark.parametrize("first,second,index,replacement,joined", [

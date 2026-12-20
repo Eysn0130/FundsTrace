@@ -2819,9 +2819,19 @@ def import_package(content, progress=None):
     Which numbers are one ledger is read from the restored case after that, in
     transactions of its own (account_identity): until then the case counts each
     record as written."""
-    result = _import_package(content, progress or (lambda name, result=None: None))
-    from . import account_identity
-    account_identity.read_now(result["case_id"])
+    result, recheck = _import_package(content, progress or (lambda name, result=None: None))
+    from . import account_identity, diagnostics
+    from .services import tracing
+    case_id = result["case_id"]
+    account_identity.read_now(case_id)
+    if recheck:
+        # The restored case has committed. A failed pass leaves its safe
+        # selection and stale marker in place for the ordinary refresh.
+        try:
+            if not account_identity.unread(case_id):
+                tracing.refresh(case_id)
+        except Exception as error:
+            diagnostics.record("trace_refresh_failed", error=error, case_id=case_id)
     return result
 
 
@@ -3009,9 +3019,10 @@ def _import_package(content, progress):
                         tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
                     if "trace_pending" in paths:
                         tracing.restore_pending(con, new_cid, paths["trace_pending"], mappings["flows"], mappings["canvases"])
-                    # The restored dots and steps are the package's; the restore is no re-decision. A source
-                    # that waited for one, owed a drawing or another rule version waits likewise.
+                    # Preserve owed work and check the restored owners before
+                    # publishing even if no ledger pair will be found.
                     tracing.restore_status(con, new_cid, paths, mappings["batches"])
+                    recheck = tracing.retire_restored_drawings(new_cid)
                     for mapping in mappings.values():
                         con.execute(f"drop table {mapping}")
                     destination = photo_root / f"c{new_cid}"
@@ -3037,7 +3048,7 @@ def _import_package(content, progress):
             except Exception as error:  # noqa: BLE001 - the restore stands
                 from . import diagnostics
                 diagnostics.record("case_package_progress_failed", error=error, code="case_package_import")
-            return result
+            return result, recheck
 
 
 def delete_package_case(case_id):
