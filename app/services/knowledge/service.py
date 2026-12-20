@@ -118,6 +118,34 @@ def _ask_documents(workspace, head):
         raise HTTPException(409, SOURCE_UNAVAILABLE) from None
 
 
+def _desk_view(root, head):
+    view = library.snapshot(root, head)
+    if not head:
+        return view
+    view = review.project(view, root / head, workspace=True)
+    view.pop("_decision_keys", None)
+    # A receipt may predate current source checks. Resolve its label only
+    # against this edition's published page, never the current head or slug.
+    change = view.get("change")
+    if change is not None:
+        version = change.get("version")
+        title = next((p["title"] for p in view["pages"] if p["id"] == change.get("id")
+                      and type(version) is int and p["version"] == version), None)
+        view["change"] = {**change, "title": title or "变更标题无法核验"}
+    if "desk_edges" in view:
+        view["desk_edges"] = len(view["graph"]["edges"])
+    return view
+
+
+def _edition_summary(view):
+    generation = view.get("generation", {})
+    return {"names": [d["name"] for d in view["documents"]], "pages": len(view["pages"]),
+            "notes": sum(bool(p.get("manual")) for p in view["pages"]),
+            "edges": len(view["graph"]["edges"]), "change": view.get("change"),
+            "model": generation.get("model"), "mode": generation.get("mode"),
+            "target": next((d["name"] for d in view["documents"] if d["id"] == generation.get("target")), None)}
+
+
 def spawn_worker(payload):
     """Start one worker process, hand it `payload` and return the running process."""
     if getattr(sys, "frozen", False):
@@ -431,34 +459,37 @@ class KnowledgeService:
 
     def manifest(self, version):
         root = self.root
-        view = library.snapshot(root, version["head"])
-        if version["head"]:
-            try:
-                view = review.project(view, root / version["head"], workspace=True)
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
-                raise HTTPException(409, "原件校验未通过，已停止显示该版本。")
-        view.pop("_decision_keys", None)
-        history = []
-        for head in version["lineage"]:
-            # Use the displayed graph for the current edition's link count.
-            item = view if head == version["head"] else library.snapshot(root, head)
-            history.append({"names": [x["name"] for x in item["documents"]], "pages": len(item["pages"]),
-                            "change": item.get("change"), "model": item.get("generation", {}).get("model"),
-                            "mode": item.get("generation", {}).get("mode"),
-                            "target": next((d["name"] for d in item["documents"]
-                                            if d["id"] == item.get("generation", {}).get("target")), None),
-                            "edges": item["desk_edges"] if "desk_edges" in item else len(review.link_view(item)["graph"]["edges"])})
+        failures = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError,
+                    RuntimeError, subprocess.SubprocessError)
+        try:
+            view = _desk_view(root, version["head"])
+            summaries = {version["head"]: _edition_summary(view)}
+        except failures:
+            raise HTTPException(409, "原件校验未通过，已停止显示该版本。") from None
+
+        def preview(head):
+            # Reuse only small summaries within this manifest. Each distinct
+            # edition must pass its own original and revision checks.
+            if head not in summaries:
+                try:
+                    summaries[head] = _edition_summary(_desk_view(root, head))
+                except failures:
+                    summaries[head] = {"unavailable": True}
+            return summaries[head]
+
+        history = [preview(head) for head in version["lineage"]]
+        undone = version.get("undone", [])
         branches = []
         for branch in reversed(version.get("branches", [])):
             chain = branch["lineage"]
-            try:
-                older = library.snapshot(root, chain[-1] if chain else None)
-                branches.append({"number": branch["number"], "editions": len(chain), "pages": len(older["pages"]),
-                                 "notes": len(older.get("note_ids", [])), "restorable": len(branch.get("undone", [])),
-                                 "names": [doc["name"] for doc in older["documents"]],
-                                 "title": (older.get("change") or {}).get("title")})
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            item = preview(chain[-1] if chain else None)
+            if item.get("unavailable"):
                 branches.append({"number": branch["number"], "unavailable": True})
+                continue
+            branches.append({"number": branch["number"], "editions": len(chain), "pages": item["pages"],
+                             "notes": item["notes"], "restorable": len(branch.get("undone", [])),
+                             "names": item["names"], "edges": item["edges"],
+                             "title": (item["change"] or {}).get("title") or item["target"]})
         nine = self.nine()
         return {"seq": version["sequence"], "scope": self.active["scope"], "history": history, "view": view,
                 "draft_context": _seal(self.home_key, "draft", self.active["case"], self.active["scope"],
@@ -467,7 +498,8 @@ class KnowledgeService:
                 "desk": organize.visible(organize.load(root), view["pages"]),
                 "reading": organize.reading(self.workspaces["general"], nine),
                 "draft": organize.draft(root, version),
-                "restorable": len(version.get("undone", [])), "nine": nine, "redo": bool(version.get("undone")), "choice": False,
+                "restorable": len(undone), "redo": bool(undone), "restore_preview": preview(undone[0]) if undone else None,
+                "nine": nine, "choice": False,
                 "batch": self.models.batch_ready(), "embedding": bool(self.models.embedding_model_id)}
 
     def bind(self, body):
