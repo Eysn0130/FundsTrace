@@ -257,14 +257,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     // During canvas resolution the opening still owns the saved display and
     // filters. Coalesce a data notification until that binding is known.
     opening = state.firstScreen = { context: startupContext, dirty: false };
-    void window.FundsImportWorkflow?.restore();
-    await refreshStats();
-    checkOpening();
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
     // The scoped book takes precedence over a link. Resolve its selector
     // before the snapshot too, so a retry never shows the default label.
     if (scopedCanvas > 0) pendingCanvasId = scopedCanvas;
-    const namedLink = pendingCanvasId > 0;
+    opening.requestedCanvas = pendingCanvasId;
+    void window.FundsImportWorkflow?.restore();
+    await refreshStats();
+    checkOpening();
+    const namedLink = opening.requestedCanvas > 0;
     if (namedLink) startupContext = await refreshCanvasList(null, { openRequested: true, openingCase: true });
     checkOpening();
     if (scopedCanvas > 0 && state.canvasId !== scopedCanvas) throw new Error('指定画布不存在');
@@ -297,6 +298,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   } catch (error) {
     if (state.firstScreen === opening) delete state.firstScreen;
     if (opening && isCurrentCase(opening.context)) {
+      // Statistics or the list can fail before loadCanvas claims the binding.
+      // Keep the destination, never a default graph or a grant to edit it.
+      if (opening.requestedCanvas > 0 && !state.canvasId) {
+        pendingCanvasId = 0;
+        activateCanvas(opening.requestedCanvas, { openingCase: true });
+        state.pendingCanvasRestore = { context: caseContext(), needsList: true };
+        $('#canvasSel').value = String(opening.requestedCanvas);
+      }
       // A failed desktop opening cannot become an editable session through
       // a late refresh or a table retry. Only a new binding can grant that.
       state.screenFailed = true;
@@ -309,6 +318,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 });
 
 function withdrawFirstScreen(error) {
+  window.FundsCanvasEditor?.revokeClear?.();
+  if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
   if (state.ctx && !state.ctx.closed) closeContext();
   // A failed refresh can be retried, but an incomplete graph must never
   // authorize an edit or be paired with a replacement table on its own.
@@ -330,13 +341,35 @@ function withdrawFirstScreen(error) {
   updateHeader();
 }
 
+// Only a required, current screen read can revoke the binding. Optional
+// endpoints (for example reread status in a restricted book) may deny access.
+function rejectedScreenRead(error, context) {
+  if (![403, 404].includes(error?.status) || !isCurrentCase(context)) return false;
+  if (!state.firstScreen) {
+    // Retire captured callbacks, including a late graph or page for this ID.
+    state.graphLoading = true;
+    activateCanvas(context.canvasId);
+    if (context.canvasId) state.pendingCanvasRestore = { context: caseContext(), needsList: true };
+  }
+  state.screenFailed = true;
+  withdrawFirstScreen(error);
+  resetBatchView();
+  window.FundsCanvasActions?.revoke();
+  window.FundsAppNavigation?.invalidateCaseData?.();
+  syncScreenAccess();
+  return true;
+}
+
 async function reconcileReread(context, watching, speculative = false) {
   // Status and cross-window messages are hints only. Compare the service's
   // revision with this window's own binding before replacing its screen.
   const binding = caseContext();
+  if (!watching() || (state.screenFailed && state.graphLoading)) return;
   let stats;
   try { stats = await api(`/api/stats?case_id=${context.caseId}`); }
-  catch { /* Without proof the workbench must take a complete new read. */ }
+  catch (error) {
+    if (watching() && rejectedScreenRead(error, binding)) return;
+  }
   if (!isCurrentCase(binding) || !watching() || (state.screenFailed && state.graphLoading)) return;
   const revision = stats?.analysis_revision;
   // An unavailable optional status check alone cannot disprove the
@@ -351,17 +384,18 @@ async function reconcileReread(context, watching, speculative = false) {
 
 // P5 completion, or a page from a different snapshot. Use the same bounded
 // graph/table/projection read after ready, without a second desktop signal.
-async function refreshChangedScreen({ retry = false, verifiedStats = null } = {}) {
+async function refreshChangedScreen({ retry = false, verifiedStats = null, provisional = false } = {}) {
   if (state.screenFailed && !retry) return false;
   const active = state.firstScreen;
   if (active && isCurrentCase(active.context)) {
+    active.provisional = provisional;
     if (!active.refresh) { active.dirty = true; return false; }
     // The opener owns settlement and reporting, including failed reloads.
     active.refresh();
     return false;
   }
   const context = caseContext();
-  const screen = state.firstScreen = { context, dirty: true, verifiedStats };
+  const screen = state.firstScreen = { context, dirty: true, verifiedStats, provisional };
   try {
     await settleFirstScreen(screen, state.search.page || 1);
     return isCurrentCase(context);
@@ -410,6 +444,10 @@ async function settleFirstScreen(opening, page) {
       if (!isCurrentCase(context) || current?.task !== task) return false;
       const saved = state.pendingCanvasRestore;
       if (saved && isCurrentCase(saved.context)) {
+        if (saved.needsList) {
+          await refreshCanvasList(context.canvasId, { requireTarget: true });
+          if (!isCurrentCase(context) || current?.task !== task || state.pendingCanvasRestore !== saved) return false;
+        }
         const snapshot = saved.snapshot ?? await readCanvasSnapshot(context);
         if (!isCurrentCase(context) || current?.task !== task) return false;
         await loadOpeningGraph(context, snapshot, { tableQuery: 'caller' });
@@ -435,6 +473,9 @@ async function settleFirstScreen(opening, page) {
       if (read !== current) continue;
       if (result?.error && !result.error.screenChanged) throw result.error;
       if (!result && !opening.dirty && window.FundsTableDrafts.openingCurrent()) {
+        // An early disconnect can still read the state before COMMIT. Do
+        // not re-enable that screen on the strength of an invalidation.
+        if (opening.provisional) throw new Error('撤回结果待核对，请重新读取。');
         delete state.screenRefreshRequired;
         return;
       }
@@ -575,7 +616,12 @@ async function refreshStats() {
   // must read statistics again along with its own graph and table.
   const verified = opening?.verifiedStats;
   if (verified) delete opening.verifiedStats;
-  const stats = verified || await api(`/api/stats?case_id=${context.caseId}`);
+  let stats;
+  try { stats = verified || await api(`/api/stats?case_id=${context.caseId}`); }
+  catch (error) {
+    if (request === state.statsRequest && opening === state.firstScreen) rejectedScreenRead(error, context);
+    throw error;
+  }
   if (request !== state.statsRequest || opening !== state.firstScreen || !isCurrentCase(context)) return;
   if (!opening && stats.analysis_revision && state.lastGraph?.analysis_revision
       && stats.analysis_revision !== state.lastGraph.analysis_revision) {
@@ -3468,7 +3514,7 @@ function promptText(title, defval) {
   });
 }
 
-async function refreshCanvasList(keepId, { openRequested = false, openingCase = false } = {}) {
+async function refreshCanvasList(keepId, { openRequested = false, openingCase = false, requireTarget = false } = {}) {
   const context = caseContext();
   const lst = await api(`/api/canvases?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
@@ -3480,6 +3526,10 @@ async function refreshCanvasList(keepId, { openRequested = false, openingCase = 
   sel.innerHTML = '<option value="0">默认画布</option>' +
     lst.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const has = Number(cur) === 0 || lst.some(c => c.id === Number(cur));
+  if (!has && (requireTarget || openRequested)) {
+    sel.value = '';
+    throw new Error('指定画布不存在');
+  }
   sel.value = has ? String(cur) : '0';
   const resolvedId = Number(sel.value) || 0;
   if (wanted && resolvedId === wanted && resolvedId !== state.canvasId) {
@@ -3790,7 +3840,10 @@ function bindCanvases() {
       }
       const id = action === 'delete' ? 0 : result.canvas_id;
       activateCanvas(id);
-      if (action === 'delete') window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
+      if (action === 'delete') {
+        window.FundsWorkspaceSession?.removeCanvas(context.caseId, context.canvasId);
+        window.FundsUnifiedImport?.notifyCanvasDeleted?.(context);
+      }
       const activated = caseContext();
       state.canvasName = action === 'delete' ? '' : result.name;
       try {
@@ -4067,7 +4120,7 @@ async function readGraphData(retry = true, context = caseContext()) {
         return current() ? graph : null;
       } catch (e) {
         if (!current()) return null;
-        if (!retry || attempt > 0) throw e;
+        if (rejectedScreenRead(e, context) || !retry || attempt > 0) throw e;
         // A retry belongs to its original read, never a newer generation.
         await new Promise(r => setTimeout(r, 1500));
         if (!current()) return null;
@@ -4171,6 +4224,10 @@ async function loadGraph(retry = true, context = caseContext()) {
     // then, retire the old ticket, rows and detail before the next drawing.
     if (state.ctx.reloadingDecision && state.ctx.mirrorSubmitting) beginContextRead(state.ctx, context, g);
     else closeContext();
+  }
+  if (previous.analysis_revision !== g.analysis_revision || previous.membership_digest !== g.membership_digest) {
+    window.FundsCanvasEditor?.revokeClear?.();
+    if (typeof exportWorkspace !== 'undefined') exportWorkspace?.revoke();
   }
   if (previous.analysis_revision && previous.analysis_revision !== g.analysis_revision) {
     window.FundsTableDrafts?.withdrawOpening?.();
@@ -8998,14 +9055,16 @@ const batchCurrent = context => context && isCurrentCase(context, false)
   && batchView.context?.caseId === context.caseId && batchView.context?.generation === context.generation;
 
 async function batchRequest(path, options) {
-  if ((state.screenFailed || state.firstScreen || state.graphLoading) && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
+  if ((state.screenFailed || state.firstScreen || state.screenRefreshRequired || state.graphLoading) && options?.method === 'DELETE') throw new Error('当前只读，编辑请重新打开');
   const response = await fetch(path, options);
   if (!response.ok) {
     let message = await response.text();
     try { message = JSON.parse(message).detail || message; } catch (_) { /* plain text */ }
     const error = new Error(String(message).slice(0, 200)); error.status = response.status; throw error;
   }
-  return response.json();
+  const result = await response.json();
+  if (options?.method === 'DELETE' && result?.ok !== true) throw new Error('批次删除回执无效');
+  return result;
 }
 
 function showBatchFeedback(message, retry, label = '重新读取') {
@@ -9024,7 +9083,7 @@ function setBatchBusy() {
   batchView.scroll?.sync();
 }
 
-function resetBatchView({ refresh = false } = {}) {
+function resetBatchView({ refresh = false, reload = refresh } = {}) {
   closeBatchMenu(false);
   // Retire the confirmation with the list, but a DELETE already sent
   // still owns its settlement in this case.
@@ -9036,7 +9095,7 @@ function resetBatchView({ refresh = false } = {}) {
   $('#batchListScroll').hidden = true; $('#batchHorizontalScroll').hidden = true;
   $('#batchListScroll').scrollLeft = 0; $('#batchListScroll').scrollTop = 0;
   showBatchFeedback(''); setBatchBusy();
-  if (refresh && $('#tab-batches').style.display === 'flex') void loadBatches();
+  if (reload && $('#tab-batches').style.display === 'flex') void loadBatches();
 }
 
 function renderBatchRows(context) {
@@ -9079,10 +9138,23 @@ function openBatchMenu(trigger, batch, context) {
   $('#batchDelete').focus();
 }
 
+async function batchWithdrawalConfirmed(context, id) {
+  const caseId = String(context.caseId), options = { signal: AbortSignal.timeout(120000) };
+  const stats = () => batchRequest('/api/v1/cases/' + encodeURIComponent(caseId) + '/stats', options);
+  const before = await stats();
+  if (before.case_id !== caseId || !/^[0-9a-f]{32}$/.test(before.analysis_revision)) return false;
+  const rows = await batchRequest('/api/batches?case_id=' + encodeURIComponent(caseId), options);
+  if (!Array.isArray(rows) || rows.length !== before.batches
+      || rows.some(row => String(row.case_id) !== caseId || row.id == null || String(row.id) === String(id))
+      || new Set(rows.map(row => String(row.id))).size !== rows.length) return false;
+  const after = await stats();
+  return after.case_id === caseId && after.batches === rows.length && before.analysis_revision === after.analysis_revision;
+}
+
 async function deleteBatch(batch, context) {
   if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) return;
   if (window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
-  if (!batchCurrent(context) || batchView.deleting || !batchView.rows.includes(batch)) return;
+  if (!batchCurrent(context) || !isCurrentCase(context) || batchView.deleting || !batchView.rows.includes(batch)) return;
   const trigger = batchView.menu?.trigger;
   closeBatchMenu(true);
   const task = batchView.deleting = { context, id: batch.id };
@@ -9091,13 +9163,31 @@ async function deleteBatch(batch, context) {
   let deleted = false;
   try {
     const accepted = await confirmFeedback({ title: '删除导入批次', message: `删除批次「${batch.filename}」？\n\n将撤回这次导入的流水和资料。其他导入仍有支持的流水及其图谱引用会保留；失去最后一份有效支持的流水会移除。此操作无法撤销。`, accept: '删除批次', danger: true, scope: context });
-    if (!current() || !accepted || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
+    if (!current() || !accepted || !isCurrentCase(context)) return;
+    if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite(context)) return;
+    if (!current() || !isCurrentCase(context) || !batchView.rows.includes(batch)
+        || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)
+        || state.screenFailed || state.firstScreen || state.screenRefreshRequired || state.graphLoading) return;
     showBatchFeedback('正在删除批次…');
     if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
     task.sent = true;
-    const answer = await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
-    if (!current()) return;
+    const caseId = encodeURIComponent(context.caseId);
+    let answer;
+    try {
+      answer = await batchRequest(`/api/batches/${encodeURIComponent(task.id)}?case_id=${caseId}`, { method: 'DELETE' });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500) throw error;
+      window.FundsUnifiedImport?.notifyWithdrawal?.(context, true);
+      // Check the complete original list between two reads of one case
+      // revision. A missing row on a filtered page is not a receipt.
+      if (!await batchWithdrawalConfirmed(context, task.id).catch(() => false)) throw error;
+      answer = null;
+    }
     deleted = true;
+    if (answer === null || !current() || !isCurrentCase(context)) {
+      window.FundsUnifiedImport?.notifyWithdrawal?.(context);
+      return;
+    }
     batchView.request += 1; // Reads started before deletion cannot restore the removed batch.
     batchView.rows = batchView.rows.filter(row => String(row.id) !== String(batch.id));
     batchView.phase = batchView.rows.length ? 'ready' : 'empty'; renderBatchRows(context);
@@ -9113,9 +9203,15 @@ async function deleteBatch(batch, context) {
       }, '刷新工作区');
     }
   } catch (error) {
-    if (current()) showBatchFeedback(error.status && error.status < 500
-      ? '批次未能删除：' + batchError(error)
-      : '删除结果暂未确认，请重新读取批次：' + batchError(error), () => loadBatches());
+    if (current()) {
+      const rejected = error.status >= 400 && error.status < 500;
+      showBatchFeedback(rejected ? '批次未能删除：' + batchError(error)
+        : '删除结果暂未确认，请重新读取批次：' + batchError(error), async () => {
+        if (!rejected && task.sent && await batchWithdrawalConfirmed(context, task.id).catch(() => false)) {
+          window.FundsUnifiedImport?.notifyWithdrawal?.(context);
+        } else if (batchCurrent(context)) await loadBatches();
+      });
+    }
   } finally {
     if (current()) {
       batchView.deleting = null; setBatchBusy();
@@ -9226,6 +9322,11 @@ function installExportWorkspace(options) {
   }
   function revoke() {
     pending = null; phase = 'idle'; message = ''; context = null; format = 'png'; trigger = null;
+    dialog.dataset.phase = phase;
+    dialog.setAttribute('aria-busy', 'false');
+    feedback.textContent = '';
+    busyLabel.hidden = true;
+    $('#exportContext').textContent = $('#exportContents').textContent = $('#exportScope').textContent = '';
     if (dialog.open) dialog.close();
   }
   function open(opener) {
@@ -10140,7 +10241,19 @@ function bindUI() {
     state.graphView.openingFit?.cancel();
     if (format === 'xlsx') {
       task.setPhase('generating');
-      const expected=state.lastGraph.analysis_revision, membership=state.lastGraph.membership_digest;
+      const expected = state.lastGraph.analysis_revision, membership = state.lastGraph.membership_digest;
+      const members = [...state.tracked], active = task.isCurrent;
+      // The job owns its receipt through download and the final success UI.
+      // Closing the dialog alone does not retire it.
+      task.isCurrent = () => {
+        if (!active()) return false;
+        if (!state.screenRefreshRequired && !state.firstScreen
+            && expected === state.lastGraph.analysis_revision && membership === state.lastGraph.membership_digest
+            && members.length === state.tracked.size && members.every(id => state.tracked.has(id))) return true;
+        exportWorkspace.revoke();
+        return false;
+      };
+      if (!task.isCurrent()) return;
       const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
       const blob = await exportResponse(response, task.isCurrent);
       if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);

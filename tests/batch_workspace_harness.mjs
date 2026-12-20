@@ -150,7 +150,7 @@ function harness() {
   const window = new Element('#window'); window.innerWidth = 1000; window.innerHeight = 800;
   window.appendChild(document.root);
   window.location = { href: 'http://synthetic.invalid/?case_id=1' }; window.history = { replaceState(_state, _title, url) { window.location.href = String(url); } };
-  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map,
+  const context = vm.createContext({ state, document, window, exportWorkspace: null, caseWorkspace: null, URL, Set, Map, AbortSignal,
     $: selector => document.querySelector(selector), $$: selector => document.querySelectorAll(selector),
     api: (path, options) => { requests.push({ path, options }); return network(path, options); },
     fetch: async (path, options) => {
@@ -313,13 +313,38 @@ test('an old asynchronous confirmation after A-B-A cannot submit or alter the ne
 });
 
 test('a confirmed deletion stays bound to its original case and batch and rejects duplicate writes', async () => {
-  const h = harness(); await listed(h); const deletion = deferred(); h.network((path, options) => options?.method === 'DELETE' ? deletion.promise : Promise.resolve([]));
+  const h = harness(), retired = [];
+  h.window.FundsUnifiedImport = { revoke() {}, notifyWithdrawal: context => retired.push([context.caseId, context.generation]) };
+  await listed(h); const deletion = deferred(); h.network((path, options) => options?.method === 'DELETE' ? deletion.promise : Promise.resolve([]));
   await menuFor(h); const first = h.click('batchDelete'); await flush(); await h.click('batchDelete');
   assert.equal(writes(h).length, 1); assert.equal(writes(h)[0].path, '/api/batches/17?case_id=1');
   h.selectCase(2); h.selectCase(1); await listed(h, [batch(31)]);
   deletion.resolve({ ok: true }); await first; await flush();
   assert.deepEqual(h.rows().map(row => row.dataset.batchId), ['31']); assert.equal(h.notices.length, 0); assert.equal(h.refreshStages.length, 0);
+  assert.deepEqual(retired, [[1, 1]]);
 });
+
+for (const outcome of ['withdrawn', 'still present', 'wrong case', 'partial', 'new revision']) {
+  test('lost batch DELETE checks the complete original list without replay: ' + outcome, async () => {
+    const h = harness(), hints = [];
+    h.window.FundsUnifiedImport = { notifyWithdrawal: (context, pending = false) => hints.push([context.caseId, pending]) };
+    await listed(h);
+    let reads = 0;
+    h.network(async (path, options) => {
+      if (options?.method === 'DELETE') throw new Error('lost receipt');
+      if (path === '/api/v1/cases/1/stats') {
+        reads++;
+        return { case_id: '1', batches: 1, analysis_revision: (reads === 2 && outcome === 'new revision' ? 'b' : 'a').repeat(32) };
+      }
+      if (path !== '/api/batches?case_id=1') throw Error('unexpected path');
+      return outcome === 'partial' ? [] : [batch(outcome === 'still present' ? 17 : 31, { case_id: outcome === 'wrong case' ? 2 : 1 })];
+    });
+    await menuFor(h); await h.click('batchDelete');
+    assert.deepEqual(hints, outcome === 'withdrawn' ? [[1, true], [1, false]] : [[1, true]]);
+    assert.equal(writes(h).length, 1);
+    if (outcome !== 'withdrawn') assert.match(h.element('batchMessage').textContent, /暂未确认/);
+  });
+}
 
 test('delete service failure retains the row and a later explicit attempt may retry', async () => {
   const h = harness(); await listed(h); let attempts = 0;

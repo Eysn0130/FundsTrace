@@ -800,6 +800,23 @@ test('membership publishes external graph and history changes and rejects malfor
   unsubscribe();
 });
 
+for (const change of ['replacement', 'rebind', 'return']) test('clear confirmation retires on ' + change, async () => {
+  const f = editor(), gate = deferred();
+  f.env.confirm = () => gate.promise;
+  const old = f.h.element('#btnClearGraph').onclick();
+  if (change === 'replacement') await f.membership.set([2], true);
+  else {
+    if (change === 'return') f.env.selectCase(2);
+    f.env.selectCase(1);
+    await f.env.loadGraph();
+  }
+  const before = [...f.tracked.get('1:0')], size = f.h.requests.length;
+  gate.resolve(true);
+  assert.equal(await old, false);
+  assert.deepEqual(f.tracked.get('1:0'), before);
+  assert.equal(f.h.requests.slice(size).some(r => r.options?.method === 'PUT'), false);
+});
+
 test('bulk tracking and clear are reversible; cancel clear creates no history', async () => {
   const f = editor(); f.h.element('#bulkDir').value = 'source'; f.h.element('#bulkX').value = '5';
   await f.h.element('#btnBulkTrack').onclick(); assert.deepEqual(f.tracked.get('1:0'), [1, 2]);

@@ -129,16 +129,32 @@
   function notifyChange(context) {
     if (current(context)) changes?.postMessage({ caseId: String(context.caseId), kind: 'data' });
   }
-  if (changes) changes.onmessage = ({ data }) => {
+  function notifyCanvasDeleted(context) {
+    changes?.postMessage({ caseId: String(context.caseId), canvasId: String(context.canvasId), kind: 'canvas-deleted' });
+  }
+  function receiveChange(data) {
     const context = caseContext();
     if (context.caseId == null || data?.caseId !== String(context.caseId)) return;
+    if (data.kind === 'canvas-deleted') {
+      if (context.canvasId && String(context.canvasId) === data.canvasId) void refreshChangedScreen({ retry: true });
+      return;
+    }
     // Read our own current snapshot immediately. Never wait on the optional
     // upgrade status to withdraw a confirmation or an editable old scene.
-    resetBatchView({ refresh: true });
-    void refreshChangedScreen({ retry: true });
+    const provisional = data.kind === 'withdrawal-pending';
+    resetBatchView({ refresh: true, reload: !provisional });
+    void refreshChangedScreen({ retry: true, provisional });
     window.FundsAppNavigation.invalidateCaseData();
-    if (data.kind !== 'data') void noticeReread(context, true);
-  };
+    if (data.kind === 'reread') void noticeReread(context, true);
+  }
+  if (changes) changes.onmessage = ({ data }) => receiveChange(data);
+  // A dispatched batch belongs to the original case, even after A → B → A.
+  // Like a peer, a new local binding gets only a hint and reads its own data.
+  function notifyWithdrawal(context, pending = false) {
+    const data = { caseId: String(context.caseId), kind: pending ? 'withdrawal-pending' : 'data' };
+    changes?.postMessage(data);
+    receiveChange(data);
+  }
   const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
   const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);
   function resumeNoticed(context, importId) {
@@ -174,7 +190,7 @@
     if (context.caseId == null) { toast('请先选择案件，再导入流水。', 'err'); return; }
     return display(context);
   }
-  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange });
+  window.FundsUnifiedImport = Object.freeze({ open, restore, revoke, noticeReread, notifyChange, notifyCanvasDeleted, notifyWithdrawal });
   window.addEventListener('funds:feedback-binding', () => { if (view && !current(view.context)) revoke(); });
   window.addEventListener('funds:import-settled', event => { if (view && current(view.context) && String(event.detail?.caseId) === String(view.context.caseId) && event.detail.generation === view.context.generation) view.mount?.settled(event.detail.importId); });
   window.addEventListener('pagehide', revoke);

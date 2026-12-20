@@ -757,6 +757,7 @@
       return true;
     } catch (error) {
       if (!live()) return false;
+      if (rejectedScreenRead(error, context)) return false;
       // A failed new query keeps the old readable result, with a fresh epoch so
       // its retired scroll request can never append into that retained result.
       if (previous && isCurrentCase(previous.context)) query = { ...previous, sequence, loading: null, failedPage: null };
@@ -817,6 +818,7 @@
         return true;
       } catch (error) {
         if (!currentQuery(value)) return false;
+        if (rejectedScreenRead(error, value.context)) return false;
         value.failedPage = page;
         status('续载失败', () => loadNeighbor(direction, true), direction);
         $('#resultInfo').title += '：' + String(error?.message || '请求未完成').slice(0, 300);

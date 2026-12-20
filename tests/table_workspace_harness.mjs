@@ -289,6 +289,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
     vm.runInContext(entitySearch, context, { filename: 'entity-search.js' });
   }
   vm.runInContext(section('function caseContext()', 'function selectCase('), context);
+  vm.runInContext(section('function rejectedScreenRead(', 'async function reconcileReread('), context);
   vm.runInContext(section('function searchParams(', 'async function doSearch('), context);
   vm.runInContext(section('function partyCell(', 'let syncFlowTableScroll'), context);
   vm.runInContext(section('function renderFlows(', '/* ---------------- 追踪上图'), context);

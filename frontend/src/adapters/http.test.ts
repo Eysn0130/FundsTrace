@@ -72,7 +72,12 @@ describe('case-bound HTTP adapter', () => {
           await expect(result).resolves.toEqual({ case_id: '1', source_id: sourceId, batch_id: batchId });
         } else await expect(result).rejects.toThrow('尚未确认');
         if (outcome === 'withdrawn' || outcome === 'revoked') expect(stats).toHaveBeenCalledTimes(2);
-        expect(post).toHaveBeenCalledExactlyOnceWith({ caseId: '1', kind: 'data' });
+        expect(post).toHaveBeenNthCalledWith(1, { caseId: '1', kind: 'withdrawal-pending' });
+        if (outcome === 'withdrawn' || outcome === 'revoked') {
+          expect(post).toHaveBeenCalledTimes(2);
+          expect(post).toHaveBeenNthCalledWith(2, { caseId: '1', kind: 'data' });
+          expect(post.mock.invocationCallOrder[1]).toBeGreaterThan(stats.mock.invocationCallOrder[1]);
+        } else expect(post).toHaveBeenCalledOnce();
         expect(stats).toHaveBeenCalledWith('1', expect.any(AbortSignal));
         expect(post.mock.invocationCallOrder[0]).toBeLessThan(stats.mock.invocationCallOrder[0]);
         if (outcome !== 'offline') expect(imports).toHaveBeenCalledExactlyOnceWith('1', expect.any(AbortSignal), sourceId);

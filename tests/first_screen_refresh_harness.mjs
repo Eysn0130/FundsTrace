@@ -212,9 +212,14 @@ function savedWorkbench(answer, snapshot = () => wire.swap.saved) {
   const shared = old.graph.tracked_ids.find(id => fresh.graph.tracked_ids.includes(id));
   h.box(shared).checked = true;
   h.input('fKw', 'draft');
+  const revoked = [];
+  h.context.exportWorkspace = { revoke: () => revoked.push('export') };
+  const editor = h.context.window.FundsCanvasEditor;
+  h.context.window.FundsCanvasEditor = { ...editor, revokeClear() { revoked.push('clear'); editor.revokeClear(); } };
   epoch = fresh;
   const loading = h.load();
   await flush();
+  assert.deepEqual(revoked, ['clear', 'export']);
   assert.deepEqual(h.rows(), []);
   held.resolve(); await loading;
   const rows = fresh.flows.rows.filter(row => fresh.graph.tracked_ids.includes(row.id));
@@ -708,6 +713,53 @@ for (const entry of ['link', 'selector']) {
   assert.deepEqual(h.rows().map(row => row.id), fresh.flows.rows.map(row => row.id));
   assert.deepEqual(h.phases, entry === 'link' ? ['failed'] : []);
   assert.equal(h.state.screenFailed, true);
+}
+
+// The same named target must survive even when no snapshot request was possible.
+for (const cut of ['stats', 'canvases']) {
+  const { cid, canvas, saved, fresh, stats, canvases } = wire.swap;
+  const h = workbench((key, n) => {
+    if (key === cut && n === 1) throw Object.assign(Error(cut), { status: 503 });
+    if (key === 'canvases') return canvases;
+    if (key === 'stats') return stats;
+    if (key === 'canvases/' + canvas) return saved;
+    return fresh[key];
+  }, 'saved');
+  h.context.window.location.search = '?case_id=' + cid + '&canvas_id=' + canvas;
+  await assert.rejects(h.start(), new RegExp(cut));
+  rejected(h);
+  assert.equal(await h.context.doSearch(), true);
+  assert.equal(h.element('canvasSel').value, String(canvas));
+  for (const key of ['graph', 'flows']) {
+    assert.deepEqual(h.reads.filter(r => r.key === key).map(r => r.url.searchParams.get('canvas_id')), [String(canvas)]);
+  }
+  assert.deepEqual(plain(h.visible().edges), fresh.time.edges);
+  assert.equal(h.state.presentation.timeWindow.end, '2026-03-01 10:30:00');
+  assert.deepEqual(h.phases, ['failed']);
+  assert.equal(h.state.screenFailed, true);
+}
+
+// A denied replacement retires even an older successful response still in flight.
+for (const status of [403, 404, 503]) {
+  const held = deferred();
+  const h = workbench(async (key, n) => {
+    if (key === 'flows' && n === 2) await held.promise;
+    if (key === 'flows' && n === 3) throw Object.assign(Error('query'), { status });
+    return after[key];
+  });
+  await h.start();
+  const late = h.context.doSearch();
+  assert.equal(await h.context.doSearch(), false);
+  held.resolve();
+  assert.equal(await late, false);
+  if (status === 503) check(h, after);
+  else {
+    assert.equal(h.state.screenFailed, true);
+    assert.equal(h.state.tracked.size, 0);
+    assert.equal(h.state.lastGraph.edges.length, 0);
+    assert.deepEqual(h.rows(), []);
+    assert.deepEqual(h.phases, ['ready']);
+  }
 }
 
 // A failed initial read must not consume the saved display of a named canvas.

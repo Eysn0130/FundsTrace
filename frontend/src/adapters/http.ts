@@ -4,7 +4,7 @@ import type { FundsCaseContextV1, FundsHostActionsV1, FundsPanelSessionV1, Funds
 
 export const changeChannel = 'fundstrace:reread:v1';
 
-export function notifyChange(caseId: string, kind: 'data' | 'reread') {
+export function notifyChange(caseId: string, kind: 'data' | 'reread' | 'withdrawal-pending') {
   if (typeof window.BroadcastChannel !== 'function') return;
   const channel = new window.BroadcastChannel(changeChannel);
   channel.postMessage({ caseId, kind });
@@ -157,11 +157,14 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
           }
         } catch (error) {
           if (error instanceof ApiError && error.status !== undefined && [400, 403, 404, 409, 422].includes(error.status)) throw error;
-          notifyChange(caseId, 'data');
+          notifyChange(caseId, 'withdrawal-pending');
           if (!await withdrawnAtCurrentRevision(transport, caseId, sourceId, batchId).catch(() => false)) {
             if (result) throw error;
             throw new Error('撤回结果尚未确认，请重新打开原件信息核对。', { cause: error });
           }
+          // The invalidation above may have read the pre-commit snapshot.
+          // All windows, including this host, must now read committed facts.
+          notifyChange(caseId, 'data');
           return { case_id: caseId, source_id: sourceId, batch_id: batchId };
         }
         if (combined.aborted) notifyChange(caseId, 'data');

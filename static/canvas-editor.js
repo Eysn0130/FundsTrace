@@ -199,7 +199,8 @@
     trackedWrites.add(record);
     return record.promise.finally(() => { trackedWrites.delete(record); });
   }
-  const replaceTracked = (context, expected, desired, review) => trackedWrite(context, () => {
+  const replaceTracked = (context, expected, desired, review, authorized) => trackedWrite(context, () => {
+    if (authorized && !authorized()) throw new Error('画布已变化，请重新确认。');
     if (review && !review.current()) throw new Error('核对窗口已失效，请重新打开核对。');
     return api('/api/track/state', { method: 'PUT',
       ...jsonOpts({ case_id: context.caseId, canvas_id: context.canvasId || 0,
@@ -923,7 +924,12 @@
       return ok === true && confirmed;
     });
   }
-  window.FundsCanvasEditor = Object.freeze({ history, membership, command, traceAnchors, syncControls, invalidateResolution, captureDisplay: () => { const {trackedIds, ...display} = capture(); return display; }, beginDisplayGesture, finishDisplayGesture });
+  let clearScope;
+  function revokeClear() {
+    if (clearScope) window.FundsFeedbackDialogs?.revoke();
+    clearScope = null;
+  }
+  window.FundsCanvasEditor = Object.freeze({ history, membership, revokeClear, command, traceAnchors, syncControls, invalidateResolution, captureDisplay: () => { const {trackedIds, ...display} = capture(); return display; }, beginDisplayGesture, finishDisplayGesture });
 
   const readGraph = loadGraph;
   loadGraph = async function (retry = true, context = caseContext()) {
@@ -1139,11 +1145,19 @@
     };
     $('#btnClearGraph').onclick = async () => {
       const where = state.canvasName ? `画布「${state.canvasName}」` : '默认画布';
-      const scope = caseContext();
-      if (!await confirmFeedback({ title: '清空当前画布', message: `清空${where}的全部追踪（已上图流水）？其他画布不受影响，原始流水保留。`, accept: '清空当前画布', danger: true, scope })) return false;
-      if (!isCurrentCase(scope)) return false;
+      const scope = clearScope = caseContext(), token = membershipToken;
+      const expected = [...state.tracked].sort(order);
+      const { analysis_revision, membership_digest } = state.lastGraph;
+      const current = () => token === membershipToken && isCurrentCase(scope) && !editsBlocked()
+        && !state.graphLoading && !state.screenRefreshRequired
+        && state.lastGraph.analysis_revision === analysis_revision && state.lastGraph.membership_digest === membership_digest
+        && state.tracked.size === expected.length && expected.every(id => state.tracked.has(id));
+      const accepted = await confirmFeedback({ title: '清空当前画布', message: `清空${where}的全部追踪（已上图流水）？其他画布不受影响，原始流水保留。`, accept: '清空当前画布', danger: true, scope });
+      if (clearScope !== scope) return false;
+      clearScope = null;
+      if (!accepted || !current()) return false;
       return command('清空画布', async context => {
-        const result = await mutateTracked(context, before => replaceTracked(context, before, []), () => {
+        const result = await mutateTracked(context, () => replaceTracked(context, expected, [], null, current), () => {
           state.positions = {}; state.edgeLabelPos = {}; state.edgeBendPos = {}; state.edgeSnapshotLabels = {}; state.edgeTypes = {};state.graphView.autoRoutes={};
         });
         if (result && isCurrentCase(context)) toast(`${where}已清空`);
