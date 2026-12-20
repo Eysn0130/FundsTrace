@@ -40,8 +40,17 @@ def test_unchanged_first_packet_retries_a_new_investigation_and_keeps_history(
 
 
 @pytest.mark.parametrize("missing", ["weights", "host"])
-def test_original_cell_can_resume_only_after_review_recovers(client, make_case, runtime, missing):
+@pytest.mark.parametrize("changed", [False, True])
+def test_original_cell_can_resume_only_after_review_recovers(client, make_case, runtime, missing, changed):
     provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .9)}, {"choice": "direction"})
+    votes = []
+    single = provider.single_choice
+
+    def counted(tag, material, question, options):
+        votes.append(tag)
+        return single(tag, material, question, options)
+
+    provider.single_choice = counted
     runtime(provider, review_state="unavailable")
     engine = client.app.state.model_runtime
     status = engine.status
@@ -62,15 +71,27 @@ def test_original_cell_can_resume_only_after_review_recovers(client, make_case, 
     assert old["reason"] == ("model_not_enabled" if missing == "weights" else "first_disagree")
     assert not provider.prompts
     assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    votes.clear()
     engine.status, engine.review_state = status, "ready"
     for _ in range(2):
         assert not client.get(url, params={"revision": ask["revision"]}).raise_for_status().json()["decisions"]
     assert import_queue.settle(client.app, 20) and history() == [old]
-    source = db.DATA_DIR / "uploads" / (view["import_id"] + ".csv")
-    source.write_bytes(NO_DIRECTION.replace(b"4.00,D", b"4.00,J"))
-    assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
-    assert history() == [old] and not provider.prompts
-    source.write_bytes(NO_DIRECTION)
+    if changed:
+        source = db.DATA_DIR / "uploads" / (view["import_id"] + ".csv")
+        altered = NO_DIRECTION.replace(b"4.00,D", b"4.00,J")
+        assert altered != NO_DIRECTION and len(altered) == len(NO_DIRECTION)
+        source.write_bytes(altered)
+        conflict = client.post(url, json=ask)
+        assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "source_changed", conflict.text
+        assert import_queue.settle(client.app, 20) and history() == [old] and not provider.prompts
+        assert not db.q_raw("select 1 from flows where case_id=?", [case])
+        # This is a first preview. No registered original or replacement
+        # was involved. Restoring its bytes cannot by itself trigger a retry.
+        source.write_bytes(NO_DIRECTION)
+        assert not client.get(url, params={"revision": ask["revision"]}).raise_for_status().json()["decisions"]
+        assert import_queue.settle(client.app, 20) and history() == [old] and not provider.prompts
+
+    assert not votes
     queued = client.post(url, json=ask).raise_for_status().json()["queued"]
     assert import_queue.settle(client.app, 20)
     assert (queued, len(provider.prompts)) == (True, 2)
@@ -84,4 +105,6 @@ def test_original_cell_can_resume_only_after_review_recovers(client, make_case, 
     assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
     engine.review_state = "unavailable"
     assert client.post(url, json=ask).raise_for_status().json() == {"queued": False}
+    assert import_queue.settle(client.app, 20) and history() == [old, after]
+    assert sorted(votes) == ["d1-2b", "d3-nano"] and len(provider.prompts) == 2
     assert not db.q_raw("select 1 from flows where case_id=?", [case])

@@ -219,7 +219,10 @@ def test_trial_repreview_rejects_explicit_opposite_identity_roles_and_allows_an_
     assert client.get(base + "/flows").json()["total"] == 0
     adhoc = client.post(path + "/preview", json={"mode": "B", "mapping": {**view["mapping"], "counter_name": "附加内容"}})
     assert adhoc.status_code == 200 and adhoc.json()["preview"][0]["payer_name"] == "SYN extra name"
-    good = client.post(path + "/preview", json={"mode": "B", "mapping": view["mapping"]})
+    original = {"mode": "B", "mapping": view["mapping"]}
+    stale = client.post(path + "/preview", json=original)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ready_evidence_stale"
+    good = client.post(path + "/preview", json={**original, "ready_revision": adhoc.json()["ready_evidence"]["revision"]})
     assert good.status_code == 200, good.text
     assert complete(client, cid, good.json())["result"]["ok"] == 1
     with database._lock:
@@ -333,11 +336,20 @@ def test_pinned_ready_role_mapping_replays_and_production_scope_is_unchanged(
     with database._lock:
         database._con.close()
         database._con = None
-    replayed = change(pinned, view)
+    expired = change(pinned, view)
+    assert expired.status_code == 409 and expired.json()["error"]["code"] == "ready_evidence_stale"
+    replayed = client.post(f"/api/v1/cases/{pinned}/imports/{view['import_id']}/preview", json={
+        "mode": view["mode"], "mapping": view["mapping"], "ready_revision": view["ready_evidence"]["revision"]})
     assert replayed.status_code == 200, replayed.text
     assert replayed.json()["table_summary"]["profile"] == view["table_summary"]["profile"]
     assert replayed.json()["preview"] == view["preview"]
-    assert complete(client, pinned, replayed.json())["result"]["ok"] == 1
+    renewed = replayed.json()
+    assert renewed["ready_evidence"]["revision"] != view["ready_evidence"]["revision"]
+    commit_url = f"/api/v1/cases/{pinned}/imports/{view['import_id']}/commit"
+    refused = client.post(commit_url, json={"mode": renewed["mode"], "mapping": renewed["mapping"], "mark_accounts": []})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "ready_evidence_unavailable"
+    from test_folder_evidence import complete as commit_ready
+    assert commit_ready(client, pinned, renewed, ready=True)["result"]["ok"] == 1
 
 
 @pytest.mark.parametrize("heading", ["进出标志", "进出标识"])

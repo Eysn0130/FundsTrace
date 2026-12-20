@@ -11,6 +11,7 @@ from test_cross_source_support import register
 from test_decisions_import_queue import models  # noqa: F401
 from test_folder_evidence import complete
 from test_import_column_apply import active_sources
+from test_import_column_decision import repreview
 from test_import_summary_agreement import _ledger, _offers, _submit, measured  # noqa: F401
 from test_mirror_free_text_orders import A, B, book, listing, plain_bookends
 
@@ -102,13 +103,12 @@ def test_resume_after_requalification_or_closure_keeps_the_receipt_without_apply
     assert "summary" in ready["mapping"]
     with monkeypatch.context() as closed:
         closed.setattr(import_agreement, "SUMMARY_MEASUREMENT", {**measured, "set": "other"} if replaced else None)
-        url = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
-        result = client.post(url, json={"mode": ready["mode"], "mapping": ready["mapping"]}).raise_for_status().json()
+        result = repreview(client, case, ready).raise_for_status().json()
         assert not result["automatic"] and result["mapping"] == view["mapping"]
         offers = _offers(client, case, result)
         assert any(i["position"] == d["position"] and i["status"] == "superseded" for i in offers)
         assert not any(i["status"] == "frozen" for i in offers)
-    again = client.post(url, json={"mode": result["mode"], "mapping": result["mapping"]}).raise_for_status().json()
+    again = repreview(client, case, result).raise_for_status().json()
     assert again["mapping"] == view["mapping"] and not again["automatic"]
     assert all(d["admission"] != "auto" for d in _offers(client, case, again) if d["status"] == "suggested")
     assert not active_sources(case) and not import_column_decision.memory()
@@ -201,7 +201,10 @@ def test_an_explicit_confirmation_is_not_released_when_the_gate_closes(client, m
     ready = _submit(client, case, view, offer, confirmed_by_user=True).raise_for_status().json()
     monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", None)
     url = f"/api/v1/cases/{case}/imports/{view['import_id']}/preview"
-    resumed = client.post(url, json={"mode": ready["mode"], "mapping": ready["mapping"]}).raise_for_status().json()
+    body = {"mode": ready["mode"], "mapping": ready["mapping"]}
+    stale = client.post(url, json=body)
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ready_evidence_stale"
+    resumed = repreview(client, case, ready).raise_for_status().json()
     assert resumed["mapping"] == ready["mapping"] and not resumed["automatic"]
     assert [i["basis"] for i in resumed["table_summary"]["mapping_evidence"]
             if i["field"] == "summary"] == ["manual_override"]

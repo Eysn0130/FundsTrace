@@ -36,7 +36,7 @@
     if(!binding) return reject(new Error('工作区尚未连接'));
     const requestId='analysis:'+Date.now()+':'+(++serial);
     pending.set(requestId,{resolve,reject,binding:{...binding}});
-    post({type:'request',requestId,caseId:binding.caseId,generation:binding.generation,action,payload});
+    post({type:'request',requestId,instanceId,caseId:binding.caseId,generation:binding.generation,action,payload});
   });
   function capture(){
     if(!caseId) return;

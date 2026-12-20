@@ -710,9 +710,12 @@ def test_a_blank_first_tier_lets_differing_query_and_bare_accounts_hold_the_row(
 
 # Review of 48caec55 (high 1, medium 2, medium 4) -----------------------------------
 
-def remap(client, case, view, **mapping):
+def remap(client, case, view, *, revision=None, **mapping):
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
-    response = client.post(base + "/preview", json={"mode": view["mode"], "mapping": {**view["mapping"], **mapping}})
+    body = {"mode": view["mode"], "mapping": {**view["mapping"], **mapping}}
+    if revision is not None:
+        body["ready_revision"] = revision
+    response = client.post(base + "/preview", json=body)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -935,7 +938,7 @@ def test_v1_cleared_account_cannot_restore_an_alias_when_committing_or_editing(c
     assert response.status_code == 409, response.text
     assert "identity_complement_repreview" in response.text
     assert not db.q("select id from flows where case_id=?", [case])
-    changed = remap(client, case, saved, summary="自定附录")
+    changed = remap(client, case, saved, revision=saved["ready_evidence"]["revision"], summary="自定附录")
     assert "self_account" not in changed["mapping"]
     assert changed["table_summary"]["reason_counts"] == expected
     _job, flows, _stats = committed(client, case, changed)
@@ -953,7 +956,7 @@ def test_manual_v1_account_choice_survives_summary_edit(client, make_case, monke
         view = preview(client, case, lines(head, data))
         saved = remap(client, case, view, self_account="查询账号")
     assert saved["mapping"]["self_account"] == "查询账号"
-    changed = remap(client, case, saved, summary="自定附录")
+    changed = remap(client, case, saved, revision=saved["ready_evidence"]["revision"], summary="自定附录")
     assert changed["mapping"]["self_account"] == "查询账号"
     _job, flows, _stats = committed(client, case, changed)
     assert [f["raw_self_account"] for f in flows] == ["SYN-Q"]

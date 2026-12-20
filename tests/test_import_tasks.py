@@ -466,6 +466,12 @@ def test_nonempty_session_listing_matches_public_contract(client, database, make
     assert ImportSessionList.model_validate(listing).items[0].import_id == preview["import_id"]
     response = client.get(f"/api/v1/cases/{cid}/imports")
     assert response.status_code == 200, response.text
+    expected = listing["items"][0]["request"]
+    assert expected == {"mode": preview["mode"], "mapping": preview["mapping"],
+                        "ready_revision": preview["ready_evidence"]["revision"]}
+    # The public saved request includes CommitRequest's optional defaults.
+    expected.update(reference_policy=None, column_edits=None, column_decisions=None, material_group_id=None,
+                    self_accounts=[], mark_accounts=None, reference_policy_basis=None)
     assert response.json() == listing
 
 
