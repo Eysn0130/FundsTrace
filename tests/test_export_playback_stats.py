@@ -9,7 +9,7 @@ from test_export_integrity import records, workbook
 from test_export_pending_note import graph, models_handed_to_g6, raw_graph_snapshot, view_scope
 from test_graph_image_export import image_url, read_pdf_info, synthetic_image
 from test_graph_view_export import export_data
-from test_time_playback_date_only import CURRENCIES, cny, scene, source_postings, tracked
+from test_time_playback_date_only import CURRENCIES, cny, projection, scene, source_postings, tracked
 from test_time_playback_window import played_in_controller
 from test_time_playback_window_edge_days import WINDOW
 
@@ -25,6 +25,123 @@ def snapshot(client, cid, full, window, **scope):
 
 def publish(client, body, ext="html"):
     return client.post("/api/export/graph." + ext, json=body)
+
+
+def filtered_scene(client, make_case):
+    return tracked(client, make_case, [
+        ["2026-03-04 08:10:00", "SYN-100", "SYN-A", "SYN-B", "100.00", "CNY"],
+        ["2026-03-04 08:20:00", "SYN-020", "SYN-A", "SYN-C", "20.00", "CNY"],
+        ["2026-03-04 10:30:00", "SYN-025", "SYN-A", "SYN-D", "25.00", "CNY"]])
+
+
+def test_window_count_precedes_amount_filter_but_follows_time_selection(client, make_case):
+    cid, _ = filtered_scene(client, make_case)
+    full = graph(client, cid)
+    window = dict(start="2026-03-04 08:00:00", end="2026-03-04 09:00:00", include_undated=False)
+    frame = projection(client, cid, **window)
+    assert full["transaction_count"] == 3
+    assert frame["summary"]["transactions"] == dict(cnt=2, total="120.00", amount_totals=cny("120.00"))
+    body = snapshot(client, cid, full, window, scope="visible", visible_accounts=["SYN-A", "SYN-B"],
+                    visible_edges=[{"source": "SYN-A", "target": "SYN-B"}])
+    body["view"].update(statistics_policy="selected-transactions-v1", source_funds_scope="time_window_selection",
+                        transaction_count=2, source_funds=frame["funds"], relation_filter={"currency": "CNY", "min": "50.00"})
+    for extra in ({}, {"membership_digest": full["membership_digest"]}):
+        html = publish(client, {**body, **extra}).raise_for_status().text
+        assert "时间窗内追踪选择 2 笔，所选原观察 2 条" in view_scope(html)
+        assert "2 / 4 个账户 · 1 / 3 条关系" in view_scope(html)
+        [edge] = models_handed_to_g6(html)["edges"]
+        assert (edge["data"]["cnt"], edge["data"]["total"]) == (1, "100.00")
+        for wrong in (1, 3):
+            stale = dict(body, **extra, view=dict(body["view"], transaction_count=wrong))
+            assert publish(client, stale).status_code == 409
+    # Older filtered snapshots repeated their local counts in both fields.
+    local = dict(body, view=dict(body["view"], total_nodes=2, total_edges=1))
+    assert publish(client, local).status_code == 409
+    local["membership_digest"] = full["membership_digest"]
+    rebuilt = publish(client, local).raise_for_status().text
+    assert "2 / 4 个账户 · 1 / 3 条关系" in view_scope(rebuilt)
+
+
+def test_window_uses_the_timeline_even_with_an_unlinked_withdrawal(client, make_case):
+    from test_counterparty_terminals import imported, statement, track_all
+    from test_proven_destinations import A, B
+
+    cid = make_case()
+    imported(client, cid, statement(
+        ("2026-05-19 09:00:00", A, "甲", B, "乙", "出", "100.00", "CNY", "转账"),
+        ("2026-05-19 09:15:00", A, "甲", "", "", "出", "10.00", "CNY", "ATM取现")))
+    track_all(client, cid)
+    full = graph(client, cid)
+    window = dict(end="2026-05-19T09:30:00", include_undated=False)
+    frame = projection(client, cid, **window)
+    assert full["transaction_count"] == 2 and frame["summary"]["transactions"]["total"] == "100.00"
+    body = raw_graph_snapshot(cid, frame)
+    body["view"].update(scope="visible", mode="filtered", time_window=window, transaction_count=1,
+                        statistics_policy="selected-transactions-v1", source_funds_scope="time_window_selection",
+                        source_funds=frame["funds"])
+    assert "时间窗内追踪选择 1 笔" in view_scope(publish(client, body).raise_for_status().text)
+    body["view"].update(transaction_count=2, source_funds=full["funds"])
+    assert publish(client, body).status_code == 409
+
+
+def test_image_denominators_follow_the_canvas_even_when_the_visible_ids_do_not_change(client, make_case):
+    cid, ids = filtered_scene(client, make_case)
+    outside = dict(case_id=cid, canvas_id=0, flow_ids=[ids["SYN-025"]])
+    client.request("DELETE", "/api/track", json=outside).raise_for_status()
+    old = graph(client, cid)
+    client.post("/api/track", json=outside).raise_for_status()
+    full = graph(client, cid)
+    assert full["analysis_revision"] == old["analysis_revision"] and full["membership_digest"] != old["membership_digest"]
+    caption = ("FundsTrace · 当前筛选视图 2/4 个账户 · 1/3 条关系 · 导出全部标签\n"
+               "关系筛选：CNY · 50.00 — 不限上界；金额范围相交的关系保留待核；追踪数据未删除\n"
+               "金额→线宽：CNY — — — · sqrt · 全追踪图统一比例 1.5–7；未确定金额不映射线宽")
+    image = dict(case_id=cid, canvas_id=0, flow_ids=[ids["SYN-100"]], image=image_url(synthetic_image()),
+                 description=caption, expected_revision=full["analysis_revision"])
+    for ext in ("png", "pdf"):
+        result = publish(client, image, ext).raise_for_status()
+        if ext == "png":
+            with Image.open(io.BytesIO(result.content)) as png:
+                assert png.info["Description"] == caption
+        else:
+            assert read_pdf_info(result.content)["Subject"] == caption
+        for wrong in (caption.replace("2/4", "2/3"), caption.replace("1/3", "1/2"),
+                      caption.replace("— — —", "20.00 — 100.00")):
+            assert publish(client, dict(image, description=wrong), ext).status_code == 409
+        assert publish(client, dict(image, description="SYN 普通图"), ext).status_code == 200
+    client.request("DELETE", "/api/track", json=outside).raise_for_status()
+    for ext in ("png", "pdf"):
+        assert publish(client, image, ext).status_code == 409
+        assert publish(client, dict(image, description=caption.splitlines()[0]), ext).status_code == 409
+
+
+@pytest.mark.usefixtures("former_amount_sign_reading")
+def test_filtered_window_keeps_the_source_posting_on_the_visible_payment(client, make_case):
+    from test_export_integrity import imported
+    from test_source_ledger import imported as ledger
+    from test_time_playback_date_only import HEADERS
+
+    cid, _, _ = ledger(client, make_case)
+    imported(client, cid, HEADERS, [["2037-02-03 09:10:00", "SYN-MORE", "SYN-E", "SYN-F", "1.00", "CNY"]])
+    rows = client.get("/api/flows", params={"case_id": cid}).raise_for_status().json()["rows"]
+    ids = {r["amount"]: int(r["id"]) for r in rows}
+    selected = [ids["10.00"], ids["-5.00"]]
+    client.post("/api/track", json=dict(case_id=cid, flow_ids=selected + [ids["1.00"]])).raise_for_status()
+    full = graph(client, cid)
+    window = dict(end="2037-02-04", include_undated=False)
+    frame = projection(client, cid, **window)
+    [payment] = [e for e in frame["edges"] if e["total"] == "10.00"]
+    assert list(map(int, payment["ids"])) == [ids["10.00"]]
+    pair = {key: payment[key] for key in ("source", "target")}
+    body = snapshot(client, cid, full, window, scope="visible", visible_accounts=list(pair.values()), visible_edges=[pair])
+    assert set(body["edges"][0]["ids"]) == set(selected)
+    caption = ("FundsTrace · 当前筛选视图 2/4 个账户 · 1/2 条关系 · 导出全部标签\n"
+               "关系筛选：CNY · 5.00 — 不限上界；金额范围相交的关系保留待核；追踪数据未删除")
+    image = dict(case_id=cid, canvas_id=0, flow_ids=selected, image=image_url(synthetic_image()),
+                 time_window=window, description=caption, expected_revision=full["analysis_revision"],
+                 membership_digest=full["membership_digest"])
+    for ext in ("png", "pdf"):
+        assert publish(client, image, ext).status_code == 200
+        assert publish(client, dict(image, flow_ids=payment["ids"]), ext).status_code == 409
 
 
 def test_removing_an_undrawn_payment_invalidates_the_frame_but_not_ordinary_exports(client, make_case, tmp_path):
@@ -53,6 +170,13 @@ def test_removing_an_undrawn_payment_invalidates_the_frame_but_not_ordinary_expo
 
     before, old = capture()
     read_current(before, old, "2 笔 · ¥30.00")
+    # The official renderer sends the structured frame and the caption together.
+    # A current digest cannot vouch for a different count in the file itself.
+    for ext in ("png", "pdf"):
+        image = dict(old[ext], membership_digest=before, time_window=old["html"]["view"]["time_window"])
+        assert publish(client, image, ext).status_code == 200
+        image["description"] = image["description"].replace("确定 1 笔", "确定 3 笔")
+        assert publish(client, image, ext).status_code == 409
     client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0,
                                                  "flow_ids": [ids["SYN-DAY-2"]]}).raise_for_status()
     after, current = capture()
@@ -179,6 +303,8 @@ def test_compat_exports_cannot_lose_a_new_match_at_constant_count_and_amount(cli
         assert publish(client, body, ext).status_code == 409
     # A current binding still permits hiding a matching account in the live view.
     assert publish(client, dict(html, membership_digest=current["membership_digest"])).status_code == 200
+    for ext in ("png", "pdf"):
+        assert publish(client, dict(img, membership_digest=current["membership_digest"]), ext).status_code == 200
     assert publish(client, raw_graph_snapshot(cid, current)).status_code == 200
     select("POST", (40,))
     assert publish(client, raw_graph_snapshot(cid, current)).status_code == 409
@@ -232,6 +358,23 @@ def test_width_legend_depends_on_undrawn_confirmed_members(client, make_case, da
     old = capture("25.00")
     for ext, body in old.items():
         publish(client, body, ext).raise_for_status()
+    # Only the 100.00 payment (two originals) is in this window. Neither
+    # the count of originals nor the 25.00 full-canvas minimum applies.
+    window = dict(end="2026-01-01 10:01:30", include_undated=False)
+    frame = projection(client, cid, **window)
+    assert frame["transaction_count"] == 1 and frame["funds"]["observation_count"] == 2
+    timed = raw_graph_snapshot(cid, frame)
+    timed["view"].update(scope="visible", mode="filtered", total_nodes=4, total_edges=3, time_window=window,
+                         source_funds_scope="time_window_selection", transaction_count=1,
+                         amount_width=dict(old["html"]["view"]["amount_width"], min_amount="100.00"))
+    assert "当前时间窗口内全图统一比例" in publish(client, timed).raise_for_status().text
+    timed["view"]["amount_width"]["min_amount"] = "25.00"
+    assert publish(client, timed).status_code == 409
+    for ext in ("png", "pdf"):
+        stale = old[ext]["description"].replace("全追踪图", "当前时间窗口内全追踪图")
+        image = dict(old[ext], time_window=window, description=stale.replace("25.00", "100.00"))
+        assert publish(client, image, ext).status_code == 200
+        assert publish(client, dict(image, description=stale), ext).status_code == 409
     select("DELETE", {25, 40})
     select("POST", {20, 45})
     for ext, body in capture("20.00").items():
