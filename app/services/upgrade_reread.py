@@ -1523,6 +1523,8 @@ def reread_case(case_id):
                 summary = _diff()
                 if not _changed(summary):
                     raise _Unchanged(_labels(), _identity_cells_read(directory))
+                for old, new_id, *_ in prepared:
+                    imports.retire_replacement_grants(case_id, old["import_id"], old["batch_id"], new_id)
                 summary.pop("_read")
                 _carry_over(case_id)
                 mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
@@ -1953,7 +1955,7 @@ def review_preview_sync(cancelled, case_id, source_id):
     with db._lock:
         _require_case(case_id)
         listed = {item["source_id"] for item in _still_to_review(case_id, _row(case_id) or {})}
-        rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
+        rows = db.q_raw("""select s.*,o.batch_id active_batch_id from import_sessions s join import_source_operations o
             on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=? and s.import_id=?""",
                         [case_id, source_id])
     if source_id not in listed or not rows:
@@ -1961,7 +1963,8 @@ def review_preview_sync(cancelled, case_id, source_id):
     old = rows[0]
     with imports._source(old, snapshot=True) as stream:
         preview = imports._upload_sync(cancelled, str(case_id), stream, old["filename"], "v1",
-                                       replacing=frozenset({source_id}), review_of=source_id)
+                                       replacing=frozenset({source_id}), review_of=source_id,
+                                       review_binding=imports.replacement_binding(old))
     try:
         preview = imports.apply_preview_rules(preview)
     except BaseException:

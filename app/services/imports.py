@@ -76,6 +76,7 @@ UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 # its write withdraws that registration in the same transaction.
 REREAD_REPLACES_KEY = "_reread_replaces"
 _REPLACEMENT_BINDING = "_replacement_binding"
+_REPLACED_BY = "_replaced_by"
 # Private revocation target for unversioned commits. Never a column grant.
 _ACCEPTED_REVISION = "_accepted_preview_revision"
 # The code that froze a commit request, and when: a redo runs that request only
@@ -4047,6 +4048,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                      import_id, OWNER_TOKEN]).fetchone()
             if saved != (import_id,):
                 raise import_validation.IntegrityError("Import session changed before its receipt was saved")
+            if replaced:
+                retire_replacement_grants(session["case_id"], replaced, batch_id, import_id)
         # The data commit has returned. If the report below fails, a later
         # request of this process publishes it once this thread has exited.
         if not getattr(db._transaction_state, "depth", 0):
@@ -4677,8 +4680,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     accepted = _accepted_revision(stored)
                 if accepted:
                     request[_ACCEPTED_REVISION] = accepted
-            if stored.get(REREAD_REPLACES_KEY) and _REPLACEMENT_BINDING not in stored:
-                # Older open previews did not persist the original batch.
+            if stored.get(REREAD_REPLACES_KEY) and "instance" not in stored.get(_REPLACEMENT_BINDING, {}):
+                # Bind an eligible older preview to this activation on acceptance.
                 require_replacement(session, stored, bind=True)
             for key in (REREAD_REPLACES_KEY, _REPLACEMENT_BINDING, UPGRADE_REREAD_KEY):
                 if key in stored:
@@ -4869,9 +4872,33 @@ def _accepted_revision(request):
     return request.get(COMMITTED_REVISION) or request.get(_ACCEPTED_REVISION)
 
 
+def retire_replacement_grants(case_id, source_id, batch_id, successor_id):
+    """In the replacement transaction, end this activation of the original.
+
+    Sessions survive a P5 revert. The successor identifies a break in
+    continuity even when the restored receipt, revision and bytes are identical.
+    Leave the receipt, the winning request and unrelated previews untouched.
+    """
+    rows = db.q_raw("""select s.request_json from import_sessions s
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id
+        join import_source_operations n on n.case_id=s.case_id and n.source_id=?
+        where s.case_id=? and s.import_id=? and s.stage='done' and o.batch_id=? and not o.active and n.active
+          and json_extract_string(s.result_json,'$.batch_id')=cast(o.batch_id as varchar)
+          and json_extract_string(s.result_json,'$.source_id')=s.import_id""",
+        [successor_id, case_id, source_id, batch_id])
+    if not rows:
+        raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+    request = json.loads(rows[0]["request_json"] or "{}")
+    request[_REPLACED_BY] = successor_id
+    db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+         [_json(request), case_id, source_id])
+
+
 def replacement_binding(original):
-    revision = _accepted_revision(json.loads(original["request_json"] or "{}"))
+    request = json.loads(original["request_json"] or "{}")
+    revision = _accepted_revision(request)
     return {"case_id": original["case_id"], "source_id": original["import_id"],
+            "instance": request.get(_REPLACED_BY, original["import_id"]),
             "batch_id": original["active_batch_id"], "revision": revision,
             "revoked": bool(revision and original["revoked_revision"] == revision)}
 
@@ -4880,12 +4907,24 @@ class _ProbeReadError(ServiceError):
     """Only the redo's temporary copy failed verification."""
 
 
-def require_replacement(session, request, *, bind=False, repreview=False):
-    """Return only the original's still active, receipted batch. Even
-    hard-linked uploads can become independent through a path replacement."""
-    replaced = request.get(REREAD_REPLACES_KEY)
-    if not replaced:
-        return None
+def _legacy_replacement_retired(session, request, actual):
+    # Older previews did not record the activation. Use the original copy's
+    # creation (never the later acceptance, retry or probe) and a completed,
+    # reverted P5 receipt for this very source. Cleanup changes updated_at
+    # but leaves the 30-day deadline set when the receipt was written.
+    copy_id = request.get(_REDO_PROBE_OF) or session["import_id"]
+    return actual["instance"] != actual["source_id"] or bool(db.q_raw(f"""
+        select 1 from import_sessions n join import_sessions u on u.case_id=n.case_id
+        where n.case_id=? and n.import_id=? and u.stage='done' and u.result_json is not null
+          and json_extract_string(u.request_json,'$.{UPGRADE_REREAD_KEY}')=?
+          and json_extract_string(u.request_json,'$.{UPGRADE_REVERTED_KEY}')='true'
+          and n.created_at <= case when u.source_state='cleaned' then u.expires_at - interval '30 days'
+                                   else u.updated_at end limit 1""",
+        [actual["case_id"], copy_id, actual["source_id"]]))
+
+
+def _replacement_registration(session, request):
+    replaced = request[REREAD_REPLACES_KEY]
     try:
         original = _registered_original(session["case_id"], replaced)
     except ServiceError:
@@ -4895,10 +4934,28 @@ def require_replacement(session, request, *, bind=False, repreview=False):
         raise ServiceError(409, "reread_source_changed", "原批次已变化，请重新打开导入记录核对")
     actual = replacement_binding(original)
     expected = request.get(_REPLACEMENT_BINDING)
-    # A retired preview remains inspectable. Only a new user preview can
-    # bind it again. The original case, batch and revision never float.
+    # A replacement belongs to one activation, including during a retry.
+    # Restoring the historical registration does not restore that activation.
     if expected and any(expected[key] != actual[key] for key in ("case_id", "source_id", "batch_id", "revision")):
         raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+    if expected and "instance" in expected:
+        retired = expected["instance"] != actual["instance"]
+    elif session.get("stage") or _REDO_PROBE_OF in request:
+        retired = _legacy_replacement_retired(session, request, actual)
+    else:
+        retired = False  # first registration of an independent user preview
+    if retired:
+        raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
+    return original, actual
+
+
+def require_replacement(session, request, *, bind=False, repreview=False):
+    """Return only the original's still active, receipted batch. Even
+    hard-linked uploads can become independent through a path replacement."""
+    if not request.get(REREAD_REPLACES_KEY):
+        return None
+    original, actual = _replacement_registration(session, request)
+    expected = request.get(_REPLACEMENT_BINDING)
     _source(original)
     try:
         _source(session)
@@ -5923,6 +5980,14 @@ def recover_interrupted():
             if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or request.get(UPGRADE_REREAD_KEY)
                     or not row["case_exists"]):
                 continue
+            if request.get(REREAD_REPLACES_KEY):
+                # The probe must not rebind a frozen request to a restored batch.
+                try:
+                    _replacement_registration(row, request)
+                except ServiceError as error:
+                    _leave_interrupted(row["import_id"], error.code)
+                    unavailable += 1
+                    continue
             if issue := _source_availability_issue(row):
                 if code := _replacement_read_error(request, issue):
                     _leave_interrupted(row["import_id"], code)
