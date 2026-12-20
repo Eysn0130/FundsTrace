@@ -50,7 +50,8 @@ def test_balance_mapping_keeps_values_but_only_book_balances_prove_pairs(client,
         r.serial: f"{r.balance:.2f}" for r in cell.rows if r.side in ("payer", "payee")}
 
 
-def test_cold_open_rechecks_a_v33_fold_carried_by_an_available_balance(client, database, make_case):
+@pytest.mark.parametrize("previous", ["ledger-mirror-pairs-v33", "ledger-mirror-pairs-v34"])
+def test_cold_open_rechecks_an_old_fold_carried_by_an_available_balance(client, database, make_case, previous):
     cid = make_case()
     cell = _cell(54, TWO, extra=GAP_BEFORE)
     for name, blob in _render([cell]).items():
@@ -71,13 +72,13 @@ def test_cold_open_rechecks_a_v33_fold_carried_by_an_available_balance(client, d
         database.x("""insert into mirror_pairs (case_id, flow_id, kept_id, peer_id, rule)
                       values (?,?,?,?,'closed_side'), (?,?,?,?,'closed_side')""",
                    [cid, payer, payer, payee, cid, payee, payer, payer])
-    database.x("update mirror_state set policy='ledger-mirror-pairs-v33' where case_id=?", [cid])
+    database.x("update mirror_state set policy=? where case_id=?", [previous, cid])
     assert counted(client, cid) == (10, [{"currency": "CNY", "amount": "608.00"}], 2)
     _reopen(database)
     assert counted(client, cid) == (12, [{"currency": "CNY", "amount": "1208.00"}], 0)
     _check_pairs(peers(client, cid), cell, False)
     assert database.q("select policy from mirror_state where case_id=?", [cid]) == [
-        {"policy": "ledger-mirror-pairs-v34"}]
+        {"policy": "ledger-mirror-pairs-v35"}]
 
 
 def test_net_zero_gap_in_open_book_needs_every_intervening_movement(client, database, make_case):

@@ -5,7 +5,6 @@ from itertools import groupby
 import operator
 
 from . import db, event_resolution, principal_ledger, time_precision, transaction_time
-import json
 import re
 
 MAX_NEIGHBORS = 4096
@@ -661,82 +660,31 @@ def _keeps_ledger(case_id, account):
     return bool(db.q_raw("select 1 from flows where case_id=? and self_account=? limit 1", [case_id, account]))
 
 
-def journal_movements(case_id, *, batch_id=None):
-    """Active gaps for proof, or the changed batch (including withdrawals) for invalidation."""
-    from . import balance_chain
-    scope = "o.active is distinct from false" if batch_id is None else "o.batch_id=?"
-    with db.raw_rows(f"""select r.reason_code,json_extract_string(r.details_json,'$.source_ledger_evidence') evidence,
-                json_extract_string(r.details_json,'$.balance_chain_row') facts,
-                json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,
-                json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited
-            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
-            where r.case_id=? and r.disposition in ('unresolved','review') and {scope}""",
-            [case_id] if batch_id is None else [case_id, batch_id]) as records:
-        for record in records:
-            evidence = json.loads(record["evidence"] or "{}")
-            raw = evidence.get("row") or {}
-            issues = {record["reason_code"], *evidence.get("issues", ())}
-            key, entry = balance_chain.pending_entry(record["facts"])
-            if raw.get("self_account"):
-                key = (balance_chain.account_key(raw["self_account"]), raw.get("currency") or "")
-            if key and "invalid_currency" in issues:
-                key = (key[0], "")
-            endpoints = {raw.get("payer_account"), raw.get("payee_account"),
-                         (evidence.get("counterparty") or {}).get("account")} - {"", None}
-            value = raw.get("amount")
-            if value is None and entry.movements:
-                value = entry.movements[0]
-            yield key, endpoints, raw, issues, value, record
-
-
-def _journal_clock(raw, issues, record):
-    """Keep a rival's amount and time on the same physical row, even without a posted direction."""
-    if "conflicting_time" in issues:
-        return None, False
-    if raw:
-        return transaction_time.clock(raw), raw.get("trade_time_utc") is not None
-    if not record["time_evidence_limited"]:
-        from .table_import import _time
-        clocks = {(item.get("wall_clock"), item.get("utc"))
-                  for item in json.loads(record["time_evidence"] or "{}").get("values", ())
-                  if item["role"] in {"transaction", "unspecified"}}
-        if len(clocks) == 1:
-            wall, utc = clocks.pop()
-            return transaction_time.clock({"trade_time_utc": utc, "trade_time": _time(wall) if wall else None}), bool(utc)
-    return None, False
-
-
 def _unposted_competes(case_id, account, anchor, step, limits, amount):
-    """Any movement within the step, but only a rival amount in the wider uniqueness window."""
-    from . import balance_chain, mirror_pairs
+    """Check intervening movements and rivals in one pass over the same physical rows as mirror proofs."""
+    from . import balance_chain, mirror_unposted
+
     own = anchor.get("raw_self_account") if anchor.get("self_account") == account else None
     own = own or account
     digest = balance_chain.account_key(own)
     currency, zoned = anchor["currency"], anchor.get("trade_time_utc") is not None
-    overlaps = mirror_pairs._unresolved_movements(case_id)
-    if overlaps(own, currency, zoned, *(step if amount is not None else limits)):
-        return True
-    # The shared index is keyed by the reporting book only, without an
-    # amount. Also check the opposite endpoint and exact reverse rivals.
-    for key, endpoints, raw, issues, value, record in journal_movements(case_id):
+    for key, endpoints, raw, issues, value, record in mirror_unposted.journal_movements(case_id):
         if key and key[1] not in (currency, ""):
             continue
         local = key and key[0] == digest
         if not local and not endpoints.intersection((own, account)):
             continue
-        rival = amount is None or "conflicting_amount" in issues or value is None or abs(Decimal(value)) == amount
-        if local and (amount is None or not rival):
-            continue
-        stamp, utc = _journal_clock(raw, issues, record)
-        if stamp is None:
-            return True
-        low, high = limits if rival else step
+        utc, first, last = mirror_unposted.reach(raw, issues, record)
+        span = _on_basis(first, last, utc, zoned)
         if not local:
-            low, high = _shift(low, -_SKEW), _shift(high, _SKEW)
-        minute = not stamp.second and not stamp.microsecond and not time_precision.writes_seconds(record, stamp=stamp)
-        span = _written_span(stamp, not utc and stamp.time() == time.min, minute)
-        if _overlap(_on_basis(*span, utc, zoned), (low, high)):
+            span = _shift(span[0], -_SKEW), _shift(span[1], _SKEW)
+        # Any intervening movement breaks the proof, even a different
+        # amount. In the wider reverse window only a possible rival does.
+        if _overlap(span, step):
             return True
+        if (amount is None or "conflicting_amount" in issues or value is None or Decimal(value).copy_abs() == amount):
+            if _overlap(span, limits):
+                return True
     return False
 
 

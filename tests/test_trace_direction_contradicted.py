@@ -74,7 +74,7 @@ _BOOK = [("09:00:00", E, "出", "1.00", "101.00"), ("09:01:00", B, "进", "50.00
 
 
 @pytest.mark.parametrize("direction", ["target", "source"])
-@pytest.mark.parametrize("previous", ["trace-window-v12", "trace-window-v15"])
+@pytest.mark.parametrize("previous", ["trace-window-v12", "trace-window-v15", "trace-window-v16"])
 def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_case, database, direction, previous):
     cid = make_case("SYN reverse balance")
     imported(client, cid, _book(*_BOOK), "a.csv")
@@ -91,7 +91,7 @@ def test_import_trace_and_reopen_do_not_promote_a_reversed_match(client, make_ca
     value = graph(client, cid)
     assert not value["trace_stale"] and value["tracked_ids"] == [int(anchor)]
     assert value["trace_pending"] == [{"anchor_id": anchor, "direction": direction, "reason": "direction_contradicted"}]
-    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v16"}]
+    assert database.q("select policy from trace_status where case_id=?", [cid]) == [{"policy": "trace-window-v17"}]
     review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": True})
     assert review.json()["review"]["trace_steps"] == [{"direction": direction, **detail["decision"]}]
 

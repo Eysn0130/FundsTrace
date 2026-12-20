@@ -34,7 +34,8 @@ BATCH_STEP_LIMIT = 10
 # v14: a closed ledger can establish retention up to (but not including) the next debit.
 # v15: a single book printed in separate blocks can supply a verified time chain.
 # v16: recheck the original posting, mirror changes and both orientations of a printed book.
-TRACE_POLICY = "trace-window-v16"
+# v17: unposted rivals, all feasible orders, and the actual traced ledger of a mirrored entry.
+TRACE_POLICY = "trace-window-v17"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -1183,8 +1184,10 @@ def _journal_changes(case_id, batch_id):
     # Read this batch even on withdrawal. An unresolved posting may have
     # only a raw ledger digest and no flow at all. Its active state is
     # checked by the decision, never inferred from the batch's posted rows.
+    from app import mirror_unposted
+
     scopes = set()
-    for key, endpoints, *_ in ledger_navigation.journal_movements(case_id, batch_id=batch_id):
+    for key, endpoints, *_ in mirror_unposted.journal_movements(case_id, batch_id=batch_id):
         accounts.update(endpoints)
         if key:
             scopes.add(key)
