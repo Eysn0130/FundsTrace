@@ -198,3 +198,47 @@ def test_reverse_grades_the_payers_posting_from_either_side(client, make_case):
         assert trace(client, cid, anchor, "source")["picked_ids"] == [credit]
         proof = _step(client, cid, anchor)["proof"]
         assert (proof["score"], proof["certain"], proof["chain"]) == (100, "100.03", "time")
+
+
+@pytest.mark.parametrize("direction", ["target", "source"])
+@pytest.mark.parametrize("currency,competes", [("CNY", True), ("USD", False)])
+def test_unoriented_rival_without_any_balance_field(client, make_case, database, direction, currency, competes):
+    cid = make_case()
+    credit, debit = _matched(client, cid)
+    anchor, chosen = (credit, debit) if direction == "target" else (debit, credit)
+    assert trace(client, cid, anchor, direction)["picked_ids"] == [chosen]
+    proof = _step(client, cid, anchor)
+    gap = _gap("09:21:00", "未释义", currency=currency)
+    separate = _gap("13:02:00", "借", owner=E, peer=B, amount="7.00")
+    select = [i for i, name in enumerate(HEAD) if name != "余额"]
+    batch = register(client, cid, book("supplement.csv", [[row[i] for i in select] for row in (gap, separate)],
+                                       head=[HEAD[i] for i in select]))
+    assert batch["rows"][2]["reason_code"] == "invalid_direction" and not batch["rows"][2]["flow_id"]
+    for cold in (False, True):
+        if cold:
+            _reopen(database)
+        step = _step(client, cid, anchor)
+        if competes:
+            assert step == {"direction": direction, "status": "pending", "rule": "order_unknown"}
+            assert graph(client, cid)["tracked_ids"] == [int(anchor)]
+        else:
+            assert step == proof and not graph(client, cid)["trace_pending"]
+    assert withdraw(client, cid, batch) == 200
+    assert _step(client, cid, anchor) == proof
+
+
+def test_mirror_keeps_the_joint_ten_yuan_opening_interval(client, make_case, database):
+    cid = make_case()
+    # Either the existing 10 yuan or the new deposit may pay part of the 50.03.
+    peer, own = _mirrors(client, cid, [
+        ("08:00:00", E, "进", "10.00", "10.00"), ("09:00:00", B, "进", "100.03", "110.03"),
+        ("10:00:00", C, "出", "20.01", "90.02"), ("11:00:00", D, "出", "30.02", "60.00")])
+    for anchor in (own, peer):
+        assert not trace(client, cid, anchor, x=1)["picked_ids"]
+    _reopen(database)
+    for anchor in (own, peer):
+        step = _step(client, cid, anchor)
+        assert step["status"] == "pending" and step["conditional_range"]
+        proof = step["proof"]
+        assert (proof["lower"], proof["upper"]) == ("40.03", "50.03")
+        assert proof["score"] < 100 and tracing.route_receipt(cid, 0, anchor) is None
