@@ -4747,6 +4747,10 @@ def replacement_binding(original):
             "revoked": bool(revision and original["revoked_revision"] == revision)}
 
 
+class _ProbeReadError(ServiceError):
+    """Only the redo's temporary copy failed verification."""
+
+
 def require_replacement(session, request, *, bind=False, repreview=False):
     """Return only the original's still active, receipted batch. Even
     hard-linked uploads can become independent through a path replacement."""
@@ -4767,7 +4771,14 @@ def require_replacement(session, request, *, bind=False, repreview=False):
     if expected and any(expected[key] != actual[key] for key in ("case_id", "source_id", "batch_id", "revision")):
         raise ServiceError(409, "reread_source_changed", _errors["reread_source_changed"])
     _source(original)
-    _source(session)
+    try:
+        _source(session)
+    except ServiceError as error:
+        # The original above and the accepted upload after takeover are
+        # still authoritative. Only the probe itself carries this marker.
+        if _REDO_PROBE_OF in request:
+            raise _ProbeReadError(error.status, error.code, error.message) from error
+        raise
     retired = session.get("revoked_revision")
     stage = session.get("stage")
     preview = (request.get(import_ready_evidence._KEY) or {}).get("revision")
@@ -5824,11 +5835,12 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                     extra[key] = frozen[key]
             _commit(str(case_id), import_id, body, surface, start=False, extra=extra)
         return True
-    except (_NotRedone, ServiceError, ValueError) as error:
-        if isinstance(error, ServiceError):
-            code = _replacement_read_error(frozen, error.code)
-            if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
-                return _leave_interrupted(import_id, code or error.code)
+    except (_NotRedone, _ProbeReadError, ValueError):
+        return _leave_interrupted(import_id)
+    except ServiceError as error:
+        code = _replacement_read_error(frozen, error.code)
+        if code or error.code in ("ready_evidence_unavailable", "reread_source_changed"):
+            return _leave_interrupted(import_id, code or error.code)
         return _leave_interrupted(import_id)
     finally:
         if fresh is not None:

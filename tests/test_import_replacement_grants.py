@@ -386,6 +386,10 @@ def test_pre_binding_recovery_never_acquires_the_probes_column_grant(
 @pytest.mark.parametrize("stage,target,fault", [
     ("startup", "copy", "source_missing"),
     ("parsing", "copy", "source_changed"),
+    ("probe", "probe", "source_missing"),
+    ("probe", "original", "source_missing"),
+    ("probe", "probe", "source_changed"),
+    ("probe", "probe", "source_unreadable"),
     ("ready", "copy", "source_changed"),
     ("ready", "copy", "source_missing"),
     ("ready", "original", "source_changed"),
@@ -422,8 +426,16 @@ def test_recovery_keeps_the_accepted_replacement_across_probe_rollback(
         return real_open(file, *args, **kwargs)
 
     def at_check(session, request, **kwargs):
-        if session["import_id"] != iid or session.get("stage") != stage or observed:
+        nonlocal path
+        if stage == "probe":
+            matches = request.get(imports._REDO_PROBE_OF) == iid
+        else:
+            matches = session["import_id"] == iid and session.get("stage") == stage
+        if not matches or observed:
             return check(session, request, **kwargs)
+        if target == "probe":
+            assert session["import_id"] not in (iid, old["import_id"])
+            path = imports._path(session["import_id"], ".csv")
         with monkeypatch.context() as patch:
             if fault == "source_missing":
                 path.unlink()
@@ -448,20 +460,28 @@ def test_recovery_keeps_the_accepted_replacement_across_probe_rollback(
             assert observed == [fault]
     # Restore before even the first GET: polling a missing file would
     # otherwise make a second observation and mask a lost revocation.
-    temporary = fault == "source_unreadable"
-    if not temporary:
+    retryable = target == "probe" or fault == "source_unreadable"
+    if not retryable:
         change(path, COMPLETE)
-    [saved] = database.q_raw("select revoked_revision from import_sessions where import_id=?", [iid])
-    assert saved["revoked_revision"] == (None if temporary else revision)
+    [saved] = database.q_raw("select revoked_revision, error_code from import_sessions where import_id=?", [iid])
+    assert saved["revoked_revision"] == (None if retryable else revision)
+    if target == "probe":
+        assert not path.exists()
+        assert not database.q_raw("select 1 from import_sessions where case_id=? and revoked_revision is not null", [case])
+        expected, hint = "import_interrupted", "确认后重试"
+    elif retryable:
+        expected, hint = "source_unreadable", "稍后重试"
+    else:
+        expected, hint = "ready_evidence_unavailable", "重新核对"
     job = client.get(url).raise_for_status().json()
     [record] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": iid}).json()["items"]
-    expected = "source_unreadable" if temporary else "ready_evidence_unavailable"
     assert job["stage"] == "error" and job["recoverable"]
     assert record["attempt"] == (2 if stage == "importing" else 1)
-    assert job["error_code"] == record["error_code"] == expected
-    assert ("稍后重试" if temporary else "重新核对") in job["error"]
+    assert saved["error_code"] == job["error_code"] == record["error_code"] == expected
+    assert hint in job["error"]
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
     assert_registration(client, database, case, old, receipt)
-    if temporary:
+    if retryable:
         assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
     else:
         assert client.post(url + "/commit", json=body).status_code == 409
