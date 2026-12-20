@@ -327,3 +327,102 @@ def test_canvas_closed_during_a_page_does_not_return_the_old_result(books, clien
     monkeypatch.setattr(case_database_drill.Drill, "read", close_after_read)
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         tools[review.DRILL_TOOL].run({"handle": group})
+
+
+def _financial_tools(client, cid, name, text):
+    from test_cross_source_support import register
+
+    source = register(client, cid, (name, text.encode()))
+    ids = [item["flow_id"] for item in source["rows"].values() if item["flow_id"]]
+    tools = _tools({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid), "record_ids": ids})
+    _ask(tools, "schema")
+    return tools
+
+
+def _originals(tools, amount):
+    summary = _ask(tools, "summary", sql=f"select flow_no from ledger_rows where amount={amount}", by="currency")
+    group, = _lines(summary)
+    details = _lines(_ask(tools, "drill", handle=group.split()[0]))
+    result = {}
+    for line in details:
+        original = json.loads(_ask(tools, "drill", handle=line.split()[0]))
+        result[original["物理行"]] = original["列号、原表头、原值"]
+    return result
+
+
+def test_registered_split_clock(client, make_case):
+    from test_proven_destinations import A, B, C
+
+    cid = make_case()
+    tools = _financial_tools(client, cid, "clock-only.csv",
+        "交易日期(YYYYMMDD),交易时分秒(HHMMSS),本方账号,对方账号,收付标志,交易金额,交易币种\n"
+        f",20260102,{A},{B},出,12.00,CNY\n"
+        f"20260201,081500,{B},{C},出,3.00,CNY\n")
+    result = _ask(tools, "query", sql="""select src_row,disposition,reason_code,source_time,time_precision
+        from source_records order by src_row""")
+    originals = _originals(tools, "3.00")
+    assert _lines(result) == ["2 | unresolved | invalid_time | ∅ | ∅",
+                              "3 | imported | transaction_valid | 2026-02-01 08:15:00 | second"]
+    assert originals[3][:2] == [[1, "交易日期(YYYYMMDD)", "20260201"], [2, "交易时分秒(HHMMSS)", "081500"]]
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("columns, entries", [
+    ("amount,交易金额单位,income,expense,balance", ["123,分,1.23,0,9.87"]),
+    ("income,收入金额单位,expense,支出金额单位,balance,余额单位",
+     ["123,分,0,元,0.000987,万元", "0,元,12.3,角,987,分"]),
+])
+def test_original_units(client, make_case, columns, entries):
+    cid = make_case()
+    tools = _financial_tools(client, cid, "units.csv", "date,account,counterparty account," + columns + "\n"
+        + "".join(f"2026-01-0{i},SYN-A,SYN-B,{values}\n" for i, values in enumerate(entries, 1)))
+    ledger = _ask(tools, "query", sql="select amount,balance from ledger_rows order by flow_no")
+    assert _lines(ledger) == ["1.23 | 9.87"] * len(entries)
+    rows = _originals(tools, "1.23")
+    for row, values in enumerate(entries, 2):
+        expected = [[i, title, value] for i, (title, value) in
+                    enumerate(zip(columns.split(","), values.split(","), strict=True), 4)]
+        assert rows[row][1:] == expected
+    case_database.release(cid)
+
+
+def test_clock_precision_follows_each_registered_row(client, make_case):
+    cid = make_case()
+    tools = _financial_tools(client, cid, "precision.csv",
+        "date,交易时刻,time of day,payer_account,payee_account,amount\n"
+        "2026-01-01,12:34,,SYN-A,SYN-B,1.01\n"
+        "2026-01-02,12:34,12:34:00,SYN-A,SYN-B,1.02\n"
+        "2026-01-03,12:34:56.123456,,SYN-A,SYN-B,1.03\n"
+        "2026-01-04,00:00:00,,SYN-A,SYN-B,1.04\n"
+        "2026-01-05,,,SYN-A,SYN-B,1.05\n"
+        "2026-01-06,12:34,12:35,SYN-A,SYN-B,1.06\n")
+    clocks = _ask(tools, "query", sql="select source_time,time_precision from source_records order by src_row")
+    assert _lines(clocks) == ["2026-01-01 12:34:00 | minute", "2026-01-02 12:34:00 | second",
+                              "2026-01-03 12:34:56.123456 | fraction", "2026-01-04 00:00:00 | date_or_midnight",
+                              "2026-01-05 00:00:00 | date", "∅ | ∅"]
+    case_database.release(cid)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_incomplete_or_oversize_unit_never_reports_a_complete_read(client, make_case, monkeypatch, missing):
+    from app.services import trace_review
+
+    cid = make_case()
+    unit = "分" if missing else "分" + " " * review.CHAR_LIMIT
+    tools = _financial_tools(client, cid, "separate.csv",
+        "date,payer_account,payee_account,amount,金额单位\n"
+        f"2026-01-01,SYN-A,SYN-B,123,{unit}\n")
+    group, = _lines(_ask(tools, "summary", sql="select flow_no from ledger_rows where amount=1.23", by="currency"))
+    detail, = _lines(_ask(tools, "drill", handle=group.split()[0]))
+    if missing:
+        read = trace_review._original_cells
+
+        def without_last_cell(*args, **kwargs):
+            rows = read(*args, **kwargs)
+            rows[2] = rows[2][:-1]
+            return rows
+
+        monkeypatch.setattr(trace_review, "_original_cells", without_last_cell)
+    text, receipt = tools[review.DRILL_TOOL].run({"handle": detail.split()[0]})
+    assert "未查完" in text and receipt["numbers"] == {"refused": 1} and not receipt["cited"]
+    case_database.release(cid)
