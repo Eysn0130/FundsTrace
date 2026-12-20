@@ -155,7 +155,7 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
         # Keep every R4 field. A canvas-bound page now also identifies its
         # full selection, independently of the visible rows and pagination.
         canvas = {}
-        if canvas_id is not None or not ids:
+        if tracked or canvas_id is not None or not ids:
             selected = canvas_id or 0
             numbers = db.q_raw("select flow_id from tracked_flows where case_id=? and canvas_id=?",
                                [case_id, selected])
@@ -206,7 +206,8 @@ def test_full_public_dto_matches_frozen_r4_for_filters_and_deep_pages(client, da
     selections = [{}, {'ids': '1,2'}, {'ids': '2'}, {'ids': '4'},
                   {'min_amount': '0.00', 'max_amount': '0.00'}, {'kw': 'SYN-MISSING'},
                   {'tfrom': '2026-01-01T11:59:59Z', 'tto': '2026-01-01T12:00:01Z'},
-                  {'ids': '2', 'canvas_id': 7}, {'tracked': 1, 'canvas_id': 7}]
+                  {'ids': '2', 'canvas_id': 7}, {'tracked': 1, 'canvas_id': 7},
+                  {'ids': '2', 'tracked': 1}, {'ids': '2', 'tracked': 1, 'canvas_id': 0}]
     for selection in selections:
         for page in (1, 2, 99):
             params = {'case_id': cid, 'granularity': granularity, 'page': page, 'size': 3, **selection}
