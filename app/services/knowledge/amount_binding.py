@@ -135,14 +135,16 @@ WHEN = (r"(?:今天|今日|昨日|昨天|前天|前日|去年|[本上这](?:个?
 PAYMENT_MODIFIER = rf"(?:成功|实际|确认|完成|{EXTENT}|[在于]?{WHEN})"
 _CORRECTION = re.compile(r"原金额|更正前|更正后|更正(?:为|成)?")
 _RELATION = re.compile(
-    r"申请退款|退款申请|申请|登记|到账|入账|未支付|未付款|未付|支付|付款(?!人|方|单位)|已付|实付|尚欠|扣款"
-    rf"|退款(?!(?:是否|已经?)?{PAYMENT_MODIFIER}{{0,3}}[到入]账)|退回"
+    r"申请退款|退款申请|申请|登记|到账|入账|未支付|未付款|未付|支付预付款|支付|退还预付款|返还预付款|预付款"
+    r"|付款(?!人|方|单位)|已付|实付|尚欠|扣款"
+    rf"|退款(?!(?:是否|已经?)?{PAYMENT_MODIFIER}{{0,3}}[到入]账)|退回(?!的?设备)"
     r"|余额|手续费|本金|利息|保证金|约定金额|定金|总额"
     r"|转入|转出|开票|实际收款(?!人|方|单位|账户)|实收|收款(?!人|方|单位|账户)")
 _METADATA = re.compile(r"\s*(?:编号|编码|号码?|日期|时间|日)")
 _PREFIX = re.compile(rf"(?:({_CURRENCY})|金额|价款|合同款|{_RELATION.pattern}|{_CORRECTION.pattern})[\s:=为是约合计共了]*"
                      rf"(?:\(\s*(?:单位\s*[:=]?\s*)?([万亿]?)\s*({_UNIT})\s*\)[\s:=为是]*)?$", re.I)
 _ROLES = {"申请退款": "申请", "退款申请": "申请", "登记": "申请", "入账": "到账",
+          "返还预付款": "退还预付款",
           "付款": "支付", "已付": "支付", "实付": "支付", "退回": "退款",
           "未支付": "未付", "未付款": "未付", "实际收款": "实收"}
 
@@ -193,8 +195,9 @@ _NO_VALUE = re.compile(r"(?:未|没有|无法)(?:记载|注明|列明|确认|核
 
 # A payer and a recipient are different fields, regardless of word order.
 _NAME = r"[\u4e00-\u9fff]{1,24}?"
+_SIDE = r"[甲乙丙丁戊己庚辛壬癸]方?"
 _ENTITY = rf"(?:[甲乙丙丁戊己庚辛壬癸][方某]|{_NAME}(?:公司|银行|企业|单位))"
-_PAYMENT = r"(?:已经?|实际)?(?:支付|付款|转入|转出|收到|收款)"
+_PAYMENT = r"(?:已经?|实际)?(?:支付|(?<!预)付款|转入|转出|收到|收款|退还|返还)"
 _END_NAME = rf"(?=款项|金额|已|{_PAYMENT}|[\s，,。（(）)]|$)"
 _LABELLED = rf"(?:实际)?(?P<side>[收付])款(?:人|方|单位)\s*[:：为是]?\s*(?P<name>{_NAME}){_END_NAME}"
 _DESTINATION = rf"(?:付给|给|至|向)\s*(?P<to>{_NAME}){_END_NAME}"
@@ -210,6 +213,8 @@ _PARTY_CLAUSE = re.compile(rf"[ \t]*{_REFERENCE}(?:{_PARTY_FIELD}|支付给|由{
 
 def _party_field(part):
     """Keep party labels separate from the predicate of the payment they describe."""
+    if match := re.fullmatch(rf"\s*({_SIDE}|{_ENTITY})(?:是|为|系)(?:实际)?([收付]款(?:人|方|单位))\s*", part):
+        return match[2] + "：" + match[1]
     if not _PARTY_CLAUSE.match(part):
         return None
     field = re.sub(rf"^\s*{_REFERENCE}\s*(?:最终)?", "", part).strip()
@@ -229,6 +234,9 @@ def _parties(text, *, standalone=False):
                 continue
             named.add((item["side"], item["name"]))
         elif item["to"]:
+            if standalone and re.fullmatch(r"另一方的(?:财务)?行为", item["to"]):
+                # A definition ("返还给另一方的行为") names no recipient.
+                continue
             named.add(("收", item["to"]))
         elif item["via"]:
             first, second = item["first"], item["second"]
@@ -314,6 +322,10 @@ def _amounts(segment, has_owner, *, column_currency=None, column_scale=None):
         before = plain[max(start, number.start()-128):number.start()]
         after = plain[number.end():number.end()+128]
         left, right = _PREFIX.search(before), _SUFFIX.match(after)
+        # A classifier after a numeral ("登记：一种流程") counts kinds.
+        # Explicit currency or unit declarations still require verification.
+        if number["han"] and re.match(r"\s*种", after) and not (left and (left[1] or left[3])):
+            continue
         if not left and not right:
             # Neither an unrecognised parenthesized unit nor a bare
             # record-value pair can bypass verification as ordinary prose.
@@ -380,6 +392,52 @@ def _attach_parties(text, *, carrier):
     return re.sub(r"[。；;！？!?\r\n]+", boundary, text)
 
 
+# A return of goods is the prerequisite, not a transfer of money. Keep this
+# obligation distinct from both a payment and an unconditional refund.
+_RETURN_ROLE = "收到退回设备后退还预付款"
+_CONTRACT = rf"合同\s*(?:编号\s*[:：]?\s*)?{_KEY}"
+_RETURN_AGREEMENT = re.compile(
+    rf"\s*(?:({_NAME})(?:与|和)({_NAME})在)?{_CONTRACT}\s*中?约定了?退货(?:办法|条款|规则)\s*")
+_CONDITION = r"在?收到退回的?设备之?后\s*[，,]?\s*"
+_OBLIGATION = r"(?:应当?|将)?"
+_RETURN_TERM = re.compile(
+    rf"\s*(?:(?P<contract>{_CONTRACT})\s*(?:中?约定)?\s*[:：，,]?\s*)?"
+    rf"(?P<first>{_SIDE})?{_CONDITION}(?P<later>{_SIDE})?"
+    rf"{_OBLIGATION}向(?P<recipient>{_SIDE})(?:退还|返还)\s*"
+    r"(?:预付款(?:金额)?[为是:：]?\s*(?P<amount>.+)|(?P<before>.+)预付款\s*)")
+
+
+def _return_term(row, agreement):
+    match = _RETURN_TERM.fullmatch(row)
+    if not match or bool(match["first"]) == bool(match["later"]):
+        return None
+    parties = frozenset({("付", match["first"] or match["later"]), ("收", match["recipient"])})
+    owners = subjects(match["contract"] or "")
+    agreed = subjects(agreement[0]) if agreement else frozenset()
+    if agreed and (not owners or same_subject(owners, agreed)):
+        owners = agreed
+        # Retain any named signatories without inferring who a short name denotes.
+        parties |= frozenset(("签约方", name) for name in agreement.groups() if name)
+    # Require a complete scalar, including any trailing qualifications. Never
+    # take just the first amount or discard extra text on a compound claim.
+    amount = match["amount"] or match["before"]
+    return _money_cell("金额", amount, owners, (), parties)._replace(role=_RETURN_ROLE)
+
+
+def sentences(line):
+    """Keep the same return agreement for the amount and any result attributed to it."""
+    agreement = None
+    for sentence in re.finditer(r"([^。；;！？!?]+)([。！？!?]?)", line):
+        row, stop = sentence.groups()
+        term = _return_term(row, agreement) if "预付款" in row and stop not in ("?", "？") else None
+        yield sentence[0], term
+        # Only a direct continuation in the same physical row can inherit it.
+        agreement = None
+        if ("退货" in row and stop == "。" and not _DOUBT.search(row.replace("约定", ""))
+                and not _RELATION.search(row)):
+            agreement = _RETURN_AGREEMENT.fullmatch(row)
+
+
 def _prose_facts(text, *, carrier):
     """Carry a record through a comma, never through an unrelated assertion or line."""
     registration = frozenset()
@@ -396,10 +454,11 @@ def _prose_facts(text, *, carrier):
         for cell in cells:
             owners = row_owners if row_owners and not next(_mentions(cell), None) else frozenset()
             preceding, local = [], []
-            for row in re.findall(r"[^。；;！？!?]+[?？]?", cell):
+            for sentence, term in sentences(cell):
+                row = sentence.rstrip("。！!")
                 if previous and re.match(r"\s*本次[^，,]{0,12}登记", row):
                     owners = previous
-                current = list(_clause_facts(row, owners, carrier))
+                current = [term] if term else list(_clause_facts(row, owners, carrier))
                 fields = {(f.owners, f.role): f.currency for f in current
                           if f.value is None and f.currency and not f.uncertain}
                 if fields:
@@ -725,7 +784,8 @@ def supported(claims, evidence, question):
     question = visible_text(question)
     asked = frozenset(s for _, _, s in _mentions(question))
     roles = set(_roles(question))
-    requested = frozenset(name for _, segment in _segments(question) for name in _parties(segment))
+    requested = frozenset(name for _, segment in _segments(question)
+                          for name in _parties(re.sub(_CONDITION + _OBLIGATION, "", segment)))
     asked_revision = _revision(question)
     for owners, role, currency, value, uncertain, parties, revision in claims:
         party_only = value is None and bool(parties)
@@ -736,7 +796,13 @@ def supported(claims, evidence, question):
         if (uncertain or (not currency and not party_only) or len(owners) > 1
                 or any(not s.number for s in owners | asked)):
             return False
-        if (role and roles and role not in roles) or (not role and len(roles) > 1):
+        if role == _RETURN_ROLE:
+            if roles - {"退款", "预付款", "退还预付款"} or re.search(r"已|实际|收取|收到(?!退回)|完成|成功", question):
+                return False
+        elif role == "支付预付款":
+            if roles - {"支付预付款", "支付", "预付款"}:
+                return False
+        elif (role and roles and role not in roles) or (not role and len(roles) > 1):
             return False
         target = next(iter(owners), None)
         if asked:
@@ -754,6 +820,8 @@ def supported(claims, evidence, question):
             if not target.kind and len(kinds) > 1:
                 return False
         for fact in evidence:
+            if fact.role == _RETURN_ROLE and role != _RETURN_ROLE:
+                continue
             if target:
                 if not any(target.matches(ref) for ref in fact.owners):
                     continue
@@ -777,7 +845,8 @@ def supported(claims, evidence, question):
                 continue
             if fact.value is None and fact.parties and not fact.uncertain:
                 continue
-            if fact.role != relation and not (currency_only and not relation):
+            paid_advance = fact.role == "支付预付款" and relation == "支付"
+            if fact.role != relation and not paid_advance and not (currency_only and not relation):
                 continue
             # An independent currency field can contradict an amount but
             # cannot prove a number. A currency question requires no number.

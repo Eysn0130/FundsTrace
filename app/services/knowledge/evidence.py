@@ -175,9 +175,9 @@ def attributed_statements(text):
     """A continuation can refer only to the immediately preceding record in the same block."""
     for line in visible_text(FILE.sub(" ", text)).splitlines():
         previous = frozenset()
-        for row in re.findall(r"[^。；;！？!?]+[。！？!?]?", line):
+        for row, term in amount_binding.sentences(line):
             owners = previous if _CONTINUATION.match(row) else frozenset()
-            previous = frozenset()
+            previous = term.owners if term and not term.uncertain else frozenset()
             if row.endswith(("?", "？")) or re.search(r"[吗么呢][了吧]?[。\s”」]*$", row):
                 continue
             # Keep a trailing qualification with the assertion it modifies.
@@ -209,6 +209,10 @@ _RECEIPT = (rf"(?:(?:退款)?[到入][账帐]|收款(?!人|方|单位|账户)|�
 _RESULT = re.compile(
     r"(?P<approval>获(?:得)?批(?:准)?|已(?:经)?(?:予以|被|正式)?批准|审批(?:已|未)?通过|(?<=未)批准|(?:已)?通过审批|批准通过)"
     r"|(?P<refund>已(?:经|成功|完成)?退款(?![到入]账)|退款(?:已)?(?:完成|成功))"
+    rf"|(?P<performance>(?:已经?|实际|未)(?:{EXTENT})?(?:履行了?退款义务|(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:退还|返还))"
+    rf"|(?:退还|返还|支付)了|已经?(?:{EXTENT})退款|已经?转账"
+    r"|(?:收取|收到)了?(?:退还的)?(?:预付款|退款)(?!申请|通知|回单|凭证|材料|单据|证明|信息))"
+    r"|(?P<investment>退款(?:不?属于|并非|系|为)投资收益)"
     rf"|(?P<payment>已经?{PAYMENT_MODIFIER}{{0,3}}(?:向[\u4e00-\u9fff]{{1,24}}?)?(?:支付|付款?|打款)"
     r"|支付(?:已)?(?:完成|成功)|实付(?=\s*(?:金额|[（(:：]|\d)))"
     r"|(?P<settled>已经?结清|结清了)"
@@ -249,9 +253,17 @@ def results(text):
             place = ""
             if match.lastgroup in ("arrival", "payment"):
                 place = PaymentDetail.read(before, match[0])
+            elif match.lastgroup == "performance":
+                # A statement about carrying out a return needs its own
+                # evidence. It cannot serve as a bank receipt or vice versa.
+                place = clause.strip()
             elif match.lastgroup == "signing":
                 place = re.sub(r"^[在于]|签[署订](?:于|地(?:点)?[为是:：])?", "", match[0]).strip()
             positive = not _DENIED.search(before) and match[0] != "审批未通过"
+            if match.lastgroup == "investment":
+                positive = positive and not match[0].startswith(("退款不", "退款并非"))
+            elif match.lastgroup == "performance":
+                positive = positive and not match[0].startswith("未")
             yield (match.lastgroup, positive, codes, place), match[0]
 
 
@@ -287,6 +299,7 @@ class Records(NamedTuple):
 
 def unsupported_result(text, found, question=""):
     asked = subjects(question)
+    classification = ""
     for (kind, positive, codes, place), phrase in results(text):
         target = codes or asked
         if codes and asked and not any(same_subject(codes, {s}) for s in asked):
@@ -295,7 +308,7 @@ def unsupported_result(text, found, question=""):
         for name, polarity, refs, location in found:
             if kind != name or (target and not same_subject(target, refs)):
                 continue
-            if not target and refs and kind in ("arrival", "missing"):
+            if not target and refs and kind in ("arrival", "missing", "performance", "investment"):
                 continue
             if isinstance(place, PaymentDetail):
                 if polarity != positive:
@@ -314,8 +327,13 @@ def unsupported_result(text, found, question=""):
             if not place or place == location:
                 related.add(polarity)
         if related != {positive}:
+            # Keep the page pending, but show an unsupported payment first
+            # if both the classification and performance lack a local source.
+            if kind == "investment":
+                classification = phrase
+                continue
             return phrase
-    return ""
+    return classification
 
 
 def record_risk(text, records, question="", *, named=False):
@@ -342,6 +360,14 @@ def record_risk(text, records, question="", *, named=False):
     # named original need only establish the claims assigned to it.
     wanted = {s for s in subjects(text) if s.number}
     asked = {s for s in subjects(question) if s.number}
+    if len(asked) == 1:
+        # A bare code can name a contract on either side of the exchange.
+        # Do not confuse a separate supplement code with another contract.
+        target, = asked
+        contracts = {s for s in records.identifiers if s.kind == "合同"}
+        if any(target.matches(ref) for ref in contracts) and any(
+                not target.matches(s) and any(s.matches(ref) for ref in contracts) for s in wanted):
+            return "identifier"
     for owner in wanted:
         # An answer may supply a different field (e.g. a supplement code
         # for an application), but cannot silently replace the asked record.
