@@ -9,6 +9,8 @@ if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEM
 }
 if ($env:GH_TOKEN -or $env:GITHUB_TOKEN) { throw 'Lifecycle execution must not inherit a GitHub download token.' }
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
+if ($env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '\A[1-9][0-9]*\z' -or
+    $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Missing recheck run identity.' }
 $EvidenceRoot = Join-Path $ProjectRoot 'build/desktop'
 $ReportRoot = Join-Path $EvidenceRoot 'candidate-recheck'
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
@@ -29,13 +31,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Original manifest and exact unpacked payload d
 # This directory contains only this run's observations, never the source run's reports.
 $Preparation = [ordered]@{
     schemaVersion = 1; status = 'passed'; source = 'same candidate Actions artifact'; rebuilt = $false
-    sourceRun = $Source.sourceRun; sourceCommit = $Source.sourceCommit; artifactId = $Source.artifactId
-    artifactName = $Source.artifactName; testRun = $env:GITHUB_RUN_ID; testCommit = $env:GITHUB_SHA
+    sourceRun = $Source.sourceRun; sourceCommit = $Source.sourceCommit
+    artifactId = $Source.artifactId; artifactName = $Source.artifactName
+    testRun = $env:GITHUB_RUN_ID; testAttempt = $env:GITHUB_RUN_ATTEMPT; testCommit = $env:GITHUB_SHA
     targetVersion = $Source.targetVersion; targetSha256 = $Source.targetSha256; targetBytes = $Source.targetBytes
     originalManifestSha256 = $Source.originalManifestSha256; originalChecksumsSha256 = $Source.originalChecksumsSha256
     upgradeBaseline = $Source.upgradeBaseline; installerIcon = $Prepared.installerIcon
     applicationIcon = $Prepared.applicationIcon; extractedApplicationSha256 = $Prepared.extractedApplicationSha256
 }
+if ($Source.PSObject.Properties['sourceAttempt']) { $Preparation.sourceAttempt = $Source.sourceAttempt }
 $Preparation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $ReportRoot 'preparation.json') -Encoding utf8
 & "$PSScriptRoot/test-windows-standard-user.ps1" -InstallerPath $Source.installerPath -ReportDirectory (Join-Path $ReportRoot 'fresh-standard-user') -FreshInstallOnly
 if ($LASTEXITCODE -ne 0) { throw 'Same-EXE fresh standard-user lifecycle failed.' }
@@ -45,5 +49,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Same-EXE upgrade lifecycle failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Same-EXE upgrade standard-user lifecycle failed.' }
 & $PythonExe "$PSScriptRoot/candidate_recheck.py" verify-payload --source $SourcePath --payload-root $Prepared.candidateRoot
 if ($LASTEXITCODE -ne 0) { throw 'Original inputs or reference payload changed during lifecycle execution.' }
-& $PythonExe "$PSScriptRoot/candidate_recheck.py" receipt --source $SourcePath --report-root $ReportRoot --commit $env:GITHUB_SHA --test-run $env:GITHUB_RUN_ID --output (Join-Path $ReportRoot 'candidate-recheck.json')
+& $PythonExe "$PSScriptRoot/candidate_recheck.py" receipt --source $SourcePath --report-root $ReportRoot --commit $env:GITHUB_SHA --test-run $env:GITHUB_RUN_ID --test-attempt $env:GITHUB_RUN_ATTEMPT --output (Join-Path $ReportRoot 'candidate-recheck.json')
 if ($LASTEXITCODE -ne 0) { throw 'Same-EXE recheck receipt validation failed.' }
