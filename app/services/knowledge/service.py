@@ -915,13 +915,14 @@ class KnowledgeService:
             try:
                 projected = review.project(view, root / version["head"], workspace=True)
                 desk = organize.visible(organize.load(root), projected["pages"])
+                count = len(projected["pages"])
                 if body.get("reader") is True:
                     previews = body.get("previews") is True
                     target = offline.export(root, version, projected, desk["tags"], previews=previews)
-                    self.record("exported_reader", seq=version["sequence"], scope=scope, files=len(view["pages"]))
+                    self.record("exported_reader", seq=version["sequence"], scope=scope, files=count)
                     self.last_export.update(target=target.parent, seq=version["sequence"], scope=scope)
                     return {"reader": True, "previews": previews, "folder": target.relative_to(root).as_posix(),
-                            "count": len(view["pages"]), "files": len(projected["documents"])}
+                            "count": count, "files": len(projected["documents"])}
                 target = vault.export(root, version["sequence"], projected, desk)
                 self.last_export.update(target=target, seq=version["sequence"], scope=scope)
                 links = json.loads((target / "manifest.json").read_text("utf8"))
@@ -929,9 +930,9 @@ class KnowledgeService:
                 raise HTTPException(409, "快照超过离线阅读容量，请取消图片预览或改用 Markdown 导出。")
             except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
                 raise HTTPException(409, "导出核验未通过，请检查文件引用。")
-            self.record("exported", seq=version["sequence"], files=len(view["pages"]), types=len(links["types"]),
+            self.record("exported", seq=version["sequence"], files=count, types=len(links["types"]),
                         resolved=links["resolved"], unlinked=links["unlinked"])
-            return {"folder": target.relative_to(root).as_posix(), "count": len(view["pages"]),
+            return {"folder": target.relative_to(root).as_posix(), "count": count,
                     "links": links["resolved"], "unlinked": links["unlinked"], "types": len(links["types"])}
 
     def show_export(self, body):
