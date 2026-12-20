@@ -1,6 +1,7 @@
 """An independent posting sequence can rule out a second closing print order."""
 import pytest
 
+from test_cross_source_support import supports, withdraw
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
 from test_mirror_closed_side_rule import _reopen
@@ -18,7 +19,7 @@ _BOOK = [
 ]
 
 
-def _import(client, cid, book, orders, *, rotate=2, reverse=False, utc=True, signed=False):
+def _import(client, cid, book, orders, *, rotate=2, reverse=False, utc=True, signed=False, layout=None):
     rows = []
     for index, ((payer, payee, amount, balance), number) in enumerate(zip(book, orders, strict=True), 1):
         row = book_row("B", payer, payee, amount, balance, index, number, str(index))
@@ -27,7 +28,7 @@ def _import(client, cid, book, orders, *, rotate=2, reverse=False, utc=True, sig
         if signed:
             row["收付标志"] = "进" if payee == "B" else "出"
         rows.append(row)
-    printed = rows[rotate:] + rows[:rotate]
+    printed = [rows[i - 1] for i in layout] if layout else rows[rotate:] + rows[:rotate]
     records = import_books(client, cid, printed[::-1] if reverse else printed)
     account = records["SYN-B-2"]["self_account"]
     client.post("/api/main-accounts", json={"case_id": cid, "account": account}).raise_for_status()
@@ -98,6 +99,70 @@ def test_partial_copy_cannot_hide_a_conflicting_witness(client, make_case, fourt
         result = trace(client, cid, anchor, direction)
         assert result["decision"]["rule"] == ("exact_amount" if proven else "order_unknown")
         assert result["picked_ids"] == ([other] if proven else [])
+
+
+@pytest.mark.parametrize("direction,fourth,copy,proven", [
+    ("target", 6, [""], False), ("source", 6, [4], False), ("target", 6, [6], False),
+    # A single 6 in another file cannot contradict 5 in the original.
+    # When the copy itself also states 5, its own 6,5 is a contradiction.
+    ("source", 4, [6], True), ("target", 4, [6, 5], False),
+])
+def test_duplicate_witness_preserves_each_sources_counterevidence(
+        client, database, make_case, direction, fourth, copy, proven):
+    cid = make_case()
+    _, credit, debit, witness, _ = _import(client, cid, _BOOK, [1, "", "", fourth, 5])
+    anchor, peer = (credit, debit) if direction == "target" else (debit, credit)
+    initial = trace(client, cid, anchor, direction)
+    assert initial["picked_ids"] == ([peer] if fourth == 4 else [])
+    rows = []
+    for i, order in enumerate(copy, 4):
+        row = book_row("B", *_BOOK[i - 1], i, order, str(i))
+        row["交易时间"] += "+00:00"
+        rows.append(row)
+    _, receipt = accepted(client, cid, [("copy.csv", csv_rows(rows))], scope_bank=None)
+    assert (receipt["ok"], receipt["rows_dup"]) == (0, len(copy))
+    assert supports(client, cid, witness) == 2
+    _reopen(database)
+    view = graph(client, cid)
+    assert not view["trace_stale"]
+    assert set(view["tracked_ids"]) == ({int(anchor), int(peer)} if proven else {int(anchor)})
+    assert view["trace_pending"] == ([] if proven else [
+        {"anchor_id": anchor, "direction": direction, "reason": "order_unknown"}])
+    [step] = _review(client, cid, anchor)["review"]["trace_steps"]
+    assert step["rule"] == ("exact_amount" if proven else "order_unknown")
+    if not proven:
+        assert "proof" not in step
+    assert withdraw(client, cid, receipt) == 200
+    assert supports(client, cid, witness) == 1
+    assert set(graph(client, cid)["tracked_ids"]) == {int(anchor), *map(int, initial["picked_ids"])}
+
+
+@pytest.mark.parametrize("orders,reverse,broken,proven", [
+    ([2, "", "", 4, 5, 3], False, False, False),
+    ([2, "", "", 4, 5, 3], True, False, False),
+    ([2, "", "", 4, 5, 7], False, False, True),
+    ([2, "", "", 4, 5, 3], True, True, True),
+    # The long alternative violates 4 < 5 < 7, but 3,4,5,1,2 alone remains viable.
+    (["", "", "", 4, 5, 7], False, False, False),
+    # Only the two extensions together expose 7 before 6 by time.
+    ([2, "", "", 4, 5, 7, 6], True, False, False),
+])
+def test_short_and_extended_competing_runs(client, make_case, orders, reverse, broken, proven):
+    # Both chronological order and 6,3,4,5,1,2 run from 1 to 100.
+    # The last credit by time would fund debit 3 in the latter reading.
+    sixth = ("X", "B", "98.99", "99.99") if broken else ("X", "B", "99.00", "100.00")
+    book = [*_BOOK, sixth]
+    layout = [6, 3, 4, 5, 1, 2]
+    if len(orders) == 7:
+        book.append(("B", "Z", "20.00", "80.00"))
+        layout.append(7)
+    cid = make_case()
+    ids = _import(client, cid, book, orders, reverse=reverse, layout=layout)
+    for anchor, peer, direction in ((ids[1], ids[2], "target"), (ids[2], ids[1], "source")):
+        step = trace(client, cid, anchor, direction)
+        assert step["decision"] == ({"status": "proven", "rule": "exact_amount"} if proven else
+                                    {"status": "pending", "rule": "order_unknown"})
+        assert step["picked_ids"] == ([peer] if proven else [])
 
 
 @pytest.mark.parametrize("direction,orders,broken,proven", [

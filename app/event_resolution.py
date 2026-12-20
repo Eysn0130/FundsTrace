@@ -845,4 +845,9 @@ def _explicit_metadata(case_id, flow_ids):
             result[flow_id] = {"policy": LEDGER_POLICY, "balance_kind": "unknown", "posting_order": "",
                                "source_ids": [], "order_scopes": [], "conflict": True,
                                **({"undeclared": True} if all(value is None for _, value, _ in declarations) else {})}
+            # A disputed number cannot order two postings. Its original
+            # scope can still contradict the clocks used to exclude a run.
+            witnesses = {(scope, int(value["posting_order"])) for _, value, scope in declarations if scope}
+            if witnesses:
+                result[flow_id]["conflicting_orders"] = sorted(witnesses)
     return result
