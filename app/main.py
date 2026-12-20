@@ -431,7 +431,7 @@ def account_registry_profile(case_id: int = Query(1, ge=1, le=2147483647),
 @app.get("/api/flows")
 def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
           min_amount: Optional[str] = None, max_amount: Optional[str] = None,
-          tfrom: str = "", tto: str = "", ids: str = "", case_id: int = 1,
+          tfrom: str = "", tto: str = "", ids: Optional[str] = None, case_id: int = 1,
           tracked: int = 0, canvas_id: int = 0,
           page: int = 1, size: int = Query(50, le=500), account_exact: bool = False,
           counter_exact: bool = False, entity: str = "", granularity: str = "events"):
@@ -443,10 +443,11 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
     if lower is not None and upper is not None and lower > upper:
         raise HTTPException(422, "金额下限不能超过上限")
     conds, params = ["case_id = ?"], [case_id]
-    if ids:
-        id_list = [str(int(x)) for x in ids.split(",") if x.strip().isdigit()]
-        if id_list:
-            conds.append(f"id in ({','.join(id_list)})")
+    if ids is not None:
+        # An explicit selection with no IDs (e.g. an unposted source
+        # relation) selects nothing. Only an omitted filter spans the case.
+        id_list = [str(int(x)) for x in ids.split(",") if x.strip().isdecimal()]
+        conds.append(f"id in ({','.join(id_list)})" if id_list else "false")
     if tracked:
         # 仅已上图：限定当前画布的追踪集合
         conds.append("id in (select flow_id from tracked_flows where case_id = ? and canvas_id = ?)")
@@ -720,8 +721,12 @@ def canvas_investigation_time(body: canvas_investigation.TimeInvestigationIn):
     with db._lock:
         require_case(body.case_id)
         _require_canvas(body.case_id, body.canvas_id)
-        return canvas_investigation.time_projection(
+        result = canvas_investigation.time_projection(
             body, ledger_display=decisions.product_cards(app.state))
+        # The workbench draws the time result directly until a narrower
+        # neighborhood is requested. Keep its timeline strictly financial.
+        from . import source_ledger
+        return source_ledger.attach_graph(body.case_id, body.canvas_id, result, body, questions_only=True)
 
 
 @app.post("/api/canvas/investigation/paths")
@@ -859,7 +864,8 @@ def _graph(case_id: int, canvas_id: int, view=None, *, delta=None):
                 ledger_rows = [row for row in ledger_rows
                     if all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
                     and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs)]
-            if not any(row["trade_time_utc"] is not None for row in ledger_rows):
+            if (not any(row["trade_time_utc"] is not None for row in ledger_rows)
+                    and not source_ledger.has_zoned_question(case_id, canvas_id, view)):
                 raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
         clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
         if view.until is not None:
@@ -2387,6 +2393,19 @@ class GraphExportView(BaseModel):
         return self
 
 
+class DirectionOriginal(BaseModel):
+    source_id: str = Field(pattern=r"^[0-9a-f]{12,32}$")
+    record_no: int = Field(strict=True, gt=0, lt=2**63)
+    record_key: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DirectionEdge(BaseModel):
+    source: str
+    target: str
+    ids: list[Annotated[int, Field(gt=0, lt=2**63)]] = []
+    records: list[DirectionOriginal] = []
+
+
 class GraphHtmlIn(BaseModel):
     """前端画布快照：所见即所得导出（保留节点位置/边线型/折点/标注及拖动位置）"""
     case_name: str = "资金图谱"
@@ -2422,8 +2441,10 @@ def export_graph_html(body: GraphHtmlIn):
     # With the exported canvas named, the same-pair note covers the records
     # behind its relations, as for PNG and PDF.
     nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
+    direction_edges = _snapshot_direction_edges(edges)
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
                                  _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
+                                 direction_edges=direction_edges, window=body.view.time_window if body.view else None,
                                  membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
@@ -2485,7 +2506,8 @@ def export_graph_html(body: GraphHtmlIn):
         if view.statistics_policy == "selected-transactions-v1":
             scope_text += "；统计口径：已确认同笔计一次，两侧账本同一笔也计一次，其他有效流水分别保留，按原币种合计；交易额不等于来源本金"
             if view.transaction_count is not None:
-                scope_text += f"；追踪选择 {view.transaction_count} 笔"
+                source_scope = "时间窗内追踪选择" if view.source_funds_scope == "time_window_selection" else "追踪选择"
+                scope_text += f"；{source_scope} {view.transaction_count} 笔"
             if view.source_funds is not None:
                 scope_text += f"，所选原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
         if view.statistics_policy == "evidence-bounded-funds-v1":
@@ -2502,7 +2524,9 @@ def export_graph_html(body: GraphHtmlIn):
         scope_text += f" · 标签：{labels[view.label_mode]}"
         if view.time_window is not None:
             window = view.time_window
-            scope_text += (f"；交易时间：{window.start or '不限起点'} 至 {window.end or '不限终点'}（原始本地时间，含边界）"
+            basis = ("UTC 绝对时刻" if any(v and transaction_time.bound(v).tzinfo is not None
+                                         for v in (window.start, window.end)) else "原始本地时间")
+            scope_text += (f"；交易时间：{window.start or '不限起点'} 至 {window.end or '不限终点'}（{basis}，含边界）"
                            + ("" if window.until else _saved_bounds_sentence(window))
                            + f"；{'包含' if window.include_undated else '排除'}无时间流水；按窗口内实际流水重算金额")
             if window.preview:
@@ -2548,12 +2572,15 @@ class GraphPdfIn(BaseModel):
     # same-pair note. Without them the description is kept as sent.
     canvas_id: Optional[int] = Field(default=None, ge=0)
     flow_ids: Optional[list[Annotated[int, Field(ge=1, le=2**63 - 1)]]] = None
+    direction_edges: list[DirectionEdge] | None = None
+    time_window: GraphTimeWindow | None = None
     membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     def described(self):
         """The description with the undecided same-pair basis of this scope."""
         note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
                              note=self.canvas_id is not None and self.flow_ids is not None,
+                             direction_edges=self.direction_edges, window=self.time_window,
                              membership=self.membership_digest)
         return "\n".join(text for text in (self.description, note) if text) or self.description
 
@@ -2565,7 +2592,7 @@ _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
                     "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
-                    "counted_on")
+                    "counted_on", "direction_question")
 
 
 def _record_id(value):
@@ -2737,6 +2764,26 @@ def _html_snapshot_models(nodes, edges, width, height):
     return models, relations
 
 
+def _snapshot_direction_edges(edges):
+    """Consume the selection without embedding review URLs or locators in HTML."""
+    result = []
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) else None
+        if not isinstance(data, dict):
+            continue
+        question = data.pop("direction_question", None)
+        if not (question or data.get("source_ledger") or data.get("kind") == "source_ledger"):
+            continue
+        ids = data.get("ids")
+        try:
+            result.append(DirectionEdge(source=edge.get("source"), target=edge.get("target"),
+                ids=[i for value in ids if (i := _record_id(value)) is not None] if isinstance(ids, list) else [],
+                records=question.get("records", []) if isinstance(question, dict) else []))
+        except ValueError as error:
+            raise HTTPException(422, "方向待核原行定位无效") from error
+    return result
+
+
 def _snapshot_flow_ids(edges):
     """Record IDs behind the export's normalized money relations (its note scope)."""
     found = set()
@@ -2759,7 +2806,8 @@ def _check_canvas_membership(case_id, canvas_id, membership):
         raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
 
 
-def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
+def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None,
+                  direction_edges=None, window=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
@@ -2776,6 +2824,9 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         _check_canvas_membership(case_id, canvas_id, membership)
         if not note:
             return ""
+        view = (canvas_investigation.TimeInvestigationIn(case_id=case_id, canvas_id=canvas_id,
+                    start=window.start, end=window.end, until=window.until, include_undated=window.include_undated)
+                if window is not None and canvas_id is not None else None)
         # Two-ledger groups, then same-side groups (D8): both still counted as
         # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
@@ -2783,7 +2834,7 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
             source_ledger.direction_question_export_note(
-                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
+                source_ledger.direction_question_count(case_id, canvas_id, flow_ids, edges=direction_edges, view=view),
                 source_ledger.question_counts(case_id))) if text)
 
 
