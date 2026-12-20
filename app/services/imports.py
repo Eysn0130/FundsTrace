@@ -356,13 +356,19 @@ def _retire_source_grants(session):
     if session.get("case_id") is None:
         return
     source = session["import_id"]
+    # Older implicit replacements kept neither revision. Their session is
+    # still a revocation target, never a grant for column decisions.
+    replacing = f"json_extract_string(request_json, '$.{REREAD_REPLACES_KEY}')"
     revision = f"""case when stage='ready' then json_extract_string(request_json, '$.{import_ready_evidence._KEY}.revision')
                         else coalesce(json_extract_string(request_json, '$.{COMMITTED_REVISION}'),
-                                      json_extract_string(request_json, '$.{_ACCEPTED_REVISION}')) end"""
+                                      json_extract_string(request_json, '$.{_ACCEPTED_REVISION}'),
+                                      case when stage<>'done' and {replacing} is not null
+                                           then 'unversioned:' || import_id end) end"""
     affected = db.q_raw(f"""select import_id, {revision} as revision from import_sessions
-        where case_id=? and surface='v1' and stage in ('ready','parsing','importing','done')
-          and ((import_id=? and (stage<>'ready' or json_extract_string(request_json, '$.{REREAD_REPLACES_KEY}') is not null))
-               or (stage<>'done' and json_extract_string(request_json, '$.{REREAD_REPLACES_KEY}')=?))
+        where case_id=? and surface='v1'
+          and (stage in ('ready','parsing','importing','done') or (stage='error' and {replacing} is not null))
+          and ((import_id=? and (stage<>'ready' or {replacing} is not null))
+               or (stage<>'done' and {replacing}=?))
           and {revision} is not null and revoked_revision is distinct from {revision}""",
         [session["case_id"], source, source])
     if affected:
@@ -2768,7 +2774,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
         request = json.loads(session.get("request_json") or "{}")
         request.pop(_ACCEPTED_REVISION, None)
         if revision is None:
-            require_replacement(session, request, bind=True)
+            require_replacement(session, request, bind=True, repreview=True)
             if (surface == "v1" and session["stage"] == "ready" and (
                     import_ready_evidence.requires_revision(session, request) or import_column_decision.frozen(request)
                     or (request.get(import_ready_evidence._KEY) and request.get("_table_overrides") and not same_mapping))):
@@ -3148,6 +3154,7 @@ def _repreview(case_id, import_id, body, surface, *, replay_frozen=False, apply_
             result = _preview_result(session, parsed, legacy=surface == "legacy")
             from .import_posting_overlap import HOLD
             if (renewed or (session["revoked_revision"] and request.get(REREAD_REPLACES_KEY))
+                    or request.get(_REPLACEMENT_BINDING, {}).get("revoked")
                     or released_summary or posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
                     or request.get(table_import.SOURCE_POSTING_HOLDS_KEY) or import_column_decision.frozen(request)):
                 result["automatic"] = False
@@ -4314,7 +4321,10 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             stored = json.loads(session.get("request_json") or "{}")
             if revision is None:
                 require_replacement(session, stored, bind=True)
-                if surface == "v1" and import_ready_evidence.requires_revision(session, stored):
+                # The old program could retire the original without marking
+                # its implicit copy. Only a new, explicit confirmation can replace it.
+                reviewed = stored.get(_REPLACEMENT_BINDING, {}).get("revoked") and stored.get(import_ready_evidence._KEY)
+                if surface == "v1" and (reviewed or import_ready_evidence.requires_revision(session, stored)):
                     raise ServiceError(409, "ready_evidence_unavailable", "导入预览已失效，请重新预览")
             if stored.get("_table_profile") in {table_import.AMBIGUOUS_CSV_SOURCE_PROFILE,
                                                table_import.reported_account_material.PREVIOUS_LISTING_PROFILE}:
@@ -4509,7 +4519,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[_REFERENCE_COLUMNS_TRIAL] = stored[_REFERENCE_COLUMNS_TRIAL]
                 if import_column_decision.KEY in stored:
                     request[import_column_decision.KEY] = stored[import_column_decision.KEY]
-                if revision is not None and _ACCEPTED_REVISION not in (extra or {}):
+                if revision is not None and not (extra or {}).get(_RESUMED_UPDATED):
                     from .decisions.import_queue import COMMITTED_REVISION
                     # The preview's 2+1 questions keep being answered and shown after the import.
                     request[COMMITTED_REVISION] = revision
@@ -4517,8 +4527,14 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:
                         request[_TRIAL_LAYOUT_DECISION] = stored[_TRIAL_LAYOUT_DECISION]
-            if surface == "v1" and revision is None and stored.get(import_ready_evidence._KEY):
-                request[_ACCEPTED_REVISION] = stored[import_ready_evidence._KEY]["revision"]
+            if surface == "v1" and revision is None:
+                # A failed attempt has already replaced the ready manifest.
+                # Its retry stays on that acceptance, without granting column access.
+                accepted = (stored.get(import_ready_evidence._KEY) or {}).get("revision")
+                if session["stage"] == "error" and stored.get(REREAD_REPLACES_KEY):
+                    accepted = _accepted_revision(stored)
+                if accepted:
+                    request[_ACCEPTED_REVISION] = accepted
             if stored.get(REREAD_REPLACES_KEY) and _REPLACEMENT_BINDING not in stored:
                 # Older open previews did not persist the original batch.
                 require_replacement(session, stored, bind=True)
@@ -4713,7 +4729,7 @@ def replacement_binding(original):
             "revoked": bool(revision and original["revoked_revision"] == revision)}
 
 
-def require_replacement(session, request, *, bind=False):
+def require_replacement(session, request, *, bind=False, repreview=False):
     """Return only the original's still active, receipted batch. Even
     hard-linked uploads can become independent through a path replacement."""
     replaced = request.get(REREAD_REPLACES_KEY)
@@ -4737,9 +4753,17 @@ def require_replacement(session, request, *, bind=False):
     retired = session.get("revoked_revision")
     stage = session.get("stage")
     preview = (request.get(import_ready_evidence._KEY) or {}).get("revision")
-    historical = retired and ((stage == "ready" and retired == preview) or (stage == "error" and bind))
-    if (stage in _active_stages and retired and retired == _accepted_revision(request)
-            or expected and expected["revoked"] != actual["revoked"] and not historical):
+    historical = stage == "ready" and retired and retired == preview
+    # Only a user preview can rebind after a confirmed loss. A frozen
+    # pre-binding request cannot prove that the user reviewed it afterwards.
+    renewing = repreview and stage == "error"
+    accepted = _accepted_revision(request)
+    retired_attempt = stage in (*_active_stages, "error") and retired and (not accepted or retired == accepted)
+    if expected:
+        changed = expected["revoked"] != actual["revoked"]
+    else:
+        changed = actual["revoked"] and (stage is not None or _REDO_PROBE_OF in request)
+    if not renewing and (retired_attempt or (changed and not historical)):
         raise ServiceError(409, "ready_evidence_unavailable", _errors["ready_evidence_unavailable"])
     if bind:
         request[_REPLACEMENT_BINDING] = actual
@@ -5762,10 +5786,12 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                                  **({"material_group_id": frozen["material_group_id"]} if frozen.get("material_group_id") else {}),
                                  **policy)
             extra = {_RESUMED_AFTER_RESTART: True, _RESUMED_UPDATED: True}
-            if _ACCEPTED_REVISION in frozen:
-                # The fresh probe validates the mapping. It cannot issue
-                # column permissions that the original request did not have.
-                extra[_ACCEPTED_REVISION] = frozen[_ACCEPTED_REVISION]
+            # The probe validates the mapping only. Preserve the actual
+            # submitted grant (or its absence), including pre-binding requests.
+            from .decisions.import_queue import COMMITTED_REVISION
+            for key in (COMMITTED_REVISION, _ACCEPTED_REVISION):
+                if key in frozen:
+                    extra[key] = frozen[key]
             _commit(str(case_id), import_id, body, surface, start=False, extra=extra)
         return True
     except (_NotRedone, ServiceError, ValueError) as error:
