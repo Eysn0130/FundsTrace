@@ -294,9 +294,17 @@
     if (busyOwner?.source && busyOwner.source === navigationSources[key]) busyOwner = null;
     navigationSources[key] = null;
   }
+  function sameDocument(source, target) {
+    return source?.child != null && source.child === target.contentDocument
+      && source.window === target.contentWindow && !source.window.closed;
+  }
   for (const [key, target] of [['workspace', frame], ['analysis', analysisFrame]]) target.addEventListener('load', () => {
-    detachFeedbackInstance(key); feedbackModals[key] = false; applyFeedbackModal();
-    if (key === 'workspace') loaded = false; else analysisLoaded = false;
+    // A child may be interactive and have sent ready while images are still loading.
+    // Only a different document ends its handshake and outstanding navigation.
+    if (!sameDocument(navigationSources[key], target)) {
+      detachFeedbackInstance(key); feedbackModals[key] = false; applyFeedbackModal();
+      if (key === 'workspace') loaded = false; else analysisLoaded = false;
+    }
     target.contentWindow?.postMessage({ channel, version, type: 'feedback-hello' }, location.origin);
   });
   window.addEventListener('message',async event=>{
@@ -344,7 +352,7 @@
         const sender = fromAnalysis ? analysisFrame : frame;
         const child = sender.contentDocument;
         const prior = navigationSources[key];
-        if (prior && (prior.id !== message.instanceId || prior.child !== child || prior.window !== event.source)) {
+        if (prior && (prior.id !== message.instanceId || !sameDocument(prior, sender))) {
           detachFeedbackInstance(key);
         }
         feedbackInstances[key] = message.instanceId;
@@ -365,8 +373,7 @@
     const key = fromAnalysis ? 'analysis' : 'workspace', sender = fromAnalysis ? analysisFrame : frame;
     const source = switching ? navigationSources[key] : null;
     const sameSource = () => workbenchOpen && !window.closed && source && source === navigationSources[key]
-      && source.window === sender.contentWindow && !source.window.closed
-      && source.child !== null && source.child === sender.contentDocument;
+      && sameDocument(source, sender);
     if (switching && (!sameSource() || (message.instanceId !== undefined && message.instanceId !== source.id))) return;
     const owner = { source };
     const original = switching && caseContext();

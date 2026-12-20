@@ -132,7 +132,7 @@ async function embeddedWorkbench() {
   const opening = h.start();
   await flush();
   await send({ type: 'ready' });
-  return { ...h, opening, frame, send, request, replace, results, pending };
+  return { ...h, opening, frame, send, request, replace, results, pending, load: events.load };
 }
 
 for (const phase of ['current', 'startup', 'list', 'permission', 'file', 'instance', 'document', 'window', 'canvas ABA']) test(
@@ -158,6 +158,26 @@ for (const phase of ['current', 'startup', 'list', 'permission', 'file', 'instan
     assert.deepEqual(pages, phase === 'current' ? ['1/0', '2/0'] : ['1/0']);
     assert.equal(c.caseContext().caseId, phase === 'current' ? 2 : 1);
     assert.deepEqual(signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
+  });
+
+for (const action of ['select-case', 'open-canvas']) test(
+  `the initiating document can finish loading during ${action}`, async () => {
+    const h = await embeddedWorkbench(), c = h.context;
+    const held = Promise.withResolvers();
+    const read = c.caseRequest;
+    c.caseRequest = async () => { await held.promise; return read(); };
+    c.api = async () => { await held.promise; return { id: 7 }; };
+    const change = h.request('original', action);
+    h.gate.resolve(); c.projection.resolve(); await h.opening; await flush();
+    assert.equal(h.pending.at(-1), true);
+    h.load();
+    await h.send({ type: 'ready' });
+    assert.equal(h.pending.at(-1), true);
+    held.resolve();
+    await change;
+    assert.deepEqual(h.results, [['original', true]]);
+    assert.deepEqual(h.pages, ['1/0', action === 'select-case' ? '2/0' : '1/7']);
+    assert.deepEqual(h.signals, [{ type: 'funds-trace:workbench', detail: 'ready' }]);
   });
 
 test('a retired list cannot publish or release the next document’s selection', async () => {
