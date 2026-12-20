@@ -4109,7 +4109,7 @@ def _bank39_workbook_scope(sheets, profile):
     return holds, notes
 
 
-def _bank39_reported_endpoints(row, candidates, result):
+def _bank39_reported_endpoints(row, candidates, result, resolved_side=None):
     # This newly admitted scope needs both original endpoint literals. A
     # card/name fallback cannot cure an absent account in the source row.
     def reported(field):
@@ -4123,12 +4123,13 @@ def _bank39_reported_endpoints(row, candidates, result):
     own, counter = reported("self_account"), reported("counter_account")
     direction = candidates.get("direction", ())
     side = _enum(_value(row, direction[0])) if len(direction) == 1 else ""
-    if own and counter and result.get("self_account") == own:
-        if side in _IN:
-            return (result["payee_account"], result["payer_account"]) == (own, counter)
-        if side in _OUT:
-            return (result["payer_account"], result["payee_account"]) == (own, counter)
-    return False
+    if not own or not counter or result.get("self_account") != own or side not in _IN | _OUT:
+        return False
+    # The flag must still be legible, but its interpretation may have been
+    # corrected by the book balances. Check both original literals in that order.
+    own_side = resolved_side or ("payee" if side in _IN else "payer")
+    return (result["payer_account"], result["payee_account"]) == (
+        (counter, own) if own_side == "payee" else (own, counter))
 
 
 def _csv_tail_sheet(raw, *, base=VOUCHER_REFERENCE_PROFILE):
@@ -6327,8 +6328,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                  for item in status_candidates if filled is None or item.get("index") in filled]
         cells += [(heading, _text(row[index]) if index < len(row) else "", "")
                   for index, heading in amount_sign.get("status_columns", ()) if filled is None or index in filled]
-        status_reading = "counted" if status_override == "counted" else table_status.status(
-            cells, receipt=amount_sign.get("receipt", False), complete=complete)
+        source_status = table_status.status(cells, receipt=amount_sign.get("receipt", False), complete=complete)
+        status_reading = "counted" if status_override == "counted" else source_status
         blank_incomplete = status_reading == "unknown" and not complete and any(not cell[1] for cell in cells)
         action_text = "；".join(_text(_value(row, item)) for field in ("summary", "channel")
                                 for item in candidates.get(field, ()) if _text(_value(row, item)))
@@ -6356,7 +6357,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # counts the row without being a reported success (as before).
             opaque = all(not cell[1] or cell[2] in {"posting", "unknown_code", "literal"} and cell[1].isdigit()
                          for cell in cells)
-            notes["reported_status"] = ("source_reported_success" if status_reading == "counted" and not opaque
+            # A balance proof can admit a pending payment, but cannot turn
+            # its source status into a bank-reported success.
+            reported = source_status if amount_sign.get("posting_facts") else status_reading
+            notes["reported_status"] = ("source_reported_success" if reported == "counted" and not opaque
                                         else "unknown")
         if literal:
             notes[source_transaction_status.DETAIL_FIELD] = transaction_status_policy
@@ -6555,7 +6559,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     direction = direction_values[0] if direction_values else None
     explicit_direction = direction
     coded_amount = any(candidate.get("coded_bank_csv") for candidate in candidates.get("amount", ()))
-    signed = any(candidate["signed"] and _money(_value(row, candidate), candidate)[0] is not None for candidate in candidates.get("amount", []))
+    signed_heading = any(candidate["signed"] and _money(_value(row, candidate), candidate)[0] is not None for candidate in candidates.get("amount", []))
+    signed = signed_heading
     sign_direction = "in" if amount is not None and amount > 0 else "out" if amount is not None and amount < 0 else None
     if sign_contract and not sign_contract.get("error") and sign_direction:
         declared_direction = sign_contract["positive" if amount > 0 else "negative"]
@@ -6736,6 +6741,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # A uniform source's owner is a required source fact in either layout.
         # Switching to party mode cannot turn a reference into the missing owner.
         issues.append("missing_identity")
+    # A second amount on a foreign-currency statement is the posting on
+    # this book. The original amount still supplies the sign and receipt.
+    booked = reading.get("booked") if reading and amount else None
+    book_amount = booked[0] if booked else amount
     if source_contract:
         # All semantic candidates remain active; the contract was compiled once
         # for the entire region, not selected from each row's balance fit.
@@ -6752,7 +6761,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 party_direction = "out"
             elif own == payee_account and own != payer_account:
                 party_direction = "in"
-        witness = (table_contracts.same_entry_direction(source_contract, amount, paired_before, after)
+        witness = (table_contracts.same_entry_direction(source_contract, book_amount, paired_before, after)
                    if sign is not None and not coded_native else None)
         if witness and not sign.get("forced") and (
                 sign["status"] != table_amount_sign.DECIDED and witness in sign["candidates"]
@@ -6772,7 +6781,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         sign_decided = sign is not None and not coded_native and sign["status"] == table_amount_sign.DECIDED
         read_direction = direction if sign_decided and not explicit_direction and not split_direction else None
         direction, contract_issues, contract_notes = table_contracts.resolve_direction(
-            source_contract, mode="B" if fields["self_account"] else mode, amount=amount, direction=explicit_direction,
+            source_contract, mode="B" if fields["self_account"] else mode, amount=book_amount, direction=explicit_direction,
             signed_direction=read_direction or (sign_direction if signed else None), split_direction=split_direction,
             party_direction=party_direction, before=paired_before, after=after,
             written_break=balance_reading_on())
@@ -7020,6 +7029,24 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                                            if status_reading == "unknown" or action_reading == "unclear" else None),
                           status_columns=reading.get("status_columns", ()),
                           status_reason=table_status.BLANK_REASON if blank_incomplete else table_status.UNKNOWN_REASON)
+        if reading.get("posting_facts"):
+            # Only the transient decision facts use the posting clock and
+            # amount. Do not rewrite original cells or source observations.
+            fact = notes[table_amount_sign.FACT]
+            fact["signed_heading"] = signed_heading
+            if booked:
+                # Matching posted values alone cannot cancel two different
+                # original transactions under a reused reference.
+                fact["transaction_money"] = (fact["amount"], fact["currency"])
+                fact.update(amount=format(book_amount, ".2f"), currency=booked[1])
+            if "self_account" in identities:
+                fact["card"] = identities["self_account"][1]
+            if fact["card"]:
+                fact["posting_account"] = (fact["own"], fact["card"])
+            if fact["utc"]:
+                fact["time"] = zoned_fields["trade_time_utc"].isoformat(sep=" ")
+            if notes.get("balance_basis") == table_contracts.BREAKPOINT_BASIS and not fact["witness"]:
+                fact["balance_amount_conflict"] = True
     if (amount_sign is not None and mode == "A" and issues == ["unknown_status"]
             and (status_reading == "unknown" or action_reading == "unclear")):
         # F49: a two-ended row whose status is unclear is not dropped; it waits
@@ -10228,7 +10255,8 @@ def _interpret_table_row(row, candidates, mode, profile, reference_policy, sourc
                                          {"index": combined_column, "source_component": value}]
     options = {"reference_policy": row_reference_policy, "financial": profile in FINANCIAL_PROFILES,
                "source_contract": source_contract, "source_roles": profile in SOURCE_ROLE_PROFILES,
-               "retain_endpoint_role": check_direction or profile in EVIDENCE_PROFILES,
+               "retain_endpoint_role": check_direction or profile in EVIDENCE_PROFILES
+                                       or profile in BANK_FEEDBACK39_WORKBOOK_PROFILES,
                "sign_contract": sign_contract, "source_ledger": profile in SOURCE_LEDGER_PROFILES,
                "corroborate_trade_clock": profile == TRADE_CLOCK_PRECISION_TRIAL_PROFILE,
                "compact_dated_clock": profile == COMPACT_DATED_CLOCK_PROFILE,
@@ -10872,6 +10900,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Own ledgers read signs by D4; a direct-read two-ended CSV only registers
     # its negatives with the decision channel.
     sign_reading = bool(amount_sign) and (profile in SOURCE_LEDGER_PROFILES or profile in CSV_DIRECT_ORIGINAL_PROFILES)
+    posting_facts = sign_reading and amount_sign is True
     sign_facts, sign_unlocated, sign_used, status_filled, strict_regions = [], set(), set(), {}, {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
@@ -11352,7 +11381,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                          "unit_currency": "", "basis": table_structure_reading.BALANCE_FILL_BASIS,
                          "source_name": "余额相接", "source_component": filled, "identity_kind": "account"}]}
                 adopted = (chain_amounts or {}).get((sheet["path"], index))
+                booked = (_booked_amount(row, headers, row_money_candidates, declared_account_currency)
+                          if sign_reading else None)
                 sign_options = ({"off": sign_off, "card": sign_card,
+                                 "posting_facts": posting_facts, "booked": booked if posting_facts else None,
                                  "pairing": _strict_region(strict_regions, strict_pairing, headers,
                                                            document["header_rows"][-1] if document["header_rows"] else 0),
                                  "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
@@ -11517,8 +11549,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     result, disposition, reason = None, "unresolved", "invalid_currency"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
                                       "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
-                if result is not None and sign_reading and (booked := _booked_amount(
-                        row, headers, row_candidates, declared_account_currency)):
+                if result is not None and booked:
                     # F53 (2026-12-04): the booked amount and currency are what moved
                     # on the account; the transaction amount and currency stay as
                     # source evidence of the same event, never a second payment.
@@ -11531,7 +11562,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details["flow_sha256"] = flow_digest(result)
                     parsed_details.pop("source_ledger_evidence", None)
                 if (profile in BANK_FEEDBACK39_WORKBOOK_PROFILES and result is not None
-                        and not _bank39_reported_endpoints(row, row_candidates, result)):
+                        and not _bank39_reported_endpoints(row, row_candidates, result,
+                                parsed_details.get("_resolved_own_side") if posting_facts else None)):
                     result, disposition, reason = None, "unresolved", "missing_identity"
                     agent_column = headers.index("交易账号") + 1
                     counter_column = headers.index("交易对手账卡号") + 1
@@ -11590,7 +11622,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         independent_direction_postings = _independent_direction_postings(
                             raw, suffix, profile, reference_policy=reference_policy, voucher_reference=voucher_reference,
                             verified_reference=verified_reference, transaction_status_policy=transaction_status_policy,
-                            reported_bank_name_roles=reported_bank_name_roles, amount_sign=sign_reading)
+                            reported_bank_name_roles=reported_bank_name_roles, amount_sign=amount_sign)
                     previous_flows, previous_records, previous_headers = independent_direction_postings
                     prior_headers = previous_headers.get(sheet["path"], ())
                     boundary = bisect_left(prior_headers, index)
@@ -11614,10 +11646,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
                     if fact is not None:
                         strict = strict_regions.get(region[1], False)
-                        sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
-                                           "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
-                                           # Only the ordinary balance vocabulary feeds the chain.
-                                           "chain_balance": _chain_columns(candidates, headers)})
+                        fact = {**fact, "path": region[0], "header": region[1], "row": index,
+                                "strict": strict, "strict_claim": strict and _strict_claim(row, headers),
+                                # Only the ordinary balance vocabulary feeds the chain.
+                                "chain_balance": _chain_columns(candidates, headers)}
+                        sign_facts.append(fact)
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
@@ -11660,6 +11693,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:
                         details["source_time_evidence_limited"] = "true"
+                    if posting_facts and fact and fact["time"] and not fact["utc"] and fact["time"].endswith(":00"):
+                        from . import time_precision
+                        fact["minute_only"] = not time_precision.writes_seconds(
+                            {"time_evidence": details["source_time_evidence"], "time_evidence_limited": limited},
+                            stamp=fact["time"])
                     if reason == "invalid_time" and any(value["role"] != "posting" and value["basis"] == "explicit_offset" for value in values):
                         reason = "unsupported_timezone"
                         details["validation_issues"] = ",".join([reason, *[issue for issue in details.get("validation_issues", "").split(",") if issue and issue != "invalid_time"]])
@@ -11687,6 +11725,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if text_columns is not None and actual_mode:
                     text_columns.observe(sheet["path"], document["header_rows"][-1], headers, labels, candidates,
                                          region_mapping, profile, index, row, result, details)
+            if posting_facts and not interpreted and disposition == "unresolved" and document["header_rows"]:
+                # In particular, never silently splice a short or over-wide
+                # pending row out of every account's sequence.
+                sign_unlocated.add((sheet["path"], document["header_rows"][-1]))
             if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
                                               table_structure_reading.FOOTER_REASON,
                                               table_structure_reading.TOTAL_PENDING_REASON,
@@ -11879,7 +11921,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if sign_reading:
         overrides = amount_sign_overrides
         if overrides is None:
-            overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
+            overrides = table_amount_sign.decide(sign_facts, sign_unlocated, reading=amount_sign)
             fallback = overrides.pop("fallback", None) if overrides else None
             candidates = overrides.pop("candidates", None) if overrides else None
             held_marks = overrides.pop("held_marks", None) if overrides else None
