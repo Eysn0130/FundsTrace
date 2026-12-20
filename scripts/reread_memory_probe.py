@@ -194,7 +194,12 @@ def main():
                 item["summary"] = {key: summary[key] for key in ("added", "removed", "changed", "total") if key in summary}
         print(json.dumps({"state": status}, default=str), flush=True)
     if step == "revert":
-        measured("revert", lambda: upgrade_reread.revert(cid)["state"])
+        revision = upgrade_reread.status(cid)["revert_revision"]
+        if not revision:
+            raise RuntimeError("No current synthetic revision to revert")
+        state = measured("revert", lambda: upgrade_reread.revert(cid, expected_revision=revision)["state"])
+        if state != "reverted" or upgrade_reread.status(cid)["state"] != "reverted":
+            raise RuntimeError("Synthetic re-read was not reverted")
     if step == "ops":
         extra = [[time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(1_780_000_000 + n * 61)), "SYN-OWN-NEW", "SYN新户", "贷", "10.00",
                   str(Decimal("10.00") * (n + 1)), f"SYN-EXT-{n % 900:05d}", "SYN对手", "SYN他行", "SYN新增"] for n in range(3000)]
