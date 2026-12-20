@@ -5,6 +5,47 @@ const path = require('node:path');
 const test = require('node:test');
 const { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, assertReceipt } = require('./upgrade-data-smoke.cjs');
 
+test('the default case keeps its original identity and both empty cases stay empty alongside new cases', async () => {
+  const { verifyEmptyCases } = require('./upgrade-data-smoke.cjs');
+  const stored = { defaultCase:{id:'1', name:'默认案件', created_at:'2026-01-01 10:00:00'},
+    emptyCaseId:'3', original:{caseId:'4'}, isolated:{caseId:'5'}, workbench:{value:{caseId:'9'}} };
+  const responses = { '/api/v1/cases':{ items:[
+    {id:'3', name:'SYN prior installer lifecycle case'}, {id:'4', name:'SYN prior compatibility populated case'},
+    {id:'5', name:'SYN prior compatibility isolated case'}, {id:'8', name:'SYN prior compatibility populated case(导入1)'},
+    {id:'9', name:'SYN current installer lifecycle case'}, {...stored.defaultCase},
+  ] } };
+  for (const id of ['1','3']) {
+    const base = '/api/v1/cases/' + id;
+    responses[base + '/stats'] = { case_id:id, flows:0, accounts:0, batches:0, amount_total:'0.00', currency:null,
+      amount_totals:[], import_coverage:emptyCoverage(), source_ledger:{count:0, unknown_effect_count:0, zero_count:0, paired_count:0},
+      funds:{policy:'evidence-bounded-funds-v1', status:'exact', observation_count:0, confirmed_event_count:0,
+        unresolved_observation_count:0, count:{lower:0, upper:0}, totals:[]} };
+    responses[base + '/flows?page_size=200'] = { case_id:id, total:0, items:[] };
+    responses[base + '/imports'] = { case_id:id, items:[] };
+    responses['/api/graph?case_id=' + id] = { tracked_ids:[] };
+    for (const route of ['canvases', 'main-accounts', 'account-ids/list', 'batches']) responses['/api/' + route + '?case_id=' + id] = [];
+  }
+  const check = data => verifyEmptyCases({read:async route => Response.json(data[route])}, stored);
+  await check(responses);
+  for (const change of [
+    items => { items.pop(); }, items => { items.at(-1).id = '7'; }, items => { items.at(-1).name = 'other'; },
+    items => { items.at(-1).created_at = '2026-01-01 10:00:01'; }, items => { items.push({...stored.defaultCase, id:'7'}); },
+  ]) {
+    const wrong = structuredClone(responses);
+    change(wrong['/api/v1/cases'].items);
+    await assert.rejects(check(wrong), {code:'ERR_ASSERTION'});
+  }
+  for (const id of ['1','3']) {
+    for (const [key, value] of Object.entries({case_id:'9', flows:1, accounts:2, batches:1, amount_total:'777.77',
+      currency:'CNY', amount_totals:[{currency:'CNY', amount:'777.77'}], funds:{observation_count:1},
+      import_coverage:{...emptyCoverage(), excluded_flows:1}, source_ledger:{count:1}})) {
+      const wrong = structuredClone(responses);
+      wrong['/api/v1/cases/' + id + '/stats'][key] = value;
+      await assert.rejects(check(wrong), {code:'ERR_ASSERTION'});
+    }
+  }
+});
+
 test('old-version fixture has a chronological CNY cycle and a separate exact USD path', () => {
   const [header, ...rows] = fixtureCsv().toString('utf8').trimEnd().split('\r\n').map(line => line.split(','));
   assert.equal(header[0], '\uFEFF交易流水号');

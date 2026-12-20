@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -10,11 +11,27 @@ import sys
 import duckdb
 
 from app.services import imports, upgrade_reread
+from scripts import upgrade_baseline
 from test_cases import exported, import_package
 from test_import_integrity import complete, flows, upload
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_installer_fixture_writer_overrides_inherited_openpyxl_setting(tmp_path):
+    script = (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")
+    block = script.split("$FixtureEnvironment = @{", 1)[1].split("}", 1)[0]
+    settings = dict(re.findall(r"(\w+)\s*=\s*'([^']+)'", block))
+    invocation = script.split("scripts/windows_import_fixtures.py", 1)[1].split("-TimeoutSeconds", 1)[0]
+    assert "-Environment $FixtureEnvironment" in invocation
+    env = {**os.environ, "OPENPYXL_LXML": "False", **settings}
+    subprocess.run([sys.executable, "scripts/windows_import_fixtures.py", "--output-dir", tmp_path],
+                   cwd=ROOT, env=env, check=True, timeout=30)
+    receipt = json.loads((tmp_path / "fixture-receipt.json").read_bytes())
+    upgrade_baseline._validate_format_inputs(dict(
+        generatorSha256=receipt["generatorSha256"], developmentLockSha256=receipt["developmentLockSha256"],
+        fixtureVersions=receipt["versions"], fixtureFiles=receipt["files"]))
 
 
 def seed_cases(client, database, tmp_path):
@@ -24,6 +41,8 @@ def seed_cases(client, database, tmp_path):
     def capture(cid):
         return dict(caseId=cid, rows=flows(client, cid), defaultTrackedIds=[], canvases=[], mains=[], identities=[])
 
+    default, = client.get("/api/v1/cases").json()["items"]
+    assert (default["id"], default["name"]) == ("1", "默认案件") and default["created_at"]
     empty = create("SYN prior installer lifecycle case")
     original = create("SYN prior compatibility populated case")
     isolated = create("SYN prior compatibility isolated case")
@@ -38,8 +57,8 @@ def seed_cases(client, database, tmp_path):
         sources.append(dict(caseId=cid, sourceId=source, relative=f"uploads/{source}.csv",
                             sha256=hashlib.sha256(content).hexdigest()))
     snapshot = tmp_path / "snapshot.json"
-    snapshot.write_text(json.dumps(dict(schemaVersion=1, emptyCaseId=empty, original=capture(original), isolated=capture(isolated),
-                                        sources=sources)), encoding="utf-8")
+    snapshot.write_text(json.dumps(dict(schemaVersion=1, defaultCase=default, emptyCaseId=empty, original=capture(original),
+                                        isolated=capture(isolated), sources=sources)), encoding="utf-8")
     restored = str(import_package(client, exported(client, original)).json()["case_id"])
     (tmp_path / "restored.json").write_text(json.dumps([capture(restored)]), encoding="utf-8")
     assert not database.q("select import_id from import_sessions where case_id=?", [restored])
@@ -53,7 +72,7 @@ def closed_reader(database, tmp_path, mode):
     closed = tmp_path / "retained"
     shutil.copytree(database.DATA_DIR / "uploads", closed / "uploads")
 
-    def check(mutation=""):
+    def check(mutation="", params=None):
         with database._lock:
             if database._con is not None:
                 database._con.close()
@@ -62,7 +81,7 @@ def closed_reader(database, tmp_path, mode):
         shutil.copyfile(database.DB_PATH, copy)
         if mutation:
             with duckdb.connect(str(copy)) as connection:
-                connection.execute(mutation)
+                connection.execute(mutation, params)
         return subprocess.run([sys.executable, "-c", code, snapshot, mode], cwd=ROOT,
                               env={**os.environ, "FUND_DATA_DIR": str(closed)},
                               capture_output=True, text=True, timeout=30)
@@ -72,10 +91,31 @@ def closed_reader(database, tmp_path, mode):
     return check
 
 
+def check_receipt_units(client, check, cid, source, fields):
+    job, = client.get(f"/api/v1/cases/{cid}/imports?import_id={source}").json()["items"]
+    evidence = job["result"]["table_summary"]["mapping_evidence"]
+    for field in fields:
+        item, = [row for row in evidence if row["field"] == field]
+        assert (item["unit"], item["unit_factor"]) == ("元/默认基础单位", "1")
+        for key, value in (("unit", "分"), ("unit_factor", "0.01")):
+            changed = [{**row, key: value} if row is item else row for row in evidence]
+            patch = json.dumps({"table_summary": {"mapping_evidence": changed}}, ensure_ascii=False)
+            result = check("update import_sessions set result_json=json_merge_patch(result_json, ?) where import_id=?",
+                           [patch, source])
+            assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at source-columns."
+
+
 def test_retained_cases_resolve_to_the_same_uploads_and_package_records(client, database, tmp_path):
     empty, original, isolated, restored = seed_cases(client, database, tmp_path)
     check = closed_reader(database, tmp_path, "copy")
+    for source in json.loads((tmp_path / "snapshot.json").read_bytes())["sources"]:
+        check_receipt_units(client, check, source["caseId"], source["sourceId"], ("amount", "balance"))
     for sql, label in [
+        ("update cases set id=999 where id=1", "case-identity"),
+        ("update cases set name='other default' where id=1", "case-identity"),
+        ("update cases set created_at=created_at + interval '1 second' where id=1", "case-identity"),
+        ("update import_sessions set case_id=1", "empty-case"),
+        (f"update batches set case_id={empty}", "empty-case"),
         (f"update cases set name='holding' where id={original};"
          f"update cases set name='SYN prior compatibility populated case' where id={isolated};"
          f"update cases set name='SYN prior compatibility isolated case' where id={original}", "case-identity"),
@@ -125,11 +165,19 @@ def test_retained_cases_resolve_to_the_same_uploads_and_package_records(client, 
             assert result.returncode == 1, (cid, old)
             assert result.stderr.strip() == f"Retention check failed at {label}."
 
+    # A second genuine import leaves every seeded and restored case intact.
+    other = json.loads((tmp_path / "snapshot.json").read_bytes())["sources"][1]
+    content = (database.DATA_DIR / other["relative"]).read_bytes()
+    complete(client, "1", upload(client, "1", content, "synthetic-prior-compatibility.csv"))
+    assert [(r["trade_no"], r["amount"]) for r in flows(client, "1")] == [("SYN-UP-OTHER", "777.77")]
+    result = check()
+    assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at empty-case."
+
 
 def workbench_readback(client, database, tmp_path, cid, canvas, original, active, freeze):
     """Feed the installed helper actual public responses, with no server or desktop credentials."""
     base = f"/api/v1/cases/{cid}"
-    routes = ["/api/v1/cases", f"{base}/flows?page_size=200", f"{base}/stats",
+    routes = ["/api/v1/cases", f"{base}/flows?page_size=200", f"{base}/stats", f"{base}/imports",
               f"/api/canvases?case_id={cid}", f"/api/canvases/{canvas}?case_id={cid}",
               f"/api/graph?case_id={cid}", f"/api/graph?case_id={cid}&canvas_id={canvas}",
               f"/api/main-accounts?case_id={cid}", f"/api/account-ids/list?case_id={cid}",
@@ -139,6 +187,10 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
                        f"{base}/imports?import_id={source}", f"{base}/sources/{source}/file",
                        f"{base}/imports/{source}/review?member_path=table.csv"])
     routes.extend(f"{base}/flows/{row['id']}/sources" for row in flows(client, cid))
+    for empty in ("1", json.loads((tmp_path / "snapshot.json").read_bytes())["emptyCaseId"]):
+        routes.extend(f"/api/v1/cases/{empty}/{suffix}" for suffix in ("stats", "flows?page_size=200", "imports"))
+        routes.extend(f"/api/{route}?case_id={empty}" for route in
+                      ("canvases", "graph", "main-accounts", "account-ids/list", "batches"))
     answers = {}
     for route in set(routes):
         response = client.get(route)
@@ -147,16 +199,26 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
     program = """
     const assert = require('node:assert/strict');
     const {workbenchCheckpoint} = require('./desktop/tests/upgrade-data-smoke.cjs');
-    const {answers, data, fixture, binding, sources} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+    const {answers, data, fixture, binding, sources, caseId} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
     const read = async route => { assert.ok(Object.hasOwn(answers, route)); return new Response(answers[route]); };
     const check = () => workbenchCheckpoint({read}, data, fixture, binding);
     (async () => {
       const changes = [
-        ['/flows?', page => { page.items[1].amount = '900.02'; }],
-        ['/api/graph?', graph => { graph.edges.pop(); }],
+        ['/api/v1/cases/1/stats', stats => { stats.amount_total = '777.77'; }],
+        ['/cases/' + caseId + '/flows?', page => { page.items[1].amount = '900.02'; }],
+        ['/api/graph?case_id=' + caseId, graph => { graph.edges.pop(); }],
         ['/api/canvases/', canvas => { canvas.snapshot.edges[0].data.ids = []; }],
-        ['/api/batches?', batches => { batches[0].rows_imported = 903; }],
+        ['/api/batches?case_id=' + caseId, batches => { batches[0].rows_imported = 903; }],
       ];
+      const history = '/api/v1/cases/' + caseId + '/imports';
+      if (JSON.parse(answers[history]).items.some(job => job.upgrade_reverted)) {
+        for (const [key, value] of [['unit', '分'], ['unit_factor', '0.01']]) {
+          changes.push([history, page => {
+            const undone = page.items.find(job => job.upgrade_reverted);
+            undone.result.table_summary.mapping_evidence[6][key] = value;
+          }]);
+        }
+      }
       for (const source of sources) {
         const receipt = '/imports?import_id=' + source, report = '/sources/' + source + '/report';
         const review = '/imports/' + source + '/review?';
@@ -164,6 +226,8 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
           [receipt, page => { page.items[0].result.table_summary.currency_totals.CNY = '12345678902479.70'; }],
           [receipt, page => { page.items[0].result.table_summary.cancelled = 1; }],
           [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].column_index = '8'; }],
+          [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].unit = '分'; }],
+          [receipt, page => { page.items[0].result.table_summary.mapping_evidence[6].unit_factor = '0.01'; }],
           [report, page => { page.items[0].details.source_field_evidence =
             page.items[0].details.source_field_evidence.replace('SYN-INST-1', 'SYN-UP-OTHER'); }],
           [report, page => { page.items[0].details.source_time_evidence =
@@ -175,7 +239,7 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
         );
       }
       for (const [part, mutate] of changes) {
-        const key = Object.keys(answers).find(path => path.includes(part));
+        const key = Object.hasOwn(answers, part) ? part : Object.keys(answers).find(path => path.includes(part));
         const saved = answers[key], changed = JSON.parse(saved);
         mutate(changed);
         answers[key] = JSON.stringify(changed);
@@ -186,7 +250,7 @@ def workbench_readback(client, database, tmp_path, cid, canvas, original, active
       if (binding) await assert.rejects(check(), {code:'ERR_ASSERTION'});
     })().catch(error => { console.error(error); process.exitCode = 1; });
     """
-    payload = dict(answers=answers, data=str(database.DATA_DIR), fixture=str(tmp_path), sources=sorted({original, active}),
+    payload = dict(answers=answers, caseId=cid, data=str(database.DATA_DIR), fixture=str(tmp_path), sources=sorted({original, active}),
                    binding=dict(caseId=cid, canvasId=str(canvas)) if freeze else None)
     subprocess.run(["node", "-e", program], cwd=ROOT, input=json.dumps(payload).encode(), check=True, timeout=20)
 
@@ -243,6 +307,7 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
         result = check(sql)
         assert result.returncode == 1 and result.stderr.strip() == f"Retention check failed at {label}."
     for source in (original, active):
+        check_receipt_units(client, check, cid, source, ("amount",))
         result = check(f"""update import_sessions set result_json=json_merge_patch(result_json,
             '{{"table_summary":{{"currency_totals":{{"CNY":"12345678902479.70"}}}}}}') where import_id='{source}'""")
         assert result.returncode == 1 and result.stderr.strip() == "Retention check failed at receipt-amounts."
@@ -275,3 +340,5 @@ def test_workbench_import_follows_its_source_tracking_and_saved_canvas_through_r
     assert history[0]["result"]["table_summary"]["currency_totals"] == {"CNY": "12345678901579.70"}
     reverted = check()
     assert reverted.returncode == 0, reverted.stderr
+    for source in (original, active):
+        check_receipt_units(client, check, cid, source, ("amount",))

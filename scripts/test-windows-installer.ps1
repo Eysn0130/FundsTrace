@@ -571,7 +571,8 @@ try {
         $Stage = 'frozenBackendFormats'
         $FormatFixture = Join-Path $TemporaryRoot 'format-fixtures'
         # The existing development lock supplies fixture-only xlwt; no runtime dependency or seed env.
-        $FixtureEnvironment = @{ PYTHONUTF8 = '1'; PYTHONDONTWRITEBYTECODE = '1'; PYTHONNOUSERSITE = '1' }
+        # Pin the generator's XML writer even when the parent ran the app with OPENPYXL_LXML=False.
+        $FixtureEnvironment = @{ PYTHONUTF8 = '1'; PYTHONDONTWRITEBYTECODE = '1'; PYTHONNOUSERSITE = '1'; OPENPYXL_LXML = 'True' }
         [void](Invoke-Native -FileName $PythonExe -Arguments @(
             (Join-Path $ProjectRoot 'scripts/windows_import_fixtures.py'), '--output-dir', $FormatFixture
         ) -Environment $FixtureEnvironment -TimeoutSeconds 60)
@@ -1352,12 +1353,20 @@ def verify():
     try:
         cases = connection.execute("select id,name from cases").fetchall()
         empty = int(fixture["emptyCaseId"])
-        for cid, name in [(empty, "SYN prior installer lifecycle case"),
+        for cid, name in [(1, "默认案件"), (empty, "SYN prior installer lifecycle case"),
                           (int(fixture["original"]["caseId"]), "SYN prior compatibility populated case"),
                           (int(fixture["isolated"]["caseId"]), "SYN prior compatibility isolated case")]:
             check("case-identity", [row for row in cases if row[0] == cid or row[1] == name] == [(cid, name)])
-        check("empty-case", connection.execute("""select (select count(*) from flows where case_id=?),
-                 (select count(*) from batches where case_id=?)""", [empty, empty]).fetchone() == (0, 0))
+        created = connection.execute("select created_at from cases where id=1").fetchone()[0]
+        check("case-identity", created is not None and fixture.get("defaultCase") ==
+              dict(id="1", name="默认案件", created_at=created.isoformat(sep=" ")))
+        # Check the underlying rows too: a zero projection cannot rule out
+        # excluded entries, detached receipts or a saved selection.
+        for table in ("flows", "batches", "import_sessions", "import_sources", "import_source_operations",
+                      "import_members", "import_records", "flow_sources", "main_accounts", "account_ids",
+                      "tracked_flows", "canvases"):
+            check("empty-case", not connection.execute(
+                f"select 1 from {table} where case_id in (1, ?) limit 1", [empty]).fetchall())
         names = {name for _, name in cases}
         restored = []
         workbench = []
@@ -1420,14 +1429,26 @@ def verify():
             sessions = connection.execute("""select surface,filename,suffix,sha256,size_bytes,stage,source_state,
                 json_extract_string(request_json,'$._table_profile'),mode,result_json
                 from import_sessions where case_id=? and import_id=?""", key).fetchall()
+            receipts = []
             if package:
                 check("package-session", not sessions)
             else:
                 check("upload-session", len(sessions) == 1 and sessions[0][:-1] ==
                       ("v1", filename, ".csv", sha, size, "done", "retained", profile, "A"))
-                receipt = json.loads(sessions[0][-1] or "{}")
+                receipts.append((source_id, sessions[0][-1], False))
+                if not retired:
+                    # P5 undo leaves a history-only receipt with no batch or journal.
+                    receipts.extend(connection.execute("""select import_id,result_json,true from import_sessions
+                        where case_id=? and json_extract_string(request_json,'$._upgrade_reverted')='true'""",
+                        [cid]).fetchall())
+            for import_id, raw, reverted in receipts:
+                receipt = json.loads(raw or "{}")
                 summary = receipt.get("table_summary") or {}
-                check("upload-session", receipt.get("source_id") == source_id and receipt.get("batch_id") == batch_id
+                if reverted:
+                    check("upload-session", import_id != source_id and receipt.get("batch_id") != batch_id)
+                else:
+                    check("upload-session", receipt.get("batch_id") == batch_id)
+                check("upload-session", receipt.get("source_id") == import_id
                       and summary.get("profile") == profile and summary.get("members") == [
                           dict(member_path="table.csv", role="table", sha256=sha, size_bytes=size,
                                encoding="utf-8-sig", row_count=count)])
@@ -1448,8 +1469,9 @@ def verify():
                 roles = ["trade_no", "trade_time", "payer_name", "payer_account", "payee_name", "payee_account",
                          "amount", *([] if gui else ["balance"]), "currency", "summary"]
                 check("source-columns", [(item["member_path"], item["header_row"], item["column_index"],
-                      item["column"], item["field"], item["unit_factor"]) for item in summary.get("mapping_evidence", [])]
-                      == [("table.csv", "1", str(i), name, field, "1")
+                      item["column"], item["field"], item.get("unit"), item.get("unit_factor"))
+                      for item in summary.get("mapping_evidence", [])]
+                      == [("table.csv", "1", str(i), name, field, "元/默认基础单位", "1")
                           for i, (name, field) in enumerate(zip(header, roles, strict=True), 1)])
             journal = connection.execute("""select record_no,member_path,source_row,disposition,reason_code,record_key,
                 json_extract_string(details_json,'$.sheet'),json_extract_string(details_json,'$.source_row'),details_json

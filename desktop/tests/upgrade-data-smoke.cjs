@@ -136,12 +136,14 @@ async function upload(ready, caseId, isolated = false) {
   }
   return { sourceId: preview.import_id, sha256: digest(csv), relative: `uploads/${preview.import_id}.csv` };
 }
-async function verifyCaseNames(ready, stored) {
+async function verifyCaseNames(ready, stored, workbenchId = stored.workbench?.value.caseId) {
   const { items } = await json(ready, '/api/v1/cases');
-  if (!stored.workbench) assert.ok(!items.some(item => item.name === WORKBENCH_CASE));
+  if (workbenchId) assertCase(items, workbenchId, WORKBENCH_CASE);
+  else assert.ok(!items.some(item => item.name === WORKBENCH_CASE));
   for (const [id, name] of [[stored.emptyCaseId, EMPTY_CASE], [stored.original.caseId, CASE], [stored.isolated.caseId, OTHER_CASE]]) {
     assertCase(items, id, name);
   }
+  return items;
 }
 function assertCase(items, id, name) {
   assert.match(id, /^[1-9]\d*$/);
@@ -150,7 +152,9 @@ function assertCase(items, id, name) {
 }
 async function capture(ready, caseId, checkGraph) {
   const base = `/api/v1/cases/${caseId}`;
-  const rows = facts((await json(ready, `${base}/flows?page_size=200`)).items);
+  const page = await json(ready, `${base}/flows?page_size=200`);
+  assert.deepEqual([page.case_id, page.total], [caseId, page.items.length]);
+  const rows = facts(page.items);
   const canvases = await json(ready, `/api/canvases?case_id=${caseId}`);
   const saved = [];
   for (const canvas of canvases) {
@@ -167,6 +171,30 @@ async function capture(ready, caseId, checkGraph) {
     canvases: saved.sort((a, b) => a.id.localeCompare(b.id)), defaultTrackedIds: graph.tracked_ids.map(String).sort(),
     mains: (await json(ready, `/api/main-accounts?case_id=${caseId}`)).map(({ account, name, source }) => ({ account, name, source })),
     identities: (await json(ready, `/api/account-ids/list?case_id=${caseId}`)).map(({ account, id_no }) => ({ account, id_no })) };
+}
+async function verifyEmptyCase(ready, caseId) {
+  const { stats, rows, canvases, defaultTrackedIds, mains, identities } = await capture(ready, caseId);
+  assert.deepEqual([stats.case_id, stats.flows, stats.accounts, stats.batches, stats.amount_total, stats.currency,
+    stats.amount_totals], [caseId, 0, 0, 0, '0.00', null, []]);
+  assert.deepEqual(stats.funds, { policy:'evidence-bounded-funds-v1', status:'exact', observation_count:0,
+    confirmed_event_count:0, unresolved_observation_count:0, count:{lower:0, upper:0}, totals:[] });
+  assert.deepEqual(stats.source_ledger, { count:0, unknown_effect_count:0, zero_count:0, paired_count:0 });
+  assert.deepEqual(stats.import_coverage, { scope:'source_reported_flows', unresolved_records:0, non_monetary_records:0,
+    cancelled_records:0, excluded_flows:0, financial_interpretation_complete:true });
+  assert.deepEqual([rows, canvases, defaultTrackedIds, mains, identities], [[], [], [], [], []]);
+  assert.deepEqual(await json(ready, '/api/batches?case_id=' + caseId), []);
+  assert.deepEqual(await json(ready, '/api/v1/cases/' + caseId + '/imports'), { case_id:caseId, items:[] });
+}
+
+// The automatically created case and the separate empty installer case must
+// both stay empty. Each library owns its own original case 1, even on reopen.
+async function verifyEmptyCases(ready, stored, workbenchId) {
+  const items = await verifyCaseNames(ready, stored, workbenchId);
+  assertCase(items, '1', '默认案件');
+  assert.ok(stored.defaultCase?.created_at);
+  assert.deepEqual(items.find(item => item.id === '1'), stored.defaultCase);
+  await verifyEmptyCase(ready, '1');
+  await verifyEmptyCase(ready, stored.emptyCaseId);
 }
 async function assertSources(ready, dataDir, sources) {
   for (const entry of sources) {
@@ -214,16 +242,20 @@ function assertReceipt(result, count, totals) {
     summary.reason_counts, summary.currency_totals], [count, count, count, 0, 0, 0, 0, 0, 0, {transaction_valid:count}, totals]);
 }
 
+function assertUploadReceipt(session, table) {
+  assert.equal(session.mode, 'A');
+  assertReceipt(session.result, table.records.length, table.totals);
+  // Neither pinned CSV header declares a scale. Both v69 readers record
+  // the default unit independently of the conversion factor.
+  assert.deepEqual(session.result.table_summary.mapping_evidence.map(item => [item.member_path, item.header_row,
+    item.column_index, item.column, item.field, item.unit, item.unit_factor]),
+    table.fields.map((field, i) => ['table.csv', '1', String(i + 1), table.header[i], field, '元/默认基础单位', '1']));
+}
+
 // v69 stores the amount as part of the immutable row digest, even when
 // P5 has removed the flow link. Build that digest from the fixture cells.
 function assertJournalFacts(report, session, table, retired) {
-  if (session) {
-    assert.equal(session.mode, 'A');
-    assertReceipt(session.result, table.records.length, table.totals);
-    assert.deepEqual(session.result.table_summary.mapping_evidence.map(item => [item.member_path, item.header_row,
-      item.column_index, item.column, item.field, item.unit_factor]),
-      table.fields.map((field, i) => ['table.csv', '1', String(i + 1), table.header[i], field, '1']));
-  }
+  if (session) assertUploadReceipt(session, table);
   for (const [i, item] of report.items.entries()) {
     const cells = table.records[i];
     const facts = [...cells.slice(0, 4), '', ...cells.slice(4, 6), '', cells[6],
@@ -406,6 +438,17 @@ async function verifyUpload(ready, current, kind, entry, originalBatchId) {
   if (entry) assert.deepEqual([link.caseId, link.sha256], [entry.caseId, entry.sha256]);
   const table = fixtureTable(kind);
   await verifyOriginalCells(ready, link, table, current.rows);
+  // A reverted P5 session still has a receipt but no longer has an
+  // operation or a journal reachable through the active flow.
+  const history = await json(ready, '/api/v1/cases/' + link.caseId + '/imports');
+  assert.equal(history.case_id, link.caseId);
+  for (const session of history.items) if (session.upgrade_reverted) {
+    assert.deepEqual([session.case_id, session.filename, session.stage, session.upgrade_reread, session.result?.source_id],
+      [link.caseId, table.filename, 'done', true, session.import_id]);
+    assert.notEqual(session.import_id, link.sourceId);
+    assert.notEqual(session.result.batch_id, link.batchId);
+    assertUploadReceipt(session, table);
+  }
   if (entry && link.sourceId !== entry.sourceId) {
     assert.match(originalBatchId, /^[1-9]\d*$/);
     assert.notEqual(link.batchId, originalBatchId);
@@ -448,7 +491,6 @@ function assertWorkbench(value) {
 }
 
 async function readWorkbench(ready, dataDir, caseId, expected, revisions = new Map()) {
-  assertCase((await json(ready, '/api/v1/cases')).items, caseId, WORKBENCH_CASE);
   const value = await capture(ready, caseId, assertWorkbenchEdges);
   const link = await verifyUpload(ready, value, 'workbench', expected?.source, expected?.value.rows[0].batch_id);
   assertWorkbench(value);
@@ -465,6 +507,7 @@ async function workbenchCheckpoint(ready, dataDir, fixture, binding) {
   assert.ok((await fs.lstat(fixture)).isDirectory() && (await fs.lstat(file)).isFile());
   const stored = JSON.parse(await fs.readFile(file, 'utf8'));
   assert.equal(stored.schemaVersion, 1);
+  await verifyEmptyCases(ready, stored, binding?.caseId);
   if (!binding) {
     await readWorkbench(ready, dataDir, stored.workbench.value.caseId, stored.workbench);
     return;
@@ -477,7 +520,7 @@ async function workbenchCheckpoint(ready, dataDir, fixture, binding) {
 }
 
 async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = false) {
-  await verifyCaseNames(ready, stored);
+  await verifyEmptyCases(ready, stored);
   const links = [];
   for (const original of [stored.original, stored.isolated]) {
     const current = await capture(ready, original.caseId);
@@ -509,8 +552,6 @@ async function verifyOriginal(ready, stored, dataDir, allowCoverageAddition = fa
   }
   if (stored.workbench) links.push((await readWorkbench(ready, dataDir, stored.workbench.value.caseId,
     stored.workbench, stored.upgradedAnalysisRevisions)).link);
-  const empty = await json(ready, `/api/v1/cases/${stored.emptyCaseId}/stats`);
-  assert.deepEqual([empty.case_id, empty.flows, empty.batches], [stored.emptyCaseId, 0, 0]);
   await assertSources(ready, dataDir, stored.sources);
   return links;
 }
@@ -732,8 +773,7 @@ async function exercise(args) {
     if (args.mode === 'seed') {
       const cases = (await json(ready, '/api/v1/cases')).items;
       assert.deepEqual(cases.map(({ id, name }) => ({ id, name })), [{ id:'1', name:'默认案件' }]);
-      const empty = await json(ready, '/api/v1/cases/1/stats');
-      assert.deepEqual([empty.flows, empty.accounts, empty.batches, empty.amount_total, empty.amount_totals], [0, 0, 0, '0.00', []]);
+      await verifyEmptyCase(ready, '1');
       const create = async name => (await json(ready, '/api/v1/cases', post({ name }), 201)).id;
       const emptyCaseId = await create(EMPTY_CASE), caseId = await create(CASE), otherId = await create(OTHER_CASE);
       stage = 'priorPublicImport';
@@ -748,9 +788,10 @@ async function exercise(args) {
       const canvas = await json(ready, '/api/canvases/save', post({ case_id: Number(caseId), name: CANVAS, snapshot: canvasSnapshot(rows) }));
       const cnyIds = rows.filter(row => row.currency === 'CNY').map(row => row.id);
       for (const canvasId of [0, canvas.canvas_id]) await json(ready, '/api/track', post({ case_id: Number(caseId), canvas_id: canvasId, flow_ids: cnyIds }));
-      const stored = { schemaVersion: 1, emptyCaseId, original: await capture(ready, caseId), isolated: await capture(ready, otherId),
+      const stored = { schemaVersion: 1, defaultCase: cases[0], emptyCaseId,
+        original: await capture(ready, caseId), isolated: await capture(ready, otherId),
         sources: [{ ...source, caseId }, { ...otherSource, caseId: otherId }] };
-      await verifyCaseNames(ready, stored);
+      await verifyEmptyCases(ready, stored);
       assert.equal(stored.original.canvases.length, 1); assert.deepEqual(stored.original.defaultTrackedIds, cnyIds.map(String).sort());
       checks.priorCanvasAndTracking = true;
       stage = 'priorPackageExport'; const exported = await bytes(ready, `/api/cases/${caseId}/export`);
@@ -810,4 +851,4 @@ if (require.main === module) main().catch(error => {
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
   fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources,
-  assertReceipt, workbenchCheckpoint };
+  assertReceipt, verifyEmptyCases, workbenchCheckpoint };
