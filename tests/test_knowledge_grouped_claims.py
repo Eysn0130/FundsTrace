@@ -204,6 +204,30 @@ def test_publication_and_history_recheck_old_claims(desk, old):
     assert all(text not in md and text not in str(offline) and text not in str(history) for text in wrong)
 
 
+_SIGNED = "合同 A（已签署）和合同 B（已签署）合计金额900元。"
+_EACH = "| 合同编号 | 每份金额（元） |\n|---|---|\n| A、B | 900 |"
+_TOTAL = _EACH.replace("每份", "合计")
+_PARTY = "| 合同编号 | 支付人 | 支付金额（元） |\n|---|---|---|\n| A | 李四 | 100 |"
+_LIMIT = "合同 A 金额为900元，该金额仅为上限。"
+_REFUND = "合同 A 退款已完成，退款不属于投资收益。"
+_UNPAID = "合同 A 张三未支付100元。"
+_PAID = "合同 A 张三已支付100元。"
+_FAILURE = "合同 A 支付未能成功。"
+_SYNONYM = "合同 A 支付未成功。"
+
+_SCOPE = [
+    pytest.param(_SIGNED, "合同 B 金额900元。", False, id="S1-last"),
+    pytest.param(_EACH, "合同 A、B 合计金额900元。", False, id="S1-table"),
+    pytest.param("合同 A 已支付100元，但未完成。", "合同 A 支付成功。", False, id="S2-result"),
+    pytest.param(_LIMIT, "合同 A 金额900元。", False, id="S3-exact"),
+    pytest.param(_UNPAID, "合同 A：张三是实际付款人。", False, id="S4-colon"),
+    pytest.param(_PAID, _PARTY, False, id="S4-table"),
+    pytest.param(_REFUND, "合同 A 退款已完成，性质为投资收益。", False, id="S5-kind"),
+    pytest.param(_FAILURE, _SYNONYM, True, id="S6-short"),
+    pytest.param(_SYNONYM, _FAILURE, True, id="S6-long"),
+]
+
+
 # Historical v2 overlays on a neutral, independently editable original.
 _UPGRADES = [
     pytest.param("合同A号和B号合计支付900元。", "合同 A 支付900元。", False, id="M00"),
@@ -220,7 +244,7 @@ _DELIVERY = _UPGRADES + [
 ]
 
 
-@pytest.mark.parametrize("original,text,allowed", _DELIVERY)
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE)
 def test_reopen_and_restore_each_assertion(desk, request, original, text, allowed):
     from test_knowledge_history_preview import reopen
 
@@ -365,7 +389,7 @@ def test_scope_and_qualifications(tmp_path, source, text, ok):
     verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "", text, answer_ok=ok, page_ok=ok)
 
 
-@pytest.mark.parametrize("original,text,allowed", _DELIVERY)
+@pytest.mark.parametrize("original,text,allowed", _DELIVERY + _SCOPE)
 def test_home_and_generated_page_delivery(desk, monkeypatch, original, text, allowed):
     from test_knowledge_service import P, home_ticket, panel_worker, wait
     from test_knowledge_wiki_publication import rebind
@@ -391,7 +415,8 @@ def test_home_and_generated_page_delivery(desk, monkeypatch, original, text, all
         panel_worker(client, setup, "answer:" + text)
         ticket = home_ticket(client, "a" * 36)
         headers = {"x-ftkb-owner": "desktop-main"}
-        start = dict(ticket, op="start", question="合同 A 的情况？", model="9b", skipped=0)
+        question = "合同 B 的金额？" if original == _SIGNED else "合同 A 的情况？"
+        start = dict(ticket, op="start", question=question, model="9b", skipped=0)
         assert client.post(P + "/home", headers=headers, json=start).json() == {"busy": True}
         wait(client, current, lambda task: not task["busy"])
         result = client.post(P + "/home", headers=headers, json=dict(ticket, op="status")).json()
@@ -400,7 +425,7 @@ def test_home_and_generated_page_delivery(desk, monkeypatch, original, text, all
         assert ref["ordinal"] == 0 and ref["locator"] and result["revision"] == current["seq"]
 
     if allowed:
-        alternative = "合同 A 的金额共900.00元。"
+        alternative = original if original in (_FAILURE, _SYNONYM) else "合同 A 的金额共900.00元。"
         draft = change(current, alternative)
         assert post(client, current, "draft", draft=draft, request=3, stamp=1).status_code == 200
         saved = publish(client, current, **draft)
@@ -435,3 +460,90 @@ def test_action_scope_and_intact_names(tmp_path, original, correct, wrong):
     for assertion, allowed in ((correct, True), (wrong, False)):
         verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同 A 的情况？",
                f"合同 A {assertion}。", answer_ok=allowed, page_ok=allowed)
+
+
+@pytest.mark.parametrize("original,text,allowed", _SCOPE + [
+    pytest.param(_SIGNED, "合同 A 金额900元。", False, id="S1-first"),
+    pytest.param(_SIGNED.translate(str.maketrans("AB", "BA")),
+                 "合同 A 金额900元。", False, id="S1-reverse"),
+    pytest.param(_SIGNED, "合同 A、B 合计金额900元。", True, id="S1-both"),
+    pytest.param(_SIGNED, "合同 A 已签署。", True, id="S1-annotation"),
+    pytest.param("合同 A（已签署）和合同 B（未签署）合计金额900元。",
+                 "合同 B 已签署。", False, id="S1-other"),
+    pytest.param("合同 A（已签署）和合同 B（未签署）合计金额900元。",
+                 "合同 A、B 合计金额900元。", True, id="S1-separate"),
+    pytest.param(_TOTAL, "合同 A、B 合计金额900元。", True, id="S1-total"),
+    pytest.param(_TOTAL, _EACH, False, id="S1-inverse"),
+    pytest.param(_EACH, _EACH, True, id="S1-each"),
+    pytest.param("合同 A 已签署，合同 B 金额合计900元。", "合同 B 金额900元。", True, id="S1-single"),
+    pytest.param("合同 A 已支付100元，但未成功。", "合同 A 支付成功。", False, id="S2-unsuccessful"),
+    pytest.param("合同 A 已支付100元，但未完成。", "合同 A 已支付100元。", False, id="S2-amount"),
+    pytest.param("合同 A 已支付100元（但未完成）。", "合同 A 支付成功。", False, id="S2-annotation"),
+    pytest.param("合同 A 张三已支付100元，李四支付失败。", "合同 A 张三支付成功。", True, id="S2-payer"),
+    pytest.param("合同 A 已支付100元，但未能确认。", "合同 A 支付成功。", False, id="S2-unknown"),
+    pytest.param("合同 A 已支付100元，合同 B 支付失败。", "合同 A 支付成功。", True, id="S2-independent"),
+    pytest.param(_LIMIT, "合同 A 金额不超过900元。", True, id="S3-bound"),
+    pytest.param("合同 A 金额为900元（该金额仅为上限）。", "合同 A 金额不超过900元。", True, id="S3-annotation"),
+    pytest.param(_LIMIT, "合同 A 金额小于900元。", False, id="S3-strict"),
+    pytest.param("合同 A 金额为900元。", _LIMIT, False, id="S3-inverse"),
+    pytest.param("合同 A 金额为900元，合同 B 金额上限为800元。", "合同 A 金额900元。", True, id="S3-independent"),
+    pytest.param(_UNPAID, "合同 A: 张三是实际付款人。", False, id="S4-ascii"),
+    pytest.param(_PAID, "合同 A：张三是实际付款人。", True, id="S4-paid"),
+    pytest.param(_PAID, "合同 A：李四已支付100元。", False, id="S4-action"),
+    pytest.param(_PAID, "合同 A：张三已支付100元。", True, id="S4-action-control"),
+    pytest.param(_PAID, _PARTY.replace("李四", "张三"), True, id="S4-payer"),
+    pytest.param(_REFUND, "合同 A 退款已完成，性质不属于投资收益。", True, id="S5-negative"),
+    pytest.param(_REFUND, "合同 A 退款已完成（性质为投资收益）。", False, id="S5-annotation"),
+    pytest.param(_REFUND, "合同 A 退款已完成，性质：投资收益。", False, id="S5-colon"),
+    pytest.param(_REFUND, "合同 A 退款已完成（性质不属于投资收益）。", True, id="S5-annotation-control"),
+    pytest.param("合同 A 退款属于投资收益。", "合同 A 退款性质为投资收益。", True, id="S5-direct"),
+    pytest.param("合同 A 退款已完成。", "合同 A 退款已完成，性质为投资收益。", False, id="S5-completion"),
+    pytest.param("合同 A 退款不属于投资收益。", "合同 A 退款已完成，性质不属于投资收益。", False, id="S5-only"),
+    pytest.param("合同 A 退款已完成，性质为投资收益。", "合同 A 退款属于投资收益。", True, id="S5-positive"),
+    pytest.param("合同 A 退款已完成，性质为投资收益。", "合同 A 退款不属于投资收益。", False, id="S5-inverse"),
+    pytest.param(_FAILURE, "合同 A 支付未完成。", False, id="S6-incomplete"),
+    pytest.param("合同 A 未能确认支付成功。", _SYNONYM, False, id="S6-uncertain"),
+    pytest.param(_FAILURE, "合同 A 支付成功。", False, id="S6-success"),
+])
+def test_qualified_assertions(tmp_path, original, text, allowed):
+    doc = document(tmp_path, 1, "记录.md", original.encode())
+    question = "" if "|" in text or "|" in original or "、" in text else text[:4] + " 的情况？"
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], question, text, answer_ok=allowed, page_ok=allowed)
+
+
+@pytest.mark.parametrize("separator", ["：", ": "])
+def test_qualified_title(tmp_path, separator):
+    doc = document(tmp_path, 1, "记录.txt", _UNPAID.encode())
+    unsafe = "合同 A" + separator + "张三是实际付款人"
+    view = summary([doc], _UNPAID)
+    view["pages"][0].update(title=unsafe, aliases=["说明", unsafe], summary=unsafe)
+    for workspace in (False, True):
+        page, = review.project(view, tmp_path, workspace=workspace)["pages"]
+        assert page.get("masked") and page["aliases"] == ["说明"] and not page["summary"]
+        assert page["pending"] and page["anchors"] and _UNPAID in page["content"]
+
+
+@pytest.mark.parametrize("original,text", [(_FAILURE, _SYNONYM), (_SYNONYM, _FAILURE)])
+def test_qualified_revision_round_trip(desk, request, original, text):
+    from test_knowledge_history_preview import reopen
+    from test_knowledge_wiki_publication import rebind
+
+    client, _, _, view = desk
+    view["documents"][0] = document(paths.case_root("7") / HEAD, 1, "支付说明.txt", original.encode())
+    view["pages"][0].update(title="支付说明", content=original)
+    current = rebind(desk)
+    draft = change(current, text)
+    assert post(client, current, "draft", draft=draft, request=3, stamp=1).status_code == 200
+    edited = publish(client, current, **draft)
+    assert row(edited)["content"] == text
+    client, cold = reopen(client, request)
+    assert row(cold)["content"] == text
+    prior = publish(client, cold, wiki=True, id="p-guide", version=2, restore=1)
+    history = post(client, prior, "versions", id="p-guide").json()["versions"]
+    assert history[1]["restorable"] and history[1]["content"] == text
+    restored = publish(client, prior, wiki=True, id="p-guide", version=3, restore=2)
+    files, offline = exports(client, restored)
+    assert row(restored)["version"] == 4 and row(offline)["edited"]
+    assert row(restored)["content"] == row(offline)["content"] == text
+    assert any(text in body and "status: user-revised" in body and "提炼原稿出处" in body for body in files.values())
+    assert lookup.wiki_page("7", "guide")["content"] == original

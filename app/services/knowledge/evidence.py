@@ -171,16 +171,18 @@ _CONTINUATION = re.compile(r"\s*(?:该笔|这笔|此笔|该款|上述款|该合�
 _RESERVATION = r"(?:的说法|与否)?(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|不详|存疑)"
 _ACTION = re.compile(r"退款|支付(?!人|方|单位)|(?<!预)付款(?!人|方|单位)|[到入]账|收款(?!人|方|单位)")
 _CLASSIFY = r"(?:并非|并?不?(?:就?是|属于|系|为|计入|归入|认定为|归类为|视作))"
-_CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_CLASSIFY})(?:一笔)?"
+_NATURE = rf"(?:的?性质\s*(?:[:：]\s*{_CLASSIFY}?|{_CLASSIFY}))"
+_CLASSIFIED = re.compile(rf"(退款|款项|预付款|支付)({_NATURE}|{_CLASSIFY})(?:一笔)?"
                          r"(?![\u4e00-\u9fff]{1,23}元(?:$|\s))([\u4e00-\u9fff]{2,24})(?![\u4e00-\u9fff\d])")
 _CONTINUED_PREDICATE = re.compile(
     rf"\s*(?:但|却|而)?(?:该笔|这笔|该)?(?:交易|款项)?(?:最终|实际)?"
-    rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_CLASSIFY})")
+    rf"(?P<predicate>(?:已经?)?(?:完成|成功|{FAILURE})|{_NATURE}|{_CLASSIFY})")
 
 
 def _predicates(row):
     """Expand an omitted action only inside the same statement and record."""
     action = None
+    row = re.sub(rf"[（(]\s*({_NATURE}[^()（）]+)[）)]", r"，\1", row)
     for part in amount_binding.payment_clauses(row):
         for clause in re.split(rf"(?<=\S)(?=并非)|并(?=(?:已|未|完成|成功|失败|{_CLASSIFY}))", part):
             if not clause.strip():
@@ -203,6 +205,8 @@ def attributed_statements(text):
                 continue
             # Keep a trailing qualification with the assertion it modifies.
             row = re.sub(rf"[，,]\s*(?={_RESERVATION})", "", row.rstrip("。!！"))
+            row, notes = amount_binding.record_statuses(row)
+            yield from notes
             for clause in _predicates(row):
                 explicit = subjects(clause)
                 previous |= explicit
@@ -273,7 +277,8 @@ class PaymentDetail(NamedTuple):
         parties = frozenset(party for fact in facts for party in fact.parties)
         times = {fact.when for fact in facts if fact.when}
         attached = next(iter(times)) if len(times) == 1 else ""
-        return cls(extent, when[0] if when else attached, parties, failure)
+        # 未能 modifies the result verb here, not the certainty of a report.
+        return cls(extent, when[0] if when else attached, parties, failure.replace("未能", "未"))
 
 
 def results(text):
@@ -285,7 +290,7 @@ def results(text):
         if (_FINANCIAL.search(clause) and _ASSERTIVE.search(_RESULT.sub(" ", clause))
                 and not (_UNCERTAIN.search(clause) or re.search(_RESERVATION, clause))):
             yield ("unresolved", True, codes, clause.strip()), clause.strip()
-        for match in matches:
+        for index, match in enumerate(matches):
             before = clause[max(0, match.start()-30):match.start()]
             after = clause[match.end():match.end()+12]
             # “未能到账” denies the action. “未能确认已到账” is uncertain.
@@ -298,6 +303,11 @@ def results(text):
                 continue
             place = ""
             if match.lastgroup in ("arrival", "payment", "refund"):
+                # A qualification after the scalar belongs to this action.
+                # Stop before the next predicate, even inside the same clause.
+                end = matches[index + 1].start() if index + 1 < len(matches) else len(clause)
+                if amount_binding.qualified_outcome(clause[match.end():end]):
+                    continue
                 if facts is None:
                     facts = amount_binding.action_facts(clause)
                 # A separately quantified unpaid balance does not deny that

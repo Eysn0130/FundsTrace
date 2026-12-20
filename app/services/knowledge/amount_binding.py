@@ -45,6 +45,7 @@ class Fact(NamedTuple):
     comparison: str = ""
     completed: bool = False
     when: str = ""
+    allocation: str = ""
 
 
 # Labelled fields can contain purely numeric IDs. Keep their original spelling
@@ -98,9 +99,10 @@ def _mentions(text, offset=0, *, phrases=False):
         elif m["leading"]:
             field, kind = "leading", m["ending"]
         elif m["additional"]:
-            if previous_end < 0 or not _listing_gap(text[previous_end:m.start()]):
+            field = "additional"
+            if previous_end < 0 or not _listing_gap(text[previous_end:m.start(field)]):
                 continue
-            field, kind = "additional", previous_kind
+            kind = previous_kind
         elif m["bare"]:
             field = "bare"
             if re.fullmatch(r"[A-Za-z]{3}\d+", m[field]) and (
@@ -118,6 +120,8 @@ def _mentions(text, offset=0, *, phrases=False):
         # Navigation highlights just the identifier. For attribution remove
         # its label too, leaving only the actual gap between two records.
         start, end = (m.start(), previous_end) if phrases else m.span(field)
+        if field == "additional":
+            start = m.start(field)  # retain the explicit connector in the gap
         yield offset + start, offset + end, Subject(kind, m[field])
 
 
@@ -131,6 +135,9 @@ def _segments(clause):
     for start, end, current in _mentions(clause, phrases=True):
         yield owner, clause[last:start]
         last, owner = end, current
+        separator = re.match(r"\s*[:：]\s*", clause[last:])
+        if separator:
+            last += separator.end()
     yield owner, clause[last:]
 
 
@@ -145,18 +152,50 @@ _UNITLESS = re.compile(r"\s*[，,]\s*[+-]?\d+(?:\.\d+)?(?=\s*(?:[。；;（(]|$)
 _TOTAL = re.compile(r"合计|共计|共(?!同)|总计|之和|合并")
 _GROUP_AMOUNT = re.compile(rf"{_TOTAL.pattern}|总额|总金额|总价")
 _LIST_GAP = re.compile(r"(?:\s|[:：、与及和或]|以及|或者|还有|连同|加上|并列|跟|同|[+＋])*")
+_NOTE = re.compile(r"[（(]([^()（）]*)[）)]")
+_RECORD_STATUS = re.compile(r"\s*[（(]\s*((?:已经?|尚未|未)?(?:签署|签订|批准))\s*[）)]")
+
+
+def record_statuses(row):
+    """A status in a record's own parentheses belongs only to that record."""
+    if "(" not in row and "（" not in row:
+        return row, ()
+    notes, parts = [], []
+    start = 0
+    for _, end, owner in _mentions(row, phrases=True):
+        if note := _RECORD_STATUS.match(row, end):
+            notes.append((note[1], frozenset({owner})))
+            parts.append(row[start:end])
+            start = note.end()
+    parts.append(row[start:])
+    return " ".join(parts), notes
 
 
 def _listing_gap(text):
-    # A parenthetical descriptor inside a list is not another assertion.
-    # Do not discard amounts, predicates or qualifications in parentheses.
+    # Only inspect the outer grammar here. Parenthetical facts remain
+    # visible to the amount and outcome readers at their original positions.
+    outer = _NOTE.sub("", text)
+    if _LIST_GAP.fullmatch(outer) and outer.strip(" \t　:："):
+        return True
+
     def descriptor(match):
         note = match[1]
         if _DOUBT.search(note) or _RELATION.search(note) or re.search(r"签署|签订|批准|履行|金额|价款|\d", note):
             return match[0]
         return ""
 
-    return bool(_LIST_GAP.fullmatch(re.sub(r"[（(]([^()（）]*)[）)]", descriptor, text)))
+    return bool(_LIST_GAP.fullmatch(_NOTE.sub(descriptor, text)))
+
+
+def _allocation(owners, field):
+    """An identical list of IDs does not imply an identical basis for the sum."""
+    if len(owners) < 2:
+        return ""
+    each = bool(re.search(r"每一?[份笔项单个]|各|分别", field))
+    total = bool(_GROUP_AMOUNT.search(field))
+    if each == total:
+        return "unknown"
+    return "each" if each else "total"
 
 
 EXTENT = r"全额|全部|足额|悉数|全数|部分|一部分|一半"
@@ -226,9 +265,14 @@ FAILURE = r"(?:失败|(?:未能?|没有|不)(?:成功|完成)|未遂)"
 _DOUBT = re.compile(r"未|不能|是否|无法|并非|不是|不为|不属|没有|否认|无证据|待核|待确认|不确定|不代表|拟|计划|(?<![签履违合])约(?!定金额)|存疑"
                     r"|可能|如果|若|假如"
                     r"|不超过|不低于|不少于|至多|至少|上限|下限|预计|估算|预估|有误")
-_QUALIFIER = r"(?:尚|仍)?(?:未经?(?:确认|核实|证实)|待核(?:实)?|待确认|存疑|有误)"
+_QUALIFIER = r"(?:尚|仍)?(?:未经?(?:获|能)?(?:确认|核实|证实)|待核(?:实)?|待确认|存疑|有误|不详)"
+_OUTCOME_TAIL = re.compile(rf"(?:但|却)?(?:{_QUALIFIER}|{FAILURE})\s*[）)]?\s*$")
 _NO_VALUE = re.compile(r"(?:未|没有|无法)(?:记载|注明|列明|确认|核实)(?:该)?金额|没有金额|金额(?:未|不详|无记录|待核)"
                        rf"|^\s*{_QUALIFIER}\s*$")
+
+
+def qualified_outcome(text):
+    return bool(_OUTCOME_TAIL.search(text))
 
 # Compare a bound as a bound, including strictness. A single endpoint is
 # never an exact value, even when the digits and denomination are identical.
@@ -241,9 +285,12 @@ _COMPARISON = re.compile(
     r"|(?P<near>将近|接近|近)|(?P<approx>大约|约莫|(?<![签履违合])约(?!定)|左右|上下|≈)")
 
 
+_BOUND_LEAD = re.compile(r"\s*(?:\(\s*)?(?:(?:该|此|这|上述)(?:笔)?(?:金额|款项)?)?(?:仅|只)?(?:是|为|作(?:为)?)?\s*")
+
+
 def _comparison(before, tail):
     prefix = _COMPARISON.search(before)
-    lead = re.match(r"\s*(?:\(\s*)?(?:此|该金额|该款项)?(?:仅|只)?(?:是|为|作(?:为)?)?\s*", tail)
+    lead = _BOUND_LEAD.match(tail)
     suffix = _COMPARISON.match(tail, lead.end())
     if prefix:
         before = before[:prefix.start()] + before[prefix.end():]
@@ -360,9 +407,10 @@ def payment_clauses(row):
     row = re.sub(r"[（(][^()（）]{0,80}[）)]", lambda m: re.sub("[，,]", "、", m[0]), row)
     for part in re.split(r"，|,(?!\d{3}(?!\d))|但是|然而|实际上|并且|且", row):
         field = _party_field(part)
-        if clauses and (re.fullmatch(_QUALIFIER, part.strip()) or re.fullmatch(rf"(?:但|却)?{FAILURE}", part.strip())
-                        or re.fullmatch(rf"(?:仅为|为)?(?:{_COMPARISON.pattern})", part.strip())):
-            clauses[-1] += re.sub(r"^仅?为", "", part.strip())
+        tail = unicodedata.normalize("NFKC", part.strip())
+        if clauses and (_OUTCOME_TAIL.fullmatch(tail.lstrip("("))
+                        or _COMPARISON.fullmatch(tail.rstrip(")"), _BOUND_LEAD.match(tail).end())):
+            clauses[-1] += part.strip()
         elif clauses and field and not _role(field) and not subjects(field):
             clauses[-1] += "，" + field
         else:
@@ -481,7 +529,7 @@ def _amounts(segment, has_owner, *, column_currency=None, column_scale=None):
         if re.search(r"额度|限额|限价", context):
             ambiguous = True
         uncertain = (value is None or len(roles) > 1 or len(scales) > 1 or ambiguous
-                     or re.search(FAILURE, context) or re.match(rf"\s*(?:但|却)?{FAILURE}", tail)
+                     or re.search(FAILURE, context) or qualified_outcome(tail)
                      or re.match(rf"\s*(?:[百千万亿佰仟萬億]|[{_HAN}\d]+[角分])", tail)
                      or _DOUBT.search(context) or _DOUBT.match(tail.lstrip(" (尚仍")))
         # Field normalization must never shorten a payer's or recipient's name.
@@ -654,6 +702,8 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 completed = False
             if pending and not _listing_gap(segment):
                 described = True
+            if owner and (note := _RECORD_STATUS.match(segment)):
+                segment = segment[note.end():]
             amounts = list(_amounts(segment, bool(owner)))
             if not amounts:
                 field = _party_field(segment.lstrip("的"))
@@ -686,6 +736,7 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 total = _GROUP_AMOUNT.search(segment)
                 detached = total and not owner and len(owners) == 1 and len(listed) > 1
                 scope = frozenset(listed) if detached else owners
+                allocation = _allocation(scope, segment)
                 # A predicate carried past a comma is consumed by the next
                 # amount. It cannot turn another nominal value into a payment.
                 inherited = last_role if amount.revision and not _NOMINAL.search(segment) else ""
@@ -694,7 +745,8 @@ def _clause_facts(row, owners, carrier, *, action=False):
                 conflict = len({side for side, _ in direction}) != len(direction)
                 yield amount._replace(owners=scope, role=last_role, parties=direction,
                                       completed=amount.completed or completed,
-                                      uncertain=amount.uncertain or qualified or conflict or (len(scope) > 1 and not total))
+                                      allocation=allocation, uncertain=amount.uncertain or qualified or conflict
+                                      or allocation == "unknown")
                 parties = frozenset()
                 completed = False
             pending.clear()
@@ -790,8 +842,9 @@ def _money_cell(label, cell, owners, currencies, parties):
     roles = set(_roles(title))
     comparison, context, _, ambiguous = _comparison(title, "")
     doubtful = amount.uncertain or ambiguous or len(roles) > 1 or bool(_DOUBT.search(context.replace("未付", "").replace("未支付", "")))
-    return Fact(owners, _role(title), amount.currency, amount.value, doubtful, parties, _revision(title),
-                comparison, bool(_COMPLETED.search(title)))
+    allocation = _allocation(owners, title)
+    return Fact(owners, _role(title), amount.currency, amount.value, doubtful or allocation == "unknown",
+                parties, _revision(title), comparison, bool(_COMPLETED.search(title)), allocation=allocation)
 
 
 def _table_claims(row, carrier):
@@ -828,7 +881,9 @@ def _table_claims(row, carrier):
         elif _MONEY_COLUMN.search(label):
             amounts.append((label, value))
         elif re.fullmatch(_PARTY_FIELD, label):
-            parties |= _parties(field)
+            named = _parties(_party_field(field) or field)
+            reserved |= not named
+            parties |= named
         else:
             other.extend(_clause_facts(field, owners, carrier))
     if len(units) > 1 or None in units or len({side for side, _ in parties}) != len(parties):
@@ -948,7 +1003,7 @@ def supported(claims, evidence, question):
     requested = frozenset(name for _, segment in _segments(question)
                           for name in _parties(re.sub(_CONDITION + _OBLIGATION, "", segment)))
     asked_revision = _revision(question)
-    for owners, role, currency, value, uncertain, parties, revision, comparison, completed, when in claims:
+    for owners, role, currency, value, uncertain, parties, revision, comparison, completed, when, allocation in claims:
         party_only = value is None and bool(parties)
         currency_only = value is None and not party_only
         wanted_revision = revision or asked_revision
@@ -986,7 +1041,7 @@ def supported(claims, evidence, question):
             if fact.role == _RETURN_ROLE and role != _RETURN_ROLE:
                 continue
             if group or len(fact.owners) > 1:
-                if owners != fact.owners:
+                if owners != fact.owners or allocation != fact.allocation:
                     continue
             elif target:
                 if not any(target.matches(ref) for ref in fact.owners):

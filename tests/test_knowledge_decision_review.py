@@ -27,10 +27,11 @@ from test_trial_pair_decision import create_scope, note
 @pytest.fixture
 def published(tmp_path, monkeypatch, database, request):
     with monkeypatch.context() as setup:
-        if getattr(request, "param", None) == "unpaid":
+        if getattr(request, "param", None) in ("unpaid", "colon"):
             import test_knowledge_lookup as source
             first, other = source.PAGES
-            setup.setattr(source, "PAGES", [dict(first, title=UNSUPPORTED, content=UNSUPPORTED), other])
+            title = COLON if request.param == "colon" else UNSUPPORTED
+            setup.setattr(source, "PAGES", [dict(first, title=title, content=title), other])
             setup.setitem(source.DOCS[0]["chunks"][0], "content",
                           source.DOCS[0]["chunks"][0]["content"] + "\n合同 A 张三未支付100元。")
         folder = _edition(tmp_path / "fixture", setup)
@@ -49,6 +50,9 @@ def published(tmp_path, monkeypatch, database, request):
         folder.rename(root / folder.name)
         library.write(root / "current.json", library.state(folder.parent))
         expected = lookup.bind(case)
+        if publish.variant == "colon":
+            hit, = lookup.search(case, "预付款", binding=expected, for_review=True)
+            publish.target = hit["pages"][0]
         grants = []
 
         def observed(read):
@@ -66,11 +70,12 @@ def published(tmp_path, monkeypatch, database, request):
         return service
 
     publish.variant = getattr(request, "param", "normal")
+    publish.target = "投资收益"
     yield publish
     service.close()
 
 
-def _script(provider, case, blind, answer, *, mixed=False):
+def _script(provider, case, blind, answer, *, mixed=False, page="投资收益"):
     provider.host = provider
     provider.available = lambda: None
     provider.status = lambda: {"state": "ready", "review": {"state": "ready"}}
@@ -83,14 +88,15 @@ def _script(provider, case, blind, answer, *, mixed=False):
             return {"choice": blind}
         assert args[-1]["case_id"] == int(case)
         provider.lent = {t.name: t for t in tools}
-        second = calls("group_list", {}, "call_2") if mixed else calls("wiki_page", {"ref": "投资收益"}, "call_2")
+        second = calls("group_list", {}, "call_2") if mixed else calls("wiki_page", {"ref": page}, "call_2")
         return agent_review(provider, [calls("knowledge_search", {"query": "预付款"}), second, gate.says(answer)],
                             prompt, *args, **kwargs)
     provider.review_counterparty = decide
 
 
 UNSUPPORTED = "合同 A 张三是实际付款人"
-title_variants = pytest.mark.parametrize("published", ["normal", "unpaid"], indirect=True)
+COLON = "合同 A：张三是实际付款人"
+title_variants = pytest.mark.parametrize("published", ["normal", "unpaid", "colon"], indirect=True)
 
 
 def _check(provider, variant="normal"):
@@ -102,24 +108,29 @@ def _check(provider, variant="normal"):
     assert len(provider.turns) == 3
     with pytest.raises(investigate.ReviewToolFailure, match="stale"):
         provider.lent["knowledge_search"].run({"query": "旧回调"})
-    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"], ("预付款返还应", "收益页")):
+    page_content = "张三未支付100元" if variant == "colon" else "收益页"
+    for turn, call, expected in zip(provider.turns[1:], receipt["tool_calls"], ("预付款返还应", page_content)):
         message = turn["messages"][-1]
         assert message["role"] == "tool" and expected in message["content"] and "仅供定位" in message["content"]
         assert not call["summary"]["cited"]
         assert "text_sha256" in next(iter(call["target"].values()))
     assert all(text not in repr(receipt) for text in ("预付款", "投资收益", "收益页", "合同摘要"))
-    if variant == "unpaid":
+    if variant in ("unpaid", "colon"):
         search, page = (turn["messages"][-1]["content"] for turn in provider.turns[1:])
         assert "张三未支付100元" in search and "投资收益" in search
         assert UNSUPPORTED not in search + page + repr(receipt)
+        assert COLON not in search + page + repr(receipt)
         assert "待核条目" in search and "review/" in page
+        if variant == "colon":
+            title = json.loads(search.split("\n", 1)[1])[0]["关联页"][0]
+            assert title.startswith("待核条目") and title in page
     print("MCP", [(call["tool"], call["result_chars"], call["summary"]["cited"]) for call in receipt["tool_calls"]],
           "turns", len(provider.turns))
 
 
-def _import(client, runtime, case):
+def _import(client, runtime, case, page="投资收益"):
     provider = Answers({"d1-2b": ("direction", .9), "d3-nano": ("NEW", .6)}, {})
-    _script(provider, case, "NONE", {"answer": "direction"})
+    _script(provider, case, "NONE", {"answer": "direction"}, page=page)
     runtime(provider)
     preview(client, case, NO_DIRECTION)
     assert import_queue.settle(client.app, 15)
@@ -130,7 +141,7 @@ def _import(client, runtime, case):
 def test_import_review(client, make_case, runtime, published):
     case = make_case()
     published(case)
-    _check(_import(client, runtime, case), published.variant)
+    _check(_import(client, runtime, case, published.target), published.variant)
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
@@ -153,7 +164,8 @@ def test_keyword_reply_only_includes_published_reader_titles(client, make_case, 
     assert direction_attempt(case) == ("undecided", "review_vote_unmeasured", False, 1)
 
 
-@pytest.mark.parametrize("mixed,published", [(False, "normal"), (False, "unpaid"), (True, "normal")], indirect=["published"])
+@pytest.mark.parametrize("mixed,published", [(False, "normal"), (False, "unpaid"), (False, "colon"), (True, "normal")],
+                         indirect=["published"])
 def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
     case, body, offer, _, _ = create_scope(client, make_case, monkeypatch, note())
     plan, witness = trial_pair_decision.explicit_claim(case, body, offer["scope_sha256"])
@@ -162,7 +174,8 @@ def test_pair_review(client, make_case, local, published, monkeypatch, mixed):
     published(case)
     provider = local()
     provider.single_choice = lambda *_: Choice(plan + "W1", .55)
-    _script(provider, case, "DEFER", {"confidence": .96, "answer": plan + (witness if mixed else "W1")}, mixed=mixed)
+    _script(provider, case, "DEFER", {"confidence": .96, "answer": plan + (witness if mixed else "W1")},
+            mixed=mixed, page=published.target)
     review(client, case, body.anchor_id, x=30)
     row = _settled(client, case, "pair")
     counts = json.loads(row["counts_json"])
@@ -185,7 +198,7 @@ def test_trace_review(client, make_case, local, published):
     published(case)
     provider = local()
     provider.single_choice = lambda tag, *_: Choice("R1" if tag == "d1-2b" else "RANGE", .99)
-    _script(provider, case, "DEFER", {"answer": "R1", "confidence": .99})
+    _script(provider, case, "DEFER", {"answer": "R1", "confidence": .99}, page=published.target)
     trace(client, case, anchor)
     row = _ended(client, case, anchor)
     _check(provider, published.variant)
