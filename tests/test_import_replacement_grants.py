@@ -1,6 +1,7 @@
 """Synthetic replacement requests paused across a verified change to their authority."""
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+import json
 import threading
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from app.services import imports
 from app.services.decisions import import_queue
 from test_automatic_table_import import preview
+from test_import_auto_resume import frozen, tamper_identity
 from test_decisions_import_queue import COMPLETE, models, staged  # noqa: F401
 from test_folder_evidence import complete
 from test_import_column_apply import active_sources, finished, sessions
@@ -184,8 +186,6 @@ def test_last_suggestion_read_reports_its_actual_failure(client, make_case, mode
 @pytest.mark.parametrize("updated", [False, True])
 @pytest.mark.parametrize("retired", [False, True])
 def test_restart_cannot_regrant_an_implicit_replacement(client, make_case, database, monkeypatch, updated, retired):
-    from test_import_auto_resume import tamper_identity
-
     case = make_case()
     old = preview(client, case, COMPLETE)
     assert complete(client, case, old, ready=True)["result"]["ok"] == 2
@@ -216,3 +216,282 @@ def test_restart_cannot_regrant_an_implicit_replacement(client, make_case, datab
         [saved] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": iid}).json()["items"]
         assert not saved["request"].get("ready_revision")
     assert sessions(case) == 2
+
+
+def assert_registration(client, database, case, view, receipt):
+    iid = view["import_id"]
+    assert active_sources(case) == [iid]
+    assert client.get(endpoint(case, view)).raise_for_status().json()["result"] == receipt
+    assert database.q_raw("""select f.batch_id, f.currency, f.amount, s.source_id, s.source_row
+        from flows f left join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+        where f.case_id=? order by s.source_row""", [case]) == [
+        {"batch_id": int(receipt["batch_id"]), "currency": "CNY", "amount": Decimal(amount),
+         "source_id": iid, "source_row": row}
+        for row, amount in enumerate(("100.25", "22.50"), 1)]
+
+
+@pytest.mark.parametrize("when", ["before_retry", "changed", "after_retry", "unchanged"])
+def test_retry_holds_first_acceptance_through_a_temporary_read_error(
+        client, make_case, database, monkeypatch, when):
+    case = make_case()
+    old = preview(client, case, COMPLETE)
+    receipt = complete(client, case, old, ready=True)["result"]
+    new = manual(client, case, old)
+    iid = new["import_id"]
+    path = imports._path(iid, ".csv")
+    url = endpoint(case, new)
+    body = {"mode": new["mode"], "mapping": new["mapping"]}
+    real_open = imports.os.open
+    failed = threading.Event()
+
+    def fail_once(file, *args, **kwargs):
+        if file == path and threading.current_thread().name == f"import-{iid[:8]}" and not failed.is_set():
+            failed.set()
+            raise PermissionError("temporary synthetic sharing violation")
+        return real_open(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.os, "open", fail_once)
+        assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+        job = finished(client, case, iid)
+    assert failed.is_set() and job["stage"] == "error" and job["recoverable"]
+    first = frozen(database, iid)
+    assert first[imports._ACCEPTED_REVISION] == new["ready_evidence"]["revision"]
+    assert_registration(client, database, case, old, receipt)
+
+    def retire_copy():
+        path.unlink()
+        assert not client.get(url).raise_for_status().json()["source_available"]
+        change(path, COMPLETE)
+
+    if when == "before_retry":
+        retire_copy()
+    elif when == "changed":
+        change(path, COMPLETE.replace(b"SYN-C", b"SYN-X"))
+        conflict = client.post(url + "/commit", json=body)
+        assert (conflict.status_code, conflict.json()["error"]["code"]) == (409, "source_changed")
+        change(path, COMPLETE)
+    else:
+        entered, resume = threading.Event(), threading.Event()
+        run = imports._run
+
+        def paused(import_id):
+            entered.set()
+            assert resume.wait(15)
+            run(import_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(imports, "_run", paused)
+            try:
+                assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+                assert entered.wait(10)
+                retry = frozen(database, iid)
+                if when == "after_retry":
+                    retire_copy()
+                assert not client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+            finally:
+                resume.set()
+            job = finished(client, case, iid)
+        for key in (imports._ACCEPTED_REVISION, imports._REPLACEMENT_BINDING):
+            assert retry.get(key) == first[key]
+        if when == "unchanged":
+            assert job["stage"] == "done" and staged(client, case, new).status_code == 409
+            assert_registration(client, database, case, new, job["result"])
+            assert not client.post(url + "/commit", json=body).json()["started"]
+            return
+        assert job["stage"] == "error" and job["error_code"] == "ready_evidence_unavailable"
+    assert client.post(url + "/commit", json=body).status_code == 409
+    assert_registration(client, database, case, old, receipt)
+    fresh = client.post(url + "/preview", json=body).raise_for_status().json()
+    assert not fresh["automatic"] and fresh["ready_evidence"]["revision"] != new["ready_evidence"]["revision"]
+    assert client.post(url + "/commit", json=body).status_code == 409
+    assert_registration(client, database, case, old, receipt)
+    assert complete(client, case, fresh, ready=True)["stage"] == "done"
+    assert active_sources(case) == [iid]
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("retired", [False, True])
+def test_pre_binding_recovery_never_acquires_the_probes_column_grant(
+        client, make_case, database, monkeypatch, explicit, retired):
+    case = make_case()
+    old = preview(client, case, COMPLETE)
+    receipt = complete(client, case, old, ready=True)["result"]
+    new = manual(client, case, old)
+    iid = new["import_id"]
+    url = endpoint(case, new)
+    revision = new["ready_evidence"]["revision"]
+    body = {"mode": new["mode"], "mapping": new["mapping"]}
+    submit = {**body, "ready_revision": revision} if explicit else body
+    stopped = threading.Event()
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "_run", lambda _iid: stopped.set())
+        assert client.post(url + "/commit", json=submit).json()["started"] and stopped.wait(10)
+    # The former frozen format retained only an explicitly submitted column revision.
+    saved = frozen(database, iid)
+    saved.pop(imports._REPLACEMENT_BINDING)
+    saved.pop(imports._ACCEPTED_REVISION, None)
+    saved["_code_identity"] = "synthetic-earlier-version"
+    database.x("update import_sessions set request_json=?,owner_token='previous-process' where import_id=?",
+               [json.dumps(saved), iid])
+    if retired:
+        path = imports._path(old["import_id"], ".csv")
+        change(path, COMPLETE.replace(b"SYN-C", b"SYN-X"))
+        assert staged(client, case, old).json()["error"]["code"] == "source_changed"
+        change(path, COMPLETE)
+        # At the old acceptance only O could record the loss for an
+        # implicit request. Reproduce that exact persisted state.
+        if not explicit:
+            database.x("update import_sessions set revoked_revision=null where import_id=?", [iid])
+    imports.recover_interrupted()
+    imports.wait_resumed(15)
+    job = finished(client, case, iid)
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
+    [record] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": iid}).json()["items"]
+    assert sessions(case) == 2
+    if retired:
+        assert job["stage"] == "error" and job["recoverable"] and "重新核对" in job["error"]
+        assert job["error_code"] == "ready_evidence_unavailable" and record["attempt"] == 1
+        assert not record["request"].get("ready_revision")
+        assert client.post(url + "/commit", json=body).status_code == 409
+        assert_registration(client, database, case, old, receipt)
+        fresh = client.post(url + "/preview", json=body).raise_for_status().json()
+        assert not fresh["automatic"] and fresh["ready_evidence"]["revision"] != revision
+        assert client.post(url + "/commit", json=body).status_code == 409
+        assert_registration(client, database, case, old, receipt)
+        # A real confirmation after that loss, interrupted again, can
+        # recover under the new binding without borrowing the probe's revision.
+        stopped.clear()
+        confirmed = {**body, "ready_revision": fresh["ready_evidence"]["revision"]}
+        with monkeypatch.context() as patch:
+            patch.setattr(imports, "_run", lambda _iid: stopped.set())
+            assert client.post(url + "/commit", json=confirmed).json()["started"] and stopped.wait(10)
+        tamper_identity(database, iid)
+        database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+        imports.recover_interrupted()
+        imports.wait_resumed(15)
+        job = finished(client, case, iid)
+        assert job["stage"] == "done" and job["resumed_after_restart"]
+        assert staged(client, case, fresh).status_code == 200
+        assert staged(client, case, new).status_code == 409
+        assert_registration(client, database, case, fresh, job["result"])
+    else:
+        assert job["stage"] == "done" and record["attempt"] == 2 and job["resumed_after_restart"]
+        assert record["request"].get("ready_revision") == (revision if explicit else None)
+        assert staged(client, case, new).status_code == (200 if explicit else 409)
+        assert_registration(client, database, case, new, job["result"])
+    assert active_sources(case) == [iid]
+
+
+@pytest.mark.parametrize("stage,target,fault", [
+    ("startup", "copy", "source_missing"),
+    ("parsing", "copy", "source_changed"),
+    ("probe", "probe", "source_missing"),
+    ("probe", "original", "source_missing"),
+    ("probe", "probe", "source_changed"),
+    ("probe", "probe", "source_unreadable"),
+    ("ready", "copy", "source_changed"),
+    ("ready", "copy", "source_missing"),
+    ("ready", "original", "source_changed"),
+    ("importing", "copy", "source_changed"),
+    ("ready", "copy", "source_unreadable"),
+])
+def test_recovery_keeps_the_accepted_replacement_across_probe_rollback(
+        client, make_case, database, monkeypatch, stage, target, fault):
+    case = make_case()
+    old = preview(client, case, COMPLETE)
+    receipt = complete(client, case, old, ready=True)["result"]
+    new = manual(client, case, old)
+    iid = new["import_id"]
+    url = endpoint(case, new)
+    body = {"mode": new["mode"], "mapping": new["mapping"]}
+    revision = new["ready_evidence"]["revision"]
+    stopped = threading.Event()
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "_run", lambda _iid: stopped.set())
+        assert client.post(url + "/commit", json=body).json()["started"] and stopped.wait(10)
+    tamper_identity(database, iid)
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+
+    # Vary only the file at the real check, before or after taking the
+    # probe's manifest. Let the actual verification and rollback run.
+    path = imports._path((old if target == "original" else new)["import_id"], ".csv")
+    check = imports.require_replacement
+    real_open = imports.os.open
+    observed = []
+
+    def busy(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("temporary synthetic sharing violation")
+        return real_open(file, *args, **kwargs)
+
+    def at_check(session, request, **kwargs):
+        nonlocal path
+        if stage == "probe":
+            matches = request.get(imports._REDO_PROBE_OF) == iid
+        else:
+            matches = session["import_id"] == iid and session.get("stage") == stage
+        if not matches or observed:
+            return check(session, request, **kwargs)
+        if target == "probe":
+            assert session["import_id"] not in (iid, old["import_id"])
+            path = imports._path(session["import_id"], ".csv")
+        with monkeypatch.context() as patch:
+            if fault == "source_missing":
+                path.unlink()
+            elif fault == "source_changed":
+                change(path, COMPLETE.replace(b"SYN-C", b"SYN-X"))
+            else:
+                patch.setattr(imports.os, "open", busy)
+            try:
+                return check(session, request, **kwargs)
+            except imports.ServiceError as error:
+                observed.append(error.code)
+                raise
+
+    with monkeypatch.context() as patch:
+        if stage == "startup":
+            path.unlink()
+            assert imports.recover_interrupted() == {"recovered": 1, "resumed": 0}
+        else:
+            patch.setattr(imports, "require_replacement", at_check)
+            imports.recover_interrupted()
+            imports.wait_resumed(15)
+            assert observed == [fault]
+    # Restore before even the first GET: polling a missing file would
+    # otherwise make a second observation and mask a lost revocation.
+    retryable = target == "probe" or fault == "source_unreadable"
+    if not retryable:
+        change(path, COMPLETE)
+    [saved] = database.q_raw("select revoked_revision, error_code from import_sessions where import_id=?", [iid])
+    assert saved["revoked_revision"] == (None if retryable else revision)
+    if target == "probe":
+        assert not path.exists()
+        assert not database.q_raw("select 1 from import_sessions where case_id=? and revoked_revision is not null", [case])
+        expected, hint = "import_interrupted", "确认后重试"
+    elif retryable:
+        expected, hint = "source_unreadable", "稍后重试"
+    else:
+        expected, hint = "ready_evidence_unavailable", "重新核对"
+    job = client.get(url).raise_for_status().json()
+    [record] = client.get(f"/api/v1/cases/{case}/imports", params={"import_id": iid}).json()["items"]
+    assert job["stage"] == "error" and job["recoverable"]
+    assert record["attempt"] == (2 if stage == "importing" else 1)
+    assert saved["error_code"] == job["error_code"] == record["error_code"] == expected
+    assert hint in job["error"]
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
+    assert_registration(client, database, case, old, receipt)
+    if retryable:
+        assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+    else:
+        assert client.post(url + "/commit", json=body).status_code == 409
+        fresh = client.post(url + "/preview", json=body).raise_for_status().json()
+        assert not fresh["automatic"] and fresh["ready_evidence"]["revision"] != revision
+        assert client.post(url + "/commit", json=body).status_code == 409
+        assert client.post(url + "/commit", json={**body, "ready_revision": revision}).status_code == 409
+        assert_registration(client, database, case, old, receipt)
+        body["ready_revision"] = fresh["ready_evidence"]["revision"]
+        assert client.post(url + "/commit", json=body).raise_for_status().json()["started"]
+    result = finished(client, case, iid)
+    assert result["stage"] == "done" and not client.post(url + "/commit", json=body).json()["started"]
+    assert_registration(client, database, case, new, result["result"])
