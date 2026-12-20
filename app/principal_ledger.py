@@ -44,8 +44,9 @@ def _metadata(case_id, ids):
     return event_resolution.ledger_metadata(case_id, ids)
 
 
-def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
+def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None, amount=None):
     """Read currency gaps from active source links, including historical tables."""
+    from . import ledger_navigation
     from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
@@ -54,8 +55,20 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     # Historical ordinary tables may retain a CNY default without registering
     # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
-    scan_start = start.replace(second=0, microsecond=0) if has_window else None
-    gaps = db.q_raw("""select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
+    # A counterparty's statement may be the only one that describes a
+    # competing transfer. Use all direct numbers for exclusion only. No
+    # such row becomes an observation of this book or contributes a balance.
+    accounts = {account}
+    if has_window:
+        accounts.update(ledger_navigation.competing_accounts(case_id)[account])
+        accounts.update(ledger_navigation.ledger_numbers(case_id, [account]).get(account, ()))
+    skew = ledger_navigation._SKEW
+    low = ledger_navigation._shift(start, -skew) if has_window else None
+    high = ledger_navigation._shift(end, skew) if has_window else None
+    scan_start = low.replace(second=0, microsecond=0) if has_window else None
+    gaps = db.q_raw("""with names as (select unnest(?::varchar[]) a)
+        select distinct f.id::varchar id, coalesce(f.trade_time_utc,f.trade_time) stamp,
+               coalesce(f.self_account=? or s.entity_id=?,false) own_book,
                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
         from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
@@ -63,13 +76,18 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
         left join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id
         where f.case_id=? and (f.id in (select unnest(?::bigint[])) or
-          (? and (f.self_account=? or s.entity_id=?) and
+          (? and (? is null or f.amount=cast(? as decimal(18,2))) and
+            (f.self_account in (select a from names) or s.entity_id in (select a from names)
+             or f.payer_account in (select a from names) or f.payee_account in (select a from names)
+             or f.id in (select flow_id from resolved_endpoints where case_id=? and entity_id in (select a from names))
+             or f.id in (select flow_id from flow_source_cards where case_id=? and own_card in (select a from names))) and
             ((f.trade_time_utc is not null)<>? or coalesce(f.trade_time_utc,f.trade_time) between ? and ?
-             or (? and f.trade_time=date_trunc('day',?::timestamp))
+             or (? and f.trade_time between date_trunc('day',?::timestamp) and ?)
              or coalesce(f.trade_time_utc,f.trade_time) is null)))
           and op.active is distinct from false and r.disposition in ('imported','duplicate')
           and json_extract_string(r.details_json,'$.currency_basis') in (?,?,?)""",
-        [case_id, list(ids), has_window, account, account, zoned, scan_start, end, has_window and not zoned, start,
+        [sorted(accounts), account, account, case_id, list(ids), has_window, amount, amount, case_id, case_id,
+         zoned, scan_start, high, has_window and not zoned, low, low,
          "来源币种未明确，按原始记录保留", DEFAULT_CNY_BASIS, BLANK_CURRENCY_CNY_BASIS])
     if not has_window or not gaps:
         return gaps
@@ -80,6 +98,7 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     result = []
     for gap in gaps:
         stamp = gap["stamp"]
+        own_book = gap.pop("own_book")
         if stamp is not None:
             if gap["basis"] == "unqualified" and stamp.time() == time.min:
                 gap["latest"] = datetime.combine(stamp.date(), time.max)
@@ -87,7 +106,11 @@ def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
                 gap["latest"] = stamp.replace(second=59, microsecond=999999)
             else:
                 gap["latest"] = stamp if stamp.microsecond else stamp.replace(microsecond=999999)
-            if gap["id"] not in selected and (gap["basis"] == "utc") == zoned and gap["latest"] < start:
+            if not own_book:
+                gap["stamp"] = ledger_navigation._shift(stamp, -skew)
+                gap["latest"] = ledger_navigation._shift(gap["latest"], skew)
+            first, last = ledger_navigation._on_basis(gap["stamp"], gap["latest"], gap["basis"] == "utc", zoned)
+            if gap["id"] not in selected and (last < start or first > end):
                 continue
         result.append(gap)
     return result
@@ -97,6 +120,16 @@ def _competing_postings(stream, positions):
     """Check the full run and the windows actually used by forward and reverse tracing."""
     from . import balance_chain
 
+    if len(positions) == 2:
+        # A step can start with the first credit in time, or have two
+        # possible opening witnesses. The two selected movements alone
+        # are not a second proof. Read the whole intervening paper span.
+        # Its reverse must close at *every* link, with no skipped rows.
+        first, last = positions
+        if abs(first - last) < 2:
+            return False
+        step = 1 if first < last else -1
+        return balance_chain.competing_order(stream, range(first, last + step, step))
     if len(positions) < 3:
         return False
     if balance_chain.competing_order(stream, positions):
@@ -127,8 +160,8 @@ def disputed_order(case_id, rows):
 
     Use the physical stream directly. Calling closed_rows_read here would ask
     _time_reading to read this very ledger again. A missing link alone is no
-    counterexample. Each alternative needs the preceding balance and at least
-    two postings, all on the same book.
+    counterexample. Each alternative needs at least three linked balances,
+    all on the same book. Some may lie outside the displayed time window.
     """
     from . import balance_chain
 

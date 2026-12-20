@@ -1,5 +1,6 @@
 """A canvas awaiting a trace refresh is readable for review, not an exportable decision."""
 import io
+from copy import deepcopy
 
 import openpyxl
 import pytest
@@ -11,6 +12,43 @@ from test_proven_destinations import A, B, D, graph, imported, judged_case, rows
 from test_trace_direction_contradicted import _BOOK, _book
 from test_trace_review import review
 from test_trace_route import _reopen
+
+
+def test_legacy_relations_without_ids_must_still_match_the_current_canvas(client, make_case, tmp_path):
+    from test_canvas_management import create_canvas
+    from test_export_pending_note import NOTE, canvas_snapshot, pending_case
+
+    cid = pending_case(client, make_case, "SYN legacy snapshot")
+    current = graph(client, cid)
+    view = canvas_snapshot(cid, current)
+    [edge] = view["edges"]
+    ids = edge["data"].pop("ids")
+
+    def publish(body):
+        return client.post("/api/export/graph.html", json=body)
+
+    path = tmp_path / "current.html"
+    path.write_bytes(publish(view).raise_for_status().content)
+    html = path.read_text(encoding="utf-8")
+    assert NOTE in html
+    [drawn] = models_handed_to_g6(html)["edges"]
+    assert (drawn["data"]["cnt"], drawn["data"]["total"]) == (2, "200.00")
+    assert set(map(int, drawn["data"]["ids"])) == set(map(int, ids))
+    other = create_canvas(client, cid, "SYN empty")
+    assert publish({**view, "canvas_id": other}).status_code == 409
+    mixed = deepcopy(view)
+    mixed["edges"].append({**deepcopy(edge), "target": "SYN-outside"})
+    mixed["edges"][0]["data"]["ids"] = ids
+    mixed["view"].update(visible_edges=2, total_edges=2)
+    assert publish(mixed).status_code == 409
+    stale_amount = deepcopy(view)
+    stale_amount["edges"][0]["data"]["total"] = "100.00"
+    assert publish(stale_amount).status_code == 409
+    client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": ids}).raise_for_status()
+    after = graph(client, cid)
+    assert after["analysis_revision"] == current["analysis_revision"] and not after["edges"]
+    for update in ({}, {"membership_digest": after["membership_digest"]}, {"canvas_id": other}):
+        assert publish({**view, **update}).status_code == 409
 
 
 def _files(client, cid, current, *, bound):

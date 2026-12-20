@@ -270,7 +270,7 @@ def route_receipt(case_id, canvas_id, anchor_id, *, reread=False):
 
 
 def _with_route(decision, receipt):
-    if decision.get("_disputed_order") or decision.get("_unposted") or (
+    if decision.get("_disputed_order") or decision.get("_unposted") or decision.get("_currency_break") or (
             receipt["row_ids"] != [str(row["id"]) for row in decision["candidates"]]):
         return decision
     if receipt["result"] == "destination":
@@ -442,7 +442,8 @@ def _barred(decision):
     """Evidence against drawing an automatic step stays visible on a tracked anchor."""
     return decision["status"] == "pending" and (
         decision.get("_unposted") or decision.get("note") == ledger_navigation.OTHER_LEDGER
-        or decision.get("_disputed_order") or decision["rule"] == "direction_contradicted")
+        or decision.get("_disputed_order") or decision.get("_currency_break")
+        or decision["rule"] == "direction_contradicted")
 
 
 def _auto_decision(case_id, decision, mains, removed):

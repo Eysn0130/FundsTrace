@@ -2749,10 +2749,11 @@ def _snapshot_flow_ids(edges):
 
 def _check_snapshot_edges(case_id, canvas_id, edges):
     """Every displayed observation must belong to this relation, even when it contributes no money."""
-    refs = set()
+    refs, unbound = set(), []
     for edge in edges:
         data = edge.get("data") if isinstance(edge, dict) else None
         if not isinstance(data, dict):
+            unbound.append(edge)
             continue
         source, target = edge.get("source"), edge.get("target")
         values = data.get("ids")
@@ -2765,6 +2766,13 @@ def _check_snapshot_edges(case_id, canvas_id, edges):
             if not isinstance(source, str) or not isinstance(target, str):
                 raise HTTPException(409, "图谱关系的端点已变化，请刷新画布后再导出")
             refs.update((i, source, target) for i in ids)
+        else:
+            unbound.append(edge)
+    if unbound:
+        # A case revision survives removing records from a canvas. An old
+        # drawing without observation IDs can only describe a whole, current
+        # relation. Check it even beside other edges with valid IDs.
+        _check_complete_relations(case_id, canvas_id, unbound)
     if not refs:
         return
     # One lookup of the exact visible subset, including source postings
@@ -2784,8 +2792,8 @@ def _check_snapshot_edges(case_id, canvas_id, edges):
         raise HTTPException(409, "图谱含当前画布范围外的关系，请刷新画布后再导出")
 
 
-def _check_unversioned_relations(case_id, canvas_id, edges):
-    """A fold changes amounts without removing either member. Check the legacy rendering against today's facts."""
+def _check_complete_relations(case_id, canvas_id, edges):
+    """Compare the legacy rendering with today's relationships and amounts."""
     if not edges:
         return
     current = {(row["source"], row["target"]): row for row in _graph(case_id, canvas_id)["edges"]}
@@ -2793,13 +2801,22 @@ def _check_unversioned_relations(case_id, canvas_id, edges):
         data = edge.get("data") if isinstance(edge, dict) else None
         source, target = (edge.get("source"), edge.get("target")) if isinstance(edge, dict) else (None, None)
         row = current.get((source, target)) if isinstance(source, str) and isinstance(target, str) else None
-        # A visible subset may omit whole relations. With no revision the
-        # producer must at least name all observations of each shown edge.
-        if (not row or not isinstance(data, dict) or not isinstance(data.get("ids"), list)
-                or not row.get("ids") or {_record_id(i) for i in data["ids"]} != set(map(int, row["ids"]))
+        if row and data == {"ids": []} and not edge.get("label"):
+            # Legacy connector with no displayed claims, e.g. a request
+            # for the case-wide note. Its endpoints still have to exist.
+            continue
+        # Individual observations cannot be inferred from a count. A
+        # representation with no IDs must give the full count and value;
+        # when IDs were supplied, also match the entire original set.
+        if (not row or not isinstance(data, dict) or not row.get("ids")
+                or "ids" in data and (not isinstance(data["ids"], list)
+                    or {_record_id(i) for i in data["ids"]} != set(map(int, row["ids"])))
                 or type(data.get("cnt")) is not int or not {"total", "amount_totals"} & data.keys()
                 or any(data[key] != row.get(key) for key in _HTML_EDGE_FACTS if key in data and key != "ids")):
             raise HTTPException(409, "无法按当前画布核实图谱金额，请刷新后重新导出")
+        if "ids" not in data:
+            # Keep the file's note and its rendering on the same membership.
+            data["ids"] = row["ids"]
 
 
 def _check_canvas_membership(case_id, canvas_id, membership, flow_ids=None, *, edges=None):
@@ -2849,13 +2866,15 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership, flow_ids, edges=edges)
         if edges is not None and expected is None:
-            _check_unversioned_relations(case_id, canvas_id or 0, edges)
+            _check_complete_relations(case_id, canvas_id or 0, edges)
         if edges is None and (expected is None or (membership is None and not flow_ids)):
             # The server cannot derive a bitmap's revision or selection from
             # its pixels. A bound empty selection therefore needs its digest.
             raise HTTPException(409, "图谱图片缺少可核实的修订或成员，请刷新画布后再导出")
         if not note:
             return ""
+        if edges is not None and canvas_id is not None:
+            flow_ids = _snapshot_flow_ids(edges)
         money_ids = flow_ids
         if flow_ids:
             source_ids = {r["flow_id"] for r in db.q_raw("""select flow_id from source_ledger_index

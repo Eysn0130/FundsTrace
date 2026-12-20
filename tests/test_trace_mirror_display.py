@@ -34,6 +34,12 @@ def test_deferred_mirror_opens_its_actual_ledger_evidence_even_in_a_small_window
         assert view["review"]["principal"]["target"]["status"] == "unknown"
         shown = {r["id"]: r for r in view["rows"]}
         assert {ids[B], ids[A], *chosen} <= shown.keys()
+        # The destination tab filters by role. The clicked and actual
+        # ledger entries are both part of the evidence of this step.
+        assert all("target" in shown[key]["review_roles"] for key in (ids[B], ids[A]))
+        own_view = review(client, cid, ids[A], x=count)
+        visible = {row["id"] for row in own_view["rows"] if "target" in row["review_roles"]}
+        assert {ids[A], *chosen} <= visible
         for key in chosen:
             assert "target" in shown[key]["review_roles"]
             original = client.get(f"/api/context/{ids[B]}/record/{key}", params={"case_id": cid},

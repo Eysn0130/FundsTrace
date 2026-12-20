@@ -536,8 +536,7 @@ def _proven(case_id, account, anchor, direction):
     # A currency break in any possible ordering also vetoes a balance
     # proposal, even when every ordering has the same public pending code.
     result = next((item for item in decisions if item.get("_currency_break")), decisions[0])
-    if result["status"] == "proven" and db.q_raw("""select 1 from import_records
-            where case_id=? and disposition in ('unresolved','review') limit 1""", [case_id]):
+    if result["status"] == "proven":
         # The selected IDs agree in every placement. Use the actual bounds,
         # not the whole days used to preselect posted records.
         reverse_span = _clock_span(reverse[0], reverse_dated, _minutes(case_id, reverse)) if reverse else None
@@ -546,7 +545,19 @@ def _proven(case_id, account, anchor, direction):
         ends = [_clock_span(row, dated, minutes) for row in [anchor, *result["rows"]]]
         step = (min(low for low, _ in ends), max(high for _, high in ends))
         amount = money_decimal(anchor["amount"]) if result["rule"] == "exact_amount" else None
-        if _unposted_competes(case_id, account, anchor, step, limits, amount):
+        # Default CNY rows are already in the CNY search. A foreign book's
+        # currency filter cannot exclude them without source evidence.
+        if currency != "CNY":
+            zone = timezone.utc if anchor.get("trade_time_utc") is not None else None
+
+            def possible_gap(span, value=None):
+                return principal_ledger.source_currency_gaps(
+                    case_id, account, start=span[0].replace(tzinfo=zone), end=span[1].replace(tzinfo=zone), amount=value)
+
+            if possible_gap(step) or possible_gap(limits, amount):
+                return {**pending("order_unknown", result["candidates"]), "_currency_break": True}
+        if db.q_raw("""select 1 from import_records where case_id=? and disposition in ('unresolved','review')
+                limit 1""", [case_id]) and _unposted_competes(case_id, account, anchor, step, limits, amount):
             return {**pending("order_unknown", result["candidates"]), "_unposted": True}
     return result
 
@@ -1373,7 +1384,8 @@ def _proof(case_id, account, anchor, decision, direction):
             return unverified()
         zone = timezone.utc if rows[0].get("trade_time_utc") is not None else None
         stamps = [transaction_time.clock(row).replace(tzinfo=zone) for row in rows]
-        if local_gap(case_id, account, currency, min(stamps), max(stamps)):
+        if (principal_ledger.source_currency_gaps(case_id, account, ids, start=min(stamps), end=max(stamps))
+                or local_gap(case_id, account, currency, min(stamps), max(stamps))):
             return unverified()
     try:
         signed = [principal_ledger.units(row["amount"]) * (1 if row["payee_account"] == account else -1) for row in rows]

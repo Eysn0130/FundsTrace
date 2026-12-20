@@ -7,11 +7,78 @@ from app import account_keys
 from app.services import tracing
 from test_cross_source_support import withdraw
 from test_mirror_closed_side_rule import _reopen
-from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, trace
+from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 from test_trace_direction_contradicted import _book
 from test_trace_retained_until import _ROWS, _start
 from test_trace_route_split_block import _FORCED, _LATER
 from test_trace_unposted_competition import _add, _gap, _main, _matched, _step
+
+
+@pytest.mark.parametrize("opening", ["absent", "tied", "broken"])
+def test_two_visible_entries_alone_cannot_discard_a_closing_printed_block(client, make_case, database, opening):
+    cid = make_case()
+    # The receipt is last on paper, first in time. In the third case the
+    # extra cent breaks the printed reading but not the chronological one.
+    prior = [("08:00:00", C, "出", "2.00", "1.00"), ("08:00:00", E, "出", "1.00", "0.00")]
+    end = {"absent": ("10.00", "0.00"), "tied": ("7.00", "3.00"), "broken": ("9.99", "0.01")}
+    rows = [("10:00:00", D, "出", "100.00", "0.00"), ("11:00:00", D, "进", "10.00", "10.00"),
+            ("12:00:00", E, "出", *end[opening]), *(prior if opening == "tied" else []),
+            ("09:00:00", B, "进", "100.00", "100.00")]
+    imported(client, cid, _book(*rows), "order.csv")
+    _main(client, cid)
+    ids = rows_by(client, cid)
+    credit, debit = ids[B, A, "100.00"], ids[A, D, "100.00"]
+    if opening != "broken":
+        client.post("/api/track", json={"case_id": cid, "flow_ids": [int(credit)]}).raise_for_status()
+        client.post("/api/main-accounts", json={"case_id": cid, "account": D}).raise_for_status()
+        assert graph(client, cid)["tracked_ids"] == [int(credit)]
+    for anchor, other, direction in ((credit, debit, "target"), (debit, credit, "source")):
+        item = trace(client, cid, anchor, direction, x=1)
+        if opening == "broken":
+            assert item["picked_ids"] == [other]
+        else:
+            assert item["decision"] == {"status": "pending", "rule": "order_unknown"}
+            assert not item["picked_ids"]
+            _reopen(database)
+            assert "proof" not in _step(client, cid, anchor)
+
+
+@pytest.mark.parametrize("third_party", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_currency_of_a_competing_book_needs_original_support(client, make_case, database, third_party, explicit):
+    cid = make_case()
+    own = _book(("08:00:00", E, "出", "1.00", "0.00"), ("09:00:00", B, "进", "50.00", "50.00"),
+                ("10:00:00", D, "出", "50.00", "0.00"), ("11:00:00", C, "进", "1.00", "1.00"))
+    imported(client, cid, own.replace(b"CNY", b"USD"), "usd.csv")
+    _main(client, cid)
+    ids = rows_by(client, cid)
+    credit, debit = ids[B, A, "50.00"], ids[A, D, "50.00"]
+    assert trace(client, cid, credit)["picked_ids"] == [debit]
+    assert _step(client, cid, credit)["proof"]["certain"] == "50.00"
+    account, peer, sign = (C, A, "进") if third_party else (A, C, "出")
+    moves = statement(account, ("2026-05-19 09:20:00", peer, sign, "50.00"),
+                      ("2026-05-19 09:30:00", peer, "出" if third_party else "进", "50.00"))
+    if not explicit:
+        moves = moves.replace("交易币种,".encode(), b"").replace(b"CNY,", b"")
+    batch = imported(client, cid, moves, "other.csv")["result"]["batch_id"]
+    assert database.q_raw("select currency,count(*) n from flows where case_id=? and batch_id=? group by currency",
+                          [cid, batch]) == [{"currency": "CNY", "n": 2}]
+    for fresh in (True, False):
+        if not fresh:
+            _reopen(database)
+        if explicit:
+            assert _step(client, cid, credit)["proof"]["certain"] == "50.00"
+        else:
+            assert int(debit) not in graph(client, cid)["tracked_ids"]
+            assert _step(client, cid, credit)["rule"] == "order_unknown"
+    for anchor, other, role in ((credit, debit, "target"), (debit, credit, "source")):
+        detail = trace(client, cid, anchor, role)
+        assert detail["picked_ids"] == ([other] if explicit else [])
+        if not explicit:
+            assert "proof" not in _step(client, cid, anchor)
+    client.delete(f"/api/batches/{batch}", params={"case_id": cid}).raise_for_status()
+    _reopen(database)
+    assert _step(client, cid, credit)["proof"]["certain"] == "50.00"
 
 
 @pytest.mark.parametrize("split,backwards,ambiguous", [

@@ -1256,8 +1256,8 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
     return {"recorded_destination_absence": scope}
 
 
-def _include_mirror_proof(case_id, anchor, steps, rows, roles):
-    """A remote posting's clock can put the verified step outside both visible neighborhoods.
+def _include_step_proof(case_id, anchor, steps, rows, roles):
+    """A remote posting or a short window can leave the verified step outside the neighborhood.
 
     Include the exact witnesses before issuing the card. The original click still
     owns it. This does not confer a principal source or broaden a proposed step.
@@ -1269,8 +1269,6 @@ def _include_mirror_proof(case_id, anchor, steps, rows, roles):
         reverse = direction == "source"
         account = anchor["payer_account" if reverse else "payee_account"]
         posting = ledger_navigation.trace_anchor(case_id, account, anchor, direction)
-        if posting["id"] == anchor["id"]:
-            continue
         ids = {int(i) for i in step["row_ids"]}
         witness = int(posting["id"])
         needed = (ids | {witness}) - rows.keys()
@@ -1284,7 +1282,10 @@ def _include_mirror_proof(case_id, anchor, steps, rows, roles):
                     row.update(transaction_time.public(row))
                 row["context_relation"] = "same_transaction" if row["id"] == witness else "before" if reverse else "after"
                 rows[row["id"]] = row
-        for key in ids:
+        # A role filter must keep the clicked observation and the actual
+        # posting together. In particular the payer-side record may be
+        # days away from the payee-side book that proves the destination.
+        for key in ids | {witness, int(anchor["id"])}:
             if direction not in roles.setdefault(key, []):
                 roles[key].append(direction)
 
@@ -1352,7 +1353,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
     from . import tracing
     steps = tracing.traced_steps(case_id, canvas_id, anchor_id)
     if steps and not tracing.needs_refresh(case_id):
-        _include_mirror_proof(case_id, anchor, steps, rows, roles)
+        _include_step_proof(case_id, anchor, steps, rows, roles)
     journals = {}
     pair = pair_review(case_id, anchor, product=product, source_cache=journals)
     additional = [int(key) for key in pair["candidate_ids"] if int(key) not in rows]
