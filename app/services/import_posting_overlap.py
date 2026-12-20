@@ -333,11 +333,13 @@ class _RegionCitations:
                     if len(literal) >= 4:
                         tokens.add(literal)
                 if _NOTE.search(text):
-                    # Only padding made this identifier cell look like a note.
-                    # Exempt its own whole value at this position, never another
-                    # token inside it or the same token written in another cell.
+                    # An identifier made of code groups can itself contain
+                    # spaces. Do not collapse those spaces or exempt an embedded
+                    # second token. Prose and row addresses are still scanned.
+                    grouped = (re.fullmatch(r"[A-Za-z0-9._/+\-]+(?:[ \t]+[A-Za-z0-9._/+\-]+)+", literal)
+                               and any(c.isdigit() for c in literal))
                     own = (literal if not legacy_citations and column in identifier_columns
-                           and not _NOTE.search(literal) else None)
+                           and (not _NOTE.search(literal) or grouped) else None)
                     notes.append((pos, text, own))
         lengths = {}
         for token in tokens:
@@ -556,6 +558,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         reference = ((headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str)
                                      and literals[ref] and not is_placeholder(literals[ref]) else None)
                         citation = (None, None)
+                        primary_status = None
                         if exclusivity and reference and not invalid:
                             voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                             if first not in citations:
@@ -564,11 +567,14 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                                                     legacy_citations=legacy_citations)
                             vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
                             # (status, (region index, reference column, reference literal)) for group decisions.
-                            citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
-                                        (citations[first], ref, reference[1].strip()))
+                            region = citations[first]
+                            main = [(ref, reference[1])]
+                            primary_status = region.status(number, values, ref, main)
+                            status = region.status(number, values, ref, main + vouchers) if vouchers else primary_status
+                            citation = (status, (region, ref, reference[1].strip()))
                         found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                             and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1])
+                            and not counts[reference[1].strip(),None]), ref, *citation, recognized, tuple(rows[number - 1]), primary_status
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         if raising:
             raise
@@ -601,9 +607,11 @@ def _distinct(row, original, prior, other, *, legacy_citations=False):
         # physical cell. Padding is not another number. Keep internal text,
         # case, separators and zeroes intact, and never infer a role.
         a, b = a.strip(" \t"), b.strip(" \t")
-        if (a, b) != (left[1], right[1]) and (
-                min(len(a), len(b)) < 4 or
-                any(citation_status(r) not in ("exclusive", "column_repeat") for r in (original, other))):
+        # Only the main serial is being used here. A voucher cannot
+        # disqualify it, but a citation of the serial or a row reference
+        # still can. Duplicate support checks every role separately.
+        if min(len(a), len(b)) < 4 or any(
+                len(r) < 13 or r[12] not in ("exclusive", "column_repeat") for r in (original, other)):
             return False
     return (a != b and not is_placeholder(a) and not is_placeholder(b)
             and a == row.get("trade_no") and b == prior.get("trade_no"))

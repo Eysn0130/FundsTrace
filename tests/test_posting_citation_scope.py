@@ -240,7 +240,7 @@ def test_opposite_books_keep_their_own_number_balance_and_source(
 def test_only_the_recorded_number_can_explain_padding():
     def apart(a, b, *, left="交易流水号", right="交易流水号", recorded=None, status="exclusive"):
         def cell(h, v):
-            return (1, False, (), (h, v), None, None, None, 1, status, (None, 1, v.strip()))
+            return (1, False, (), (h, v), None, None, None, 1, status, (None, 1, v.strip()), (), (), status)
         return overlap._distinct({"trade_no": a.strip() if recorded is None else recorded}, cell(left, a),
                                  {"trade_no": b.strip()}, cell(right, b))
 
