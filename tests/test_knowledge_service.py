@@ -87,6 +87,19 @@ def opened(client, case="7", scope="case"):
     return window, res.json()
 
 
+def test_engine_smoke_binds_its_served_page_and_rejects_an_empty_entry(kb, monkeypatch):
+    from scripts.knowledge.smoke_engine import _open_window
+
+    assets = paths.web_assets()
+    open_page(kb)
+    window = _open_window(kb, P, assets)
+    open_page(kb)
+    assert bind(kb, window).raise_for_status().json()["allowed"]
+    monkeypatch.setattr(knowledge_package, "ENTRY_OPEN", False)
+    with pytest.raises(SystemExit, match="differs"):
+        _open_window(kb, P, assets)
+
+
 def test_window_token_is_required_and_a_new_page_takes_over_only_by_binding(kb):
     assert bind(kb, None).status_code == 409
     assert bind(kb, "0" * 32).json()["detail"] == "原页面已关闭。"
