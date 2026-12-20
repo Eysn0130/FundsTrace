@@ -39,10 +39,10 @@ SEPARATORS = re.compile(r"[\s'＇－-]+")
 _RUN = re.compile(r"(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ.．])[0-9０-９]"
                   rf"(?:(?:{SEPARATORS.pattern})?[0-9０-９])+"
                   r"(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ]|[.．][0-9０-９])")
-# A unit may end a token or introduce another component (20元01分).
-# A word such as 分红 after an account is not a currency unit.
+# A unit starts a possible monetary reading even when the rest cannot
+# be parsed as a decimal. This is a boundary check, not an amount parser.
 _AMOUNT = re.compile(r"(?<![0-9０-９.．])[+＋－-]?(?P<whole>[0-9０-９]+)"
-                     r"(?:[.．][0-9０-９]+|(?=\s*(?:[元圆角分](?!\w)|[元圆角]\s*[0-9０-９]+\s*[角分])))")
+                     r"(?:[.．][0-9０-９]+|\s*(?P<unit>[元圆圓角分]))")
 _ACCOUNT_LABEL = re.compile(r"(?:[账帐]户?号|[账帐]户|卡号):?$")
 # The same role statement that can support a number must also veto
 # exclusion when an adjacent amount makes the end of that number unclear.
@@ -107,23 +107,35 @@ def _valid_day(text):
     return True
 
 
-def _possible_join(key, tail, own):
-    """Can the boundary at or inside the last group change the party?
-
-    Even an irregular grouping can complete a known alias. For an unknown
-    party, also keep the possibility of a card cut short by the split.
-    Shape can veto a boundary, never prove an identity.
-    """
-    digits = key.lstrip("0")
-    before = len(digits) - tail
+def _alias_prefix(digits, own, before=0):
+    """Even an irregular grouping can complete a known alias."""
     for item in own:
         alias = item.lstrip("0")
         # The short reading itself may be our alias. Dropping it as "own"
         # would erase the alternative in which more digits belong to it.
         if alias and before <= len(alias) < len(digits) and digits.startswith(alias):
             return True
-    return (not account_keys._CARD_DIGITS.match(digits[:before])
-            and bool(account_keys._CARD_DIGITS.match(digits[:-1])))
+    return False
+
+
+def _possible_join(key, tail, own):
+    """An alias or a card cut short by the split can veto a boundary.
+    Shape alone never proves an identity."""
+    digits = key.lstrip("0")
+    before = max(0, len(digits) - tail)
+    return (_alias_prefix(digits, own, before)
+            or (not account_keys._CARD_DIGITS.match(digits[:before])
+                and bool(account_keys._CARD_DIGITS.match(digits[:-1]))))
+
+
+def _unit_boundary(text, end):
+    """A unit can end an amount, precede a mixed numeral or lead into
+    a stated movement. A word such as 分红 or 元旦 is not a unit."""
+    from ... import table_import
+
+    following = text[end:end + 1]
+    return (not following.isalpha() or following.isnumeric() or following in "整正"
+            or text.startswith(tuple(table_import._IN | table_import._OUT), end))
 
 
 def _amount_spans(text, *, account_column=False, own=()):
@@ -138,10 +150,16 @@ def _amount_spans(text, *, account_column=False, own=()):
                 start -= 1
             while start < last and not text[start].isdigit():
                 start += 1
-        previous = match.end()
         whole = match["whole"]
         head = text[start:last].rstrip()
         key = _key(head + whole)
+        if match["unit"] and not _unit_boundary(text, match.end()):
+            # An unparsed suffix cannot refute a known shorter spelling.
+            # Do not manufacture a shorter location from card length alone.
+            if key and _alias_prefix(key.lstrip("0"), own):
+                yield start, match.end(), True
+            continue
+        previous = match.end()
         # Only an already complete number followed by a distinct amount
         # can be retained. A terminal group may itself hide a second number.
         if not key or len(key) < account_keys.ACCOUNT_DIGITS:

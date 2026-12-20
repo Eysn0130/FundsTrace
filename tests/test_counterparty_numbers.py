@@ -190,16 +190,17 @@ def test_decimal_is_not_a_card_group_or_a_reason_to_drop_an_adjacent_account():
 
 def test_compound_amounts_preserve_the_complete_physical_account_span():
     account = "６２２２　００００　５０００　０００５"
-    for amount in ("20元01分", "２０元０角１分", "20 元 01 分", "20元01分转出"):
+    for amount in ("20元01分", "２０元０角１分", "20 元 01 分", "20元01分转出",
+                   "20元零1分", "２０圆〇壹分", "20元壹角零伍分", "20元整", "20 元转入"):
         for text in (f"汇给 {account} {amount}", f"{amount} {account}"):
             assert [(text[left:right], key) for left, right, _, key in numbers.runs(text)] == [
                 (account, "6222000050000005")]
 
 
 def test_a_word_starting_with_a_currency_unit_does_not_erase_the_preceding_account():
-    number = "6222000050000005"
-    for text in (number + " 分红", number + " 元旦转入"):
-        assert [key for _, _, _, key in numbers.runs(text)] == [number]
+    for number in ("6222000050000005", "6222000050000005123", "6222 0000 5000 0005 123"):
+        for text in (number + " 分红", number + " 元旦转入"):
+            assert [key for _, _, _, key in numbers.runs(text)] == [number.replace(" ", "")]
 
 
 def test_joined_amount_veto_covers_both_written_roles_but_not_a_stated_balance():
@@ -213,12 +214,15 @@ def test_the_last_group_is_not_a_separate_amount_or_a_complete_number_prefix():
     from app.services.decisions import evidence_trace
 
     for value in ("6222 0000 1000 000120.01元", "06222 0000 1000 000120元01分",
+                  "6222 0000 1000 000120元零1分", "6222 0000 1000 000120元零壹分转出",
+                  "06222 0000 1000 000120 元转入",
                   "６２２２　００００　１０００　１２３４２０．０１元", "6222-0000-1000-12342001分",
                   "6222 00001000000120.01元"):
         assert numbers.ambiguous_amount(value, account_column=True)
         assert numbers.ambiguous_amount("汇给：" + value, account_column=False)
         assert not numbers.runs(value)
         assert not evidence_trace._contains(value, "622200001000")
+        assert not evidence_trace._contains(value, "622200001000000120")
     separate = "余额 20.01元，汇给：6222 0000 1000 0001 20.01元"
     assert not numbers.ambiguous_amount(separate, account_column=False)
     [(left, right, _, key)] = numbers.runs(separate)
