@@ -1,0 +1,289 @@
+"""A declaration belongs to its own movement or physical balance, in each region."""
+from decimal import Decimal
+
+import pytest
+
+from app import table_amount_sign
+from app.services import imports, upgrade_reread
+from test_amount_sign_preview_history import _preview_as
+from test_automatic_table_import import preview
+from test_cross_source_support import cold_reopen
+from test_flag_inverted_facts import HEADER, WAIT, _check, _payment
+from test_folder_evidence import archive, complete
+from test_import_all_regions import stop
+from test_posting_balance_competition import _books, _directions, _parse
+from test_signed_amount_direction import _csv, _observations, _records, _xlsx
+from test_upgrade_reread import facts
+
+
+def _posting(currency="入账币种", unit="入账单位"):
+    return ([*HEADER, "交易币种", "入账金额", currency, unit],
+            ["2026-01-01 10:00:00", "7", "收", "101", "SYN-A", "SYN-P", "CNY", "100", "USD", "分"])
+
+
+@pytest.mark.parametrize("currency,unit,zipped", [
+    ("入账币种", "入账计量单位", False), ("入账币代码", "入账单位", False),
+    ("入帐货币", "入帐金额计量单位", True), ("記帳幣別", "記帳單位(元/分/角)", True),
+])
+def test_posted_declarations_survive_commit_and_reopen(client, make_case, database, currency, unit, zipped):
+    header, row = _posting(currency, unit)
+    raw = _csv(header, [row])
+    if zipped:
+        raw = archive([("posting.csv", raw)])
+    view, records = _check(client, make_case(), raw, [("SYN-P", "SYN-A", "1.00", "USD")],
+                           name="posting.zip" if zipped else "posting.csv", database=database)
+    assert view["table_summary"]["currency_totals"] == {"USD": "1.00"}
+    details = records[2]["details"]
+    assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.00", "CNY")
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx", "zip"])
+def test_opposite_closings_keep_all_flags_and_no_disputed_balance(client, make_case, database, suffix):
+    header, rows = _books("交易后账户余额")
+    for previous, current in zip(rows, rows[1:]):
+        change = Decimal(current[1]) * (1 if current[2] == "进" else -1)
+        assert Decimal(current[3]) - Decimal(previous[3]) == -change
+        assert Decimal(current[8]) - Decimal(previous[8]) == change
+    if suffix == "xlsx":
+        rows.reverse()
+    raw = (_xlsx if suffix == "xlsx" else _csv)(header, rows)
+    if suffix == "zip":
+        raw = archive([("balances.csv", raw)])
+    view, records = _check(client, make_case(), raw, [_payment(row) for row in rows],
+                           name=f"balances.{suffix}", database=database)
+    assert view["table_summary"]["currency_totals"] == {"CNY": "23.10"}
+    assert all(row["details"]["direction_basis"] == "explicit_direction" for row in records.values())
+    assert all("原格保留" in row["details"]["balance_reading"] for row in records.values())
+
+
+@pytest.mark.parametrize("heading", [
+    "本方账户余额", "交易后本端帐户余额", "入帐后帐户账面余额", "記賬後賬戶餘額", "账后余额",
+])
+def test_other_own_closings_can_refute_but_never_replace_the_selected_book(heading):
+    header, rows = _books(heading)
+    plan = _parse(header, rows[::-1])
+    assert _directions(plan) == [_payment(row) for row in rows[::-1]]
+    assert all(row["balance"] is None for row in plan["rows"])
+
+
+@pytest.mark.parametrize("heading", [
+    "对方交易后账户余额", "交易后对手帐户余额", "授信账户余额", "交易后账户可用余额",
+    "账户发生额", "交易发生额余额", "交易前账户余额", "本方账户交易前余额",
+])
+def test_other_roles_cannot_refute_a_single_closing_book(heading):
+    header, rows = _books(heading)
+    plan = _parse(header, rows)
+    assert _directions(plan) == [WAIT, *(_payment(row, inverse=True) for row in rows[1:])]
+    assert [r["balance"] for r in plan["rows"]] == [Decimal(row[3]) for row in rows[1:]]
+
+
+@pytest.mark.parametrize("original", ["原币种", "交易币代码", "原交易货币", "交易幣別", "原币"])
+def test_transaction_and_posting_each_use_their_own_currency_and_scale(original):
+    header, row = _posting("入账币", "入账单位(元/分)")
+    header[6], row[6], row[1] = original, "EUR", "735"
+    header += ["交易金额计量单位", "对方入账币代码", "对方入账计量单位", "账户币别"]
+    row += ["分", "CNY", "元", "HKD"]
+    plan = _parse(header, [row])
+    assert _directions(plan) == [("SYN-P", "SYN-A", "1.00", "USD")]
+    details = plan["records"][-1]["details"]
+    assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.35", "EUR")
+
+
+@pytest.mark.parametrize("label,value,expected", [
+    ("入帐币代码", "USD", "1.00"), ("入账金额货币代码", "EUR", "invalid_currency"),
+    ("入账货币/币别", "", "invalid_currency"), ("记帐金额计量单位", "角", "conflicting_unit"),
+    ("入账计量单位", "厘", "unknown_unit"), ("入账金额币代码", "未知", "invalid_currency"),
+    ("入账币种1", "HKD", "invalid_currency"), ("入账计量单位(待确认)", "千", "unknown_unit"),
+    ("原交易币代码", "EUR", "invalid_currency"),
+])
+def test_unreadable_or_conflicting_declarations_never_use_a_default(label, value, expected):
+    header, row = _posting()
+    plan = _parse(header + [label], [row + [value]])
+    assert _directions(plan) == [("SYN-P", "SYN-A", "1.00", "USD") if expected == "1.00" else expected]
+
+
+@pytest.mark.parametrize("code,unit,conflict", [
+    ("USD", "分", True), ("CNY", "分", False), ("未知", "分", True), ("USD", "厘", True),
+])
+def test_rival_declarations_apply_to_the_named_balance_only(code, unit, conflict):
+    header, rows = _books("交易後帳戶餘額", scale=100)
+    expected = [_payment(row, inverse=not conflict, currency="USD") for row in rows]
+    header += ["交易后账户余额计量单位", "交易後帳戶餘額幣代碼", "入账金额", "入账计量单位", "入账币代码"]
+    for row in rows:
+        row += [unit, code, str(Decimal(row[1]) * 100), "分", "USD"]
+        row[1] = "7.00"
+    plan = _parse(header, rows)
+    assert _directions(plan) == (expected if conflict else [WAIT, *expected[1:]])
+    assert [r["balance"] for r in plan["rows"]] == (
+        [None] * 21 if conflict else [Decimal(row[3]) for row in rows[1:]])
+
+
+@pytest.mark.parametrize("changed", ["posting", "original", "neither"])
+def test_saved_v9_needs_repreview_only_if_either_movement_changed(client, make_case, monkeypatch, changed):
+    case = make_case()
+    header, row = _posting(unit="入账计量单位" if changed == "posting" else "入账单位")
+    if changed == "original":
+        row[-1] = "元"
+        header.append("交易金额计量单位")
+        row.append("分")
+    raw = _csv(header, [row])
+    old = _preview_as(client, case, raw, 9, monkeypatch)
+    assert old["table_summary"]["currency_totals"] == {"USD": "1.00" if changed == "neither" else "100.00"}
+    job = complete(client, case, old, ready=True)
+    if changed == "neither":
+        assert job["stage"] == "done" and job["result"]["ok"] == 1
+        assert _records(client, case, old)[2]["details"]["source_transaction_amount"] == "7.00"
+    else:
+        assert (job["stage"], job.get("error_code")) == ("error", table_amount_sign.REPREVIEW)
+        assert not _observations(client, case)
+
+
+@pytest.mark.parametrize("posting_currency", [None, "CNY", "USD"])
+def test_a_default_cny_posting_cannot_rule_out_a_competing_book(posting_currency):
+    header, rows = _books("交易后账户余额(USD)")
+    header += ["入账金额"] + (["入账币别"] if posting_currency else [])
+    for row in rows:
+        row += [row[1]] + ([posting_currency] if posting_currency else [])
+        row[6] = "EUR"
+    plan = _parse(header, rows)
+    if posting_currency == "CNY":
+        assert _directions(plan) == [WAIT, *(_payment(row, inverse=True) for row in rows[1:])]
+    else:
+        assert _directions(plan) == [_payment(row, currency=posting_currency or "CNY") for row in rows]
+        assert all(row["balance"] is None for row in plan["rows"])
+
+
+@pytest.mark.parametrize("label", ["入帐币代码", "入账货币", "记账币别"])
+def test_pre_table_posting_currency_is_not_a_transaction_declaration(label):
+    header, row = _posting()
+    header.pop(8)
+    row.pop(8)
+    plan = _parse([label + "：USD"] + [""] * (len(header) - 1), [header, row])
+    assert _directions(plan)[-1] == ("SYN-P", "SYN-A", "1.00", "USD")
+    assert plan["records"][-1]["details"]["source_transaction_currency"] == "CNY"
+
+
+def test_v9_replays_its_amount_currency_and_previously_inverted_segment():
+    for currency, unit, amount, code in [
+        ("入账币种", "入账计量单位", "100.00", "USD"), ("入账币代码", "入账单位", "1.00", "CNY"),
+        ("入账币种", "入账单位", "1.00", "USD"),
+    ]:
+        header, row = _posting(currency, unit)
+        assert _directions(_parse(header, [row], reading=9)) == [("SYN-P", "SYN-A", amount, code)]
+    header, rows = _books("交易后账户余额")
+    assert _directions(_parse(header, rows, reading=9)) == [WAIT, *(_payment(r, inverse=True) for r in rows[1:])]
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["reread", "resume"])
+@pytest.mark.parametrize("scenario", ["balance", "posting"])
+def test_old_registration_and_frozen_commit_use_the_same_final_postings(
+        client, make_case, database, monkeypatch, interrupted, scenario):
+    case = make_case()
+    base = f"/api/v1/cases/{case}"
+    if scenario == "balance":
+        header, rows = _books("交易后账户余额")
+        raw = _csv(header, rows)
+        old_count, old_total = 20, "22.10"
+        expected = [(*_payment(row), None) for row in rows]
+    else:
+        header, row = _posting("入账币代码", "入账计量单位")
+        raw = _csv(header, [row])
+        old_count, old_total = 1, "100.00"
+        expected = [("SYN-P", "SYN-A", "1.00", "USD", "101.00")]
+    with monkeypatch.context() as old:
+        old.setattr(upgrade_reread, "REREAD_GENERATION", 35)
+        old.setattr(imports, "AMOUNT_SIGN_READING", 9)
+        old.setitem(imports._READING_GATES, "amount_sign", (9, table_amount_sign.REPREVIEW))
+        old.setattr(table_amount_sign, "READING", "amount-sign-reading-v9")
+        old.setattr(imports, "code_identity", lambda: "0" * 32)
+        view = preview(client, case, raw)
+        key = view["import_id"]
+        assert view["automatic"] and view["table_summary"]["currency_totals"] == {"CNY": old_total}
+        if interrupted:
+            stop(client, case, view, monkeypatch)
+        else:
+            receipt = complete(client, case, view, ready=True)["result"]
+            assert receipt["ok"] == old_count and receipt["readings"]["amount_sign"] == "amount-sign-reading-v9"
+    before = facts(database, case)
+    if interrupted:
+        assert not before["flows"]
+        database.x("update import_sessions set owner_token='prior-process' where import_id=?", [key])
+        assert imports.recover_interrupted()["resumed"] == 1
+        imports.wait_resumed(30)
+        assert imports.recover_interrupted()["resumed"] == 0
+    else:
+        assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+        assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    cold_reopen(database)
+    found = sorted(_observations(client, case), key=lambda r: r["trade_time"])
+    assert [(r["payer_account"], r["payee_account"], r["amount"], r["currency"], r["balance"])
+            for r in found] == expected
+    assert client.get(base + f"/sources/{key}/file").raise_for_status().content == raw
+    result = client.get(base + f"/imports/{key}").raise_for_status().json()["result"]
+    if interrupted:
+        assert result["ok"] == len(expected) and result["readings"]["amount_sign"] == "amount-sign-reading-v10"
+        client.delete(base + f"/sources/{key}/operation",
+                      params={"expected_batch_id": result["batch_id"]}).raise_for_status()
+        cold_reopen(database)
+        assert not _observations(client, case)
+    else:
+        assert result == receipt
+        assert client.post(base + "/reread/revert").raise_for_status().json()["state"] == "reverted"
+        cold_reopen(database)
+        assert facts(database, case) == before
+
+
+@pytest.mark.parametrize("unit,expected", [("元", "100.00"), ("角", "10.00"), ("分", "1.00")])
+def test_only_the_own_declaration_applies_even_when_the_other_side_comes_first(unit, expected):
+    header, row = _posting("本方入帐币代码", "本方入账计量单位（元、角、分）")
+    header[7], row[-1] = "本方入帐金额", unit
+    header[7:7] = ["对端入账金额", "对端入账币种", "对端入账计量单位"]
+    row[7:7] = ["900", "EUR", "元"]
+    assert _directions(_parse(header, [row])) == [("SYN-P", "SYN-A", expected, "USD")]
+
+
+def test_the_row_must_use_a_unit_named_by_the_header():
+    header, row = _posting(unit="入账单位（元/分）")
+    row[-1] = "角"
+    assert _directions(_parse(header, [row])) == ["conflicting_unit"]
+
+
+def test_unrelated_unit_name_is_not_a_scale_and_an_amount_is_not_a_balance():
+    header, row = _posting()
+    assert _directions(_parse(header + ["交易单位"], [row + ["SYN-ORG"]])) == [("SYN-P", "SYN-A", "1.00", "USD")]
+    header, rows = _books("交易后账户余额（发生额）")
+    assert _directions(_parse(header, rows)) == [WAIT, *(_payment(r, inverse=True) for r in rows[1:])]
+
+
+def test_each_repeated_header_locates_the_declarations_again():
+    header, row = _posting("入账币代码", "入账计量单位")
+    second = [*header[:7], header[9], header[7], header[8]]
+    other = ["2026-01-01 10:01:00", *row[1:7], "角", "12", "EUR"]
+    plan = _parse(header, [row, second, other])
+    assert _directions(plan) == [
+        ("SYN-P", "SYN-A", "1.00", "USD"), "repeated_header", ("SYN-P", "SYN-A", "1.20", "EUR")]
+
+
+@pytest.mark.parametrize("heading", ["入账币代码", "账户币代码", "交易币代码"])
+def test_an_unbound_foreign_code_is_not_a_missing_currency(heading):
+    header, row = _posting()
+    # No separate posting: a foreign code is evidence against the ordinary default.
+    plan = _parse([*header[:6], heading], [[*row[:6], "USD"]])
+    assert _directions(plan) == ["invalid_currency"]
+
+
+def test_an_unresolved_account_currency_is_not_a_missing_declaration():
+    header, row = _posting(currency="账户币种1")
+    assert _directions(_parse(header, [row])) == ["invalid_currency"]
+
+
+def test_original_and_posted_scales_with_separate_foreign_codes_round_trip(client, make_case, database):
+    header, row = _posting("入账货币/币别", "入帐计量单位（元/角/分）")
+    header[6], row[6], row[1] = "原交易币代码", "EUR", "735"
+    header += ["交易金额计量单位（元/分）", "交易余额计量单位（元/角）", "交易余额币代码"]
+    row += ["分", "角", "USD"]
+    _, records = _check(client, make_case(), _csv(header, [row]), [("SYN-P", "SYN-A", "1.00", "USD")],
+                        database=database)
+    details = records[2]["details"]
+    assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("7.35", "EUR")
+    assert _parse(header, [row])["rows"][0]["balance"] == Decimal("10.10")
