@@ -162,7 +162,7 @@ def _present_fields(summary):
     return present
 
 
-def _columns(cells, header, reserved):
+def _columns(cells, header, reserved, *, fixed=None):
     """Every physical column of the heading row with the first non-blank data rows' original values."""
     headings = {cell["column"]: None if cell.get("present") is False else cell["value"]
                 for cell in cells.get(header, ())}
@@ -180,6 +180,11 @@ def _columns(cells, header, reserved):
     for column, heading in sorted(headings.items()):
         roles = reserved.get(column, ())
         decided = next((role for role in roles if role in import_identity.ROLES), roles[0] if roles else None)
+        # Reserved includes ties. Keep them out of the choices without
+        # presenting one of their roles as a fact. Never disguise identity.
+        if (roles and fixed is not None and decided not in import_identity.ROLES
+                and (len(set(roles)) != 1 or decided not in fixed.get(column, ()))):
+            decided = import_columns.TIED
         columns.append(import_columns.Column(column, None if heading is None else str(heading),
                                              tuple(row.get(column) for row in rows), decided))
     return columns, sample
@@ -365,6 +370,7 @@ def plan(case_id, import_id, preview, *, layout=None):
     readings = json.loads(session["request_json"] or "{}").get(imports.READINGS_KEY) or {}
     ends = _region_ends(manifest)
     asks, skipped = [], []
+    fixed = _unique_fields(preview.get("table_summary") or {})
     for (member, header), fields, targets, private in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
@@ -383,7 +389,8 @@ def plan(case_id, import_id, preview, *, layout=None):
         rows = set(range(header, min(boundary, header + _SCAN_ROWS) + 1))
         with imports._source(session, snapshot=True) as snapshot:
             cells = import_ready_evidence._cells(snapshot, session, entry, rows, profile, physical_presence=True)
-        columns, sample = _columns(cells, header, reserved.get((member, header), {}))
+        columns, sample = _columns(cells, header, reserved.get((member, header), {}),
+                                   fixed=fixed.get((member, header), {}))
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,
                  "sample_rows": sample, "readings": readings}

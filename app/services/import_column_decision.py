@@ -209,7 +209,8 @@ def previous_question(staged):
     from .decisions import import_columns
 
     return (staged["field"] in table_import._MODEL_CONFIRM_HEADINGS
-            and staged.get("gate", {}).get("material_version") == import_columns.PREVIOUS_COLUMN_VERSION)
+            and staged.get("gate", {}).get("material_version") in
+            (import_columns.PREVIOUS_COLUMN_VERSION, import_columns.EXPANDED_COLUMN_VERSION))
 
 
 def _confirmation_valid(session, revision, position, staged):

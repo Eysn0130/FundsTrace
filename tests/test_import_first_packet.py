@@ -27,6 +27,7 @@ def test_unresolved_names_are_absent_even_when_values_veto_a_direction_target(cl
     assert received == [("C3", False, False)] * 2
     for _, text in seen:
         state = json.loads(text)["state"]
+        assert "规则定位=原币交易发生金额" in state and "尚无唯一用途" in state
         assert 'R2C2="1.00"' in state and 'R2C3="J"' in state and "SYN-A" not in state
     result = staged(client, case, view).raise_for_status().json()
     assert [(d["column"], d["field"]) for d in result["decisions"]] == [(3, "direction")]
@@ -64,6 +65,14 @@ def test_declared_roles_and_mixed_candidates_veto_even_opaque_labels():
     assert packet.shown_columns == {1, 3, 4, 5, 6, 7, 8}
     assert packet.review_columns == packet.open_columns == {1, 4, 5, 6, 7, 8}
     assert import_queue._question(2, columns, ("direction",), 1, sample) == import_queue.RULE_ONLY
+
+
+def test_tied_columns_are_context_not_facts_or_grants():
+    cells = {1: [{"column": n, "value": h} for n, h in enumerate(("标记", "余额", "余额"), 1)]}
+    columns, sample = import_queue._columns(cells, 1, {2: ["balance"], 3: ["balance"]}, fixed={})
+    packet = import_queue._question(1, columns, ("direction",), 1, sample)
+    assert "并列候选 R1C2" in packet.text and "并列候选 R1C3" in packet.text
+    assert "规则定位=" not in packet.text and packet.review_columns == {1}
 
 
 def test_identity_variants_stay_out_of_the_packet_and_review_grant():

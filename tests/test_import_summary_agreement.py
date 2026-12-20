@@ -25,7 +25,7 @@ def _ledger(heading="业务附言", texts=("货款", "代发工资", "  水电�
 
 @pytest.fixture
 def measured(monkeypatch, client, models):
-    measurement = {"set": "synthetic", "questions": 1, "wrong": 0, "material": "import-column-use-v4",
+    measurement = {"set": "synthetic", "questions": 1, "wrong": 0, "material": "import-column-use-v5",
                    "threshold": "0.75", "proof_version": "summary-column-v3",
                    "runtime_revision": queue.runtime_revision(client.app.state.model_runtime)}
     monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", measurement)
@@ -55,7 +55,7 @@ def test_only_the_proved_mapping_changes_and_the_import_waits_for_confirmation(
     assert decision["admission"] == "auto" and decision["agreement"]["admitted"] is True
     assert decision["proof"]["kind"] == "summary_column_agreement"
     assert decision["proof"]["version"] == "summary-column-v3"
-    assert decision["gate"]["material_version"] == "import-column-use-v4" and decision["review"] is None
+    assert decision["gate"]["material_version"] == "import-column-use-v5" and decision["review"] is None
     assert len(models[0]) == 2 and len({port for port, _ in models[0]}) == 2
     assert all(set(json.loads(body)["questions"]["choice"]["criteria"]) == {"summary", "NEW", "NONE"}
                for _, body in models[0])
@@ -144,7 +144,7 @@ def test_narrowed_choices_cannot_reuse_the_summary_measurement(client, make_case
     view = preview(client, case, _ledger("业务附言,办理渠道", ("货款,网银", "交通费,柜面")))
     [offer] = _offers(client, case, view)
     assert not calls and offer["admission"] == "confirm_required" and offer["proof"] == {"kind": "none"}
-    assert offer["gate"]["question_version"] == "import-column-roles-v2"
+    assert offer["gate"]["question_version"] == "import-column-roles-v3"
     assert offer["gate"]["threshold_basis"] == "suggestion_only_unmeasured"
     [(position, _, columns, scope, _)] = [
         item for item in import_queue.plan(case, view["import_id"], view)[0] if item[1][2] == "C9"]
@@ -178,7 +178,7 @@ def test_summary_needs_the_current_measurement_and_two_confident_first_answers(
     revision = measured["runtime_revision"]
     for changes in ({"set": ""}, {"wrong": 1}, {"questions": 0}, {"questions": True}, {"wrong": False},
                     {"threshold": "0.5"}, {"material": "import-columns-v1"}, {"material": "import-column-use-v3"},
-                    {"proof_version": "summary-column-v1"},
+                    {"material": "import-column-use-v4"}, {"proof_version": "summary-column-v1"},
                     {"runtime_revision": "rt-" + "1" * 24}):
         monkeypatch.setattr(import_agreement, "SUMMARY_MEASUREMENT", {**measured, **changes})
         assert import_agreement.summary_gate(revision) is None
