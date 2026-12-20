@@ -446,6 +446,8 @@ def test_a_dangling_caption_cannot_be_erased_by_a_clearer_column(caption, reason
     ("原交易币种：EUR；币种（美元）；", "入账单位"),
     ("原交易币种：EUR；； 币种（美元）;　；", "入账单位"),
     ("币种美元；原交易币种：EUR", "单位（本次实际入账金额）"),
+    ("交易明细；币种（美元）；", "入账单位"),
+    ("原交易币种：EUR；；币种：美元；交易明细", "入账单位"),
 ])
 def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_case, database, label, unit):
     from app import import_preview_cache
@@ -477,6 +479,9 @@ def test_actual_posting_freezes_both_scale_and_statement_currency(client, make_c
     ["币种（美元）；币种（港币）"], ["币种美元 币种港币"], ["原交易币种：EUR；币种（USD）；账户币种（HKD）"],
     ["币种（美元）；币种：；"], ["币种：；币种（美元）；"], ["币种：USD、HKD；"], ["币种（美元、港币）；"],
     ["币种（美元）；币种（港币）；　；"],
+    ["交易明细；币种：USD、HKD；"], ["交易明细；币种（美元、港币）；"],
+    ["币种：USD；HKD；交易明细"], ["交易明细；币种：；币种（美元）；"],
+    ["币种：美元、未知；"], ["币种（美元）、港币；"],
 ])
 def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     header, row = _posting()
@@ -486,14 +491,23 @@ def test_opposed_account_captions_cannot_become_a_currency_default(captions):
     assert _directions(plan)[-1] == "invalid_currency"
 
 
-def test_final_separator_preserves_both_physical_currency_declarations(client, make_case, database):
+@pytest.mark.parametrize("captions,scope,positions", [
+    (["币种（美元）；币种（港币）；"], "account_currency", [(1, "USD"), (1, "HKD")]),
+    (["币种（美元）；币种（港币）；交易明细；"], "account_currency", [(1, "USD"), (1, "HKD")]),
+    (["交易明细；入账币种（美元）；入账币种（港币）；"], "currency", [(1, "USD"), (1, "HKD")]),
+    (["交易明细；入账币种（港币）；入账币种（美元）；"], "currency", [(1, "HKD"), (1, "USD")]),
+    (["交易明细", "入账币种（美元）；", "入账币种（港币）；"], "currency", [(2, "USD"), (3, "HKD")]),
+    (["入账币种（美元），；交易明细；；入账币种（港币）"], "currency", [(1, "USD"), (1, "HKD")]),
+])
+def test_final_separator_preserves_both_physical_currency_declarations(
+        client, make_case, database, captions, scope, positions):
     from app import import_preview_cache
 
     header, row = _posting()
     row[6] = "EUR"
     del header[8], row[8]
     case = make_case()
-    raw = _csv(["币种（美元）；币种（港币）；"] + [""] * (len(header) - 1), [header, row])
+    raw = _csv(captions + [""] * (len(header) - len(captions)), [header, row])
     view = preview(client, case, raw)
     assert not view["automatic"] and view["table_summary"]["accepted"] == 0
     import_preview_cache.discard(view["import_id"])
@@ -501,9 +515,10 @@ def test_final_separator_preserves_both_physical_currency_declarations(client, m
     cold_reopen(database)
     assert not _observations(client, case)
     assert _records(client, case, view)[3]["reason_code"] == "invalid_currency"
-    [binding] = [e for e in receipt["table_summary"]["mapping_evidence"] if e["field"] == "posting_amount"]
-    assert json.loads(binding["posting_declarations"]) == [
-        [1, 1, "account_currency", 1, 1, code, False] for code in ("USD", "HKD")]
+    for summary in (view["table_summary"], receipt["table_summary"]):
+        [binding] = [e for e in summary["mapping_evidence"] if e["field"] == "posting_amount"]
+        assert json.loads(binding["posting_declarations"]) == [
+            [1, col, scope, 1, col, code, False] for col, code in positions]
 
 
 @pytest.mark.parametrize("heading", [

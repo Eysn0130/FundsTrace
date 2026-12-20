@@ -7696,11 +7696,54 @@ def _posting_unit_caption(text):
 
 
 _CAPTION_CLAUSE = re.compile(r"[^;；,，、]+")
+_CAPTION_ITEM = re.compile(r"(?:\([^()]*\)|[^;,、])+")
+
+
+def _caption_continuation(separator, value):
+    # An enumeration can include an unread value. Only another label
+    # starts a separate declaration after a list separator.
+    if (re.search(r"[:=为是]", value) or _book_currency_label(value)
+            or _PREAMBLE_CURRENCY_LABEL.search(value) or _posting_unit_caption(value)):
+        return False
+    return ("、" in separator or _readable_currency_cell(value)
+            or value in _UNIT or re.fullmatch(r"[A-Za-z]{3}|\d{3}", value) is not None)
+
+
+def _caption_clauses(text):
+    """Separate titles and declarations before reading their roles, keeping value lists intact."""
+    text = _declaration_text(text)
+    first = None
+    for item in _CAPTION_ITEM.finditer(text):
+        value = item[0].strip()
+        if not value:
+            continue
+        if first is not None:
+            if _caption_continuation(text[end:item.start()], value):
+                end = item.end()
+                continue
+            yield first[0].strip(), text[first.end():end]
+        first, end = item, item.end()
+    if first is not None:
+        yield first[0].strip(), text[first.end():end]
+
+
+def _caption_cells(row):
+    """Historical readings feed whole cells to their original splitting rules."""
+    for column, text in enumerate(row):
+        if _POSTING_UNITS.get() != table_amount_sign.VERSION or not re.search(r"[;；,，、]", text):
+            yield column, text
+            continue
+        for clause, continuation in _caption_clauses(text):
+            # 币种(美元)、港币 is one non-scalar value, just like
+            # 币种:美元、港币. Keep the label and its physical cell.
+            if continuation and (label := _book_currency_label(clause)):
+                clause = label[1] + ":" + label[2]
+            yield column, clause + continuation
 
 
 def _caption_fields(row):
     """Keep every declaration in a shared cell at its original coordinate."""
-    for column, text in enumerate(row):
+    for column, text in _caption_cells(row):
         if _POSTING_UNITS.get() < 12:
             yield column, text
             continue
