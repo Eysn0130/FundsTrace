@@ -47,6 +47,10 @@ export async function apply(ctx) {
 
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition}) {
   const tasks = new Map(), sessions = new Map();
+  const withdrawn = new WeakMap(), interrupted = new WeakSet();
+  const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
+  const queued = (agent, message) => [...tasks.values()].find(t =>
+    t.agent === agent && t.messageId === message.id && t.requestId === message.source.rpcId);
   let relay;
   const send = msg => { if (channel.connected) channel.send(msg, () => {}); };
   const current = task => tasks.get(task.id) === task && sessions.get(task.sessionId) === task;
@@ -74,9 +78,22 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (type === 'ftdb.withdraw') {
       // Stop only the active investigation, including a retry already
       // prepared by the provider. Another window's queued inputs stay put.
-      const stop = current(task) && (task.calls.size || task.reads?.size);
+      const {agent, messageId} = task;
+      const stop = current(task) && (!task.routed || task.calls.size || task.reads?.size);
       end(task);
-      if (stop) task.agent.cancel({kind:'hook', reason:unavailable().message}, {keepInbox:true});
+      if (agent && !task.routed) {
+        // A user stop can leave an idle inbox. Otherwise remember the
+        // occurrence through a steer/edit until the driver settles.
+        if (agent.status === 'idle') agent.inbox.remove(messageId);
+        else {
+          if (!withdrawn.has(agent)) withdrawn.set(agent, new Set());
+          withdrawn.get(agent).add(messageId);
+        }
+      }
+      if (stop) {
+        interrupted.add(agent);
+        agent.cancel({kind:'hook', reason:unavailable().message}, {keepInbox:true});
+      }
     }
     if (type === 'ftdb.settled' && !task.messageId) end(task);
     if (type === 'ftdb.result' && current(task)) task.calls.get(message.call)?.resolve(message.result);
@@ -118,24 +135,26 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         if (task.replaces && (!task.transferred || task.itemId !== message.id)) continue;
         if (message.source.principal || !local(agent.model.current())) end(task);
         else {
+          task.agent = agent;
           task.messageId = message.id;
           send({type:'ftdb.inserted', id:task.id, messageId:message.id});
         }
       }
     }
   });
-  // DSH claims input synchronously before ToolStep.capture. A queued request
-  // therefore never replaces another turn's tools while that turn is running.
+  // One ToolStep can claim several steering messages at once. Choose the
+  // first live question before capture. Its scope belongs to that message
+  // only, including when the last claim has lost its registration.
   ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
-    const source = message.source;
-    if (source.kind !== 'user' && source.kind !== 'retry') return;
+    if (!direct(message) || withdrawn.get(agent)?.has(message.id)) return;
     const sessionId = agent.session.id;
-    end(sessions.get(sessionId));
-    const task = [...tasks.values()].find(t => t.sessionId === sessionId && t.requestId === source.rpcId
-      && t.messageId && t.messageId === message.id);
-    if (!task || source.principal || !local(agent.model.current())) return end(task);
+    const previous = sessions.get(sessionId);
+    if (previous?.proposed) return;
+    end(previous);
+    const task = queued(agent, message);
+    if (!task || message.source.principal || !local(agent.model.current())) return end(task);
     sessions.set(sessionId, task);
-    Object.assign(task, {agent, turn});
+    Object.assign(task, {turn, proposed:true});
     try {
       task.scope = createScope(ctx, agent);
       const scope = task.scope.ctx;
@@ -151,9 +170,52 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         description:'从本案流水按币种核对到原件和竞争观察。', content:guidance}));
     } catch { end(task); }
   });
+  ctx.on('agent/pre-step', ({agent, messages}, next) => {
+    const task = sessions.get(agent.session.id);
+    const stale = withdrawn.get(agent);
+    const later = [];
+    // Filter the actual claimed array before DSH expands references or
+    // appends user messages. Keep independent questions in native FIFO order.
+    const inputs = messages.filter(message => {
+      if (!direct(message)) return true;
+      if (stale?.has(message.id)) return false;
+      if (!task?.proposed || queued(agent, message) === task) return true;
+      later.push(message);
+      return false;
+    });
+    if (later.length) agent.inbox.splice('next-turn', 0, 0, later);
+    if (inputs.length !== messages.length) messages.splice(0, messages.length, ...inputs);
+    if (task) task.proposed = false;
+    return next();
+  }, {prepend:true});
+
+  ctx.on('agent/status', ({agent, status}) => {
+    if (status !== 'idle') { interrupted.delete(agent); return; }
+    const stale = withdrawn.get(agent);
+    withdrawn.delete(agent);
+    if (stale) for (const id of stale) agent.inbox.remove(id);
+    if (!interrupted.has(agent)) return;
+    // Let the aborted driver and any simultaneous stop/delete settle.
+    // If DSH already woke itself there is no work for this hook.
+    setImmediate(() => {
+      if (!interrupted.delete(agent) || agent.status !== 'idle') return;
+      for (const [target, list] of [['next-turn',agent.inbox.nextTurn], ['next-step',agent.inbox.nextStep]]) {
+        const message = list.findLast(m => direct(m) && queued(agent,m));
+        if (!message) continue;
+        const task = queued(agent,message);
+        // Public send wakes the native driver. Move the existing tail,
+        // preserving its message id and registration across the splice.
+        task.moving = true;
+        try {
+          if (agent.inbox.remove(message.id)) agent.send(message, target, true);
+        } finally { task.moving = false; }
+        break;
+      }
+    });
+  });
   ctx.on('agent/inbox/discarded', ({agent, message}) => {
     for (const task of tasks.values()) {
-      if (task.agent || task.sessionId !== agent.session.id || task.messageId !== message.id) continue;
+      if (task.moving || task.turn != null || task.agent !== agent || task.messageId !== message.id) continue;
       for (const next of tasks.values()) if (next.replaces === task.id) next.transferred = true;
       end(task);
     }
@@ -176,6 +238,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (task && !request.purpose) {
       if (!local(request) || request.baseURL !== task.address) { end(task); throw unavailable(); }
       if (!task.routed) {
+        task.proposed = false;
         task.routed = true;
         send({type:'ftdb.claim', id:task.id, sessionId:request.sessionId, requestId:task.requestId, address:request.baseURL});
       }

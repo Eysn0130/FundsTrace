@@ -21,7 +21,7 @@ const {SessionCommandController} = await import(new URL('./types/commands.js',
 const ctx = new Context();
 for (const name of ['llm','session-projection','session-store','session-data-persisted','system-prompt',
   'tools','tool-registry-native','agent','agent-loop','skill','token-meter','compaction-basic',
-  'deepseek-llm-api-extensions','session-log-deepseek']) {
+  'deepseek-llm-api-extensions','session-log-deepseek','session-query','session-reference']) {
   const mod = await sdk('dsh-'+name);
   await ctx.plugin(mod.default ?? mod, name==='agent-loop'?{agents:[]}:name==='compaction-basic'?{auto:false}:undefined);
 }
@@ -38,7 +38,7 @@ await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
 const observed=[], issues=[], grants=new Map(), requests=[];
-let pause, beforeSend, summary, tail, valid=true;
+let rejectQuery, blocked, pause, beforeSend, summary, tail, valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
 ctx.on('agent/pre-step',async ({step},next)=>{
   if (step>1 && beforeSend) { const hook=beforeSend; beforeSend=null; await hook(); }
@@ -53,13 +53,25 @@ class Receiver extends LlmAdapter {
     const text=opts.messages.findLast(m=>m.source?.kind==='user')?.content[0]?.text;
     const tools=opts.tools?.filter(t=>t.name.startsWith(prefix)).length??0;
     const skill=(await ctx.skills.list({scope:ctx.agents.get(opts.sessionId)})).some(s=>s.name==='case-database');
-    observed.push({provider:opts.provider,purpose:opts.purpose,text,tools,skill,marked:messages.includes(marker)});
+    const events=await ctx.agents.get(opts.sessionId).session.readEvents();
+    const entered=new Set(events.slice(events.findLastIndex(e=>e.type==='step/start'))
+      .filter(e=>e.type==='user/message').map(e=>e.data.id));
+    const inputs=opts.messages.filter(m=>m.source?.kind==='user'&&entered.has(m.id)).map(m=>m.content[0]?.text);
+    const users=opts.messages.filter(m=>m.source?.kind==='user').map(m=>m.content[0]?.text);
+    observed.push({inputs,users,provider:opts.provider,purpose:opts.purpose,text,tools,skill,marked:messages.includes(marker),
+      ordinary:opts.messages.some(m=>m.role==='tool'&&JSON.stringify(m).includes('synthetic ordinary error')),
+      rejected:messages.includes('请核对工具名称和参数')});
     if (pause && text==='hold') { pause.started.resolve(); await pause.resume.promise; }
-    if (!opts.purpose && tools && text?.startsWith('ask') && opts.messages.at(-1).role!=='tool') {
-      const id=randomUUID(), name=prefix+'schema';
+    const program=text?.startsWith('ptc ')&&opts.tools?.some(t=>t.name==='run_code');
+    if (!opts.purpose && (program || (tools && text?.startsWith('ask'))) && opts.messages.at(-1).role!=='tool') {
+      const id=randomUUID(), name=program?'run_code':prefix+'schema';
+      const code=text==='ptc follow'?'inspect(typeof printed === "undefined" ? "no state" : printed);':
+        (text==='ptc ordinary'?'':'const printed=await tools.'+prefix+'schema({});inspect(printed);')+
+        (text==='ptc success'?'':'throw new Error("synthetic ordinary error");');
+      const args=program?JSON.stringify({description:'Inspect synthetic schema locally',code}):'{}';
       yield {type:'block-start',index:0,blockType:'tool-call'};
-      yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:'{}'};
-      yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:'{}'}};
+      yield {type:'tool-call-delta',index:0,id,name,argumentsDelta:args};
+      yield {type:'block-end',index:0,block:{type:'tool-call',id,name,arguments:args}};
       yield {type:'finish',reason:{kind:'tool-calls'}};
       return;
     }
@@ -85,11 +97,11 @@ const api=http.createServer(async (req,res)=>{
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}
     if(!valid||!grants.has(b.grant))return res.writeHead(409).end('{}');
-    if(b.method==='tools/call'){
-      requests.push(grants.get(b.grant).revision);
-      return json({content:[{type:'text',text:marker+' x'.repeat(1000)}]});
-    }
-    return json({current:true});
+    if(b.method==='tools/call')requests.push(grants.get(b.grant).generation);
+    if(blocked?.method===b.method){blocked.started.resolve();await blocked.resume.promise;}
+    if(b.method==='verify')return json({current:true});
+    if(rejectQuery)return res.writeHead(400).end('{}');
+    return json({content:[{type:'text',text:marker+' x'.repeat(1000)}]});
   }
   const request=b.payload.args.request;
   let result;
@@ -109,18 +121,18 @@ const gateway=await createGateway({backendOrigin:'http://127.0.0.1:'+port,bootst
     return {canvas,port,peer:'synthetic',stop:async()=>{}};
   }});
 const path=await gateway.open(1,'1');
-await gateway.open(2,'1');
+const path2=await gateway.open(2,'1');
 let generation, agent;
 const bind=(canvasId='0',revision='a'.repeat(32))=>{
   generation=gateway.bindCanvas(1,{caseId:'1',canvasId,sessionId:agent.id,path,revision});
 };
-function submit(text,action,requestId=randomUUID()){
-  const start=generation, method=action?'session/updateQueue':'session/prompt';
+function submit(text,action,requestId=randomUUID(),{ticket,mode='queue'}={}){
+  const start=ticket??generation, method=action?'session/updateQueue':'session/prompt';
   const request=action?{sessionId:agent.id,itemId:agent.inbox.nextTurn[0].id,action}:
-    {sessionId:agent.id,requestId,mode:'queue',content:Array.isArray(text)?text:[{type:'text',text}]};
+    {sessionId:agent.id,requestId,mode,content:Array.isArray(text)?text:[{type:'text',text}]};
   return async ()=>{
-    const reply=await fetch(gateway.origin+path+'api/'+method,{method:'POST',
-      headers:{...gateway.headersFor(1),'content-type':'application/json','x-ft-canvas-generation':String(start)},
+    const reply=await fetch(gateway.origin+(ticket?path2:path)+'api/'+method,{method:'POST',
+      headers:{...gateway.headersFor(ticket?2:1),'content-type':'application/json','x-ft-canvas-generation':String(start)},
       body:JSON.stringify({type:'client-request',method,rpcId:randomUUID(),payload:{args:{request}}})});
     assert.equal(reply.status,200);
     return (await reply.json()).result;
@@ -141,6 +153,7 @@ async function other(session){
 
 async function scenario(label,run){
   agent=await ctx.agentLoop.create(randomUUID(),{provider,model});bind();
+  gateway.bindCanvas(2,{path:path2});
   // Changing the binding cleans up the previous scenario, even on a failing baseline.
   for(let i=0; grants.size && i<100; i++)await new Promise(r=>setTimeout(r,5));
   assert.equal(grants.size,0);
@@ -152,9 +165,129 @@ async function scenario(label,run){
     console.log('PASS',label);
   }
   catch(error){console.log('FAIL',label,error.message);failed.push(label);}
-  finally{console.log(JSON.stringify({label,observed,issues,calls:requests.length,grants:grants.size}));pause?.resume.resolve();pause=null;await drain();}
+  finally{
+    console.log(JSON.stringify({label,observed,issues,calls:requests.length,callGenerations:requests,grants:grants.size}));
+    pause?.resume.resolve();pause=null;blocked?.resume.resolve();blocked=null;await drain();
+  }
 }
 try{
+  const {formatSessionReferenceMention}=await sdk('dsh-session-reference');
+  for (const kind of ['answer','summary','clean']) await scenario('reference '+kind,async()=>{
+    const source=agent;
+    const reference=formatSessionReferenceMention({sessionId:source.id,label:'synthetic'});
+    if(kind==='answer')tail=marker;
+    if(kind==='summary')summary=marker;
+    await ask(kind==='clean'?'ordinary':'ask source');await drain();
+    if(kind==='summary')assert.ok(await ctx.compaction.compactNow(source,new AbortController().signal));
+    tail='done';summary='brief';
+    agent=await ctx.agentLoop.create(randomUUID(),{provider,model});bind();
+    await ask('read '+reference);await drain();
+    const allowed=kind==='clean';
+    const snapshot=agent.session.deriveMessages().find(m=>m.source?.kind==='session-reference');
+    assert.ok(snapshot);
+    assert.equal(JSON.stringify(snapshot).includes(marker),!allowed);
+    assert.equal(observed.at(-1).marked,!allowed);
+    const direct=await other(agent.session);
+    if(allowed){
+      // The source changes only after the reference was captured.
+      const target=agent;
+      agent=source;bind();await ask('ask later');await drain();agent=target;bind();
+    }
+    assert.ok(await ctx.compaction.compactNow(agent,new AbortController().signal));
+    const seed=await agent.session.readEvents();
+    const restored=await ctx.agents.create({sessionId:randomUUID(),seed,agentOptions:{provider,model}});
+    try {
+      const expected={log:allowed,delivered:allowed};
+      assert.deepEqual([direct,await other(agent.session),await other(restored.agent.session)],[expected,expected,expected]);
+    } finally {await restored.dispose();}
+  });
+  for(const kind of ['remote','nested','missing'])await scenario('reference '+kind,async()=>{
+    const source=await ctx.agents.create({sessionId:randomUUID(),agentOptions:{provider,model}});
+    const target=agent;
+    const mention=()=>formatSessionReferenceMention({sessionId:agent.id,label:'synthetic'});
+    try {
+      agent=source.agent;bind();tail=marker;
+      await ask(kind==='missing'?'ordinary':'ask source');await drain();
+      const ref=mention();
+      agent=target;bind();
+      if(kind==='remote')agent.model.select({provider:'offline-other',model});
+      await ask('read '+ref);await drain();
+      if(kind==='remote'){
+        assert.ok(agent.session.deriveMessages().some(m=>m.source?.kind==='session-reference'));
+        assert.ok(!observed.some(o=>o.provider==='offline-other'));
+      }else if(kind==='nested'){
+        const nested=mention();
+        agent=await ctx.agentLoop.create(randomUUID(),{provider,model});bind();
+        await ask('second '+nested);await drain();
+        assert.ok(observed.at(-1).marked);
+      }else{
+        assert.deepEqual(await other(agent.session),{log:true,delivered:true});
+        await source.dispose();
+        assert.ok(!ctx.sessions.get(source.agent.id));
+      }
+      assert.deepEqual(await other(agent.session),{log:false,delivered:false});
+    }finally{await source.dispose();}
+  });
+  const second=()=>gateway.bindCanvas(2,{caseId:'1',canvasId:'0',sessionId:agent.id,path:path2,revision:'a'.repeat(32)});
+  for(const kind of ['expired first','expired last','both valid','unregistered'])await scenario('mixed '+kind,async()=>{
+    const ticket=second();
+    pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    await ask('hold');await pause.started.promise;
+    const first=generation;
+    await ask('ask B');await ask(null,{kind:'steer'});
+    if(kind==='expired first')bind('2','b'.repeat(32));
+    await ask('ask C',null,randomUUID(),{ticket:kind==='unregistered'?ticket+100:ticket,mode:'steer'});
+    assert.equal(agent.inbox.nextStep.length,2);
+    if(kind==='expired last')second();
+    pause.resume.resolve();await drain();
+    const active=observed.filter(o=>o.tools===4&&o.text!=='hold');
+    const inputs=active.flatMap(o=>o.inputs);
+    for(const text of ['ask B','ask C']){
+      const expired=kind===(text==='ask B'?'expired first':'expired last');
+      const plain=kind==='unregistered'&&text==='ask C';
+      assert.equal(inputs.filter(t=>t===text).length,Number(!expired&&!plain),text);
+      if(expired)assert.ok(!observed.some(o=>o.users.includes(text)));
+      else if(plain)assert.ok(observed.some(o=>o.inputs.includes(text)&&!o.tools&&!o.skill));
+      else assert.ok(active.some(o=>o.text===text&&o.marked&&o.skill));
+    }
+    assert.deepEqual(requests,kind==='both valid'?[first,ticket]:[kind==='expired first'?ticket:first]);
+  });
+  for(const next of ['ask new','format only'])await scenario('same window '+next,async()=>{
+    pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    await ask('hold');await pause.started.promise;
+    await ask('ask old');await ask(null,{kind:'steer'});
+    bind('0','b'.repeat(32));
+    await ask(next,null,randomUUID(),{mode:'steer'});
+    pause.resume.resolve();await drain();
+    assert.ok(!observed.some(o=>o.users.includes('ask old')));
+    assert.equal(observed.filter(o=>o.inputs.includes(next)&&o.tools===4&&o.skill).length,1);
+    assert.deepEqual(requests,next==='ask new'?[generation]:[]);
+  });
+  for(const kind of ['keep','verify','remove','expire','stop','user stop'])await scenario('two windows '+kind,async()=>{
+    const ticket=second();
+    const first=generation;
+    blocked={method:kind==='verify'?'verify':'tools/call',started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    await ask('ask A');await blocked.started.promise;
+    await ask('ask B',null,randomUUID(),{ticket});
+    assert.equal(agent.inbox.nextTurn.length,1);
+    if(kind==='remove')await ask(null,{kind:'remove'},randomUUID(),{ticket});
+    if(kind==='expire')second();
+    if(kind==='user stop')assert.ok(commands.cancel({sessionId:agent.id}).accepted);
+    bind('2');await tick();
+    if(kind==='stop')agent.cancel({kind:'user'});
+    blocked.resume.resolve();blocked=null;
+    await drain();await tick();await drain();
+    const keep=kind==='keep'||kind==='verify';
+    assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===4).length,Number(keep));
+    assert.equal(observed.some(o=>o.text==='ask A'&&o.marked),false);
+    assert.deepEqual(requests,keep?[first,ticket]:[first]);
+    if(!keep)assert.ok(!observed.some(o=>o.text==='ask B'));
+    if(kind==='user stop'){
+      // The official stop preserves B for manual handling.
+      assert.equal(agent.inbox.nextTurn.length,1);
+      await ask(null,{kind:'remove'},randomUUID(),{ticket});
+    }
+  });
   await scenario('clean model switch',async()=>{
     await ask('plain');await drain();
     assert.deepEqual(await other(agent.session),{log:true,delivered:true});
@@ -217,6 +350,57 @@ try{
   await scenario('duplicate',async()=>{
     const id=randomUUID(); for(let i=0;i<2;i++){await ask('normal',null,id);await drain();}
     assert.equal(observed.length,1);
+  });
+  await scenario('ordinary parameter error',async()=>{
+    rejectQuery=true;
+    try{await ask('ask incorrect');await drain();}finally{rejectQuery=false;}
+    assert.ok(observed.at(-1).rejected);
+  });
+  // Same Node runtime and per-Agent registry as the PTC preset. Programs
+  // use the synthetic MCP schema in the isolated test home only.
+  for(const name of ['fs-local','working-directory','subprocess-local','sandbox-policy','sandbox-local','ptc-runtime-node']){
+    const mod=await sdk('dsh-'+name);
+    await ctx.plugin(mod.default,name==='working-directory'?{defaultDirectory:process.env.HOME}:undefined);
+  }
+  for(const what of ['success','ordinary','valid failure','revoke','revision'])await scenario('ptc '+what,async()=>{
+    await agent.ctx.plugin(await sdk('dsh-tool-registry-ptc'));
+    const stale=['revoke','revision'].includes(what);
+    if(stale)beforeSend=async()=>{if(what==='revoke')bind('2');else valid=false;await tick();};
+    await ask('ptc '+what);await drain();
+    beforeSend=null;
+    const events=await agent.session.readEvents();
+    const result=events.find(e=>e.type==='tool/result')?.data.message;
+    const child=events.find(e=>e.type==='tool/ptc-dispatch');
+    assert.ok(result);
+    console.log('PTC',what,{child:child?.data.name,error:result.isError,marked:JSON.stringify(result).includes(marker)});
+    assert.equal(!!result.isError,what!=='success');
+    if(what==='ordinary'){
+      assert.ok(observed.at(-1).ordinary);
+      return;
+    }
+    assert.equal(child?.data.isError,false);
+    assert.equal(requests.length,1);
+    assert.ok(JSON.stringify(result).includes(marker));
+    assert.equal(observed.some(o=>o.marked),!stale);
+    valid=true;bind('0','b'.repeat(32));await ask('continue');await drain();
+    assert.equal(observed.at(-1).text,'continue');
+    assert.equal(observed.at(-1).marked,!stale);
+    assert.equal(observed.at(-1).ordinary,!stale&&what!=='success');
+    await ask('ptc follow');await drain();
+    const follow=(await agent.session.readEvents()).findLast(e=>e.type==='tool/result').data.message;
+    assert.ok(!follow.isError);
+    assert.equal(JSON.stringify(follow).includes(marker),!stale);
+    assert.equal(JSON.stringify(follow).includes('no state'),stale);
+    if(stale){
+      const restored=await ctx.agents.create({sessionId:randomUUID(),seed:events,agentOptions:{provider,model}});
+      try{
+        agent=restored.agent;bind();
+        await agent.ctx.plugin(await sdk('dsh-tool-registry-ptc'));
+        await ask('reopen');await drain();
+        assert.equal(observed.at(-1).text,'reopen');
+        assert.equal(observed.at(-1).marked,false);
+      }finally{await restored.dispose();}
+    }
   });
 }finally{
   await gateway.dispose();api.close();await ctx.fiber.dispose();

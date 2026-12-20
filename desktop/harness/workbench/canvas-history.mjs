@@ -5,16 +5,25 @@ const query = block => block.name?.startsWith('mcp__fundstrace__case_db_') ||
 const withdrawn = '本次查证已失效，须重新核查。';
 const history = {
   key:'fundstrace.canvasQueries',
-  init:() => ({sensitive:false, calls:[], pending:[]}),
+  init:() => ({first:Infinity, references:[], calls:[], pending:[]}),
   apply(state, event) {
     const {type, data} = event;
+    if (type === 'user/message' && data.source.kind === 'session-reference')
+      return {...state, references:[...state.references, {seq:event.seq, source:data.source}]};
     if (type === 'assistant/message') {
-      const sensitive = state.sensitive || data.message.content.some(b => b.type === 'tool-call' && query(b));
-      return {sensitive, calls:[], pending:[]};
+      const used = data.message.content.some(b => b.type === 'tool-call' && query(b));
+      return {...state, first:used ? Math.min(state.first,event.seq) : state.first, calls:[], pending:[]};
     }
-    if (['tool/call','tool/ptc-dispatch-start','tool/ptc-dispatch'].includes(type) && query(data))
-      return {...state, sensitive:true, calls:[...state.calls, data.rootCallId ?? data.callId]};
-    if (type !== 'tool/result' || data.message.isError || !state.calls.includes(data.message.toolCallId)) return state;
+    if (['tool/call','tool/ptc-dispatch-start','tool/ptc-dispatch'].includes(type) && query(data)) {
+      const first = Math.min(state.first,event.seq);
+      // A successful PTC child can already have printed its value when
+      // run_code later fails. Track delivery by the outer result id.
+      if (type === 'tool/ptc-dispatch-start' || data.isError) return {...state,first};
+      const call = {id:data.rootCallId ?? data.callId, child:type === 'tool/ptc-dispatch'};
+      return {...state, first, calls:[...state.calls, call]};
+    }
+    if (type !== 'tool/result' || !state.calls.some(call =>
+      call.id === data.message.toolCallId && (!data.message.isError || call.child))) return state;
     const pending = state.pending.filter(item => item.data.message.toolCallId !== data.message.toolCallId);
     if (event.surfaceOp?.op !== 'replace' || data.message.content[0]?.text !== withdrawn) pending.push(event);
     return {...state,pending};
@@ -24,19 +33,48 @@ const read = session => session?.readonlyView().evaluateState(history);
 
 export function protectHistory(ctx, {local, unavailable, current, verify}) {
   const lookup = id => id && ctx.get('sessions').get(id);
+  // A reference is a copy of a prefix, without its tool events. Look up
+  // that exact cut, including earlier references, even after compaction.
+  function restricted(state, messages = []) {
+    if (state?.first < Infinity) return true;
+    const pending = state?.references.map(r => r.source) ?? [];
+    for (const m of messages) if (m.source?.kind === 'session-reference') pending.push(m.source);
+    const checked = new Map();
+    while (pending.length) {
+      const {version, references} = pending.pop();
+      if (version !== 1 || !Array.isArray(references) || !references.length) return true;
+      for (const {sessionId, capturedFormatVersion, capturedThroughSeq:cut} of references) {
+        const session = lookup(sessionId);
+        if (!session || session.header.version !== capturedFormatVersion) return true;
+        if (cut === null) continue; // Empty snapshot.
+        if (!Number.isSafeInteger(cut) || cut < 0 || cut >= session.seq) return true;
+        if (checked.get(sessionId) >= cut) continue;
+        checked.set(sessionId, cut);
+        const source = read(session);
+        if (source.first <= cut) return true;
+        for (const ref of source.references) if (ref.seq <= cut) pending.push(ref.source);
+      }
+    }
+    return false;
+  }
   ctx.inject(['sessionLogDeepSeek'], scope => {
-    scope.sessionLogDeepSeek.registerExclusion(({sessionId}) => !!read(lookup(sessionId))?.sensitive);
+    scope.sessionLogDeepSeek.registerExclusion(({sessionId}) => restricted(read(lookup(sessionId))));
   });
 
   // An unanswered result belongs only to its originating turn. Replace its
   // live projection before a new question, retaining the original log entry.
-  ctx.on('agent/pre-step', ({agent,step,messages}, next) => {
-    const session = agent.session, {pending} = read(session);
+  ctx.on('agent/pre-step', async ({agent,step,messages}, next) => {
+    const session = agent.session, {pending, calls} = read(session);
     if (pending.length) {
       const task = current(session.id);
-      for (const {seq, data} of pending) {
+      const stale = pending.filter(e => !task?.reads?.has(e.data.message.toolCallId));
+      // Retained PTC variables can hold the same unsubmitted output even
+      // after a failed program. Retire only this Agent's environment first.
+      if (stale.some(e => calls.some(call => call.child && call.id === e.data.message.toolCallId)))
+        await agent.ctx.get('ptcRuntime')?.release(agent);
+      for (const {seq, data} of stale) {
         const {message} = data;
-        if (task?.reads?.has(message.toolCallId) || !session.surface.nodes.includes(seq)) continue;
+        if (!session.surface.nodes.includes(seq)) continue;
         const meter = ctx.get('tokenMeter');
         if (meter) session.append('compaction/prune', {shadowedRange:{start:seq,end:seq},
           shadowedSeqs:[seq], shadowedTokenCount:meter.estimateMessage(message)});
@@ -50,7 +88,7 @@ export function protectHistory(ctx, {local, unavailable, current, verify}) {
 
   ctx.on('llm/stream', (request, next) => {
     const state = read(lookup(request.sessionId));
-    if (!local(request) && (state?.sensitive || request.messages.some(m =>
+    if (!local(request) && (restricted(state, request.messages) || request.messages.some(m =>
       m.content.some(b => b.type === 'tool-call' && query(b))))) throw unavailable();
     const task = current(request.sessionId);
     if (!state?.pending.length && !task?.reads?.size) return next();

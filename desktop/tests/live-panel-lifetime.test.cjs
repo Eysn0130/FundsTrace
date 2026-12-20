@@ -361,3 +361,35 @@ test('a sending composer keeps the original generation across paint, attachment 
   assert.equal(post('other','session/rename'),null);
   stop();
 });
+
+test('a panel send waiting for a Session cannot acquire the binding published after the click', async () => {
+  const submit = live.slice(live.indexOf('async perform(session,'),live.indexOf('// Text the panel kept'));
+  const lookup = bridge.slice(bridge.indexOf('const generation = id =>'),bridge.indexOf('let annotations;'));
+  const send = bridge.slice(bridge.indexOf('async send(id, text'),bridge.indexOf('async command(id, line)'));
+  for (const [id, before, after] of [['S', null, 2], [null, null, 2], ['S', 2, 4], ['S', 4, 4]]) {
+    const opening = Promise.withResolvers();
+    const active = {harnessId:id};
+    const frame = {contentWindow:{}};
+    let current = before, received;
+    const window = {FundsQueryGeneration:(sender,sessionId) =>
+      sender===frame.contentWindow && sessionId==='S' ? current : null};
+    const client = {parent:window};
+    frame.contentWindow = client;
+    const embed = vm.runInNewContext(lookup+';({'+send+'})', {
+      window:client, current:'S', previewing:false, crypto,
+      face:async()=>({prompt(_content,_mode,_signal,requestId){
+        received=client.FundsQueryRequest('session/prompt',{sessionId:'S',requestId});
+        return {ok:true};
+      }}),
+    });
+    const panel = vm.runInNewContext('({'+submit+'})', {window,frame,embed,active,invalidate(){},
+      sessionFor:()=>opening.promise,showSession:async()=>true});
+    const done = panel.perform(active,'run','',{text:'synthetic'});
+    assert.equal(active.submitting,true);
+    current=after;
+    active.harnessId='S';
+    opening.resolve('S');
+    assert.equal((await done).ok,true);
+    assert.equal(received,before);
+  }
+});

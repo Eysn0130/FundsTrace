@@ -389,6 +389,11 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     async perform(session, action, intent = '', {text = '', claim = null} = {}) {
       if (!embed) return null;
       if (action === 'stop' ? session.stopPending : session.submitting) return null;
+      // Opening a Session may span a redraw, a switch or creation of the
+      // first Session. Only the binding at submission can lend tools.
+      const submitted = session.harnessId;
+      const generation = submitted && ['run', 'queue', 'steer'].includes(action)
+        ? window.FundsQueryGeneration(frame.contentWindow, submitted) : null;
       if (action === 'stop') session.stopPending = true; else session.submitting = true;
       invalidate();
       try {
@@ -403,7 +408,7 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
         if (action === 'compact') return {ok: await embed.command(id, '/compact')};
         if (['run', 'queue', 'steer'].includes(action)) {
           if (text.startsWith('/')) return {ok: await embed.command(id, text)};
-          return {ok: await embed.send(id, text, action === 'steer' ? 'steer' : 'queue')};
+          return {ok: await embed.send(id, text, action === 'steer' ? 'steer' : 'queue', id === submitted ? generation : null)};
         }
         return null;
       } catch (error) {

@@ -763,9 +763,9 @@ window.__ModuleLoader__.load({
             await this.open(id);
             return id;
           },
-          async send(id, text, mode = 'queue') {
+          async send(id, text, mode = 'queue', submittedGeneration) {
             const requestId = crypto.randomUUID();
-            direct.set(requestId, generation(id));
+            direct.set(requestId, submittedGeneration);
             try {
               const result = await (await face(id)).prompt([{type: 'text', text}], mode, undefined, requestId);
               if (!result.ok) throw failure(result);
