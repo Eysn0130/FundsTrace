@@ -47,7 +47,7 @@ export async function apply(ctx) {
 
 export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition}) {
   const tasks = new Map(), sessions = new Map();
-  const withdrawn = new WeakMap(), interrupted = new WeakSet();
+  const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
   const queued = (agent, message) => [...tasks.values()].find(t =>
     t.agent === agent && t.messageId === message.id && t.requestId === message.source.rpcId);
@@ -85,14 +85,17 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
         // A user stop can leave an idle inbox. Otherwise remember the
         // occurrence through a steer/edit until the driver settles.
         if (agent.status === 'idle') agent.inbox.remove(messageId);
-        else {
+        else if (!settling.has(agent) || !agent.inbox.remove(messageId)) {
           if (!withdrawn.has(agent)) withdrawn.set(agent, new Set());
           withdrawn.get(agent).add(messageId);
         }
       }
       if (stop) {
-        interrupted.add(agent);
-        agent.cancel({kind:'hook', reason:unavailable().message}, {keepInbox:true});
+        // DSH retains the first cancellation cause, including a user
+        // stop accepted while an earlier tool result is still settling.
+        const cause = {kind:'hook', reason:unavailable().message};
+        interrupted.set(agent.session, {agent, turn:task.turn, cause});
+        agent.cancel(cause, {keepInbox:true});
       }
     }
     if (type === 'ftdb.settled' && !task.messageId) end(task);
@@ -146,6 +149,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   // first live question before capture. Its scope belongs to that message
   // only, including when the last claim has lost its registration.
   ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
+    settling.delete(agent);
     if (!direct(message) || withdrawn.get(agent)?.has(message.id)) return;
     const sessionId = agent.session.id;
     const previous = sessions.get(sessionId);
@@ -184,21 +188,38 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       return false;
     });
     if (later.length) agent.inbox.splice('next-turn', 0, 0, later);
+    // A final steering batch filtered to empty can close the turn
+    // without another turn-stopping event.
+    if (messages.length && !inputs.length) settleInbox(agent);
     if (inputs.length !== messages.length) messages.splice(0, messages.length, ...inputs);
     if (task) task.proposed = false;
     return next();
   }, {prepend:true});
 
-  ctx.on('agent/status', ({agent, status}) => {
-    if (status !== 'idle') { interrupted.delete(agent); return; }
+  // DSH takes just one ordinary head per turn. Remove stale occurrences
+  // while still queued, before an empty first step could strand the rest.
+  // A late revoke in this gap is handled immediately until the next claim.
+  function settleInbox(agent) {
+    settling.add(agent);
     const stale = withdrawn.get(agent);
+    if (!stale) return;
+    // An unopened step returns its claims on cancellation. Keep the
+    // invalidation until the item is actually removed or the driver exits.
+    for (const id of stale) if (agent.inbox.remove(id)) stale.delete(id);
+  }
+  ctx.on('agent/turn-stopping', ({agent}) => settleInbox(agent));
+  ctx.on('agent/status', ({agent, status}) => {
+    const {session} = agent;
+    if (status !== 'idle') { interrupted.delete(session); return; }
+    settleInbox(agent);
     withdrawn.delete(agent);
-    if (stale) for (const id of stale) agent.inbox.remove(id);
-    if (!interrupted.has(agent)) return;
+    const wake = interrupted.get(session);
+    if (!wake?.confirmed || wake.agent !== agent) return;
     // Let the aborted driver and any simultaneous stop/delete settle.
     // If DSH already woke itself there is no work for this hook.
     setImmediate(() => {
-      if (!interrupted.delete(agent) || agent.status !== 'idle') return;
+      if (interrupted.get(session) !== wake || agent.status !== 'idle') return;
+      interrupted.delete(session);
       for (const [target, list] of [['next-turn',agent.inbox.nextTurn], ['next-step',agent.inbox.nextStep]]) {
         const message = list.findLast(m => direct(m) && queued(agent,m));
         if (!message) continue;
@@ -224,8 +245,17 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (event.type === 'model/selection' && !local(event.data)) {
       for (const task of tasks.values()) if (task.sessionId === session.id) end(task);
     }
+    if (event.type !== 'turn/end') return;
+    const {turn, reason} = event.data;
+    const wake = interrupted.get(session);
+    if (wake) {
+      const cause = reason.kind === 'aborted' ? reason.reason : null;
+      if (wake.turn === turn && cause?.kind === wake.cause.kind && cause.reason === wake.cause.reason)
+        wake.confirmed = true;
+      else interrupted.delete(session);
+    }
     const task = sessions.get(session.id);
-    if (task && event.type === 'turn/end' && task.turn === event.data.turn) end(task);
+    if (task && task.turn === turn) end(task);
   });
   ctx.on('agent/disposed', ({agent}) => {
     for (const task of tasks.values()) if (task.sessionId === agent.session.id) end(task);

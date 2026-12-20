@@ -229,6 +229,97 @@ try{
     }finally{await source.dispose();}
   });
   const second=()=>gateway.bindCanvas(2,{caseId:'1',canvasId:'0',sessionId:agent.id,path:path2,revision:'a'.repeat(32)});
+  const unbind=()=>gateway.bindCanvas(1,{path});
+  const queuedTexts=()=>agent.inbox.nextTurn.map(m=>m.content[0].text);
+  const settled=async()=>{
+    await drain();await tick();await drain();
+    assert.equal(agent.status,'idle');
+    assert.equal(agent.inbox.nextStep.length,0);
+    return (await agent.session.readEvents()).filter(e=>e.type==='turn/end')
+      .map(e=>e.data.reason.reason?.kind??e.data.reason.kind);
+  };
+  for(const kind of ['head','tail','same window','both valid','deleted','claimed','closing','between turns'])await scenario('ordinary queue '+kind,async()=>{
+    const ticket=second(), first=generation;
+    pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    const otherWindow=text=>ask(text,null,randomUUID(),{ticket});
+    await otherWindow('hold');await pause.started.promise;
+    if(kind==='tail')await otherWindow('ask C');
+    await ask('ask B');
+    if(kind==='deleted')await ask(null,{kind:'remove'});
+    if(kind==='same window'){unbind();bind();await ask('ask C');}
+    else if(kind!=='tail')await otherWindow('ask C');
+    const next=agent.inbox.nextTurn.find(m=>m.content[0].text==='ask C');
+    const delivered=[];
+    const stop=ctx.on('llm-pi-ai/request-headers',(request,_,proceed)=>{
+      const last=request.messages.at(-1);
+      if(last.role==='tool'&&JSON.stringify(last).includes(marker))delivered.push(last.toolCallId);
+      return proceed();
+    });
+    let dispose;
+    if(kind==='claimed'){
+      dispose=ctx.on('agent/pre-step',async ({messages},proceed)=>{
+        if(messages.some(m=>m.content[0].text==='ask B')){unbind();await tick();}
+        return proceed();
+      },{prepend:true});
+    }else if(kind==='between turns'){
+      dispose=ctx.on('session/event',(session,event)=>{
+        if(session===agent.session&&event.type==='turn/end'&&event.data.turn===1)unbind();
+      });
+    }else if(kind==='closing'){
+      dispose=ctx.on('agent/turn-stopping',async ({turn})=>{
+        if(turn===1){unbind();await tick();}
+      });
+    }else if(kind==='head'||kind==='tail')unbind();
+    try{
+      await tick();pause.resume.resolve();
+      const outcomes=await settled();
+      const both=kind==='both valid';
+      const expected=both?['ask B','ask C']:['ask C'];
+      assert.deepEqual(queuedTexts(),[]);
+      assert.deepEqual(observed.flatMap(o=>o.inputs),['hold',...expected]);
+      if(!both)assert.ok(!observed.some(o=>o.users.includes('ask B')));
+      assert.deepEqual(requests,both?[first,ticket]:[kind==='same window'?generation:ticket]);
+      assert.deepEqual(observed.filter(o=>o.inputs.includes('ask C')).map(o=>[o.tools,o.skill]),[[4,true]]);
+      const events=await agent.session.readEvents();
+      assert.equal(events.filter(e=>e.type==='user/message'&&e.data.id===next.id).length,1);
+      // Check each actual tool tail, not the marker from a prior reply.
+      const calls=events.filter(e=>e.type==='assistant/message')
+        .flatMap(e=>e.data.message.content.filter(b=>b.type==='tool-call').map(b=>b.id));
+      assert.equal(calls.length,expected.length);
+      assert.deepEqual(delivered,calls);
+      // After abort DSH needs a wake with the same ID. Normal completion
+      // must consume the original occurrence without any reinsertion.
+      const inserts=events.filter(e=>e.type==='agent/inbox/spliced'&&e.data.inserted.some(m=>m.id===next.id));
+      assert.equal(inserts.length,kind==='claimed'?2:1);
+      assert.equal(outcomes.includes('hook'),kind==='claimed');
+    }finally{dispose?.();stop();}
+  });
+  for(const kind of ['stop before','stop settled','only unbind','unbind before'])await scenario('read then '+kind,async()=>{
+    const first=generation,ticket=second();
+    const ready=Promise.withResolvers(),finish=Promise.withResolvers();
+    beforeSend=async()=>{ready.resolve();await finish.promise;};
+    try{
+      await ask('ask A');await ready.promise;
+      await ask('ask B',null,randomUUID(),{ticket});
+      const item=agent.inbox.nextTurn[0];
+      const stopped=kind.startsWith('stop');
+      if(kind==='unbind before'){unbind();await tick();}
+      if(kind!=='only unbind')assert.ok(commands.cancel({sessionId:agent.id}).accepted);
+      if(kind==='stop settled'){finish.resolve();await drain();}
+      if(kind!=='unbind before'){unbind();await tick();}
+      finish.resolve();
+      assert.deepEqual(await settled(),stopped?['user']:['hook','completed']);
+      assert.deepEqual(observed.flatMap(o=>o.inputs),stopped?['ask A']:['ask A','ask B']);
+      assert.deepEqual(requests,stopped?[first]:[first,ticket]);
+      assert.deepEqual(queuedTexts(),stopped?['ask B']:[]);
+      if(stopped){
+        assert.equal(agent.inbox.nextTurn[0].id,item.id);
+        assert.ok([...grants.values()].some(g=>g.generation===ticket));
+        await ask(null,{kind:'remove'},randomUUID(),{ticket});
+        assert.deepEqual(queuedTexts(),[]);
+      }else assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===4).length,1);
+    }finally{finish.resolve();}
+  });
   for(const kind of ['expired first','expired last','both valid','unregistered'])await scenario('mixed '+kind,async()=>{
     const ticket=second();
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
