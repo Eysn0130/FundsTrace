@@ -38,4 +38,5 @@ disable-model-invocation: true
 - 仍有工具时，单独一轮调用 submit_verdict，不夹带文字或其他调用。终答被退回后只可改正重交一次。取证参数被退回的机会由所有取证工具共用，和交卷退回分开计数。
 - 工具全部撤下时，直接按 submit_verdict 的同样字段输出一个 JSON 对象，不再调用工具。这是最后一轮，不能再改。
 - answer 选 YES、NO 或 DEFER，confidence 写 0 到 1 的把握度。basis 写依据的格，答 YES 必须包含标出号码所在格。
-- excluded 只写亲眼核过的竞争、理由代码和依据。答 NO 或 DEFER 时填空数组。“不是第三方”不列，答 YES 即表示认定。comment 不复述原值。
+- 先核对竞争清单里的本方解释 own:self。只有查过标出格和本方原格，且能排除同账、卡号别名、补零等写法，才有依据判给对方。缺少证据时答 DEFER。
+- 交卷前逐项自查。答 YES 时，excluded 不能留空。把你确已排除的每一项分别写入，rival 填对应的竞争代码，why 填依据的理由代码，refs 同时列出查到的本方原格与标出格。basis 里的引文不能替代 refs。缺一项就保留待核。答 NO 或 DEFER 时 excluded 填空数组。comment 不复述原值。

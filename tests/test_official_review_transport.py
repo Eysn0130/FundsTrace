@@ -181,7 +181,12 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
            "J,SYN-B,2026-01-01 10:00:00,100.25,SYN-A,SYN-C,乙\n"
            "D,SYN-D,2026-01-01 10:05:00,22.50,SYN-A,SYN-E,丙\n").encode()
 
+    received = {}
+
     def choose(tag, material, question, options):
+        if question.startswith("第1列"):
+            received[tag] = {"state": material, "questions": {"choice": {
+                "type": "choice", "instructions": question, "criteria": options}}}
         return models.Choice("direction" if tag == "d1-2b" and question.startswith("第1列") else "NONE", .95)
 
     blind = gate.says({"choice": "NONE"})
@@ -197,7 +202,15 @@ def test_interrupted_resubmission_preserves_three_deliveries_and_waits_for_user(
         assert import_queue.settle(client.app, 15)
         assert provider.deadline > monotonic() and len(seen) == 6
         assert "首判候选" not in seen[0]["messages"][0]["content"] and "tools" not in seen[0]
-        assert "首判候选" in seen[1]["messages"][0]["content"]
+        prompt = seen[1]["messages"][0]["content"]
+        assert "首判候选" in prompt
+        state, tail = prompt.removeprefix("首判请求 state 原文\n").split("\n首判请求 questions JSON\n", 1)
+        questions = json.loads(tail.splitlines()[0])
+        assert questions["choice"]["type"] == "choice" and "direction" in questions["choice"]["criteria"]
+        assert "可补查的参照列号" in tail and "SYN-A" not in prompt
+        restored = models._json({"state": state, "questions": questions}).encode()
+        assert set(received) == {"d1-2b", "d3-nano"}
+        assert all(models._json(request).encode() == restored for request in received.values())
         assert "tools" in seen[4] and "tools" not in seen[5] and "json_schema" in seen[5]
         assert seen[4]["messages"] == seen[5]["messages"]
         assert [turn["tool_call_id"] for turn in seen[5]["messages"] if turn["role"] == "tool"] == [
