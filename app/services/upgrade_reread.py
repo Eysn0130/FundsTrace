@@ -163,13 +163,14 @@ from .cases import ServiceError
 #      posting-identity-v12 rechecks reused numbers against competing sources.
 #  45  posting-identity-v13: verify identifier citations on both original regions.
 #  46  posting-identity-v14 checks secondary numbers and cross-member support.
-REREAD_GENERATION = 46
+#  47  posting-identity-v15 checks all rivals of a supporting observation.
+REREAD_GENERATION = 47
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {46: "d4a993326556636461a50ec008a82a64"}
+READINGS_PINNED = {47: "38beaead7f2c2ed34121dc0937710486"}
 
 
 def readings_digest():

@@ -663,7 +663,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v12: a reused number cannot disambiguate incomplete competing registrations.
 # v13: the local identifier is not its own note. Check citations in both regions.
 # v14: a second number does not by itself override conflicting original evidence.
-POSTING_IDENTITY_VERSION = 14
+# v15: one independent number must distinguish the target from every competing posting.
+POSTING_IDENTITY_VERSION = 15
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -1630,36 +1631,15 @@ def _independent_numbers(original, number, trade_no):
     return eligible
 
 
-def _separate_by_own_number(item, original, competitors, old):
-    """Find a common, independently usable column that separates one posting from all rivals."""
-    trade = stated_trade_no(item)
-    if not trade or citation_status(original) != "exclusive":
-        return None, set()
-    region, column, literal = original[9]
-    positions = region.positions.get((column, literal), ())
-    if len(positions) != 1:
-        return None, set()
+def secondary_numbers(original, number, trade):
+    """Independent own numbers, excluding another spelling of the primary serial."""
     serial = _number_reading(trade)
+    return {(name, value) for name, value in _independent_numbers(original, number, trade)
+            if _reading_relation(serial, value) == "distinct"}
 
-    def independent(row, number):
-        return {(name, value) for name, value in _independent_numbers(row, number, trade)
-                if _reading_relation(serial, value) == "distinct"}
 
-    candidates = independent(original, positions[0])
-    if not candidates:
-        return None, set()
-    # All physical supports of a posting must agree. A missing or ambiguous
-    # reading cannot eliminate a rival, even if the target alone matches.
-    readings = {}
-    for fid, prior, src, member, _, number, _ in competitors:
-        if not _same_facts(item, prior):
-            return None, set()
-        other = old.get(src, {}).get((member, number))
-        eligible = independent(other, number)
-        if fid in readings:
-            readings[fid] &= eligible
-        else:
-            readings[fid] = eligible
+def unique_number_match(candidates, readings):
+    """A single field must identify the same target and exclude every competing posting."""
     by_flow = {fid: dict(values) for fid, values in readings.items()}
     matches = defaultdict(set)
     for name, value in candidates:
@@ -1673,6 +1653,33 @@ def _separate_by_own_number(item, original, competitors, old):
     if len(matches) != 1:
         return None, set()
     return matches.popitem()
+
+
+def _separate_by_own_number(item, original, competitors, old):
+    """Find a common, independently usable column that separates one posting from all rivals."""
+    trade = stated_trade_no(item)
+    if not trade or citation_status(original) != "exclusive":
+        return None, set()
+    region, column, literal = original[9]
+    positions = region.positions.get((column, literal), ())
+    if len(positions) != 1:
+        return None, set()
+    candidates = secondary_numbers(original, positions[0], trade)
+    if not candidates:
+        return None, set()
+    # All physical supports of a posting must agree. A missing or ambiguous
+    # reading cannot eliminate a rival, even if the target alone matches.
+    readings = {}
+    for fid, prior, src, member, _, number, _ in competitors:
+        if not _same_facts(item, prior):
+            return None, set()
+        other = old.get(src, {}).get((member, number))
+        eligible = secondary_numbers(other, number, trade)
+        if fid in readings:
+            readings[fid] &= eligible
+        else:
+            readings[fid] = eligible
+    return unique_number_match(candidates, readings)
 
 
 def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False, legacy_citations=False):
@@ -2424,7 +2431,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
-              legacy_citations=False, legacy_support=False, legacy_number_bypass=False):
+              legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2435,9 +2442,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     only for historical comparison, never selected by a competitor's age.
     ``legacy_support``: retain the v13 multi-description gate for comparison.
     ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
+    ``legacy_competition``: v14 checked narrow tables pairwise and rejected wide ties.
     """
     check_support = not (legacy_citations or legacy_support)
     index_secondary = check_support and not legacy_number_bypass
+    check_competition = index_secondary and not legacy_competition
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
@@ -3841,7 +3850,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                         continue
                     # A pairwise match cannot by itself exclude another
                     # posting of these facts, even on a single-description table.
-                    competing = (index_secondary and by_numbers and reading[pos][2] > 1
+                    competing = (check_competition and by_numbers and reading[pos][2] > 1
                                  and stated_trade_no(item) and original and original[3] is not None)
                     if not competing and not needs_serial(item, original, own_all, [(other, old_number)]):
                         continue
@@ -4016,7 +4025,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # vectors and an actual origin for every posting. Dependent
                 # excerpts cannot supply one another's missing evidence.
                 origins = {f for f, _, _, _, sha, n, _ in entries if f in created.get((sha, n), ())}
-                by_numbers = (index_secondary and pos in reading and len(reading[pos][1]) == 1
+                by_numbers = (check_competition and pos in reading and len(reading[pos][1]) == 1
                               and all(entry[0] in origins for entry in entries))
             fid, reason = support_decision(item, original, entries, old, incoming[key], read_only[key],
                                            by_numbers=by_numbers, legacy_citations=legacy_citations)

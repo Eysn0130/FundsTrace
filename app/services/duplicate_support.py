@@ -32,7 +32,8 @@ def _old_sources(case_id=None):
         # v13 could skip a cited row when another number differed or when
         # the linked rows came from two members of the same upload.
         version = overlap.posting_identity_version(row["readings_json"])
-        if version < 14:
+        # v14 could omit a rival that the excerpt was never linked to.
+        if version < 15:
             sources[row["case_id"]][row["source_id"]] = version
     return sources
 
@@ -241,11 +242,8 @@ def _citation_originals(case_id, claims):
 
 def _competition_failure(row, owners, evidence, registered):
     """The excerpt must match the original and rule out every fact-equal rival."""
-    serial = overlap._number_reading(row["trade_no"])
-
     def independent(r):
-        eligible = overlap._independent_numbers(evidence(r), r["source_row"], r["trade_no"])
-        return {(name, value) for name, value in eligible if overlap._reading_relation(serial, value) == "distinct"}
+        return overlap.secondary_numbers(evidence(r), r["source_row"], r["trade_no"])
 
     def vector(r):
         cells, _ = overlap._named_cells(evidence(r), frozenset())
@@ -260,8 +258,9 @@ def _competition_failure(row, owners, evidence, registered):
     if not shared:
         return "conflicting_field"
 
-    # Only a field that actually proves the old match can exclude a rival.
-    # A different spelling or a possible match is not an exclusion.
+    # Rebuild the same field-by-field competition as a fresh upload. The
+    # old target cannot inherit support from different fields on each rival.
+    readings = {row["flow_id"]: shared}
     missing = False
     for other in row["rivals"]:
         if other is None:
@@ -272,12 +271,14 @@ def _competition_failure(row, owners, evidence, registered):
             if not saved:
                 missing = True
                 continue
-            alternatives = overlap.own_readings(saved[1])
+            eligible = set(overlap.own_readings(saved[1]).items())
         else:
-            alternatives = dict(independent(other))
-        if not any(name in alternatives and overlap._reading_relation(value, alternatives[name]) == "distinct"
-                   for name, value in shared):
-            return "conflicting_field"
+            eligible = independent(other)
+        fid = other["flow_id"]
+        readings[fid] = readings[fid] & eligible if fid in readings else eligible
+    target, _ = overlap.unique_number_match(shared, readings)
+    if target != row["flow_id"]:
+        return "conflicting_field"
     return overlap.UNREADABLE_REASON if missing else None
 
 
