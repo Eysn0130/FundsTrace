@@ -683,7 +683,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v13: the local identifier is not its own note. Check citations in both regions.
 # v14: a second number does not by itself override conflicting original evidence.
 # v15: one independent number must distinguish the target from every competing posting.
-POSTING_IDENTITY_VERSION = 15
+# v16: match citations on full number boundaries, including equivalent spellings.
+POSTING_IDENTITY_VERSION = 16
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

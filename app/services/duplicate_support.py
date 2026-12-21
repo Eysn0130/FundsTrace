@@ -33,7 +33,8 @@ def _old_sources(case_id=None):
         # the linked rows came from two members of the same upload.
         version = overlap.posting_identity_version(row["readings_json"])
         # v14 could omit a rival that the excerpt was never linked to.
-        if version < 15:
+        # v15 could miss an equivalent citation or retain a link when a rival arrived later.
+        if version < 16:
             sources[row["case_id"]][row["source_id"]] = version
     return sources
 
