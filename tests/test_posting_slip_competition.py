@@ -53,3 +53,35 @@ def test_a_matching_slip_does_not_replace_other_checks(client, make_case, counte
         fid = source["rows"][number]["flow_id"]
         assert _links(client, cid, fid) == [(source["source_id"], number, fid)]
     assert funds(client, cid) == (5, [{"currency": "CNY", "amount": "78.25"}, {"currency": "USD", "amount": "9.36"}])
+
+
+@pytest.mark.parametrize("cited", [False, True], ids=["clean", "cited"])
+@pytest.mark.parametrize("copy_rival", [False, True], ids=["target", "rival"])
+def test_new_excerpt_checks_surviving_original_copies(client, database, make_case, cited, copy_rival):
+    from test_cross_source_support import withdraw
+
+    cid = make_case()
+    rows = base_rows()
+    rows[1]["传票号"] = "SLIP-3003"
+    if cited:
+        rows[2]["备注"] = "SLIP_3003只供查询上一笔"
+    other = [dict(rows[1], 传票号="SLIP-3004")]
+    a = register(client, cid, _export(rows, "first", True))
+    b = register(client, cid, _export(other, "rival", True))
+    copy = register(client, cid, _export(other if copy_rival else rows, "copy", True))
+    assert withdraw(client, cid, b if copy_rival else a) == 200
+    cold_reopen(database)
+    x = register(client, cid, _export([dict(rows[1], 传票号="SLIP_3003")], "excerpt", True))
+    first, rival = (a, copy) if copy_rival else (copy, b)
+    left, right = first["rows"][3]["flow_id"], rival["rows"][2]["flow_id"]
+    assert left and right and left != right
+    expected = ("unresolved", "conflicting_field", None) if cited else ("duplicate", "transaction_valid", left)
+    for _ in range(2):
+        assert _row(client, cid, x, 2) == expected
+        links = [(first["source_id"], 3, left)]
+        if not cited:
+            links.append((x["source_id"], 2, left))
+        assert _links(client, cid, left) == sorted(links)
+        assert _links(client, cid, right) == [(rival["source_id"], 2, right)]
+        assert funds(client, cid) == (5, [{"currency": "CNY", "amount": "78.25"}, {"currency": "USD", "amount": "9.36"}])
+        cold_reopen(database)

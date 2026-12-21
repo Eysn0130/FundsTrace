@@ -5133,6 +5133,38 @@ def withdraw_batch(case_id, batch_id, *, operation_id=None):
     return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
+def _remember_withdrawn_origins(case_id, sources):
+    """Keep the old booking positions, never a grant for a withdrawn source.
+
+    The removal journal loses both the link and its former disposition.
+    A mixed receipt alone cannot say which rows created the postings. Save
+    only original links with a surviving copy at the same physical position.
+    A later check still has to verify that copy and the competition.
+    """
+    for source_id in sources:
+        rows = db.q_raw("""select r.record_no, f.flow_id from flow_sources f
+            join import_records r on r.case_id=f.case_id and r.source_id=f.source_id
+                and r.record_no=f.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where f.case_id=? and f.source_id=? and f.disposition='imported' and r.disposition='imported'
+              and m.role='table' and exists (
+                select 1 from flow_sources c join import_source_operations o using(case_id,source_id)
+                join import_records t on t.case_id=c.case_id and t.source_id=c.source_id
+                    and t.record_no=c.source_row
+                join import_members n on n.case_id=t.case_id and n.source_id=t.source_id
+                    and n.member_path=t.member_path
+                where o.active and c.case_id=f.case_id and c.flow_id=f.flow_id
+                  and c.disposition='duplicate' and t.source_row=r.source_row
+                  and n.role='table' and n.sha256=m.sha256)""", [case_id, source_id])
+        saved = db.q_raw("""select request_json from import_sessions
+            where case_id=? and import_id=? and stage='done'""", [case_id, source_id])
+        if saved:
+            request = json.loads(saved[0]["request_json"] or "{}")
+            request["_withdrawn_imported_rows"] = {str(r["record_no"]): str(r["flow_id"]) for r in rows}
+            db.x("update import_sessions set request_json=? where case_id=? and import_id=?",
+                 [_json(request), case_id, source_id])
+
+
 def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     if not db.q("select id from batches where id=? and case_id=?", [batch_id, case_id]):
         raise ServiceError(404, "batch_not_found", "批次不存在")
@@ -5157,6 +5189,7 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     # Still addressable for finding the old keys, already ineligible as proof.
     if withdrawing:
         retired_support = _recheck_posting_support(case_id, withdrawing)
+        _remember_withdrawn_origins(case_id, withdrawing)
         if not defer_projection:
             changed_sources.extend(sorted(retired_support))
     db.x("""update flows as f set batch_id=s.batch_id from (

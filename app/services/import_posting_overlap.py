@@ -2480,7 +2480,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
               legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False,
-              legacy_literal_numbers=False):
+              legacy_literal_numbers=False, legacy_origins=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2493,6 +2493,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
     ``legacy_competition``: v14 checked narrow tables pairwise and rejected wide ties.
     ``legacy_literal_numbers``: v15 searched notes literally and required literal equality for one target.
+    ``legacy_origins``: v16 required a live imported link even for a proved full copy.
     """
     check_support = not (legacy_citations or legacy_support)
     index_secondary = check_support and not legacy_number_bypass
@@ -4069,6 +4070,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             note = plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
+        # A posting may outlive the upload that booked it. Only check
+        # competing postings without a live origin. Do not promote an
+        # excerpt, change the original disposition or seed replay ownership.
+        direct = set()
+        if contested and not (legacy_literal_numbers or legacy_origins):
+            missing = set()
+            for _, _, key, _, by_numbers, _, _ in contested.values():
+                if not by_numbers:
+                    continue
+                entries = history.get(key, ())
+                ids = {entry[0] for entry in entries}
+                if len(ids) > 1:
+                    ids.difference_update(f for f, _, _, _, sha, n, _ in entries if f in created.get((sha, n), ()))
+                    missing.update(ids)
+            if missing:
+                from . import duplicate_support
+                direct = duplicate_support.direct_copies(case, missing, excluded=excluded, originals=old)
         for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
             entries = history.get(key, ())
             competing = by_numbers and len({entry[0] for entry in entries}) > 1
@@ -4076,7 +4094,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                 # A match needs a unique proposal from the complete number
                 # vectors and an actual origin for every posting. Dependent
                 # excerpts cannot supply one another's missing evidence.
-                origins = {f for f, _, _, _, sha, n, _ in entries if f in created.get((sha, n), ())}
+                origins = {f for f, _, src, path, sha, n, _ in entries
+                           if f in created.get((sha, n), ()) or (src, path, n, f) in direct}
                 by_numbers = (check_competition and pos in reading and len(reading[pos][1]) == 1
                               and all(entry[0] in origins for entry in entries))
             fid, reason = support_decision(item, original, entries, old, incoming[key], read_only[key],
