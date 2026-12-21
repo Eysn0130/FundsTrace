@@ -279,6 +279,7 @@ def _book_scope(values, columns):
     return None
 
 
+_PRIMARY_HEADINGS = frozenset(("交易流水号", "银行交易流水号", "交易单号", "订单号"))
 _VOUCHER_HEADINGS = frozenset(("凭证号", "凭证编号"))
 _A1 = re.compile(r"(?<![A-Za-z])([A-Za-z]{1,3})\s*(\d{1,7})(?!\d)")
 _RC = re.compile(r"R\s*(\d{1,7})\s*C\s*(\d{1,5})", re.IGNORECASE)
@@ -528,7 +529,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             # Use only a uniquely named transaction reference for the
                             # independent-row control, never a memo or a voucher alias.
                             references = [item["index"] for item in columns.get("trade_no", ())
-                                          if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
+                                          if table._norm(item["source_name"]) in _PRIMARY_HEADINGS]
                             headings = tuple(table._text(cell) for cell in head)
                             ref = references[0] if len(references)==1 else None
                             card = (_own_card_columns(columns,headings) if sheet.get("encoding") in
@@ -684,7 +685,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v14: a second number does not by itself override conflicting original evidence.
 # v15: one independent number must distinguish the target from every competing posting.
 # v16: match citations on full number boundaries, including equivalent spellings.
-POSTING_IDENTITY_VERSION = 16
+# v17: verified physical replays can carry the original and its citations after withdrawal.
+POSTING_IDENTITY_VERSION = 17
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"

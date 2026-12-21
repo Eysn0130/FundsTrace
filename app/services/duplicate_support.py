@@ -34,7 +34,8 @@ def _old_sources(case_id=None):
         version = overlap.posting_identity_version(row["readings_json"])
         # v14 could omit a rival that the excerpt was never linked to.
         # v15 could miss an equivalent citation or retain a link when a rival arrived later.
-        if version < 16:
+        # v16 could lose the original and its citations on withdrawal.
+        if version < 17:
             sources[row["case_id"]][row["source_id"]] = version
     return sources
 
@@ -282,7 +283,13 @@ def _copy_candidates(case_id, flow_ids, excluded=()):
         details = json.loads(row["details_json"])
         original = json.loads(row["original_details"])
         if any(not details.get(k) or details[k] != original.get(k) for k in (
-                "flow_sha256", "source_ledger_evidence", "source_field_evidence", "trade_no_basis")):
+                "flow_sha256", "source_ledger_evidence", "source_field_evidence")):
+            continue
+        # Generic mappings record trade_no for every mapped candidate,
+        # including empty vouchers. A specialized mapping records the role
+        # explicitly. Neither a voucher nor a fallback is a primary cell.
+        basis = details.get("trade_no_basis")
+        if basis != original.get("trade_no_basis") or basis not in (None, "source_transaction_id"):
             continue
         scope, prior = details.get("occurrence_scope"), original.get("occurrence_scope")
         if overlap._declared(scope) and overlap._declared(prior) and scope != prior:
@@ -294,7 +301,9 @@ def _copy_candidates(case_id, flow_ids, excluded=()):
                 or overlap.table.flow_digest(row) != digest):
             continue
         refs = [f for f in json.loads(details["source_field_evidence"])
-                if f.get("field") == "trade_no" and f.get("role") == "source_transaction_id"]
+                if f.get("field") == "trade_no" and f.get("role") == (basis or "trade_no")
+                and overlap.table._norm(f["column"]) in overlap._PRIMARY_HEADINGS
+                and isinstance(f.get("raw"), str) and f["raw"].strip(" \t") == row["trade_no"]]
         if len(refs) == 1:
             candidates.append(dict(source_id=row["source_id"], member_path=row["member_path"],
                                    source_row=number, flow_id=row["flow_id"], trade_no=row["trade_no"],
@@ -660,7 +669,19 @@ def recheck_affected(case_id, source_ids, *, session=None, receipt=None):
               and o.active and u.stage='importing' limit 1""", [case_id, sorted(source_ids)]):
         raise import_validation.IntegrityError("Current posting proof receipt missing")
     pending = _pending_original(case_id, source_ids, session, receipt) if session is not None else None
-    return _retire_cited(case_id, _cited_support(case_id, {}, affected=affected, pending=pending))
+    retired = _retire_cited(case_id, _cited_support(case_id, {}, affected=affected, pending=pending))
+    # A new competitor cannot leave a booked observation invisible to the
+    # next import. Withdrawal settles its own last-link removals separately.
+    if session is not None and retired and db.q_raw("""
+            select 1 from retired_duplicate_support h join flows t
+              on t.case_id=h.case_id and t.id=h.flow_id
+            where h.case_id=? and h.source_id in (select unnest(?::varchar[]))
+              and h.flow_id in (select unnest(?::bigint[]))
+              and not exists (select 1 from flow_sources f join import_source_operations o using(case_id,source_id)
+                  where f.case_id=h.case_id and f.flow_id=h.flow_id and o.active)
+            limit 1""", [case_id, sorted(retired), sorted(affected)]):
+        raise import_validation.IntegrityError("Posting would lose its last active source")
+    return retired
 
 
 def _retire_rows(case_id, code, rows, *, reason=None):

@@ -173,3 +173,26 @@ def test_mixed_receipt_is_not_a_physical_locator(client, database, make_case):
         assert not duplicate_support.direct_copies(cid, [a])
     _locator(database, cid, sid, {"2": str(a)})
     assert duplicate_support.direct_copies(cid, [a]) == {(copy["source_id"], "table.csv", 3, a)}
+
+
+def test_competing_write_cannot_orphan_a_posting(client, database, make_case):
+    from test_folder_evidence import complete
+
+    cid = make_case()
+    ledger, _, competitor = _files(False)
+    first = register(client, cid, ledger)
+    copy = register(client, cid, ("copy.csv", ledger[1]))
+    a = first["rows"][3]["flow_id"]
+    assert withdraw(client, cid, first) == 200
+    # No verified locator remains. A failed recheck of the only surviving
+    # link must roll back the competing write and the retirement together.
+    _locator(database, cid, first["source_id"], {"2": None})
+    assert not duplicate_support.direct_copies(cid, [int(a)])
+    url = f"/api/v1/cases/{cid}/imports/preview"
+    view = client.post(url, files={"file": competitor}).raise_for_status().json()
+    job = complete(client, cid, view, ready=bool(view.get("ready_evidence") or view.get("layout_review")))
+    assert job["stage"] == "error" and job["error_code"] == "import_integrity_failed"
+    cold_reopen(database)
+    assert funds(client, cid) == (4, [{"currency": "CNY", "amount": "64.81"}, {"currency": "USD", "amount": "9.36"}])
+    assert _links(client, cid, a) == [(copy["source_id"], 3, a)]
+    assert not database.q_raw("select 1 from retired_duplicate_support where case_id=?", [cid])

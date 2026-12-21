@@ -85,3 +85,39 @@ def test_new_excerpt_checks_surviving_original_copies(client, database, make_cas
         assert _links(client, cid, right) == [(rival["source_id"], 2, right)]
         assert funds(client, cid) == (5, [{"currency": "CNY", "amount": "78.25"}, {"currency": "USD", "amount": "9.36"}])
         cold_reopen(database)
+
+
+@pytest.mark.parametrize("wide,remove_first", [(False, True), (False, False), (True, True)])
+@pytest.mark.parametrize("cited", [False, True])
+def test_competitor_after_withdrawal_preserves_the_last_ledger(client, database, make_case, wide, remove_first, cited):
+    from test_cross_source_support import withdraw
+
+    cid = make_case()
+    rows = base_rows()
+    rows[1]["传票号"] = "SLIP-3003"
+    if cited:
+        rows[2]["备注"] = "SLIP-3003只供查询上一笔"
+    first = register(client, cid, _export(rows, "first", wide))
+    copy = register(client, cid, _export(rows, "copy", wide))
+    owner, withdrawn = (copy, first) if remove_first else (first, copy)
+    assert withdraw(client, cid, withdrawn) == 200
+    usd = {"currency": "USD", "amount": "9.36"}
+    assert funds(client, cid) == (4, [{"currency": "CNY", "amount": "64.81"}, usd])
+    rival = register(client, cid, _export([dict(rows[1], 传票号="SLIP-3004")], "rival", wide))
+    a, b = first["rows"][3]["flow_id"], rival["rows"][2]["flow_id"]
+    total = (5, [{"currency": "CNY", "amount": "78.25"}, usd])
+    assert funds(client, cid) == total
+    assert _links(client, cid, a) == [(owner["source_id"], 3, a)]
+    excerpt = register(client, cid, _export([dict(rows[1], 传票号="SLIP_3003")], "excerpt", wide))
+    cold_reopen(database)
+    assert funds(client, cid) == total
+    expected = ("unresolved", "conflicting_field", None) if cited else ("duplicate", "transaction_valid", a)
+    assert _row(client, cid, excerpt, 2) == expected
+    assert _links(client, cid, a) == sorted([(owner["source_id"], 3, a)] +
+                                          ([] if cited else [(excerpt["source_id"], 2, a)]))
+    assert _links(client, cid, b) == [(rival["source_id"], 2, b)]
+    assert withdraw(client, cid, excerpt) == 200
+    assert funds(client, cid) == total
+    for n in range(2, 6):
+        fid = first["rows"][n]["flow_id"]
+        assert _links(client, cid, fid) == [(owner["source_id"], n, fid)]
