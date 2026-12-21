@@ -82,7 +82,7 @@ function toast(msg, type = 'ok', scope = caseContext()) {
     title: String(msg), dedupeKey: String(type) + ':' + String(msg) });
 }
 
-async function api(path, opts = {}) {
+async function api(path, { stopOnDenial = false, ...opts } = {}) {
   // Transport never chooses a presentation. The owning operation may retry or
   // show an inline error; uncaught errors retain their original binding.
   const scope = caseContext();
@@ -91,6 +91,12 @@ async function api(path, opts = {}) {
   catch (error) { if (error && typeof error === 'object') error.feedbackScope = scope; throw error; }
   try {
     if (!res.ok) {
+      // A live review has to retire its ticket as soon as the server
+      // denies access. Its response body can stall or be incomplete.
+      if (stopOnDenial && (res.status === 401 || res.status === 403)) {
+        void res.body?.cancel().catch(() => {});
+        throw Object.assign(new Error('核对授权已失效'), { status: res.status });
+      }
       let msg = await res.text();
       // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
       // body with neither is never shown raw.
@@ -101,7 +107,13 @@ async function api(path, opts = {}) {
     const ct = res.headers.get('content-type') || '';
     if (ct.split(';',1)[0] === 'application/x-ndjson') return res;
     return ct.includes('json') ? await res.json() : res;
-  } catch (error) { if (error && typeof error === 'object') error.feedbackScope = scope; throw error; }
+  } catch (error) {
+    if (error && typeof error === 'object') {
+      error.feedbackScope = scope;
+      if (!res.ok) error.status = res.status;
+    }
+    throw error;
+  }
 }
 const jsonOpts = body => ({ headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 

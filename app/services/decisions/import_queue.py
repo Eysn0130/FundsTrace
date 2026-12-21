@@ -493,14 +493,13 @@ def _question(target_column, columns, fields, header, sample, *, region_fields=N
                                           version=import_columns.COLUMN_VERSION, region_fields=region_fields)
 
 
-def _column_tool(target, allowed, active, sample_rows, *, omitted=False):
+def _column_tool(target, allowed, check, entry, sample_rows, *, omitted=False):
     """Return omitted first-packet samples or one selected ledger cell of an open column."""
     from .. import import_ready_evidence, imports
     from . import evidence, evidence_import
 
     schema = evidence_import.schema("column_profile", allowed)
-    expected = {**target, "columns": list(target["columns"])}
-    header, last = expected["header_row"], expected["region_last_row"]
+    header, last = target["header_row"], target["region_last_row"]
     samples = tuple(sample_rows)
     if not omitted:
         first = max(samples, default=header) + 1
@@ -514,49 +513,46 @@ def _column_tool(target, allowed, active, sample_rows, *, omitted=False):
         if not investigate._fits(arguments, schema):
             raise evidence_import.ArgumentError("仅限本题给出的行列范围。")
         column = arguments["column"]
-        # A handle never grants access to another region or column.
-        grant = {name: value for name, value in binding.items() if name != "seen"}
-        if grant != expected or column not in expected["columns"] or not active():
+        check(binding)
+        member = target["member_path"]
+        if column not in allowed or entry is None or entry["scope"]["member_path"] != member:
             raise evidence.Unavailable("stale")
-        case, source, revision = expected["case_id"], expected["import_id"], expected["preview_revision"]
-        member = expected["member_path"]
-        sample_rows = samples
+        rows = samples
         if not omitted:
             row = arguments["row"]
-            if row not in evidence_import._read(expected).rows:
+            # The parsed region establishes row eligibility only. In a
+            # workbook its values can be formula results, not source text.
+            if row not in evidence_import._read(binding, allow_committed=True).rows:
                 raise evidence_import.ArgumentError("该位置不是本表区的流水行。")
-            sample_rows = (row,)
-        current = _current(case, source, revision)
-        if not current:
-            raise evidence.Unavailable("stale")
-        session, manifest = current
-        if (session["sha256"] != expected["source_sha256"]
-                or _region_ends(manifest).get((member, header)) != expected["region_last_row"]):
-            raise evidence.Unavailable("stale")
-        entry = next(item for item in manifest["layout_members"] if item["scope"]["member_path"] == member)
+            rows = (row,)
         try:
+            session = imports._session(target["case_id"], target["import_id"])
+            check(binding)
             with imports._source(session, snapshot=True) as snapshot:
-                cells = import_ready_evidence._cells(snapshot, session, entry, {header, *sample_rows},
+                cells = import_ready_evidence._cells(snapshot, session, entry, {header, *rows},
                                                     imports._table_profile(session), physical_presence=True)
         except ServiceError:
             raise evidence.Unavailable("source_unreadable") from None
-        columns, rows = _columns(cells, header, {})
-        item = next((item for item in columns if item.column == column), None)
-        if (not item or _private_identity(item.heading) or tuple(rows) != sample_rows
-                or not active() or not _current(case, source, revision)):
+        columns, physical_rows = _columns(cells, header, {})
+        item = next((v for v in columns if v.column == column), None)
+        if not item or _private_identity(item.heading) or tuple(physical_rows) != rows:
             raise evidence.Unavailable("stale")
+        check(binding)
         text = import_columns.column_line(item, "参照", header, rows)
         if len(text) > import_columns.MAX_MATERIAL_CHARS:
             raise evidence.Unavailable("outside_limits")
         places = tuple((member, row, column) for row in (header, *rows))
         kind = (evidence.OriginalCells if len(item.values) == len(rows)
                 and any(value is not None and str(value).strip() for value in item.values) else evidence.Finding)
-        return kind(text, {"sample_rows": len(rows)}, places, False)
+        # Cite every requested location, including an absent header, but
+        # never count an absent cell as delivered original content.
+        present = sum(v is not None for v in (item.heading, *item.values))
+        return kind(text, {"sample_rows": len(rows), "present_cells": present}, places, False)
 
     return evidence.Tool(import_columns.MAX_MATERIAL_CHARS, read, description, schema)
 
 
-def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service):
+def _item(case_id, import_id, revision, policy, analysis, position, target_column, columns, scope, headings, service, entry):
     runtime = service._runtime
     narrowed = scope["fields"] != scope["region_fields"]
     review_measured = REVIEW_MEASURED and not narrowed
@@ -649,13 +645,31 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
             target = _region_binding(case_id, import_id, scope)
             target["columns"] = sorted(asked.review_columns)
             # Cross-table identity declarations are not part of a column-use question.
-            tools = {name: tool for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
+            # Only this outstanding investigation may finish its reads
+            # after a rule commit. Neither a saved ticket nor the generic
+            # evidence tools acquire a post-commit grant.
+            expected = {**target, "columns": list(target["columns"])}
+            investigating = True
+
+            def check_grant(binding):
+                grant = {k: v for k, v in binding.items() if k != "seen"}
+                if grant != expected or not investigating or not active():
+                    raise evidence_import.Unavailable("stale")
+
+            def read_region(binding):
+                check_grant(binding)
+                region = evidence_import._read(expected, allow_committed=True)
+                check_grant(binding)
+                return region
+
+            tools = {name: tool._replace(run=evidence_import._run(name, read_region=read_region))
+                     for name, tool in evidence_import.TOOLS.items() if name != "declarations"}
             schemas = {name: evidence_import.schema(name, target["columns"]) for name in tools}
             if target["region_last_row"] > max(scope["sample_rows"], default=target["header_row"]):
-                tools["column_cell"] = _column_tool(target, asked.review_columns, active, scope["sample_rows"])
+                tools["column_cell"] = _column_tool(target, asked.review_columns, check_grant, entry, scope["sample_rows"])
                 schemas["column_cell"] = tools["column_cell"].target_schema
             if omitted := asked.review_columns - asked.shown_columns:
-                tools["column_samples"] = _column_tool(target, omitted, active, scope["sample_rows"], omitted=True)
+                tools["column_samples"] = _column_tool(target, omitted, check_grant, entry, scope["sample_rows"], omitted=True)
                 schemas["column_samples"] = tools["column_samples"].target_schema
             try:
                 procedure = procedures.block(COLUMN_PROCEDURE)
@@ -670,6 +684,8 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                 return unavailable("procedure_mismatch")
             except wire.InvalidTools:
                 return unavailable("tool_schema_invalid")
+            finally:
+                investigating = False
             if not active():
                 return "stale"
             reason = result.reason
@@ -1229,7 +1245,15 @@ def apply_rules(case_id, import_id, preview):
 
 def enqueue(app, case_id, import_id, preview, *, layout=None):
     """Ask the open columns of one ready preview. Returns how many items were queued."""
-    asks, skipped = plan(case_id, import_id, preview, layout=layout)
+    if layout is None:
+        layout = _layout(case_id, import_id, preview)
+    asks, skipped = plan(case_id, import_id, preview, layout=layout) if layout else ([], [])
+    # Keep the physical locator with this job only. A commit replaces
+    # the ready manifest; rebuilding it from a new preview would rebind
+    # an outstanding question to a different grant.
+    if asks:
+        _, manifest, _, _, regions, _, _ = layout
+        ends = _region_ends(manifest)
     revision = (preview.get("ready_evidence") or {}).get("revision")
     queue = for_app(app)
     policy = (preview.get("table_summary") or {}).get("profile") or ""
@@ -1261,8 +1285,9 @@ def enqueue(app, case_id, import_id, preview, *, layout=None):
             continue
         if known:
             columns = [c._replace(decided="remembered") if c.column in known.values() else c for c in columns]
+        entry = regions.get(region) if ends.get(region) == scope["region_last_row"] else None
         items[key] = _item(case_id, import_id, revision, policy, analysis, position, column, columns,
-                           {**scope, "fields": fields}, headings, queue)
+                           {**scope, "fields": fields}, headings, queue, entry)
     # Never hold the plan mutex while waiting for a case writer. Polls
     # can already own read admission when they copy the published plan.
     with db._lock, _plans_lock:

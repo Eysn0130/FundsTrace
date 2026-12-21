@@ -37,7 +37,8 @@ from ... import account_keys, balance_chain, table_amount_sign, table_structure_
 from .evidence import Finding, OriginalCells, Tool, Unavailable, render
 
 
-VERSION = "evidence-import-v11"
+# v12: an active investigation retains its exact read grant across a rule commit.
+VERSION = "evidence-import-v12"
 SHORT = 300
 # A list longer than this is reported by its count past the first items.
 MAX_ITEMS = 12
@@ -742,8 +743,8 @@ def _read(binding, *, allow_committed=False, explain_source=False):
         try:
             session = imports._session(case_id, import_id)
             if allow_committed and session["stage"] != "ready":
-                # Only the program's late shape check can read this source.
-                # MCP and the ordinary preview endpoints retain ready-only grants.
+                # Only the program's late check or an in-flight question bound
+                # by import_queue may read beyond ready. No caller-supplied flag.
                 from . import import_queue
                 if import_queue._bound_revision(session, explain=explain_source) != revision:
                     raise Unavailable("stale")
@@ -833,12 +834,12 @@ def check(name, target, columns):
     return taken
 
 
-def _run(name):
+def _run(name, *, read_region=None):
     def run(binding, target):
         candidates = binding.get("columns") if isinstance(binding, Mapping) else None
         if candidates is not None:
             target = check(name, target, candidates)
-        bound = _read(binding)
+        bound = (read_region or _read)(binding)
         target = check(name, target, bound.headings)
         if name == "column_profile":
             return column_profile(bound, target["column"])

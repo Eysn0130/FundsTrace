@@ -2452,3 +2452,96 @@ test('field refusal during local reversal: ' + timing, async () => {
   }
   assert.equal(checks.length, 1);
 });
+
+for (const end of ['settled', 'switched', 'offline', 'revoked']) test('pending route review outlives 60 polls, end=' + end, async () => {
+  const f = editor({ navigation: true });
+  const tickets = [{ anchor_id: '2', ticket: 'b'.repeat(64) }];
+  const position = { domain: 'trace', position: 'step:0:2:target' };
+  const requests = [], timers = [];
+  f.env.setTimeout = (fn, delay) => {
+    if (delay === 1500 || delay === 10000) return timers.push(fn);
+    return setTimeout(fn, delay);
+  };
+  let polls = 0;
+  f.intercept((path, options) => {
+    if (path === '/api/track/bulk') {
+      requests.push('bulk');
+      f.tracked.set('1:0', [1, 2]);
+      return response({ ok: true, anchors: 1, tracked: 2, tracked_ids: [1, 2], trace_reviews: tickets });
+    }
+    if (path === '/api/track/review') {
+      requests.push(options.method);
+      assert.deepEqual(JSON.parse(options.body), { case_id: 1, canvas_id: 0, trace_reviews: tickets });
+      return response({ ok: true, checks: [position] });
+    }
+    if (path === '/api/v1/cases/1/decisions/status') {
+      polls++;
+      if (end === 'revoked' && polls === 62) return response({ detail: 'revoked' }, 403);
+      if (polls === 2 || end === 'offline' && polls >= 62) return response({ detail: 'temporary' }, 503);
+      if (polls <= 61) return response({ pending: [position] });
+      f.tracked.set('1:0', [1, 2, 3]);
+      return response({ pending: [] });
+    }
+    return null;
+  });
+  assert.equal(await f.env.window.FundsCanvasEditor.traceAnchors(['2']), true);
+  await flush();
+  for (let n = 0; n < 61; n++) {
+    assert.equal(timers.length, 1);
+    timers.shift()();
+    await flush();
+    assert.deepEqual(requests, ['bulk', 'POST']);
+  }
+  if (end === 'switched') f.h.run('selectCase(2); selectCase(1)');
+  if (end === 'settled') {
+    f.state.graphLoading = true;
+    timers.shift()();
+    await flush();
+    assert.deepEqual(requests, ['bulk', 'POST']);
+    f.state.graphLoading = false;
+  }
+  if (end === 'offline') {
+    for (let n = 0; n < 2; n++) { timers.shift()(); await flush(); }
+  }
+  timers.shift()();
+  await flush();
+  assert.equal(polls, { switched: 61, settled: 63, offline: 64, revoked: 62 }[end]);
+  const cancelled = end === 'switched' || end === 'revoked';
+  assert.deepEqual(requests, cancelled ? ['bulk', 'POST', 'DELETE'] : ['bulk', 'POST']);
+  assert.equal(f.state.tracked.has(3), end === 'settled');
+  if (end === 'offline') {
+    f.h.run('activateCanvas(7); activateCanvas(0)');
+    await flush();
+    assert.deepEqual(requests, ['bulk', 'POST', 'DELETE']);
+  }
+  assert.equal(timers.length, 0);
+});
+
+for (const method of ['POST', 'GET']) test('known denial revokes a review before its body completes on ' + method, async () => {
+  const f = editor(), requests = [], tickets = [{ anchor_id: '2', ticket: 'e'.repeat(64) }];
+  let bodyReads = 0;
+  const deny = () => ({ ok: false, status: method === 'POST' ? 401 : 403,
+    text() { bodyReads++; return new Promise(() => {}); } });
+  f.intercept((path, options) => {
+    if (path === '/api/track/bulk') {
+      f.tracked.set('1:0', [1, 2]);
+      return response({ ok: true, anchors: 1, tracked: 2, tracked_ids: [1, 2], trace_reviews: tickets });
+    }
+    if (path === '/api/track/review') {
+      requests.push(options.method);
+      assert.deepEqual(JSON.parse(options.body).trace_reviews, tickets);
+      if (options.method === 'DELETE') return response({ ok: true });
+      if (method === 'POST') return deny();
+      return response({ checks: [{ domain: 'trace', position: 'step:0:2:target' }] });
+    }
+    if (path === '/api/v1/cases/1/decisions/status') {
+      requests.push('GET');
+      return deny();
+    }
+    return null;
+  });
+  assert(await f.env.window.FundsCanvasEditor.traceAnchors(['2']));
+  for (let n = 0; n < 20 && !requests.includes('DELETE'); n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(bodyReads, 0);
+  assert.deepEqual(requests, method === 'POST' ? ['POST', 'DELETE'] : ['POST', 'GET', 'DELETE']);
+});
