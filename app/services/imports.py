@@ -3690,6 +3690,20 @@ def _replacement_read_error(request, code):
     return None
 
 
+def _recheck_posting_support(case_id, sources, *, session=None, receipt=None):
+    """Retire claims affected by this source change before publishing the case."""
+    from .. import analysis_snapshot
+    from . import duplicate_support, tracing
+
+    retired = duplicate_support.recheck_affected(case_id, sources, session=session, receipt=receipt)
+    if retired:
+        analysis_snapshot.invalidate(case_id)
+        affected = db.q_raw("""select distinct flow_id from retired_duplicate_support
+            where case_id=? and source_id in (select unnest(?::varchar[]))""", [case_id, sorted(retired)])
+        tracing.mirrors_changed(case_id, [r["flow_id"] for r in affected])
+    return retired
+
+
 def _run(import_id, prepared=None, *, defer_events=False):
     """Commit a session in ``parsing``; ``prepared`` is its already read original.
 
@@ -3926,6 +3940,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     select (select count(*) from flows where case_id=?) -
                            (select count(*) from source_effective_flows where case_id=?) n
                     """, [session["case_id"], session["case_id"]])[0]["n"]
+            retired_support = set()
             if table_plan is not None:
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
                 from .import_posting_overlap import record_number_cells
@@ -3969,6 +3984,10 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     analysis_snapshot.invalidate(session["case_id"])
                 if "table_summary" not in receipt:
                     receipt["table_summary"] = _table_summary(table_plan, session["filename"])
+                # The verified journal and active registration are in this
+                # transaction. Its own durable receipt has not been saved yet.
+                retired_support = _recheck_posting_support(session["case_id"], [import_id],
+                                                            session=current, receipt=receipt)
                 from app import source_ledger
                 # The source view already applies all financial exclusions.
                 # Joining the display identities of the entire case twice
@@ -4005,7 +4024,7 @@ def _run(import_id, prepared=None, *, defer_events=False):
                     phase("核对同笔")
                     # A former import whose link this import moved changed too.
                     event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
-                        {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
+                        retired_support | {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
                     # Commit the invalidation with the extra source, before
                     # the separate trace pass can be interrupted.
                     from . import tracing
@@ -5131,8 +5150,15 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     import_posting_overlap.reattribute_withdrawn_ledgers(case_id, batch_id, _source)
     # Withdraw this operation's support first. A retained source metadata
     # row alone is not support: require a live operation and its flow link.
+    withdrawing = [r["source_id"] for r in db.q_raw("""select source_id from import_source_operations
+        where case_id=? and batch_id=? and active""", [case_id, batch_id])]
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])
     db.x("update evidence_sources set active=false where case_id=? and batch_id=?", [case_id, batch_id])
+    # Still addressable for finding the old keys, already ineligible as proof.
+    if withdrawing:
+        retired_support = _recheck_posting_support(case_id, withdrawing)
+        if not defer_projection:
+            changed_sources.extend(sorted(retired_support))
     db.x("""update flows as f set batch_id=s.batch_id from (
              select fs.flow_id,min(e.batch_id) batch_id from flow_sources fs
              join import_source_operations e on e.case_id=fs.case_id and e.source_id=fs.source_id and e.active

@@ -40,10 +40,10 @@ def test_later_posting_rechecks_existing_support_once(client, database, make_cas
     rival = register(client, cid, rival_file)
     b = rival["rows"][2]["flow_id"]
     assert b and b != a
-    with database.transaction():
-        observe(cid, [rival["source_id"]])
-        assert not check(cid, [rival["source_id"]])
+    # Read the actual commit result before any explicit recovery or retry.
     assert changed == ([sid] if cited else [])
+    with database.transaction():
+        assert not check(cid, [rival["source_id"]])
     expected = ("unresolved", "conflicting_field", None) if cited else ("duplicate", "transaction_valid", a)
     for reopen in (False, True):
         if reopen:
