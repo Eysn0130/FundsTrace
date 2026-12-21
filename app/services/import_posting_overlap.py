@@ -1630,6 +1630,51 @@ def _independent_numbers(original, number, trade_no):
     return eligible
 
 
+def _separate_by_own_number(item, original, competitors, old):
+    """Find a common, independently usable column that separates one posting from all rivals."""
+    trade = stated_trade_no(item)
+    if not trade or citation_status(original) != "exclusive":
+        return None, set()
+    region, column, literal = original[9]
+    positions = region.positions.get((column, literal), ())
+    if len(positions) != 1:
+        return None, set()
+    serial = _number_reading(trade)
+
+    def independent(row, number):
+        return {(name, value) for name, value in _independent_numbers(row, number, trade)
+                if _reading_relation(serial, value) == "distinct"}
+
+    candidates = independent(original, positions[0])
+    if not candidates:
+        return None, set()
+    # All physical supports of a posting must agree. A missing or ambiguous
+    # reading cannot eliminate a rival, even if the target alone matches.
+    readings = {}
+    for fid, prior, src, member, _, number, _ in competitors:
+        if not _same_facts(item, prior):
+            return None, set()
+        other = old.get(src, {}).get((member, number))
+        eligible = independent(other, number)
+        if fid in readings:
+            readings[fid] &= eligible
+        else:
+            readings[fid] = eligible
+    by_flow = {fid: dict(values) for fid, values in readings.items()}
+    matches = defaultdict(set)
+    for name, value in candidates:
+        relations = {fid: _reading_relation(value, numbers[name]) for fid, numbers in by_flow.items()
+                     if name in numbers}
+        if len(relations) != len(by_flow) or "possible" in relations.values():
+            continue
+        same = [fid for fid, relation in relations.items() if relation == "same"]
+        if len(same) == 1:
+            matches[same[0]].add(name)
+    if len(matches) != 1:
+        return None, set()
+    return matches.popitem()
+
+
 def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False, legacy_citations=False):
     """Decide whether this row independently supports one existing flow.
 
@@ -1658,6 +1703,12 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
     if status not in ("exclusive", "column_repeat"):
         return None, status
     fids = {entry[0] for entry in competitors}
+    equivalent = set()
+    if by_numbers and len(fids) > 1 and not legacy_citations:
+        target, equivalent = _separate_by_own_number(item, original, competitors, old)
+        if target is not None:
+            competitors = [entry for entry in competitors if entry[0] == target]
+            fids = {target}
     if len(fids) != 1:
         return None, "several_existing_observations"
     incoming = _named_literals(original, by_numbers)
@@ -1690,7 +1741,11 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
             return None, registered or "no_named_columns"
         if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
             return None, "column_sets_differ"
+        # Only a column that actually proved this unique correspondence
+        # can use its registered number spelling instead of literal equality.
         if any(not _same_literal(incoming[name], registered[name])
+               and not (name in equivalent and _same_number(name, _cell_literal(incoming[name]),
+                                                            _cell_literal(registered[name])))
                and not respelled(incoming[name], registered[name], prior)
                for name in incoming.keys() & registered.keys()):
             return None, "shared_literal_differs"
@@ -3784,7 +3839,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                     # preserve B1 separations and physical origin replays.
                     if not (by_numbers or archive_join.get(pos) == fid):
                         continue
-                    if not needs_serial(item, original, own_all, [(other, old_number)]):
+                    # A pairwise match cannot by itself exclude another
+                    # posting of these facts, even on a single-description table.
+                    competing = (index_secondary and by_numbers and reading[pos][2] > 1
+                                 and stated_trade_no(item) and original and original[3] is not None)
+                    if not competing and not needs_serial(item, original, own_all, [(other, old_number)]):
                         continue
                     if other is None and src not in old and not original[4]:
                         # M5: no retained original and no description columns.
@@ -3950,14 +4009,27 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
         for pos,(item,original,key,number,by_numbers,unread,registered_member) in contested.items():
-            fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
-                                        by_numbers=by_numbers, legacy_citations=legacy_citations)
+            entries = history.get(key, ())
+            competing = by_numbers and len({entry[0] for entry in entries}) > 1
+            if competing:
+                # A match needs a unique proposal from the complete number
+                # vectors and an actual origin for every posting. Dependent
+                # excerpts cannot supply one another's missing evidence.
+                origins = {f for f, _, _, _, sha, n, _ in entries if f in created.get((sha, n), ())}
+                by_numbers = (index_secondary and pos in reading and len(reading[pos][1]) == 1
+                              and all(entry[0] in origins for entry in entries))
+            fid, reason = support_decision(item, original, entries, old, incoming[key], read_only[key],
+                                           by_numbers=by_numbers, legacy_citations=legacy_citations)
             if fid is not None:
+                if competing:
+                    if fid != reading[pos][1][0]:
+                        continue
+                    entries = [entry for entry in entries if entry[0] == fid]
                 # Unique or repeated, an identifier is released only when its
                 # rows correspond one to one across both originals.
                 _, region, column, literal = original[8], *original[9]
                 groups.setdefault((id(region), column, literal), (region, column, literal, []))[3].append(
-                    (pos, fid, number, history.get(key,())))
+                    (pos, fid, number, entries))
             elif reason == "short_reference":
                 plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
             if fid is None and unread and pos not in hold_reasons and not _member_has_cells(case, *registered_member):
