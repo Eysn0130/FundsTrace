@@ -469,3 +469,73 @@ def test_private_direction_memory_cannot_displace_an_open_column(client, make_ca
     assert len({port for port, _ in seen}) == 2
     assert all("R1C3" not in text and heading not in text for _, text in seen)
     assert db.q_raw("select * from import_column_memory") == before
+
+
+@pytest.mark.parametrize("tool,target", [
+    ("column_cell", {"column": 3, "row": 6}),
+    ("column_profile", {"column": 3}),
+    ("column_samples", {"column": 42}),
+])
+def test_pending_investigation_can_finish_after_rule_commit(client, make_case, runtime, tool, target):
+    import threading
+    from contextlib import contextmanager
+
+    from app.services.decisions import evidence_import
+    from test_decisions_review import Runtime
+    from test_folder_evidence import complete
+
+    started, resume = threading.Event(), threading.Event()
+
+    class Inspector(Answers):
+        def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
+            if not kwargs.get("tools"):
+                return {"choice": "direction"}
+            self.bound = binding
+            self.grant = {t.name: t for t in kwargs["tools"]}
+            started.set()
+            assert resume.wait(15)
+            return agent_review(self, [calls(tool, target), gate.says({"answer": "NONE"})],
+                                prompt, offers, read, fresh, binding, **kwargs)
+
+    provider = Inspector({"d1-2b": ("direction", .98), "d3-nano": ("NEW", .94)}, {})
+
+    class Leases(Runtime):
+        @contextmanager
+        def lease(self, roles):
+            leases.append(tuple(roles))
+            yield self.provider
+
+    leases = []
+    client.app.state.model_runtime = Leases(provider)
+    case = make_case()
+    data = ("交易时间,交易金额,标记,账号,对方名称\n"
+            "2026-01-01 10:01:00,1.00,J,SYN-A,SYN-X\n\n"
+            "2026-01-01 10:02:00,2.00,D,SYN-A,SYN-Y\n"
+            "2026-01-01 10:03:00,3.00,J,SYN-A,SYN-Z\n"
+            "2026-01-01 10:04:00,4.00, 000X ,SYN-A,SYN-T\n")
+    view = preview(client, case, _wide() if tool == "column_samples" else data.encode())
+    try:
+        assert started.wait(10)
+        job = complete(client, case, view, ready=True)
+        assert job["stage"] == "done" and job["result"]["ok"] == 0
+    finally:
+        resume.set()
+    assert import_queue.settle(client.app, 15)
+    assert leases == [("d1-2b", "d3-nano"), ("qwen35-9b",)]
+    assert len(provider.turns) == 2
+    [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
+    assert "SYN-" not in repr(provider.turns)
+    if tool == "column_cell":
+        assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
+    if tool == "column_samples":
+        assert 'R1C42表头=" 原参照 "' in reply["content"] and 'R4C42=" 0003-' in reply["content"]
+    [receipt] = provider.official_review_receipt["tool_calls"]
+    assert receipt["mcp_method"] == "tools/call"
+    assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
+
+    # The retained original is not a new grant. Both the retired loan
+    # and an ordinary preview tool must refuse the committed source.
+    with pytest.raises(investigate.ReviewToolFailure, match="stale"):
+        provider.grant[tool].run(target)
+    with pytest.raises(evidence_import.Unavailable, match="stale"):
+        evidence_import.TOOLS["column_profile"].run(provider.bound, {"column": 3})
