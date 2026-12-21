@@ -303,9 +303,9 @@ _QUERY_USE = re.compile(r"查询|前笔|上笔|上一笔|前一笔|另笔|他笔
 class _RegionCitations:
     """One linear pass over a table region, indexed for identifier citations.
 
-    Whole cells are counted exactly. Every transaction or voucher literal of
-    the region is searched as a substring of each written note (a cell with
-    CJK text, spaces or punctuation) by set lookups grouped by literal length.
+    Whole cells are counted exactly. Mapped literals retain their original
+    note check. Issued numbers used by the number vector instead require
+    complete number boundaries and the very same reading as the comparison.
     Notes also address physical rows by A1/RC coordinates, A1 ranges,
     "第N行", or "本行/本笔" together with a prior-query use.
 
@@ -313,13 +313,16 @@ class _RegionCitations:
     (in particular the summary mapping proof) retain their own prior gate.
     """
 
-    def __init__(self, rows, first, stop, identifier_columns, *, legacy_citations=True):
+    def __init__(self, rows, first, stop, identifier_columns, *, legacy_citations=True,
+                 number_columns=frozenset()):
         self.legacy_citations = legacy_citations
+        self.number_columns = number_columns
         self.cells, self.cited, self.addressed = Counter(), set(), set()
         # Physical rows holding each identifier literal, per identifier column.
         self.positions = {}
         notes = []
         tokens = set()
+        numbers = {}
         for pos in range(first, stop + 1):
             cells = rows[pos - 1]
             for column, value in enumerate(cells):
@@ -331,7 +334,13 @@ class _RegionCitations:
                 if column in identifier_columns:
                     self.positions.setdefault((column, literal), []).append(pos)
                     if len(literal) >= 4:
-                        tokens.add(literal)
+                        reading = _number_reading(literal) if column in number_columns else ()
+                        if reading and reading[0][0] != "x":
+                            previous = numbers.setdefault(reading, literal)
+                            if previous != literal:
+                                self.cited.update((previous, literal))
+                        else:
+                            tokens.add(literal)
                 if _NOTE.search(text):
                     # An identifier made of code groups can itself contain
                     # spaces. Do not collapse those spaces or exempt an embedded
@@ -341,6 +350,16 @@ class _RegionCitations:
                     own = (literal if not legacy_citations and column in identifier_columns
                            and (not _NOTE.search(literal) or grouped) else None)
                     notes.append((pos, text, own))
+        if numbers:
+            # Include bare references in any other cell, even without prose.
+            # Exact whole-cell occurrences are already counted by column
+            # below. Distinct spellings cannot establish exclusivity either.
+            sizes = {len(reading) for reading in numbers}
+            for text in self.cells:
+                for reading in _cited_numbers(text, sizes):
+                    literal = numbers.get(reading)
+                    if literal and text != literal:
+                        self.cited.add(literal)
         lengths = {}
         for token in tokens:
             lengths.setdefault(len(token), set()).add(token)
@@ -429,7 +448,7 @@ def _registered_readings(session):
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
                    readings=None, unreadable=None, joined=None, merged=None, require_complete=False, legacy_citations=False,
-                   index_secondary=False):
+                   index_secondary=False, legacy_literal_numbers=False):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
@@ -564,12 +583,12 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                             if first not in citations:
                                 stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                                identifiers = {ref, *voucher_columns}
-                                if index_secondary:
-                                    identifiers.update(i for i, name in _heading_plan(headings, recognized)[0]
-                                                       if _issued(name) and number_role(name) == OWN)
-                                citations[first] = _RegionCitations(rows, first + 1, stop, identifiers,
-                                                                    legacy_citations=legacy_citations)
+                                secondary = {i for i, name in _heading_plan(headings, recognized)[0]
+                                             if _issued(name) and number_role(name) == OWN} if index_secondary else set()
+                                citations[first] = _RegionCitations(
+                                    rows, first + 1, stop, {ref, *voucher_columns, *secondary},
+                                    legacy_citations=legacy_citations,
+                                    number_columns=() if legacy_literal_numbers else secondary)
                             vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
                             # (status, (region index, reference column, reference literal)) for group decisions.
                             region = citations[first]
@@ -960,6 +979,32 @@ def _number_reading(text):
     if any(kind == "x" for kind, _ in runs):
         return (("x", " ".join(unlabelled.split())),)
     return runs
+
+
+_NOTE_NUMBER = re.compile(r"[a-z0-9]+(?:[-_./\s]+[a-z0-9]+)*")
+
+
+def _cited_numbers(text, sizes):
+    """Whole codes in a physical cell, never substrings or zero-stripped approximations."""
+    for match in _NOTE_NUMBER.finditer(unicodedata.normalize("NFKC", text).casefold()):
+        code = match[0]
+        words = code.split()
+        if len(words) == 1:
+            yield _number_reading(code)
+            continue
+        # Whitespace can separate words around a grouped number. Only
+        # consider whole words spanning a registered count of runs. The
+        # count selects windows, never proves equality.
+        starts = {}
+        runs = 0
+        for end, word in enumerate(words, 1):
+            # A leading No. consumes one run but is not part of the number.
+            starts[runs + int(bool(_NUMBER_PREFIX.match(word)))] = end - 1
+            runs += sum(_run_kind(run) != "x" for run in _NUMBER_RUNS.findall(word))
+            for size in sizes:
+                start = starts.get(runs - size)
+                if start is not None:
+                    yield _number_reading(" ".join(words[start:end]))
 
 
 def _merged(reading):
@@ -1711,7 +1756,9 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
         return None, status
     fids = {entry[0] for entry in competitors}
     equivalent = set()
-    if by_numbers and len(fids) > 1 and not legacy_citations:
+    # Even one target needs independent evidence for a respelled column.
+    # An identical literal can still be supported by the serial alone.
+    if by_numbers and not legacy_citations and (len(fids) > 1 or original[9][0].number_columns):
         target, equivalent = _separate_by_own_number(item, original, competitors, old)
         if target is not None:
             competitors = [entry for entry in competitors if entry[0] == target]
@@ -2431,7 +2478,8 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
-              legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False):
+              legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False,
+              legacy_literal_numbers=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2443,10 +2491,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_support``: retain the v13 multi-description gate for comparison.
     ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
     ``legacy_competition``: v14 checked narrow tables pairwise and rejected wide ties.
+    ``legacy_literal_numbers``: v15 searched notes literally and required literal equality for one target.
     """
     check_support = not (legacy_citations or legacy_support)
     index_secondary = check_support and not legacy_number_bypass
     check_competition = index_secondary and not legacy_competition
+    legacy_literal_numbers = legacy_literal_numbers or not check_competition
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
@@ -2613,7 +2663,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.source_readings(plan), unreadable=unreadable_here,
                             joined=joined_here, merged=plan_merged_columns(plan), require_complete=commit and archived,
-                            legacy_citations=legacy_citations, index_secondary=index_secondary)
+                            legacy_citations=legacy_citations, index_secondary=index_secondary,
+                            legacy_literal_numbers=legacy_literal_numbers)
     structure = table.table_structure_reading
     descriptions = structure.description_regions(plan)
     former_descriptions = set()
@@ -2639,7 +2690,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
                                       readings=readings, unreadable=unreadable_old[src], joined=joined_old[src],
                                       merged=source_merged_columns(case, src), legacy_citations=legacy_citations,
-                                      index_secondary=index_secondary)
+                                      index_secondary=index_secondary, legacy_literal_numbers=legacy_literal_numbers)
         # A missing member's receipt can identify a second number column,
         # never its value. Keep this veto local to the row's header region.
         for path, numbers in positions.items():
