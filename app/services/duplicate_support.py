@@ -159,12 +159,14 @@ def _affected_groups(case_id, source_ids):
     """Only collisions touched by a changed posting, in the current active set.
 
     On withdrawal its old link still locates the key but no longer attests
-    the observation. A duplicate upload alone does not add a rival.
+    the observation. A withdrawn duplicate may be the last readable
+    physical replay. A duplicate upload alone does not add a rival.
     """
     candidates = db.q_raw("""
         with changed as materialized (
-            select flow_id from flow_sources where case_id=? and disposition='imported'
-              and source_id in (select unnest(?::varchar[]))
+            select f.flow_id from flow_sources f join import_source_operations o using(case_id,source_id)
+            where f.case_id=? and (f.disposition='imported' or not o.active)
+              and f.source_id in (select unnest(?::varchar[]))
         ), keys as (
             select trade_no,trade_time,amount,currency from flows
             where case_id=? and coalesce(trade_no,'')<>'' and id in (select flow_id from changed)
@@ -219,8 +221,121 @@ _AFFECTED_CLAIMS = """
 """
 
 
-def _citation_claims(case_id, sources, *, affected=None):
-    """Only an imported row can be the root of a cross-member claim.
+def _copy_candidates(case_id, flow_ids, excluded=()):
+    """Locate replays of the physical row which wrote an observation.
+
+    At withdrawal the original link is still present. Once gone, use
+    the server's original row-to-flow locator. For older sessions without
+    that locator require the receipt to rule out ANY duplicate rows, and
+    match the original write transaction too (local flow time vs UTC).
+    Missing or ambiguous history cannot turn an excerpt into an original.
+    """
+    ids = sorted(set(flow_ids))
+    if not ids:
+        return []
+    # In the import transaction the build side is fixed. Stream the large
+    # record journals against just the requested links and member positions.
+    rows = db.q_raw("""
+        with links as materialized (
+            select f.* from flow_sources f join import_source_operations o using(case_id,source_id)
+            where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))
+              and (f.disposition='imported' or (o.active and f.disposition='duplicate'
+                   and f.source_id not in (select unnest(?::varchar[]))))
+        ), copies as materialized (
+            select f.case_id,f.source_id,f.flow_id,r.member_path,r.source_row,r.record_key,
+                   m.sha256,r.details_json
+            from import_records r join links f on r.case_id=f.case_id and r.source_id=f.source_id
+              and r.record_no=f.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where f.disposition='duplicate' and r.disposition='duplicate' and m.role='table'
+        ), positions as (
+            select c.*,m.source_id original_id,m.member_path original_path from copies c
+            join import_members m on m.case_id=c.case_id and m.sha256=c.sha256 and m.role='table'
+        )
+        select c.source_id,c.member_path,c.source_row,c.record_key,c.sha256,c.flow_id,c.details_json,
+               c.original_path,r.record_key original_key,r.details_json original_details,t.*
+        from import_records r join positions c on r.case_id=c.case_id and r.source_id=c.original_id
+          and r.member_path=c.original_path and r.source_row=c.source_row
+        join flows t on t.case_id=c.case_id and t.id=c.flow_id
+        join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
+        left join links f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        left join import_sessions u on u.case_id=s.case_id and u.import_id=s.source_id
+          and u.sha256=s.sha256 and u.size_bytes=s.size_bytes and u.stage='done'
+        where (f.flow_id=c.flow_id and f.disposition='imported' and r.disposition='imported')
+           or (not o.active and s.origin='upload' and r.disposition='removed' and r.reason_code='flow_deleted'
+               and json_extract_string(u.result_json,'$.source_id')=s.source_id
+               and json_extract_string(u.result_json,'$.batch_id')=cast(o.batch_id as varchar)
+               and case when json_exists(u.request_json,'$._withdrawn_imported_rows') then
+                  json_extract_string(u.request_json,'$._withdrawn_imported_rows."' || r.record_no || '"')
+                      =cast(c.flow_id as varchar)
+               else t.created_at=cast(timezone('UTC',s.imported_at) as timestamp)
+                  and json_extract_string(u.result_json,'$.rows_dup')='0'
+                  and try_cast(json_extract_string(u.result_json,'$.ok') as bigint)>0 end)
+        order by c.source_id,c.member_path""", [case_id, ids, sorted(excluded)])
+    candidates = []
+    for row in rows:
+        number, sha = row["source_row"], row["sha256"]
+        if (row["record_key"] != overlap.table.record_key(row["member_path"], sha, number)
+                or row["original_key"] != overlap.table.record_key(row["original_path"], sha, number)):
+            continue
+        details = json.loads(row["details_json"])
+        original = json.loads(row["original_details"])
+        if any(not details.get(k) or details[k] != original.get(k) for k in (
+                "flow_sha256", "source_ledger_evidence", "source_field_evidence", "trade_no_basis")):
+            continue
+        scope, prior = details.get("occurrence_scope"), original.get("occurrence_scope")
+        if overlap._declared(scope) and overlap._declared(prior) and scope != prior:
+            continue
+        ledger = json.loads(details["source_ledger_evidence"])
+        digest = details["flow_sha256"]
+        if (ledger["kind"] != "financial" or not overlap.stated_trade_no(row)
+                or not overlap._same_facts(ledger["row"], row)
+                or overlap.table.flow_digest(row) != digest):
+            continue
+        refs = [f for f in json.loads(details["source_field_evidence"])
+                if f.get("field") == "trade_no" and f.get("role") == "source_transaction_id"]
+        if len(refs) == 1:
+            candidates.append(dict(source_id=row["source_id"], member_path=row["member_path"],
+                                   source_row=number, flow_id=row["flow_id"], trade_no=row["trade_no"],
+                                   sha256=sha, scope=scope, digest=digest,
+                                   header=ledger["header_scope"], reference=refs[0]))
+    return candidates
+
+
+def _position(row):
+    return row["source_id"], row["member_path"], row["source_row"]
+
+
+def _evidence(proof, row):
+    sid, member, number = _position(row)
+    return proof.get(sid, {}).get((member, number))
+
+
+def _verified_copy(row, originals):
+    original = _evidence(originals, row)
+    ref = row["reference"]
+    # The full region is deliberately retained even when it cites this
+    # number. A copy then proves the observation AND carries the veto.
+    return (original and original[2] and original[0] == row["header"] and original[3]
+            and original[7] + 1 == ref["column_index"] and original[3] == (ref["column"], ref["raw"])
+            and ref["raw"].strip(" \t") == row["trade_no"])
+
+
+def direct_copies(case_id, flow_ids, *, excluded=(), originals=None):
+    """Active duplicate positions that can independently stand for a posting.
+
+    Optional originals must be this same comparison's registered _original_rows
+    reads, keyed by source and (member, physical row). Never infer a missing read.
+    """
+    rows = _copy_candidates(case_id, flow_ids, excluded)
+    if originals is None:
+        originals = _read_originals(case_id, rows)
+    return {(*_position(r), r["flow_id"]) for r in rows if _verified_copy(r, originals)}
+
+
+def _citation_claims(case_id, sources, *, affected=None, pending=None, proof=None):
+    """Find each claim and the active evidence for its original and rivals.
 
     Both ordinary tables and archive members could join without SUPPORT_NOTE.
     A re-upload of an excerpt must prove the link to the actual posting too.
@@ -258,22 +373,54 @@ def _citation_claims(case_id, sources, *, affected=None):
     for row in links:
         if row["disposition"] == "imported":
             origins[row["flow_id"]].append(row)
+    targets = []
+    needed = set()
     for row in links:
-        owners = origins[row["flow_id"]]
-        if row["disposition"] == "imported" or not owners:
-            continue
-        # Within-member reprints keep their own proof. Another member of
-        # this upload needs the same region checks as a separate upload,
-        # unless it replays the very same physical row of the same bytes.
-        if any((o["source_id"], o["member_path"]) == (row["source_id"], row["member_path"]) or
-               (o["sha256"], o["source_row"]) == (row["sha256"], row["source_row"]) for o in owners):
+        fid = row["flow_id"]
+        if row["disposition"] == "imported":
             continue
         if not row["independent"] and (not overlap.pending_kind(row["parser_version"])
                 or not overlap.stated_trade_no(row) or row["verified"]
                 or row["basis"] in ("none", "legacy_voucher_fallback")):
             continue
-        # A duplicate is never a competing posting's original. If no
-        # independent root remains, we cannot exclude that posting.
+        # Same-member reprints and physical replays are not cross-member claims.
+        if any((o["source_id"], o["member_path"]) == (row["source_id"], row["member_path"]) or
+               (o["sha256"], o["source_row"]) == (row["sha256"], row["source_row"]) for o in origins[fid]):
+            continue
+        targets.append(row)
+        needed.add(fid)
+        needed.update(competition.get(fid, ()))
+
+    if proof is None:
+        proof = {}
+    selected = targets + [r for fid in needed for r in origins[fid]]
+    proof.update(_read_originals(case_id, selected, pending=pending))
+    # Try another active registration only when the first is absent or
+    # unreadable. Multiple copies are alternatives, never extra competitors.
+    missing = {fid for fid in needed if not any(
+        overlap.citation_status(_evidence(proof, r)) != "original_unreadable" for r in origins[fid])}
+    copies = _copy_candidates(case_id, missing)
+    if copies:
+        attempted = {_position(r) for r in selected}
+        extra = [r for r in copies if _position(r) not in attempted]
+        for sid, records in _read_originals(case_id, extra, pending=pending).items():
+            proof.setdefault(sid, {}).update(records)
+    # Preserve the original physical replay even if its file is offline.
+    # Only a successful current read can support OTHER rows, however.
+    direct = set()
+    for r in copies:
+        direct.add(_position(r))
+        fid = r["flow_id"]
+        if fid in missing and _verified_copy(r, proof):
+            origins[fid] = [r]
+            missing.remove(fid)
+
+    for row in targets:
+        if _position(row) in direct:
+            continue
+        owners = origins[row["flow_id"]]
+        if not owners and row["flow_id"] not in competition:
+            continue
         rivals = []
         for fid in competition.get(row["flow_id"], ()):
             if fid == row["flow_id"]:
@@ -310,17 +457,14 @@ def _pending_original(case_id, source_ids, session, receipt):
     return saved[0], receipt
 
 
-def _citation_originals(case_id, claims, *, pending=None):
+def _read_originals(case_id, rows, *, pending=None):
     from . import imports
 
     members, wanted = defaultdict(dict), defaultdict(lambda: defaultdict(set))
-    for row, owners in claims:
-        for r in (row, *owners, *row["rivals"]):
-            if r is None:
-                continue
-            sid, member = r["source_id"], r["member_path"]
-            members[sid][member] = r["sha256"]
-            wanted[sid][member].add(r["source_row"])
+    for r in rows:
+        sid, member = r["source_id"], r["member_path"]
+        members[sid][member] = r["sha256"]
+        wanted[sid][member].add(r["source_row"])
     proof = {}
     for sid, positions in wanted.items():
         if pending and sid == pending[0]["import_id"]:
@@ -388,8 +532,8 @@ def _competition_failure(row, owners, evidence, registered):
 
 def _cited_support(case_id, sources, *, affected=None, pending=None):
     """Apply the live two-sided citation and whole-region tests to historical links."""
-    claims = list(_citation_claims(case_id, sources, affected=affected))
-    proof = _citation_originals(case_id, claims, pending=pending)
+    proof = {}
+    claims = list(_citation_claims(case_id, sources, affected=affected, pending=pending, proof=proof))
 
     # Only load the posting itself for differing digests. An offset clock
     # may legitimately use T in one export and a space in the other.
@@ -399,7 +543,7 @@ def _cited_support(case_id, sources, *, affected=None, pending=None):
         [case_id, sorted(differing)])} if differing else {}
 
     def evidence(r):
-        return proof.get(r["source_id"], {}).get((r["member_path"], r["source_row"]))
+        return _evidence(proof, r)
 
     # Preserve the pre-v12 vector exclusions checked by _unproved. In a
     # verified archive a registered number can still rule out a different
@@ -418,7 +562,7 @@ def _cited_support(case_id, sources, *, affected=None, pending=None):
             continue
         originals = [own, *(evidence(o) for o in owners)]
         states = {overlap.citation_status(original) for original in originals}
-        unread = "original_unreadable" in states
+        unread = not owners or "original_unreadable" in states
         if not row["independent"] and not unread and not any(original[3] for original in originals):
             # No primary transaction reference was used (e.g. a voucher alone).
             continue
@@ -429,7 +573,7 @@ def _cited_support(case_id, sources, *, affected=None, pending=None):
         # The region object belongs to one source, member and physical header.
         # Counts alone cannot detect two links swapped within the same group.
         fid = row["flow_id"]
-        valid = states <= {"exclusive", "column_repeat"} and all(
+        valid = bool(owners) and states <= {"exclusive", "column_repeat"} and all(
             row["digest"] == o["digest"] or import_validation.duplicate_digest_matches(row["digest"], postings[fid])
             for o in owners)
         if valid and row["rivals"]:
