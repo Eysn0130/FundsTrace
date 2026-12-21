@@ -1,4 +1,4 @@
-"""Retire unsupported duplicate links made under earlier number proofs.
+"""Retire unsupported duplicate links after a reading or competition changes.
 
 flow_sources is the current support relation. Retiring a claim cannot
 reassign it or add a posting. Only a normal replacement (including P5)
@@ -55,6 +55,10 @@ def _claim_args(case_id, sources):
     return [case_id, ids, case_id, ids, overlap.UNREADABLE_REASON]
 
 
+def _posting_facts(row):
+    return importer._posting_key(row), row["self_account"] or "", row["self_name"] or ""
+
+
 def _groups(case_id, sources):
     """Narrow to real serial collisions before fetching any source records."""
     candidates = db.q_raw(f"""
@@ -68,7 +72,7 @@ def _groups(case_id, sources):
     groups = defaultdict(list)
     for row in candidates:
         if overlap.stated_trade_no(row):
-            groups[importer._posting_key(row), row["self_account"] or "", row["self_name"] or ""].append(row["id"])
+            groups[_posting_facts(row)].append(row["id"])
     return [ids for ids in groups.values() if len(ids) > 1]
 
 
@@ -150,7 +154,71 @@ def _retirement_reason(row, fid, ids, origins):
     return None
 
 
-def _citation_claims(case_id, sources):
+def _affected_groups(case_id, source_ids):
+    """Only collisions touched by a changed posting, in the current active set.
+
+    On withdrawal its old link still locates the key but no longer attests
+    the observation. A duplicate upload alone does not add a rival.
+    """
+    candidates = db.q_raw("""
+        with changed as materialized (
+            select flow_id from flow_sources where case_id=? and disposition='imported'
+              and source_id in (select unnest(?::varchar[]))
+        ), keys as (
+            select trade_no,trade_time,amount,currency from flows
+            where case_id=? and coalesce(trade_no,'')<>'' and id in (select flow_id from changed)
+            intersect
+            select trade_no,trade_time,amount,currency from flows
+            where case_id=? and id in (
+                select f.flow_id from flow_sources f join import_source_operations o using(case_id,source_id)
+                where f.case_id=? and o.active and f.disposition='duplicate')
+        ), peers as materialized (
+            select f.* from flows f semi join keys using(trade_no,trade_time,amount,currency)
+            where f.case_id=?
+            qualify count(*) over (partition by trade_no,trade_time,amount,currency)>1
+        ), live as (
+            select f.flow_id,bool_or(f.disposition='duplicate') has_claim
+            from flow_sources f join import_source_operations o using(case_id,source_id)
+            where f.case_id=? and o.active and f.flow_id in (select id from peers)
+            group by f.flow_id
+        )
+        select p.*,p.id in (select flow_id from changed) touched,l.has_claim
+        from peers p left join live l on p.id=l.flow_id""",
+        [case_id, sorted(source_ids), case_id, case_id, case_id, case_id, case_id])
+    groups = defaultdict(list)
+    for row in candidates:
+        if overlap.stated_trade_no(row):
+            groups[_posting_facts(row)].append(row)
+    competition = {}
+    for group in groups.values():
+        if not any(r["touched"] for r in group) or not any(r["has_claim"] for r in group):
+            continue
+        active = [r["id"] for r in group if r["has_claim"] is not None]
+        if len(active) > 1:
+            competition.update(dict.fromkeys(active, active))
+    return competition
+
+
+# A repeated serial must still be checked as a whole in its physical
+# region. Include sibling rows, but not every claim of a large archive.
+_AFFECTED_CLAIMS = """
+    with touched as materialized (
+        select distinct f.case_id,f.source_id,r.member_path,t.trade_no
+        from flow_sources f join import_source_operations o using(case_id,source_id)
+        join flows t on t.case_id=f.case_id and t.id=f.flow_id
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        where f.case_id=? and o.active and f.disposition='duplicate'
+          and f.flow_id in (select unnest(?::bigint[]))
+    )
+    select f.case_id,f.flow_id,f.source_id,f.source_row record_no,f.disposition
+    from touched x join flow_sources f using(case_id,source_id)
+    join flows t on t.case_id=f.case_id and t.id=f.flow_id and t.trade_no=x.trade_no
+    join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+    where f.disposition='duplicate' and r.member_path=x.member_path
+"""
+
+
+def _citation_claims(case_id, sources, *, affected=None):
     """Only an imported row can be the root of a cross-member claim.
 
     Both ordinary tables and archive members could join without SUPPORT_NOTE.
@@ -158,8 +226,13 @@ def _citation_claims(case_id, sources):
     Include previously unreadable claims only to clarify their pending reason
     when the originals return, never to reinstate a link.
     """
-    competition = {fid: group for group in _groups(case_id, sources) for fid in group}
-    links = db.q_raw(f"""with claims as materialized ({_CLAIMS}), selected as (
+    if affected is None:
+        competition = {fid: group for group in _groups(case_id, sources) for fid in group}
+        query, args = _CLAIMS, _claim_args(case_id, sources)
+    else:
+        competition = affected
+        query, args = _AFFECTED_CLAIMS, [case_id, sorted(affected)]
+    links = db.q_raw(f"""with claims as materialized ({query}), selected as (
         select * from claims
         union all
         select case_id,flow_id,source_id,source_row,disposition from flow_sources
@@ -179,7 +252,7 @@ def _citation_claims(case_id, sources):
     join import_source_operations o using(case_id,source_id)
     join flows t on t.case_id=f.case_id and t.id=f.flow_id
     left join retired_duplicate_support h on h.case_id=f.case_id and h.source_id=f.source_id and h.record_no=f.record_no
-    where o.active""", [*_claim_args(case_id, sources), case_id, sorted(competition), overlap.SUPPORT_NOTE])
+    where o.active""", [*args, case_id, sorted(competition), overlap.SUPPORT_NOTE])
     origins = defaultdict(list)
     for row in links:
         if row["disposition"] == "imported":
@@ -213,7 +286,30 @@ def _citation_claims(case_id, sources):
         yield row, owners
 
 
-def _citation_originals(case_id, claims):
+def _pending_original(case_id, source_ids, session, receipt):
+    """Bind this writer's not-yet-saved receipt to the single active registration."""
+    from . import imports
+
+    sid = session.get("import_id")
+    # The parser's session may predate the importing transition. Only the
+    # writer's database row below determines the current stage.
+    if (sid not in source_ids or receipt.get("source_id") != sid
+            or str(session.get("case_id")) != str(case_id) or session.get("owner_token") != imports.OWNER_TOKEN):
+        raise import_validation.IntegrityError("Mismatched posting proof session")
+    saved = db.q_raw("""select u.*,s.parser_version from import_sessions u
+        join import_sources s on u.case_id=s.case_id and u.import_id=s.source_id
+            and u.sha256=s.sha256 and u.size_bytes=s.size_bytes
+        join import_source_operations o on o.case_id=s.case_id and o.source_id=s.source_id
+        where u.case_id=? and u.import_id=? and u.stage='importing' and u.result_json is null
+          and u.source_state='retained' and u.owner_token=? and u.sha256=? and u.size_bytes=?
+          and o.active and o.batch_id=?""",
+        [case_id, sid, imports.OWNER_TOKEN, session.get("sha256"), session.get("size_bytes"), receipt.get("batch_id")])
+    if len(saved) != 1:
+        raise import_validation.IntegrityError("Posting proof registration changed")
+    return saved[0], receipt
+
+
+def _citation_originals(case_id, claims, *, pending=None):
     from . import imports
 
     members, wanted = defaultdict(dict), defaultdict(lambda: defaultdict(set))
@@ -226,17 +322,24 @@ def _citation_originals(case_id, claims):
             wanted[sid][member].add(r["source_row"])
     proof = {}
     for sid, positions in wanted.items():
-        saved = db.q_raw("""select u.*,s.parser_version from import_sessions u join import_sources s
-            on u.case_id=s.case_id and u.import_id=s.source_id and u.sha256=s.sha256 and u.size_bytes=s.size_bytes
-            where u.case_id=? and u.import_id=? and u.stage='done' and u.source_state='retained'""",
-            [case_id, sid])
-        if not saved:
-            continue
-        session = saved[0]
-        docs = (json.loads(session["result_json"] or "{}").get("table_summary") or {}).get("documents", ())
+        if pending and sid == pending[0]["import_id"]:
+            session, receipt = pending
+        else:
+            saved = db.q_raw("""select u.*,s.parser_version from import_sessions u join import_sources s
+                on u.case_id=s.case_id and u.import_id=s.source_id and u.sha256=s.sha256 and u.size_bytes=s.size_bytes
+                where u.case_id=? and u.import_id=? and u.stage='done' and u.source_state='retained'""",
+                [case_id, sid])
+            if not saved:
+                continue
+            session = saved[0]
+            receipt = json.loads(session["result_json"] or "{}")
+        docs = (receipt.get("table_summary") or {}).get("documents", ())
         proof[sid] = overlap._original_rows(
             session, members[sid], {d["member_path"]: d for d in docs}, positions, session["parser_version"],
             imports._source, exclusivity=True, index_secondary=True, merged=overlap.source_merged_columns(case_id, sid))
+        if pending and sid == pending[0]["import_id"] and any(
+                (member, n) not in proof[sid] for member, rows in positions.items() for n in rows):
+            raise import_validation.IntegrityError("Incomplete current posting proof")
     return proof
 
 
@@ -282,10 +385,10 @@ def _competition_failure(row, owners, evidence, registered):
     return overlap.UNREADABLE_REASON if missing else None
 
 
-def _cited_support(case_id, sources):
+def _cited_support(case_id, sources, *, affected=None, pending=None):
     """Apply the live two-sided citation and whole-region tests to historical links."""
-    claims = list(_citation_claims(case_id, sources))
-    proof = _citation_originals(case_id, claims)
+    claims = list(_citation_claims(case_id, sources, affected=affected))
+    proof = _citation_originals(case_id, claims, pending=pending)
 
     # Only load the posting itself for differing digests. An offset clock
     # may legitimately use T in one export and a space in the other.
@@ -300,15 +403,18 @@ def _cited_support(case_id, sources):
     # Preserve the pre-v12 vector exclusions checked by _unproved. In a
     # verified archive a registered number can still rule out a different
     # member that no longer decodes. It cannot attest the match itself.
+    legacy = {sid for sid, version in sources.items() if version < 12}
     registered = overlap._stored_numbers(case_id, (
         (other["source_id"], other["member_path"], other["source_row"])
-        for row, owners in claims if sources[row["source_id"]] < 12
+        for row, owners in claims if row["source_id"] in legacy
         for other in row["rivals"] if other and not evidence(other)
         and any(o["source_id"] == other["source_id"] and evidence(o) for o in owners)))
 
     groups = defaultdict(list)
     for row, owners in claims:
         own = evidence(row)
+        if affected is not None and not row["rivals"] and (not own or not own[9]):
+            continue
         originals = [own, *(evidence(o) for o in owners)]
         states = {overlap.citation_status(original) for original in originals}
         unread = "original_unreadable" in states
@@ -326,7 +432,7 @@ def _cited_support(case_id, sources):
             row["digest"] == o["digest"] or import_validation.duplicate_digest_matches(row["digest"], postings[fid])
             for o in owners)
         if valid and row["rivals"]:
-            earlier = registered if sources[row["source_id"]] < 12 else {}
+            earlier = registered if row["source_id"] in legacy else {}
             reason = _competition_failure(row, owners, evidence, earlier)
             unread = reason == overlap.UNREADABLE_REASON
             valid = reason is None
@@ -336,6 +442,8 @@ def _cited_support(case_id, sources):
         groups[own[9]].append((row, member, valid, unread))
 
     for key, group in groups.items():
+        if affected is not None and not any(row["rivals"] for row, *_ in group):
+            continue
         # A missing counterpart suspends the dependent group, not just the
         # one row we could not read. A retired link cannot complete a group.
         missing = any(unread for _, _, _, unread in group)
@@ -369,14 +477,45 @@ def retire(case_id, sources=None):
             groups[reason].append((row["source_id"], row["record_no"]))
         for code, rows in groups.items():
             _retire_rows(case_id, code, rows)
+    changed = _retire_cited(case_id, _cited_support(case_id, sources))
+    return bool(groups or changed)
+
+
+def _retire_cited(case_id, failures):
     cited = defaultdict(list)
-    for row, code in _cited_support(case_id, sources):
+    for row, code in failures:
         cited[code].append((row["source_id"], row["record_no"]))
     for code, rows in cited.items():
         _retire_rows(case_id, code, rows, reason=(
             "核对旧重复关联时未能读全原件，原关联已停用。请补齐原件后重新预览核对。" if code == overlap.UNREADABLE_REASON else
             "交易编号在原表区另有引用，或两份原件中的同号行不能逐笔对应。原重复关联已停用，请核对两份原件。"))
-    return bool(groups or cited)
+    return {sid for rows in cited.values() for sid, _ in rows}
+
+
+def recheck_affected(case_id, source_ids, *, session=None, receipt=None):
+    """Return only sources whose current support was retired by this write.
+
+    Call after activation with the writer's session and receipt, or after
+    deactivation while the withdrawing links still identify the old keys.
+    The caller publishes derived changes once, in the same transaction.
+    """
+    source_ids = {source_ids} if isinstance(source_ids, str) else set(source_ids)
+    if (session is None) != (receipt is None):
+        raise import_validation.IntegrityError("Incomplete posting proof session")
+    if not source_ids:
+        return set()
+    if not getattr(db._transaction_state, "depth", 0):
+        raise RuntimeError("Rechecking changed support requires the caller's write transaction")
+    affected = _affected_groups(case_id, source_ids)
+    if not affected:
+        return set()
+    if session is None and db.q_raw("""select 1 from import_sessions u join import_source_operations o
+            on u.case_id=o.case_id and u.import_id=o.source_id
+            where u.case_id=? and u.import_id in (select unnest(?::varchar[]))
+              and o.active and u.stage='importing' limit 1""", [case_id, sorted(source_ids)]):
+        raise import_validation.IntegrityError("Current posting proof receipt missing")
+    pending = _pending_original(case_id, source_ids, session, receipt) if session is not None else None
+    return _retire_cited(case_id, _cited_support(case_id, {}, affected=affected, pending=pending))
 
 
 def _retire_rows(case_id, code, rows, *, reason=None):
