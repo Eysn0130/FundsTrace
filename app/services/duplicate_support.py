@@ -37,18 +37,33 @@ def _old_sources(case_id=None):
     return sources
 
 
+_CLAIMS = """
+    select case_id,flow_id,source_id,source_row record_no,disposition
+    from flow_sources where case_id=? and disposition='duplicate'
+      and source_id in (select unnest(?::varchar[]))
+    union all
+    select h.case_id,h.flow_id,h.source_id,h.record_no,r.disposition
+    from retired_duplicate_support h join import_records r using(case_id,source_id,record_no)
+    where h.case_id=? and h.source_id in (select unnest(?::varchar[]))
+      and r.disposition='unresolved' and r.reason_code=?
+"""
+
+
+def _claim_args(case_id, sources):
+    ids = sorted(sources)
+    return [case_id, ids, case_id, ids, overlap.UNREADABLE_REASON]
+
+
 def _groups(case_id, sources):
     """Narrow to real serial collisions before fetching any source records."""
-    candidates = db.q_raw("""
+    candidates = db.q_raw(f"""
         with targets as materialized (
             select distinct trade_no, trade_time, amount, currency from flows
-            where case_id=? and coalesce(trade_no,'')<>'' and id in (
-                select flow_id from flow_sources where case_id=? and disposition='duplicate'
-                and source_id in (select unnest(?::varchar[]))))
+            where case_id=? and coalesce(trade_no,'')<>'' and id in (select flow_id from ({_CLAIMS})))
         select f.* from flows f semi join targets using(trade_no,trade_time,amount,currency)
         where f.case_id=?
         qualify count(*) over (partition by trade_no,trade_time,amount,currency)>1""",
-        [case_id, case_id, sorted(sources), case_id])
+        [case_id, *_claim_args(case_id, sources), case_id])
     groups = defaultdict(list)
     for row in candidates:
         if overlap.stated_trade_no(row):
@@ -142,24 +157,18 @@ def _citation_claims(case_id, sources):
     Include previously unreadable claims only to clarify their pending reason
     when the originals return, never to reinstate a link.
     """
-    links = db.q_raw(f"""with claims as materialized (
-        select case_id,flow_id,source_id,source_row record_no,disposition
-        from flow_sources where case_id=? and disposition='duplicate'
-          and source_id in (select unnest(?::varchar[]))
-        union all
-        select h.case_id,h.flow_id,h.source_id,h.record_no,r.disposition
-        from retired_duplicate_support h join import_records r using(case_id,source_id,record_no)
-        where h.case_id=? and h.source_id in (select unnest(?::varchar[]))
-          and r.disposition='unresolved' and r.reason_code=?
-    ), selected as (
+    competition = {fid: group for group in _groups(case_id, sources) for fid in group}
+    links = db.q_raw(f"""with claims as materialized ({_CLAIMS}), selected as (
         select * from claims
         union all
         select case_id,flow_id,source_id,source_row,disposition from flow_sources
-        where case_id=? and disposition='imported' and flow_id in (select flow_id from claims)
+        where case_id=? and disposition='imported' and flow_id in (
+            select flow_id from claims union all select unnest(?::bigint[]))
     )
     select f.source_id,r.record_no,r.member_path,r.source_row,m.sha256,f.flow_id,f.disposition,
            s.parser_version,t.trade_no,
            json_exists(r.details_json,'$.{overlap.table.VERIFIED_REFERENCE_OCCURRENCE}') verified,
+           json_extract_string(r.details_json,'$.occurrence_scope') as scope,
            json_extract_string(r.details_json,'$.trade_no_basis') as basis,
            json_extract_string(coalesce(h.details_json,r.details_json),'$.flow_sha256') as digest,
            contains(json_extract_string(coalesce(h.details_json,r.details_json),'$.reason'), ?) as independent
@@ -169,8 +178,7 @@ def _citation_claims(case_id, sources):
     join import_source_operations o using(case_id,source_id)
     join flows t on t.case_id=f.case_id and t.id=f.flow_id
     left join retired_duplicate_support h on h.case_id=f.case_id and h.source_id=f.source_id and h.record_no=f.record_no
-    where o.active""", [case_id, sorted(sources), case_id, sorted(sources), overlap.UNREADABLE_REASON,
-                         case_id, overlap.SUPPORT_NOTE])
+    where o.active""", [*_claim_args(case_id, sources), case_id, sorted(competition), overlap.SUPPORT_NOTE])
     origins = defaultdict(list)
     for row in links:
         if row["disposition"] == "imported":
@@ -189,6 +197,18 @@ def _citation_claims(case_id, sources):
                 or not overlap.stated_trade_no(row) or row["verified"]
                 or row["basis"] in ("none", "legacy_voucher_fallback")):
             continue
+        # A duplicate is never a competing posting's original. If no
+        # independent root remains, we cannot exclude that posting.
+        rivals = []
+        for fid in competition.get(row["flow_id"], ()):
+            if fid == row["flow_id"]:
+                continue
+            for other in origins[fid] or [None]:
+                if (other and overlap._declared(row["scope"]) and overlap._declared(other["scope"])
+                        and row["scope"] != other["scope"]):
+                    continue
+                rivals.append(other)
+        row["rivals"] = rivals
         yield row, owners
 
 
@@ -197,7 +217,9 @@ def _citation_originals(case_id, claims):
 
     members, wanted = defaultdict(dict), defaultdict(lambda: defaultdict(set))
     for row, owners in claims:
-        for r in (row, *owners):
+        for r in (row, *owners, *row["rivals"]):
+            if r is None:
+                continue
             sid, member = r["source_id"], r["member_path"]
             members[sid][member] = r["sha256"]
             wanted[sid][member].add(r["source_row"])
@@ -217,6 +239,48 @@ def _citation_originals(case_id, claims):
     return proof
 
 
+def _competition_failure(row, owners, evidence, registered):
+    """The excerpt must match the original and rule out every fact-equal rival."""
+    serial = overlap._number_reading(row["trade_no"])
+
+    def independent(r):
+        eligible = overlap._independent_numbers(evidence(r), r["source_row"], r["trade_no"])
+        return {(name, value) for name, value in eligible if overlap._reading_relation(serial, value) == "distinct"}
+
+    def vector(r):
+        cells, _ = overlap._named_cells(evidence(r), frozenset())
+        return overlap._issued_numbers(cells)
+
+    numbers = vector(row)
+    shared = independent(row)
+    for owner in owners:
+        if overlap.vector_relation(numbers, vector(owner)) != "same":
+            return "conflicting_field"
+        shared &= independent(owner)
+    if not shared:
+        return "conflicting_field"
+
+    # Only a field that actually proves the old match can exclude a rival.
+    # A different spelling or a possible match is not an exclusion.
+    missing = False
+    for other in row["rivals"]:
+        if other is None:
+            missing = True
+            continue
+        if overlap.citation_status(evidence(other)) == "original_unreadable":
+            saved = registered.get((other["source_id"], other["member_path"], other["source_row"]))
+            if not saved:
+                missing = True
+                continue
+            alternatives = overlap.own_readings(saved[1])
+        else:
+            alternatives = dict(independent(other))
+        if not any(name in alternatives and overlap._reading_relation(value, alternatives[name]) == "distinct"
+                   for name, value in shared):
+            return "conflicting_field"
+    return overlap.UNREADABLE_REASON if missing else None
+
+
 def _cited_support(case_id, sources):
     """Apply the live two-sided citation and whole-region tests to historical links."""
     claims = list(_citation_claims(case_id, sources))
@@ -231,6 +295,15 @@ def _cited_support(case_id, sources):
 
     def evidence(r):
         return proof.get(r["source_id"], {}).get((r["member_path"], r["source_row"]))
+
+    # Preserve the pre-v12 vector exclusions checked by _unproved. In a
+    # verified archive a registered number can still rule out a different
+    # member that no longer decodes. It cannot attest the match itself.
+    registered = overlap._stored_numbers(case_id, (
+        (other["source_id"], other["member_path"], other["source_row"])
+        for row, owners in claims if sources[row["source_id"]] < 12
+        for other in row["rivals"] if other and not evidence(other)
+        and any(o["source_id"] == other["source_id"] and evidence(o) for o in owners)))
 
     groups = defaultdict(list)
     for row, owners in claims:
@@ -251,6 +324,11 @@ def _cited_support(case_id, sources):
         valid = states <= {"exclusive", "column_repeat"} and all(
             row["digest"] == o["digest"] or import_validation.duplicate_digest_matches(row["digest"], postings[fid])
             for o in owners)
+        if valid and row["rivals"]:
+            earlier = registered if sources[row["source_id"]] < 12 else {}
+            reason = _competition_failure(row, owners, evidence, earlier)
+            unread = reason == overlap.UNREADABLE_REASON
+            valid = reason is None
         competitors = [(fid, None, o["source_id"], o["member_path"], o["sha256"], o["source_row"], None)
                        for o in owners]
         member = (row["record_no"], fid, row["source_row"], competitors)
