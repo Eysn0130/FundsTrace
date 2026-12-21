@@ -473,6 +473,7 @@ def test_private_direction_memory_cannot_displace_an_open_column(client, make_ca
 
 @pytest.mark.parametrize("tool,target", [
     ("column_cell", {"column": 3, "row": 6}),
+    ("column_cell", {"column": 3, "row": 5}),
     ("column_profile", {"column": 3}),
     ("column_samples", {"column": 42}),
 ])
@@ -487,6 +488,14 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
     started, resume = threading.Event(), threading.Event()
 
     class Inspector(Answers):
+        def single_choice(self, tag, material, question, options):
+            if target.get("row") != 5:
+                return super().single_choice(tag, material, question, options)
+            from app.services.desktop_model_trial import Choice
+            assert question.startswith("第3列") and "待判 R1C3表头=null" in material
+            assert "self_account" not in options and DIRECTION in options["direction"]
+            return Choice(*self.firsts[tag])
+
         def review_counterparty(self, prompt, offers, read, fresh, binding, **kwargs):
             if not kwargs.get("tools"):
                 return {"choice": "direction"}
@@ -513,7 +522,14 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
             "2026-01-01 10:02:00,2.00,D,SYN-A,SYN-Y\n"
             "2026-01-01 10:03:00,3.00,J,SYN-A,SYN-Z\n"
             "2026-01-01 10:04:00,4.00, 000X ,SYN-A,SYN-T\n")
-    view = preview(client, case, _wide() if tool == "column_samples" else data.encode())
+    if target.get("row") == 5:
+        formula = '=IF(B5=4,"出","入")'
+        rows = [["交易时间", "交易金额", None, "账号", "对方名称"]]
+        rows.extend([f"2026-01-01 10:0{i}:00", i, value, "SYN-A", "SYN-X"]
+                    for i, value in enumerate(("J", "D", "J", formula), 1))
+        view = preview(client, case, _workbook(rows, {"C5": ("str", "出")}), "synthetic.xlsx")
+    else:
+        view = preview(client, case, _wide() if tool == "column_samples" else data.encode())
     try:
         assert started.wait(10)
         job = complete(client, case, view, ready=True)
@@ -525,12 +541,17 @@ def test_pending_investigation_can_finish_after_rule_commit(client, make_case, r
     assert len(provider.turns) == 2
     [reply] = [m for m in provider.turns[1]["messages"] if m["role"] == "tool"]
     assert "SYN-" not in repr(provider.turns)
-    if tool == "column_cell":
+    if target.get("row") == 5:
+        assert reply["content"] == '参照 R1C3表头=null 样值 R5C3=' + json.dumps(formula, ensure_ascii=False)
+    elif tool == "column_cell":
         assert reply["content"] == '参照 R1C3表头="标记" 样值 R6C3=" 000X "'
     if tool == "column_samples":
         assert 'R1C42表头=" 原参照 "' in reply["content"] and 'R4C42=" 0003-' in reply["content"]
     [receipt] = provider.official_review_receipt["tool_calls"]
     assert receipt["mcp_method"] == "tools/call"
+    if target.get("row") == 5:
+        assert [place[1:] for place in receipt["summary"]["cited"]] == [[1, 3], [5, 3]]
+        assert receipt["summary"]["original_cells"] == 1
     assert not db.q_raw("select 1 from import_column_decisions where case_id=?", [case])
 
     # The retained original is not a new grant. Both the retired loan

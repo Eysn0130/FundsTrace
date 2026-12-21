@@ -932,8 +932,10 @@
     // until the server confirms settlement or the binding changes.
     const watchUntil = Date.now() + 4 * 60 * 60 * 1000;
     const live = () => inflightTraceReviews.has(revoke) && isCurrentCase(context);
+    const observe = () => ({ stopOnDenial: true, signal: window.AbortSignal?.timeout?.(30000) });
     try {
-      const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body) });
+      const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body), ...observe() });
+      if (!live()) return;
       if (!checks.length) { inflightTraceReviews.delete(revoke); return; }
       const positions = new Set(checks.map(item => item.position));
       // Only the host owns the investigation deadline. A slow, still
@@ -944,9 +946,7 @@
         if (!live()) return;
         let status;
         try {
-          status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, {
-            signal: window.AbortSignal?.timeout?.(30000),
-          });
+          status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, observe());
           failures = 0;
         } catch (error) {
           if (!live()) return;

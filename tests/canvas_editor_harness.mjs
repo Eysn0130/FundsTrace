@@ -2516,3 +2516,32 @@ for (const end of ['settled', 'switched', 'offline', 'revoked']) test('pending r
   }
   assert.equal(timers.length, 0);
 });
+
+for (const method of ['POST', 'GET']) test('known denial revokes a review before its body completes on ' + method, async () => {
+  const f = editor(), requests = [], tickets = [{ anchor_id: '2', ticket: 'e'.repeat(64) }];
+  let bodyReads = 0;
+  const deny = () => ({ ok: false, status: method === 'POST' ? 401 : 403,
+    text() { bodyReads++; return new Promise(() => {}); } });
+  f.intercept((path, options) => {
+    if (path === '/api/track/bulk') {
+      f.tracked.set('1:0', [1, 2]);
+      return response({ ok: true, anchors: 1, tracked: 2, tracked_ids: [1, 2], trace_reviews: tickets });
+    }
+    if (path === '/api/track/review') {
+      requests.push(options.method);
+      assert.deepEqual(JSON.parse(options.body).trace_reviews, tickets);
+      if (options.method === 'DELETE') return response({ ok: true });
+      if (method === 'POST') return deny();
+      return response({ checks: [{ domain: 'trace', position: 'step:0:2:target' }] });
+    }
+    if (path === '/api/v1/cases/1/decisions/status') {
+      requests.push('GET');
+      return deny();
+    }
+    return null;
+  });
+  assert(await f.env.window.FundsCanvasEditor.traceAnchors(['2']));
+  for (let n = 0; n < 20 && !requests.includes('DELETE'); n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(bodyReads, 0);
+  assert.deepEqual(requests, method === 'POST' ? ['POST', 'DELETE'] : ['POST', 'GET', 'DELETE']);
+});

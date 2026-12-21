@@ -368,7 +368,7 @@ def as_review_tools(tools, schemas, binding, *, errors=None, observe=None):
                        "truncated": finding.truncated}
             if (isinstance(finding, OriginalCells) and places and not finding.truncated
                     and not finding.numbers.get("refused") and finding.text.strip()):
-                summary["original_cells"] = len(places)
+                summary["original_cells"] = min(len(places), finding.numbers.get("present_cells", len(places)))
             # The host keeps a summary of at most 1 KiB: places past it are counted, not listed.
             while len(json.dumps(summary, ensure_ascii=True).encode()) > SUMMARY_BYTES and summary["cited"]:
                 summary["cited"] = summary["cited"][:-1]
