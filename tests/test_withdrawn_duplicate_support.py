@@ -1,0 +1,118 @@
+"""A withdrawal can also remove the proof for a different batch's last link."""
+import pytest
+
+from app import evidence_resolution
+from test_cross_source_support import CNY_USD, base_rows, cold_reopen, funds, register, withdraw
+from test_posting_citation_scope import _export, _links, _row
+
+
+RIVAL = [{"currency": "CNY", "amount": "13.44"}]
+BOTH = [{"currency": "CNY", "amount": "78.25"}, {"currency": "USD", "amount": "9.36"}]
+
+
+def _track(client, cid, ids):
+    client.post("/api/track", json={"case_id": cid, "flow_ids": list(map(int, ids))}).raise_for_status()
+
+
+def _check(client, cid, links, totals, tracked, graph_totals):
+    assert funds(client, cid) == (len(links), totals)
+    items = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations").raise_for_status().json()["items"]
+    assert {r["id"] for r in items} == set(links)
+    for fid, positions in links.items():
+        assert _links(client, cid, fid) == sorted((s["source_id"], n, fid) for s, n in positions)
+    graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+    assert set(map(str, graph["tracked_ids"])) == set(tracked)
+    assert {r["currency"]: r["upper"] for r in graph["funds"]["totals"]} == {
+        r["currency"]: r["amount"] for r in graph_totals}
+
+
+@pytest.mark.parametrize("wide,excerpt_first,cited", [
+    pytest.param(False, True, False, id="narrow-fxcwrza"),
+    pytest.param(False, False, False, id="narrow-fcxwrza"),
+    pytest.param(True, True, False, id="wide-fxcwrza"),
+    pytest.param(True, False, False, id="wide-fcxwrza"),
+    pytest.param(True, True, True, id="retired-before-withdrawal"),
+])
+def test_last_complete_copy_withdrawal(client, database, make_case, wide, excerpt_first, cited, monkeypatch):
+    cid = make_case()
+    rows = base_rows()
+    rows[1]["传票号"] = "SLIP-3003"
+    if cited:
+        rows[2]["备注"] = "SLIP-3003只供查询上一笔"
+    reason = "conflicting_field" if cited else "registered_original_unreadable"
+    full = _export(rows, "first", wide)
+    part = _export([rows[1]], "excerpt", wide)
+    first = register(client, cid, full)
+    copy_file = ("copy.csv", full[1])
+    if excerpt_first:
+        excerpt = register(client, cid, part)
+        copy = register(client, cid, copy_file)
+    else:
+        copy = register(client, cid, copy_file)
+        excerpt = register(client, cid, part)
+    url = f"/api/v1/cases/{cid}"
+    sid = excerpt["source_id"]
+    receipt = client.get(f"{url}/imports/{sid}").raise_for_status().json()["result"]
+    assert receipt["rows_dup"] == 1
+
+    a = first["rows"][3]["flow_id"]
+    links = {row["flow_id"]: [(copy, n)] for n, row in first["rows"].items()}
+    links[a].append((excerpt, 2))
+    _track(client, cid, links)
+    assert withdraw(client, cid, first) == 200
+    _check(client, cid, links, CNY_USD, links, CNY_USD)
+    assert database.q_raw("select batch_id from flows where case_id=? and id=?", [cid, a]) == [
+        {"batch_id": int((excerpt if excerpt_first else copy)["batch_id"])}]
+
+    if cited:
+        other = register(client, cid, ("other.csv", full[1]))
+    rival = register(client, cid, _export([dict(rows[1], 传票号="SLIP-3004")], "rival", wide))
+    b = rival["rows"][2]["flow_id"]
+    assert b and b not in links
+    links[b] = [(rival, 2)]
+    if cited:
+        # The competitor already retired the excerpt, but the complete
+        # copy still proves the observation until the next withdrawal.
+        assert withdraw(client, cid, other) == 200
+        assert database.q_raw("select batch_id from flows where case_id=? and id=?", [cid, a]) == [
+            {"batch_id": int(copy["batch_id"])}]
+        links[a] = [(copy, 3)]
+        assert _row(client, cid, excerpt, 2) == ("unresolved", reason, None)
+    _track(client, cid, [b])
+    _check(client, cid, links, BOTH, links, BOTH)
+
+    if wide and excerpt_first and not cited:
+        # Fail after last-link settlement, before publishing the new projection.
+        def fail(case_id):
+            assert database.q_raw("select id from flows where case_id=?", [case_id]) == [{"id": int(b)}]
+            raise RuntimeError("synthetic projection failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(evidence_resolution, "rebuild", fail)
+            with pytest.raises(RuntimeError, match="synthetic projection failure"):
+                withdraw(client, cid, copy)
+        assert not database.q_raw("select 1 from retired_duplicate_support where case_id=?", [cid])
+        assert _row(client, cid, excerpt, 2) == ("duplicate", "transaction_valid", a)
+        _check(client, cid, links, BOTH, links, BOTH)
+
+    assert withdraw(client, cid, copy) == 200
+    links = {b: [(rival, 2)]}
+    for reopen in (False, True):
+        if reopen:
+            cold_reopen(database)
+        _check(client, cid, links, RIVAL, [b], RIVAL)
+        assert _row(client, cid, excerpt, 2) == ("unresolved", reason, None)
+        assert database.q_raw("select source_id,record_no,flow_id from retired_duplicate_support where case_id=?",
+                              [cid]) == [{"source_id": sid, "record_no": 1, "flow_id": int(a)}]
+
+    again = register(client, cid, ("again.csv", full[1]))
+    assert all(row["disposition"] == "imported" for row in again["rows"].values())
+    links.update({row["flow_id"]: [(again, n)] for n, row in again["rows"].items()})
+    assert a not in links and len(links) == 5
+    for reopen in (False, True):
+        if reopen:
+            cold_reopen(database)
+        _check(client, cid, links, BOTH, [b], RIVAL)
+        assert _row(client, cid, excerpt, 2) == ("unresolved", reason, None)
+        assert client.get(f"{url}/imports/{sid}").raise_for_status().json()["result"] == receipt
+        assert client.get(f"{url}/sources/{sid}/file").raise_for_status().content == part[1]

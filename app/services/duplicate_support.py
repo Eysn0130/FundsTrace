@@ -635,10 +635,12 @@ def retire(case_id, sources=None):
     return bool(groups or changed)
 
 
-def _retire_cited(case_id, failures):
+def _retire_cited(case_id, failures, *, retired_flow_ids=None):
     cited = defaultdict(list)
     for row, code in failures:
         cited[code].append((row["source_id"], row["record_no"]))
+        if retired_flow_ids is not None and row["disposition"] == "duplicate":
+            retired_flow_ids.add(row["flow_id"])
     for code, rows in cited.items():
         _retire_rows(case_id, code, rows, reason=(
             "核对旧重复关联时未能读全原件，原关联已停用。请补齐原件后重新预览核对。" if code == overlap.UNREADABLE_REASON else
@@ -646,7 +648,7 @@ def _retire_cited(case_id, failures):
     return {sid for rows in cited.values() for sid, _ in rows}
 
 
-def recheck_affected(case_id, source_ids, *, session=None, receipt=None):
+def recheck_affected(case_id, source_ids, *, session=None, receipt=None, retired_flow_ids=None):
     """Return only sources whose current support was retired by this write.
 
     Call after activation with the writer's session and receipt, or after
@@ -669,7 +671,8 @@ def recheck_affected(case_id, source_ids, *, session=None, receipt=None):
               and o.active and u.stage='importing' limit 1""", [case_id, sorted(source_ids)]):
         raise import_validation.IntegrityError("Current posting proof receipt missing")
     pending = _pending_original(case_id, source_ids, session, receipt) if session is not None else None
-    retired = _retire_cited(case_id, _cited_support(case_id, {}, affected=affected, pending=pending))
+    failures = _cited_support(case_id, {}, affected=affected, pending=pending)
+    retired = _retire_cited(case_id, failures, retired_flow_ids=retired_flow_ids)
     # A new competitor cannot leave a booked observation invisible to the
     # next import. Withdrawal settles its own last-link removals separately.
     if session is not None and retired and db.q_raw("""
@@ -682,6 +685,43 @@ def recheck_affected(case_id, source_ids, *, session=None, receipt=None):
             limit 1""", [case_id, sorted(retired), sorted(affected)]):
         raise import_validation.IntegrityError("Posting would lose its last active source")
     return retired
+
+
+def settle_withdrawn_flows(case_id, flow_ids):
+    """Settle proven support losses after unlinking, inside the withdrawal.
+
+    Only pass observations known to have lost a managed link. An absent
+    historical link is not evidence of withdrawal. The caller rebuilds
+    projections and forgets the returned IDs in the same transaction.
+    """
+    if not getattr(db._transaction_state, "depth", 0):
+        raise RuntimeError("Settling withdrawn flows requires a write transaction")
+    if not flow_ids:
+        return []
+    ids = sorted(set(flow_ids))
+    # A surviving link must still resolve to a live same-case batch. Do
+    # not discard an ambiguous link or guess ownership from a receipt.
+    if db.q_raw("""select 1 from flow_sources s
+            left join import_source_operations o using(case_id,source_id)
+            left join batches b on b.case_id=o.case_id and b.id=o.batch_id
+            where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
+              and (b.id is null or not o.active) limit 1""", [case_id, ids]):
+        raise import_validation.IntegrityError("Cannot establish remaining posting support")
+    db.x("""update flows f set batch_id=owner.batch_id from (
+            select s.flow_id,min(o.batch_id) batch_id from flow_sources s
+            join import_source_operations o using(case_id,source_id)
+            where s.case_id=? and o.active and s.flow_id in (select unnest(?::bigint[]))
+            group by s.flow_id) owner
+            where f.case_id=? and f.id=owner.flow_id and f.batch_id is distinct from owner.batch_id""",
+         [case_id, ids, case_id])
+    removed = [r["id"] for r in db.q_raw("""delete from flows f
+            where f.case_id=? and f.id in (select unnest(?::bigint[]))
+              and not exists (select 1 from flow_sources s where s.case_id=f.case_id and s.flow_id=f.id)
+            returning id""", [case_id, ids])]
+    if removed:
+        db.x("delete from tracked_flows where case_id=? and flow_id in (select unnest(?::bigint[]))",
+             [case_id, removed])
+    return removed
 
 
 def _retire_rows(case_id, code, rows, *, reason=None):

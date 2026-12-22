@@ -3690,12 +3690,13 @@ def _replacement_read_error(request, code):
     return None
 
 
-def _recheck_posting_support(case_id, sources, *, session=None, receipt=None):
+def _recheck_posting_support(case_id, sources, *, session=None, receipt=None, retired_flow_ids=None):
     """Retire claims affected by this source change before publishing the case."""
     from .. import analysis_snapshot
     from . import duplicate_support, tracing
 
-    retired = duplicate_support.recheck_affected(case_id, sources, session=session, receipt=receipt)
+    retired = duplicate_support.recheck_affected(case_id, sources, session=session, receipt=receipt,
+                                                 retired_flow_ids=retired_flow_ids)
     if retired:
         analysis_snapshot.invalidate(case_id)
         affected = db.q_raw("""select distinct flow_id from retired_duplicate_support
@@ -5187,8 +5188,19 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])
     db.x("update evidence_sources set active=false where case_id=? and batch_id=?", [case_id, batch_id])
     # Still addressable for finding the old keys, already ineligible as proof.
+    affected_ids = set()
     if withdrawing:
-        retired_support = _recheck_posting_support(case_id, withdrawing)
+        retired_support = _recheck_posting_support(case_id, withdrawing, retired_flow_ids=affected_ids)
+        # A prior competitor may already have retired the storage owner's
+        # link. Only this withdrawal's live links can bring those IDs back
+        # into scope. Never sweep unsupported historical observations.
+        affected_ids.update(row["flow_id"] for row in db.q_raw("""
+            select distinct s.flow_id from flow_sources s
+            join flows f on f.case_id=s.case_id and f.id=s.flow_id
+            join import_source_operations o on o.case_id=f.case_id and o.batch_id=f.batch_id and o.active
+            where s.case_id=? and s.source_id in (select unnest(?::varchar[]))
+              and not exists (select 1 from flow_sources owner where owner.case_id=f.case_id
+                              and owner.source_id=o.source_id and owner.flow_id=f.id)""", [case_id, withdrawing]))
         _remember_withdrawn_origins(case_id, withdrawing)
         if not defer_projection:
             changed_sources.extend(sorted(retired_support))
@@ -5225,6 +5237,13 @@ def _withdraw_batch(case_id, batch_id, *, defer_projection=False):
               source_id in (select source_id from import_source_operations where case_id=? and batch_id=?))""",
          [case_id, batch_id, case_id, case_id, batch_id])
     db.x("delete from flows where batch_id=? and case_id=?", [batch_id, case_id])
+    # A dependent excerpt may own storage even though another operation
+    # supplied its proof. Settle these IDs against the final live links.
+    if affected_ids:
+        from . import duplicate_support
+        lost = duplicate_support.settle_withdrawn_flows(case_id, affected_ids)
+        if not defer_projection:
+            removed.extend(lost)
     db.x("delete from batches where id=? and case_id=?", [batch_id, case_id])
     if defer_projection:
         return 0
