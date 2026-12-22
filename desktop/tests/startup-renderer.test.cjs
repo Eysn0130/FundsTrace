@@ -29,6 +29,7 @@ function canvasMock() {
 function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
   let now = 1000, nextFrame = 1, ready, stageCallback, scaleCallback, agentCallback, completed = 0, unsubscribed = 0, layoutReads = 0;
   const frames = new Map(), properties = new Map(), writes = [], animations = [], windowListeners = new Map();
+  const timers = new Map();
   const surface = {
     clientWidth: 1200, clientHeight: 800, dataset: { phase: 'waiting' },
     style: { setProperty(name, value) { properties.set(name, value); writes.push(name); } },
@@ -72,6 +73,8 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
     },
     requestAnimationFrame(callback) { const id = nextFrame++; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
+    setTimeout(callback, delay) { timers.set(callback, now + delay); return callback; },
+    clearTimeout(id) { timers.delete(id); },
     window: {
       devicePixelRatio: 2,
       FundsTraceStartup: {
@@ -91,6 +94,13 @@ function renderer({ reduced = false, earlyReady = false, appearance } = {}) {
     get unsubscribed() { return unsubscribed; },
     get layoutReads() { return layoutReads; },
     get pendingFrames() { return frames.size; },
+    get pendingTimers() { return timers.size; },
+    withoutFrames(time) {
+      now = time;
+      for (const [callback, due] of [...timers]) {
+        if (now >= due && timers.delete(callback)) callback();
+      }
+    },
     raw: name => properties.get(`--${name}`),
     value: name => Number.parseFloat(properties.get(`--${name}`)),
     frame(time) {
@@ -222,11 +232,61 @@ test('readiness handoff locks to 100%, applies stationary farthest-corner edge-f
   assert.equal(view.surface.dataset.phase, 'complete');
   assert.equal(view.unsubscribed, 2, 'stage and readiness subscriptions are both released');
   assert.equal(view.pendingFrames, 0);
+  assert.equal(view.pendingTimers, 0);
   assert.equal(view.observer.disconnected, true);
   assert.ok(view.animations.every(animation => animation.canceled));
   view.ready(5000);
   view.frame(9000);
   assert.equal(view.completed, 1);
+});
+
+for (const [reduced, duration] of [[false, 1650], [true, 140]]) {
+  test(`a ready curtain with no more frames completes once after ${duration}ms`, () => {
+    const view = renderer({ reduced });
+    view.stage('data');
+    view.frame(2000);
+    view.withoutFrames(30000);
+    assert.equal(view.completed, 0);
+    assert.equal(view.surface.dataset.phase, 'waiting');
+    assert.equal(view.value('progress'), 0.85);
+    assert.equal(view.pendingTimers, 0);
+
+    view.ready();
+    view.motion(!reduced);
+    view.withoutFrames(30000 + duration - 1);
+    assert.equal(view.completed, 0);
+    view.ready();
+    view.withoutFrames(30000 + duration);
+    assert.equal(view.completed, 1);
+    assert.equal(view.surface.dataset.phase, 'complete');
+    assert.equal(view.value('exit-opacity'), 0);
+    assert.equal(view.pct.textContent, '100%');
+    assert.equal(view.pendingFrames, 0);
+    assert.equal(view.pendingTimers, 0);
+    assert.equal(view.unsubscribed, 2);
+    view.frame(40000);
+    view.withoutFrames(50000);
+    assert.equal(view.completed, 1);
+  });
+}
+
+test('closing mid-fade cancels both the frame and the ready deadline', () => {
+  const view = renderer({ earlyReady: true });
+  view.frame(1600);
+  view.pagehide();
+  assert.equal(view.pendingFrames, 0);
+  assert.equal(view.pendingTimers, 0);
+  view.withoutFrames(12000);
+  view.ready();
+  assert.equal(view.completed, 0);
+});
+
+test('a failed animation frame cannot turn into a successful handoff', () => {
+  const view = renderer({ earlyReady: true });
+  Object.defineProperty(view.animations[0], 'currentTime', { set() { throw new Error('draw failed'); } });
+  assert.throws(() => view.frame(1200), /draw failed/);
+  view.withoutFrames(12000);
+  assert.equal(view.completed, 0);
 });
 
 test('viewport changes only rescale the fixed brand and canvas buffers without restarting the handoff clock', () => {

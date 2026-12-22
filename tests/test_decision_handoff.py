@@ -7,6 +7,8 @@ import pytest
 
 from app.services import desktop_model_trial as trial
 from app.services.decisions import gates, investigate, queue, review
+from test_official_review_tools import GROUP, _schema, calls
+from test_official_review_transport import _model, _reply, gate
 
 
 TEXT = '待判 R1C2表头="计量标志" 样值 R2C2=" 001 " R3C2=null'
@@ -121,3 +123,115 @@ def test_first_scores_trigger_and_blind_answer_are_separate_from_original_eviden
     assert "79" in inquiry and "64" in inquiry
     assert trial.first_request_sha256(TEXT, QUESTION, OPTIONS) not in inquiry
     assert not any(word in json.dumps(result.counts) for word in ("001", "方向", "计量标志"))
+    assert "原生响应" not in inquiry
+
+
+def _raw(tag, choice, confidence):
+    return json.dumps({"model": tag, "answers": {"choice": {"type": "choice", "choice": choice,
+                      "confidence": confidence, "probabilities": {choice: .8, "DEFER": .2}}},
+                       "usage": {"input_tokens": 41, "output_tokens": 0}})
+
+
+def _response(raw):
+    return _reply(raw.encode(), mime="application/json")
+
+
+def _vote(provider, active):
+    first = trial.first_answers(provider, TEXT, QUESTION, OPTIONS, active)
+    return queue.Decision(gates.first_agreement(first, threshold=.75), first, {}, "c" * 64)
+
+
+def _blind(provider, vote, active):
+    return review.with_review(provider, vote, TEXT, QUESTION, OPTIONS, threshold=.75, abstain=("DEFER",),
+                              active=active)
+
+
+def _inquire(provider, vote, active, case, options=OPTIONS):
+    from app.services.decisions.evidence import Finding, Tool
+    tool = Tool(80, lambda *_: Finding("合成原格", {}, (("table.csv", 2, 2),), False), "查原格", _schema())
+    return investigate.agent(provider, vote, TEXT, QUESTION, options, {GROUP: tool}, {GROUP: tool.target_schema},
+                             {"case_id": int(case)}, active)
+
+
+def test_yield_keeps_checked_replies_but_not_the_blind_grant(make_case):
+    one, two = _raw("d1-2b", "direction", .95), _raw("d3-nano", "status", .8)
+    case, store = make_case(), {}
+    blind = gate.says({"choice": "DEFER"})
+    replies = [blind, calls(GROUP, "G1"), gate.says({"answer": "DEFER"})]
+    with (gate._model([_response(one)]) as (p, a), gate._model([_response(two)]) as (q, b),
+          _model([blind], {"d1-2b": ("127.0.0.1", p), "d3-nano": ("127.0.0.1", q)}) as (first, prior),
+          _model(replies) as (again, seen)):
+        def live():
+            return True
+
+        with trial.keeping_first_answers(store, "rt-1"):
+            old = _blind(first, _vote(first, live), live)
+        assert _inquire(first, old, live, case).reason == "stale" and len(prior) == 1
+        with trial.keeping_first_answers(store, "rt-1"):
+            vote = _vote(again, live)
+            assert _inquire(again, vote, live, case).reason == "stale" and not seen
+            current = _blind(again, vote, live)
+            assert _inquire(again, old, live, case).reason == "stale"
+            assert _inquire(again, current, lambda: True, case).reason == "stale"
+            reordered = dict(reversed(OPTIONS.items()))
+            assert _inquire(again, current, live, case, reordered).reason == "stale" and len(seen) == 1
+            result = _inquire(again, current, live, case)
+            assert result.terminal_matched and result.answer == "DEFER"
+            assert _inquire(again, current, live, case).reason == "stale"
+        assert len(a) == len(b) == 1 and a.raw == b.raw and len(seen) == 3
+        assert all("probabilities" not in attempt[0]["messages"][0]["content"] for attempt in (prior, seen))
+        prompt = seen[1]["messages"][0]["content"]
+        assert all(f"{tag} 原生响应 JSON\n{raw}\n" in prompt for tag, raw in zip(trial._FIRST, (one, two)))
+        assert again.official_review_receipt["firsts"] == first.first_transport
+        for obj in (store, current, first.first_transport, again.official_review_receipt, result.counts):
+            assert not any(word in repr(obj) for word in ("probabilities", TEXT, "计量标志"))
+
+
+@pytest.mark.parametrize("unexpected", ["role", "foreign", "duplicate", "extra", "bad_score"])
+def test_unbound_native_fields_never_reach_the_review_or_ticket(unexpected):
+    one = _raw("d1-2b", "direction", .95)
+    two = _raw("d3-nano", "status", .8)
+    bad = {"role": two.replace("d3-nano", "d1-2b"),
+           "foreign": two.replace("DEFER", "SYN-PRIVATE"),
+           "duplicate": two.replace('"model":', '"model":"SYN-PRIVATE","model":'),
+           "extra": two.replace('"type":', '"text":"SYN-PRIVATE","type":'),
+           "bad_score": two.replace("0.2", "NaN")}[unexpected]
+    store = {}
+    with (gate._model([_response(one)]) as (p, a), gate._model([_response(bad)]) as (q, b),
+          _model([], {"d1-2b": ("127.0.0.1", p), "d3-nano": ("127.0.0.1", q)}) as (provider, seen),
+          trial.keeping_first_answers(store, "rt-1"), pytest.raises(trial.ProviderError) as stopped):
+        _vote(provider, lambda: True)
+    assert len(a) == len(b) == 1 and not store and not seen and not seen.tokenized
+    assert provider.official_review_receipt is None
+    assert "SYN-PRIVATE" not in repr((stopped.value, provider.first_transport))
+
+
+@pytest.mark.parametrize("stop", ["revoked", "budget", "receipt"])
+def test_checked_pair_has_no_investigation_fallback_or_second_use(make_case, stop):
+    one = _raw("d1-2b", "direction", .95)
+    two = _raw("d3-nano", "status", .8)
+    if stop == "budget":
+        # Valid, bounded HTTP body, too big to fit the investigation. No truncation or summary retry.
+        two = two.replace('"usage":', '"usage":' + " " * 32_000)
+    case, allowed = make_case(), True
+
+    def live():
+        return allowed
+
+    with (gate._model([_response(one)]) as (p, a), gate._model([_response(two)]) as (q, b),
+          _model([gate.says({"choice": "DEFER"})],
+                 {"d1-2b": ("127.0.0.1", p), "d3-nano": ("127.0.0.1", q)}) as (provider, seen),
+          trial.keeping_first_answers({}, "rt-1")):
+        current = _blind(provider, _vote(provider, live), live)
+        assert len(a) == len(b) == len(seen) == 1 and current.review == "DEFER"
+        allowed = stop != "revoked"
+        if stop == "receipt":
+            provider.first_transport["d3-nano"]["input_tokens"] += 1
+        result = _inquire(provider, current, live, case)
+        assert result.reason == ("input_over_budget" if stop == "budget" else "stale")
+        assert not result.terminal_matched
+        allowed = True
+        if stop == "receipt":
+            provider.first_transport["d3-nano"]["input_tokens"] -= 1
+        assert _inquire(provider, current, live, case).reason == "stale"
+        assert len(seen) == 1 and all("probabilities" not in text for text in seen.tokenized)

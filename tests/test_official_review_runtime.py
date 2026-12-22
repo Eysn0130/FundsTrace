@@ -349,6 +349,55 @@ def test_real_harness_review_without_a_registered_page_offers_no_tool(subset):
 
 
 @installed
+@pytest.mark.parametrize("split", [False, True], ids=["weak", "split"])
+def test_native_pair_reaches_only_post_blind_investigation(subset, client, make_case, import_models, split):
+    """Two independent HTTP recordings and the actual messages delivered through the locked host."""
+    from app import db
+    from app.services.decisions import import_queue
+    from test_automatic_table_import import preview
+    from test_decisions_import_queue import NO_DIRECTION, staged
+    from test_official_review_tools import calls
+    from test_official_review_transport import _reply
+
+    # Extra precision, whitespace and the alternative scores cannot be recovered from a Choice.
+    one = ('{"usage":{"input_tokens":79,"output_tokens":0}, "answers":{"choice":'
+           '{"choice":"direction","confidence":0.61000,"probabilities":{"direction":0.61,"NONE":0.39}}}}')
+    two = ('{"answers":{"choice":{"choice":"' + ("NONE" if split else "direction") +
+           '","confidence":8.2e-1}}, "usage":{"input_tokens":64,"output_tokens":0}}')
+    replies = [gate.says({"choice": "NONE"}), calls("column_cell", {"column": 3, "row": 6}),
+               gate.says({"answer": "NONE"})]
+    with (gate._model([_reply(one.encode(), mime="application/json")]) as (p, a),
+          gate._model([_reply(two.encode(), mime="application/json")]) as (q, b),
+          gate._model(replies) as (r, seen)):
+        stub = client.app.state.model_runtime
+        stub._host = host.ReviewHost(subset, NODE, PROFILE)
+        stub._endpoints.update(zip((*models._FIRST, gate.MODEL), (("127.0.0.1", port) for port in (p, q, r))))
+        case = make_case()
+        view = preview(client, case, NO_DIRECTION)
+        assert import_queue.settle(client.app, 120)
+    assert len(a) == len(b) == 1 and a.raw == b.raw
+    assert len(seen) == 3 and "tools" not in seen[0]
+    blind, investigation = (request["messages"][0]["content"] for request in seen[:2])
+    assert all(word not in blind for word in (*models._FIRST, "probabilities", "0.61000", "8.2e-1"))
+    state, tail = investigation.removeprefix("首判请求 state 原文\n").split("\n首判请求 questions JSON\n", 1)
+    schema = json.loads(tail.splitlines()[0])
+    assert models._json({"state": state, "questions": schema}).encode() == a.raw[0]
+    assert state in blind and schema["choice"]["instructions"] in blind and "SYN-A" not in investigation
+    assert ("first_disagree" if split else "confidence_below_gate") in investigation
+    assert 'R6C3="D"' in seen[2]["messages"][-1]["content"]
+    [row] = db.q_raw("select * from model_attempts where case_id=? and position like '%:c3'", [case])
+    counts = json.loads(row["counts_json"])
+    assert counts["review_terminal_matched"] == counts["review_tools_forwarded"] == 1
+    assert row["outcome"] == "undecided" and not row["gate_passed"]
+    assert not staged(client, case, view).raise_for_status().json()["decisions"]
+    assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
+    assert all(word not in str(row) for word in ("probabilities", "0.61000", "8.2e-1", state))
+    received = [f"{tag} 原生响应 JSON\n{raw}\n" in investigation
+                for tag, raw in zip(models._FIRST, (one, two))]
+    assert received == [True, True]
+
+
+@installed
 def test_weak_direction_agreement_reaches_the_real_blind_review_and_tools(subset, client, make_case, import_models):
     """Ordinary preview and real Harness, scripted first answers and local Qwen endpoint."""
     from app import db
