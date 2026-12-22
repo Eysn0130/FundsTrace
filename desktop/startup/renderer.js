@@ -140,7 +140,7 @@
   const BRAND_SCALE = 1.12;
   const LOGO_HALF = 66;
   let logoAnchor = { x: 600, y: 400, size: 132 * BRAND_SCALE };
-  let raf = 0;
+  let raf = null, handoffTimer;
   let unsubscribe = () => {};
 
   function setRaw(name, text) {
@@ -562,11 +562,17 @@
 
   function cleanup() {
     cancelAnimationFrame(raf);
+    clearTimeout(handoffTimer);
     observer.disconnect();
     unsubscribe();
     unsubscribeAppearance?.();
     media.removeEventListener('change', motionChanged);
     for (const animation of animations) animation.cancel();
+  }
+
+  function onFrame(now) {
+    raf = null;
+    tick(now);
   }
 
   function tick(now) {
@@ -585,7 +591,17 @@
       }
     }
     renderVisuals(now);
-    raf = requestAnimationFrame(tick);
+    raf = requestAnimationFrame(onFrame);
+  }
+
+  // A visible curtain can stop receiving frames. Only finish a ready handoff
+  // with a frame still pending, never one whose drawing failed.
+  function checkHandoffEnd() {
+    if (phase !== 'handoff' || raf === null) return;
+    const now = performance.now();
+    const remaining = finishDuration - (now - handoffAt);
+    if (remaining > 0) handoffTimer = setTimeout(checkHandoffEnd, Math.ceil(remaining));
+    else tick(now);
   }
 
   function beginHandoff() {
@@ -598,6 +614,7 @@
     finishDuration = reduced ? REDUCED_FINISH_MS : FINISH_MS;
     phase = 'handoff';
     surface.dataset.phase = phase;
+    handoffTimer = setTimeout(checkHandoffEnd, finishDuration);
   }
 
   function motionChanged() {
@@ -640,5 +657,5 @@
     phase = 'disposed';
     cleanup();
   }, { once: true });
-  raf = requestAnimationFrame(tick);
+  raf = requestAnimationFrame(onFrame);
 })();
