@@ -536,7 +536,7 @@ def approved_request(payload, protocol, prompt, pages, call=None, witness=None, 
 
 
 def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budget=None, answer_budget=None,
-                      reasoning_tokens=0, direction_choice=False):
+                      reasoning_tokens=0, direction_choice=False, prefix=False):
     """Serialize an approved body for the model and name what the gate appended.
 
     Nothing here is copied from the host's bytes: key order follows the approved
@@ -550,6 +550,8 @@ def forwarded_request(approved, protocol, prompt, schema=None, *, thinking_budge
                                              "tool_choice"}):
         raise ValueError("Approved review body already carries a gate field")
     body.update(FIXED_FIELDS)
+    if prefix:
+        body["cache_prompt"] = True
     added = list(FIXED_FIELDS)
     if is_chat and body.get("tools"):
         # The gate binds exactly one call and its evidence to each turn.

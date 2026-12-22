@@ -2,10 +2,10 @@
   "version": 1,
   "release": "b12548",
   "archive": {
-    "name": "llama-b12548-bin-win-cpu-x64.zip",
-    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-cpu-x64.zip",
-    "bytes": 24813620,
-    "sha256": "4d4e589064776e744bfb0edfa153b6f402ac665d9688db4efd587b20f623cab0"
+    "name": "llama-b12548-bin-win-vulkan-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-vulkan-x64.zip",
+    "bytes": 38628887,
+    "sha256": "a5b62e1c3f94e049a36d4e65b2cb37c151790fe7280b6664baec6fafe50fb63b"
   },
   "server": "funds-trace-llama-server.exe",
   "files": {
@@ -104,9 +104,14 @@
       "from": "LICENSE-LLVM-OpenMP"
     },
     "NOTICE.txt": {
-      "bytes": 799418,
-      "sha256": "d88cf5e2303ea6cc152021d6491cbcee9d9f524b37fbe4772ab69e2252caa24d",
+      "bytes": 799743,
+      "sha256": "ea78e959ab455631338c6652337d2ab2f70c3ac27060ad98e27aeb228da16258",
       "repo": "desktop/licenses/llama-runtime-NOTICE.txt"
+    },
+    "funds-trace-vulkan.dll": {
+      "bytes": 44808192,
+      "sha256": "22d0933e7a1b7f03cad2e3f9992b437b8af611a9fc12f1b98bb61fe4dc7247c4",
+      "from": "ggml-vulkan.dll"
     }
   },
   "crt": {
@@ -116,6 +121,6 @@
       "vcruntime140_1.dll"
     ],
     "minVersion": "14.51.36247.0",
-    "basis": "b12548 windows-cpu x64 was built on GitHub runner image windows-2025-vs2026 20261103.298.1 (Visual Studio 2026 18.11.3, MSVC 14.51); that image's Visual C++ runtime is 14.51.36247 (actions/runner-images win25-vs2026/20261103.298 readme). Re-derive on every llama.cpp upgrade."
+    "basis": "b12548 windows-vulkan x64 shares the pinned server and CPU libraries with windows-cpu x64, which was built on GitHub runner image windows-2025-vs2026 20261103.298.1 (Visual Studio 2026 18.11.3, MSVC 14.51); that image's Visual C++ runtime is 14.51.36247 (actions/runner-images win25-vs2026/20261103.298 readme). Re-derive on every llama.cpp upgrade."
   }
 }

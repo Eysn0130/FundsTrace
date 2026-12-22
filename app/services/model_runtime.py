@@ -32,6 +32,7 @@ from types import MappingProxyType, SimpleNamespace
 from weakref import ref
 
 from .desktop_model_trial import ProviderError
+from . import inference_slot, qwen_device
 
 
 ROLES = ("d1-2b", "d3-nano", "qwen35-9b")
@@ -52,8 +53,8 @@ STOP_SECONDS = 5
 MAX_FAILED_STARTS = 2
 CONTEXT = 8192
 # The start-up parameters are a contract with the callers' measurements: one
-# slot per model, no prompt cache in any form, no fitting to the memory found,
-# no web UI or slot endpoint, no download switch, CPU only. A first-answer model evaluates a whole prompt in one batch,
+# slot per model, no multi-prompt cache, no fitting to the memory found,
+# no web UI or slot endpoint, no download switch. CPU is the fallback. A first-answer model evaluates a whole prompt in one batch,
 # so its batch is the full context; a smaller batch rejects wide tables on
 # /v1/systemone.
 # Qwen also serves the foreground Harness. Its tool definitions alone can
@@ -73,7 +74,7 @@ def _server_parameters(context):
     # take host operations even with no layers on it. CPU only.
     # Nothing is left to the server's own choice. --no-cache-prompt does not switch off the host-memory
     # prompt cache (--cache-ram, 8192 MiB by default for a model that is not a first-answer model): it is
-    # set to none, since no request here reuses a prompt. --fit would adjust unset arguments to the memory
+    # set to none even for a same-task continuation. --fit would adjust unset arguments to the memory
     # it finds: off. --ctx-checkpoints is written out at the server's default and must stay there: with 0
     # the review model answers some prompts differently (measured on b12548, scripts/model_cache_probe.py),
     # and every measurement of this model was taken at 32.
@@ -345,10 +346,10 @@ def _free_port():
         return probe.getsockname()[1]
 
 
-def _get(port, path, limit, timeout=2):
+def _get(port, path, limit, timeout=2, headers=None):
     conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        conn.request("GET", path)
+        conn.request("GET", path, headers=headers or {})
         with conn.getresponse() as response:
             return response.status, response.read(limit + 1)
     finally:
@@ -380,6 +381,16 @@ class _Endpoints(Mapping):
         limit = provider.deadline if self.deadline is None else min(provider.deadline, self.deadline)
         return self._runtime._endpoint(role, self._lease, limit)
 
+    def inference_slot(self, port):
+        if self._runtime._lease is not self._lease or self._runtime._preempted is self._lease:
+            raise ProviderError("model lease ended")
+        return self._runtime.inference_slot(port)
+
+    def inference_profile(self):
+        facts = self._runtime.facts()
+        return {name: facts[name] for name in ("parameters_sha256", "backend", "device", "offload_layers",
+                                                "prefix", "build", "qwen_threads")}
+
     def values(self):
         # Would start every model; a caller asks for the role it needs.
         raise TypeError("Model endpoints are looked up one role at a time")
@@ -399,6 +410,7 @@ class _Endpoints(Mapping):
 class _Process:
     def __init__(self, popen, port, build=None):
         self.popen, self.port, self.build = popen, port, build
+        self.slot = None
         # Stopped to give the memory to a large write: a load it ends is not a failed start.
         self.yielded = False
 
@@ -516,6 +528,21 @@ class ModelRuntime:
         # No model starts unless the job owns it and its crashes stay on this machine.
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
+        self._device = None
+        if (os.name == "nt" and not self._launcher and self._reason() is None
+                and self._server.name == "funds-trace-llama-server.exe"):
+            self._device = qwen_device.probe(self._server, _environment(self._server.parent), 6)
+
+    def inference_slot(self, port):
+        if self._launcher:  # injected servers do not implement the private Qwen transport
+            return None
+        with self._state:
+            process = self._processes.get(RECHECK)
+            if (not process or process.port != port or not process.build or not process.alive()
+                    or process.yielded or self._closed):
+                raise Unavailable("runtime_failed")
+            return process.slot
+
     # -- state
 
     def _weights_ready(self, roles=ROLES):
@@ -586,10 +613,15 @@ class ModelRuntime:
         whether or not a model has started, so a new release invalidates old receipts."""
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
-        return {"parameters_sha256": _PARAMETERS_SHA256, "threads": self._threads,
+            device = self._device
+        profile = {"backend": "vulkan" if device else "cpu", "device": device.name if device else "cpu",
+                   "offload_layers": qwen_device.LAYERS if device else 0, "prefix": inference_slot.POLICY,
+                   "adapter_sha256": device.identity if device else None}
+        parameters = sha256((_PARAMETERS_SHA256 + json.dumps(profile, sort_keys=True)).encode()).hexdigest()
+        return {"parameters_sha256": parameters, "threads": self._threads,
                 "qwen_threads": self._qwen_threads,
                 "weights": {role: self._weights[role]["sha256"] for role in ROLES},
-                "build": BUILD, "server_build": builds, "backend": "cpu", "device": "cpu"}
+                "build": BUILD, "server_build": builds, **profile}
 
     # -- leases
 
@@ -738,7 +770,26 @@ class ModelRuntime:
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
             try:
-                port = self._start(role, deadline)
+                device = self._device if role == RECHECK else None
+                if device:
+                    # Recheck free VRAM and device numbering after a long idle.
+                    left = 6 if deadline is None else deadline - monotonic()
+                    if device != qwen_device.probe(self._server, _environment(self._server.parent), left):
+                        self._device = device = None
+                if deadline is not None and monotonic() >= deadline:
+                    raise _StartFailed("deadline")
+                try:
+                    port = self._start(role, deadline)
+                except _StartFailed as failure:
+                    # A cold load only. Never resend an accepted request, switch
+                    # after a failed ownership check, or extend its deadline.
+                    if not device or failure.stage not in ("spawn", "health"):
+                        raise
+                    self._stop(role)
+                    self._device = None
+                    if self._closed or deadline is not None and monotonic() >= deadline:
+                        raise
+                    port = self._start(role, deadline)
             except BaseException as error:
                 # Nothing unproven stays registered, whatever interrupted the checks.
                 self._stop(role)
@@ -764,6 +815,13 @@ class ModelRuntime:
         port = _free_port()
         weight = self._weights[role]["path"]
         settings = EMBED_PARAMETERS if role == EMBED else PARAMETERS["recheck" if role == RECHECK else "common"]
+        environment = _environment(self._server.parent)
+        slot = inference_slot.Slot() if role == RECHECK and not self._launcher else None
+        if slot:
+            environment.update(slot.environment())
+        if role == RECHECK and self._device:
+            settings = self._device.parameters(settings)
+            environment["GGML_BACKEND_PATH"] = str(self._server.with_name(qwen_device.LIBRARY))
         workers = self._qwen_threads if role == RECHECK else self._threads
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
                    "--port", str(port), "--threads", str(workers), *settings]
@@ -773,11 +831,12 @@ class ModelRuntime:
         options = {"creationflags": _CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else {}
         try:
             popen = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, cwd=directory, env=_environment(directory),
+                                     stderr=subprocess.DEVNULL, cwd=directory, env=environment,
                                      **options)
         except OSError:
             raise _StartFailed("spawn") from None
         process = _Process(popen, port)
+        process.slot = slot
         # Registered at once so that close() can end it mid-load; served only
         # after every check below has passed.
         with self._state:
@@ -794,7 +853,7 @@ class ModelRuntime:
         if not self._owner_check(port, popen.pid):
             raise _StartFailed("owner")
         try:
-            status, raw = _get(port, "/props", _PROPS_BYTES)
+            status, raw = _get(port, "/props", _PROPS_BYTES, headers=slot.headers() if slot else None)
             props = json.loads(raw) if status == 200 and len(raw) <= _PROPS_BYTES else None
         except (OSError, HTTPException, ValueError, RecursionError):
             props = None

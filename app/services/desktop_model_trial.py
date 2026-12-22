@@ -642,7 +642,12 @@ class _LoopbackProvider:
                         if grant[1] is not None and not grant[1]():
                             raise _RevokedFirst
                         self._remaining()  # Checking the live source can itself take the rest of the lease.
-                    conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
+                    headers = {"Content-Type": "application/json"}
+                    if tag == _RECHECK and hasattr(self.endpoints, "inference_slot"):
+                        slot = self.endpoints.inference_slot(port)
+                        if slot:
+                            headers.update(slot.headers())
+                    conn.request("POST", route, body=body, headers=headers)
                     with conn.getresponse() as response:
                         length = response.getheader("Content-Length")
                         transfer = response.getheader("Transfer-Encoding")
