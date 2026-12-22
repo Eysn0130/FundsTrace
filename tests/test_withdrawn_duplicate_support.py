@@ -118,8 +118,41 @@ def test_last_complete_copy_withdrawal(client, database, make_case, wide, excerp
         assert client.get(f"{url}/sources/{sid}/file").raise_for_status().content == part[1]
 
 
-@pytest.mark.parametrize("proven", [True, False], ids=["withdrawal-proved", "ambiguous-history"])
-def test_upgrade_retires_only_a_proven_last_withdrawal(client, database, make_case, monkeypatch, proven):
+def _reread_and_revert(client, database, cid, monkeypatch, excerpt, unlocated):
+    from app.services import upgrade_reread
+
+    url = f"/api/v1/cases/{cid}"
+    receipt_url = url + "/imports/" + excerpt["source_id"]
+    receipt = client.get(receipt_url).raise_for_status().json()["result"]
+
+    def check():
+        assert funds(client, cid) == ((5, BOTH) if unlocated else (1, RIVAL))
+        if unlocated:
+            assert not _links(client, cid, unlocated)
+        assert _row(client, cid, excerpt, 2) == ("unresolved", "registered_original_unreadable", None)
+        assert client.get(receipt_url).raise_for_status().json()["result"] == receipt
+
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", upgrade_reread.REREAD_GENERATION + 1)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    view = client.get(url + "/reread").raise_for_status().json()
+    assert view["revert_available"] and view["revert_revision"]
+    assert view["summary"]["total"] == 0
+    check()
+    body = {"expected_revision": view["revert_revision"]}
+    assert client.post(url + "/reread/revert", json=body).raise_for_status().json()["state"] == "reverted"
+    check()
+    assert client.post(url + "/reread/revert", json=body).status_code == 409
+    cold_reopen(database)
+    check()
+
+
+@pytest.mark.parametrize("proven,reread", [
+    pytest.param(True, False, id="withdrawal-proved"),
+    pytest.param(False, False, id="ambiguous-history"),
+    pytest.param(True, True, id="withdrawal-proved-p5-revert"),
+    pytest.param(False, True, id="ambiguous-history-p5-revert"),
+])
+def test_upgrade_retires_only_a_proven_last_withdrawal(client, database, make_case, monkeypatch, proven, reread):
     from app.services import duplicate_support
     from test_direct_copy_support import _locator
 
@@ -149,13 +182,32 @@ def test_upgrade_retires_only_a_proven_last_withdrawal(client, database, make_ca
     assert audit == [{"origin": first["source_id"] if proven else None}]
     assert funds(client, cid) == ((1, RIVAL) if proven else (2, [{"currency": "CNY", "amount": "26.88"}]))
     assert _row(client, cid, x, 2)[0] == "unresolved"
+    if reread:
+        if not proven:
+            # X and the competing receipt alone both require review. Give
+            # P5 a real change of ownership on the independent PUBLIC-2.
+            prior = register(client, cid, _export([rows[0]], "prior"))
+            held = register(client, cid, ("held.csv", full[1]))
+            assert held["rows"][3]["disposition"] == "unresolved"
+        _reread_and_revert(client, database, cid, monkeypatch, x, None if proven else a)
+        assert _links(client, cid, b) == [(rival["source_id"], 2, b)]
+        if not proven:
+            assert _row(client, cid, prior, 2) == ("imported", "transaction_valid", prior["rows"][2]["flow_id"])
     if proven:
         repeat = register(client, cid, _export([rows[1]], "excerpt-replay", False))
         assert repeat["rows"][2]["disposition"] == "unresolved"
         assert funds(client, cid) == (1, RIVAL)
     again = register(client, cid, ("again.csv", full[1]))
     assert again["rows"][3]["disposition"] == ("imported" if proven else "unresolved")
+    assert funds(client, cid) == (5, BOTH)
     cold_reopen(database)
     assert funds(client, cid) == (5, BOTH)
     assert _links(client, cid, b) == [(rival["source_id"], 2, b)]
     assert _row(client, cid, x, 2)[0] == "unresolved"
+    if proven:
+        restored = again["rows"][3]["flow_id"]
+        assert restored not in (a, b)
+        assert _links(client, cid, restored) == [(again["source_id"], 3, restored)]
+    else:
+        assert not _links(client, cid, a)
+        assert _row(client, cid, again, 3) == ("unresolved", "overlap_number_unknown", None)
