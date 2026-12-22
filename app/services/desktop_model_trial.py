@@ -1,7 +1,8 @@
 """Evidence assistance for an explicitly enabled local desktop trial."""
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from datetime import time
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
@@ -99,20 +100,96 @@ def _transport_receipts(transport, digest, length):
     return checked
 
 
+@dataclass(repr=False)
+class _FirstGrant:
+    provider: object
+    active: Callable | None
+    request: bytes
+    tag: str
+    options: frozenset[str]
+    response: str | None = None
+    choice: "Choice | None" = None
+
+
+@dataclass(frozen=True, repr=False)
+class _FirstPair:
+    """Private to a pending ticket. Public transport receipts must never contain the wire texts."""
+    answers: Mapping
+    receipts: Mapping | None
+    request: bytes
+    responses: Mapping
+
+
+@dataclass(repr=False)
+class _FirstReview:
+    """A resumed ticket gets a fresh lease and must complete its own blind turn."""
+    pair: _FirstPair
+    active: Callable | None
+    blind: object = None
+
+
+def _distinct_keys(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ProviderError("ambiguous first response")
+    return result
+
+
+def _checked_response(tag, value, options):
+    # Only the native single-choice contract can enter another model's context.
+    # In particular, no extra free text, foreign option or different model's reply.
+    usage, answers = value.get("usage"), value.get("answers")
+    answer = answers.get("choice") if isinstance(answers, dict) else None
+    if (value.keys() - {"model", "usage", "answers"} or value.get("model", tag) != tag
+            or not isinstance(usage, dict) or usage.keys() - {"input_tokens", "output_tokens"}
+            or not isinstance(answer, dict) or set(answers) != {"choice"}
+            or answer.keys() - {"type", "choice", "confidence", "probabilities"}
+            or answer.get("type", "choice") != "choice"
+            or not isinstance(answer.get("choice"), str) or answer["choice"] not in options):
+        raise ProviderError("invalid first response")
+    scores = answer.get("probabilities", {})
+    if (not isinstance(scores, dict) or scores.keys() - options
+            or any(normalized_confidence(score) is None for score in scores.values())):
+        raise ProviderError("invalid first probabilities")
+    return Choice(answer["choice"], normalized_confidence(answer.get("confidence")))
+
+
+def first_review(provider, decision, request, active, *, after_blind=False):
+    """Match the current decision and its live source check, even for byte-identical questions."""
+    transport = getattr(provider, "first_transport", None)
+    if not isinstance(provider, _LoopbackProvider) or not (decision.first or transport):
+        return None
+    current = provider._first_review
+    if (current is None or current.active is not active or current.pair.answers is not decision.first
+            or current.pair.request != request):
+        raise ProviderError("first review mismatch")
+    if current.pair.receipts != transport:
+        provider._first_review = None
+        raise ProviderError("first transport changed")
+    if after_blind:
+        if current.blind is not decision:
+            raise ProviderError("blind review mismatch")
+        provider._first_review = None
+    elif current.blind is not None:
+        raise ProviderError("first review already used")
+    return current
+
+
 @contextmanager
 def keeping_first_answers(store, key):
     """Within this block `first_answers` keeps the two answers of the question it asks in `store`, a dict
     of the caller's, and answers the same question again from it without asking the models.
 
-    "The same" is the bytes the first models would receive (`first_request_sha256`) and `key`, which
-    names the models themselves (the runtime revision): a changed original, packet or template changes
-    the bytes. Only both answers together are kept, and only the latest question's.
+    The queue owns one store per pending ticket and checks its frozen source revisions before
+    each lease. Within it, match the exact request and runtime revision. Only a completed pair
+    can survive a yield. The right to investigate never survives the lease.
     """
-    token = _kept_first.set((store, key))
-    try:
-        yield
-    finally:
-        _kept_first.reset(token)
+    with ExitStack() as lease:
+        token = _kept_first.set((store, key, lease))
+        try:
+            yield
+        finally:
+            _kept_first.reset(token)
 
 
 def first_answers(provider, material, question, options, active):
@@ -121,37 +198,61 @@ def first_answers(provider, material, question, options, active):
     body = _first_packet(material, question, options)
     digest = sha256(body).hexdigest()
     transport = getattr(provider, "first_transport", None)
+    native = isinstance(provider, _LoopbackProvider) and transport is not None
+    if native:
+        provider._first_review = None
     if transport is not None:
         transport.clear()  # Repeated questions cannot borrow an earlier request's proof.
+
+    def bind(pair):
+        if native:
+            if pair.request != body or pair.responses.keys() != set(_FIRST):
+                raise ProviderError("incomplete first exchange")
+            provider._first_review = _FirstReview(pair, active)
+            if kept is not None:
+                kept[2].callback(setattr, provider, "_first_review", None)
+            return pair.answers
+        return dict(pair.answers)
+
     if kept is not None:
         asked = (kept[1], digest)
         if (saved := kept[0].get(asked)) is not None:
             if active is not None and not active():
                 return None
-            answers, receipts = saved
-            if (transport is None) != (receipts is None):
+            receipts = saved.receipts
+            if (transport is None) != (receipts is None) or native != bool(saved.responses):
                 raise ProviderError("first transport changed")
             if transport is not None:
                 transport.update(_transport_receipts(receipts, digest, len(body)))
-            return dict(answers)
-    token = _first_grant.set((provider, active))
-    try:
-        first = {}
-        for tag in _FIRST:
-            if active is not None and not active():
-                return None
-            first[tag] = provider.single_choice(tag, material, question, options)
+            # The mapping identity distinguishes two attempts with equal choices.
+            return bind(replace(saved, answers=MappingProxyType(dict(saved.answers))))
+    responses = {}
+    codes = frozenset(options)
+    first = {}
+    for tag in _FIRST:
         if active is not None and not active():
             return None
-        receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
-        if kept is not None:
-            kept[0].clear()
-            kept[0][asked] = MappingProxyType(dict(first)), receipts
-        return first
-    except _RevokedFirst:
+        grant = _FirstGrant(provider, active, body, tag, codes)
+        token = _first_grant.set(grant)
+        try:
+            first[tag] = provider.single_choice(tag, material, question, options)
+        except _RevokedFirst:
+            return None
+        finally:
+            _first_grant.reset(token)
+        if native:
+            if grant.response is None or first[tag] != grant.choice:
+                raise ProviderError("first answer mismatch")
+            responses[tag] = grant.response
+    if active is not None and not active():
         return None
-    finally:
-        _first_grant.reset(token)
+    receipts = None if transport is None else _transport_receipts(transport, digest, len(body))
+    pair = _FirstPair(MappingProxyType(first), receipts, body if native else b"", MappingProxyType(responses))
+    result = bind(pair)
+    if kept is not None:
+        kept[0].clear()
+        kept[0][asked] = pair
+    return result
 
 
 class Choice(NamedTuple):
@@ -545,6 +646,7 @@ def _column_material(view, *, compact, adjacent):
 class _LoopbackProvider:
     def __init__(self, endpoints):
         self.endpoints = endpoints
+        self._first_review = None
         self.deadline = monotonic() + _SECONDS
         # The connections of requests in flight, so that a conversation which needs the model can cut them.
         self._flights, self._flight_lock = set(), Lock()
@@ -622,6 +724,9 @@ class _LoopbackProvider:
 
     def _request(self, tag, route, payload, *, sending=nullcontext):
         body = _json(payload).encode()
+        grant = _first_grant.get() if route == "/v1/systemone" else None
+        if grant is not None and grant.provider is not self:
+            grant = None
         if len(body) > _MAX_BYTES:
             raise ProviderError("model input too large")
         host, port = self.endpoints[tag]
@@ -638,8 +743,10 @@ class _LoopbackProvider:
             try:
                 # A review must still own its grant after lazy loading and connecting.
                 with sending(conn.sock):
-                    if route == "/v1/systemone" and (grant := _first_grant.get()) and grant[0] is self:
-                        if grant[1] is not None and not grant[1]():
+                    if grant is not None:
+                        if grant.request != body or grant.tag != tag or grant.response is not None:
+                            raise ProviderError("first question mismatch")
+                        if grant.active is not None and not grant.active():
                             raise _RevokedFirst
                         self._remaining()  # Checking the live source can itself take the rest of the lease.
                     conn.request("POST", route, body=body, headers={"Content-Type": "application/json"})
@@ -660,7 +767,11 @@ class _LoopbackProvider:
                 self._landed(sock)
             if len(data) > _MAX_BYTES:
                 raise ProviderError("model response too large")
-            value = json.loads(data)
+            if grant is not None and hasattr(self, "first_transport"):
+                raw = data.decode("utf-8")
+                value = json.loads(raw, object_pairs_hook=_distinct_keys)
+            else:
+                value = json.loads(data)
         except (OSError, HTTPException, ValueError, RecursionError):
             raise ProviderError("model transport or response failed") from None
         finally:
@@ -678,6 +789,9 @@ class _LoopbackProvider:
                         if type(usage[key]) is not int or usage[key] < 0:
                             raise ProviderError("invalid first token count")
                         proof[key] = usage[key]
+            if grant is not None:
+                grant.choice = _checked_response(tag, value, grant.options)
+                grant.response = raw
             self.first_transport[tag] = proof
         return value
 

@@ -13,7 +13,7 @@ the same question is asked again once it is.
 from dataclasses import replace
 from time import monotonic
 
-from ..desktop_model_trial import ProviderError
+from ..desktop_model_trial import ProviderError, _first_packet, first_review
 from ..model_runtime import Unavailable
 from ..official_review_wire import Reasoning
 from . import gates
@@ -168,6 +168,7 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
     # item open (failed), never settled on the first answers alone.
     if not ready(provider):
         return replace(decision, review_gate=gates.Gate(False, None, UNAVAILABLE))
+    exchange = first_review(provider, decision, _first_packet(asked_text, question, options), active)
     decision = replace(decision, counts={**decision.counts, "review_asked": 1})
     try:
         named = choice(provider, asked_text, question, options, active=active)
@@ -176,5 +177,8 @@ def with_review(provider, decision, asked_text, question, options, *, threshold,
         return replace(decision, review_gate=gates.Gate(False, None, failure.args[0]))
     tally = gates.review_vote(decision.first, named, threshold=threshold, abstain=abstain)
     pending = gates.Gate(False, None, tally.reason or "review_vote_unmeasured")
-    return replace(decision, review=named, review_gate=pending,
-                   counts={**decision.counts, "blind_vote_matched": int(tally.passed)})
+    result = replace(decision, review=named, review_gate=pending,
+                     counts={**decision.counts, "blind_vote_matched": int(tally.passed)})
+    if exchange is not None and named is not None:
+        exchange.blind = result
+    return result
