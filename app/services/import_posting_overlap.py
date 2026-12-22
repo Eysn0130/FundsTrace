@@ -687,7 +687,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v16: match citations on full number boundaries, including equivalent spellings.
 # v17: verified physical replays can carry the original and its citations after withdrawal.
 # v18: an unlinked legacy booking cannot silently disappear from competition.
-POSTING_IDENTITY_VERSION = 18
+# v19: a distinct, proven physical replay may keep its own live posting.
+POSTING_IDENTITY_VERSION = 19
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -1864,6 +1865,55 @@ def _group_bijection(region, column, literal, members, old):
     return bool(registered)
 
 
+REPLAY_LINKS = "_live_physical_replays"
+
+
+def _proven_replay(item, fid, member, number, sha, entries, actual, old, journal, created, case, excluded):
+    """Resolve this physical row independently of a legacy unlinked booking.
+
+    The ordinary writer can choose the first candidate. It cannot certify
+    uniqueness. Count all linked targets of these bytes and this physical
+    position, then require a readable original, not a dependent excerpt.
+    """
+    here = actual.get((member, number))
+    if (not here or not here[2] or not here[3] or not stated_trade_no(item)
+            or here[3][1].strip(" \t") != item["trade_no"]):
+        return False
+    same = [e for e in entries if e[4] == sha and e[5] == number]
+    if {e[0] for e in same} != {fid}:
+        return False
+    wrote = created.get((sha, number), ())
+    if fid not in wrote:
+        from . import duplicate_support
+        copies = duplicate_support.direct_copies(case, [fid], excluded=excluded, originals=old)
+        if not any((src, path, number, fid) in copies for _, _, src, path, *_ in same):
+            return False
+    for _, prior, src, path, *_ in same:
+        registered = old.get(src, {}).get((path, number))
+        if (registered and _same_facts(item, prior)
+                and journal.get((src, path, number)) == table.record_key(path, sha, number)
+                and (registered[0], registered[2], registered[3], registered[7])
+                == (here[0], here[2], here[3], here[7])):
+            return True
+    return False
+
+
+def check_replay_links(case, source, plan):
+    """The journal and active link must still agree after the writer rechecked the whole group."""
+    expected = plan.get(REPLAY_LINKS, {})
+    if not expected:
+        return
+    links = db.q_raw("""select f.source_row,f.flow_id from flow_sources f
+        join import_source_operations o using(case_id,source_id)
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        where f.case_id=? and f.source_id=? and o.active and f.disposition='duplicate'
+        and r.disposition='duplicate' and f.source_row in (select unnest(?::bigint[]))""",
+        [case, source, sorted(expected)])
+    if {r["source_row"]: r["flow_id"] for r in links} != expected:
+        from ..import_validation import IntegrityError
+        raise IntegrityError("Physical replay no longer has the verified active target")
+
+
 def _registered_replays(present, entries, members, journal, ordinary, rank, container, foldable, archived=frozenset(),
                         created=None, copied=None):
     """Rows that replay a physical row this case already registered.
@@ -2483,7 +2533,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
               legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False,
-              legacy_literal_numbers=False, legacy_origins=False, legacy_unlinked=False):
+              legacy_literal_numbers=False, legacy_origins=False, legacy_unlinked=False, legacy_replay_hold=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2496,6 +2546,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
     ``legacy_competition``: v14 checked narrow tables pairwise and rejected wide ties.
     ``legacy_literal_numbers``: v15 searched notes literally and required literal equality for one target.
+    ``legacy_replay_hold``: v18 held even a separately proved complete physical replay.
     ``legacy_unlinked``: v17 only compared postings with a source link.
     ``legacy_origins``: v16 required a live imported link even for a proved full copy.
     """
@@ -2513,6 +2564,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     plan.pop(NUMBER_MEMBERS,None)
     plan.pop("_former_fold_rows",None)
     plan.pop(FRESH_HOLD,None)
+    plan.pop(REPLAY_LINKS, None)
     _forget_same_ledger_repeats(plan)
     plan.pop(same_ledger_repeat.DEFERRED, None)
     plan.pop(same_ledger_repeat.EDGE_CHANGED, None)
@@ -2900,6 +2952,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         return bool(stated_trade_no(item) or fid not in vouchered
                     or collision_records[item["_source_row"]].verified)
 
+    physical_replays = {}
     for key in collisions:
         group = incoming[key]
         contested = {}
@@ -3015,6 +3068,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
                                        and entry[0]["_source_row"] not in copies],
                                       history.get(key, ()), members, journal, ordinary, rank, container, foldable,
                                       archived_sources, created, copied_rows) if replayable else {}
+        if key in unlinked and not legacy_replay_hold:
+            # Keep the group map itself: a later check can invalidate a replay.
+            physical_replays[key] = replays
         if container:
             # Another member path of the same bytes is no record key the
             # writer reuses: name the flow.
@@ -4235,6 +4291,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             if any(importer._posting_key(item) == importer._posting_key(prior)
                    and (not item.get("self_account") or not prior.get("self_account")
                         or item["self_account"] == prior["self_account"]) for prior in booked):
+                if pos not in held and (fid := physical_replays.get(key, {}).get(pos)) is not None:
+                    record = collision_records[pos]
+                    member, number = record.member, record.number
+                    previous_link = plan.get("_card_existing_postings", {}).get(pos, fid)
+                    if (previous_link == fid and implicit.get(pos, fid) == fid
+                            and _proven_replay(item, fid, member, number, members[member], history[key],
+                                              actual, old, journal, created, case, excluded)):
+                        plan.setdefault("_card_existing_postings", {})[pos] = fid
+                        plan.setdefault(REPLAY_LINKS, {})[pos] = fid
+                        continue
                 held.add(pos)
                 hold_reasons.setdefault(pos, NUMBER_UNKNOWN_REASON)
     if hold_reasons:

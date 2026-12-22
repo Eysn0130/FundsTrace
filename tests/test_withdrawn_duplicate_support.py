@@ -211,3 +211,29 @@ def test_upgrade_retires_only_a_proven_last_withdrawal(client, database, make_ca
     else:
         assert not _links(client, cid, a)
         assert _row(client, cid, again, 3) == ("unresolved", "overlap_number_unknown", None)
+        # Unlocated A still counts once and cannot supply a link. This
+        # independent row in the other ledger must keep its own support.
+        _track(client, cid, [b])
+        label = "rival" if reread else "renamed"
+        duplicate = register(client, cid, _export([dict(rows[1], 传票号="SLIP-3004")], label, False))
+        assert _row(client, cid, duplicate, 2) == ("duplicate", "transaction_valid", b)
+        assert _links(client, cid, b) == sorted([(s["source_id"], 2, b) for s in (rival, duplicate)])
+        assert withdraw(client, cid, rival) == 200
+        cold_reopen(database)
+        assert funds(client, cid) == (5, BOTH)
+        assert not _links(client, cid, a)
+        assert _links(client, cid, b) == [(duplicate["source_id"], 2, b)]
+        assert _row(client, cid, x, 2)[0] == "unresolved"
+        graph = client.get("/api/graph", params={"case_id": cid}).raise_for_status().json()
+        assert list(map(str, graph["tracked_ids"])) == [b]
+
+
+def test_same_position_cannot_choose_the_first_of_two_targets():
+    from app.services.import_posting_overlap import _proven_replay
+
+    cell = (1, False, (("交易流水号",), ("TX-100",)), ("交易流水号", "TX-100"), False, None, False, 0)
+    row = {"trade_no": "TX-100"}
+    entries = [(fid, row, sid, "table.csv", "digest", 7, False) for fid, sid in [(5, "s"), (7, "t")]]
+    for order in (entries, entries[::-1]):
+        assert not _proven_replay(row, order[0][0], "table.csv", 7, "digest", order, {("table.csv", 7): cell},
+                                  {}, {}, {("digest", 7): {5, 7}}, 1, ())

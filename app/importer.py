@@ -852,7 +852,8 @@ SOURCE_READINGS = {"posting_order": frozenset({"posting-order-v1", "posting-orde
                                                   "posting-identity-v15+unmapped-source-reference-v5",
                                                   "posting-identity-v16+unmapped-source-reference-v5",
                                                   "posting-identity-v17+unmapped-source-reference-v5",
-                                                  "posting-identity-v18+unmapped-source-reference-v5"}),
+                                                  "posting-identity-v18+unmapped-source-reference-v5",
+                                                  "posting-identity-v19+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v3 (T3) reads the shared
                    # balance chain; earlier sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2",

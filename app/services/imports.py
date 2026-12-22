@@ -3989,6 +3989,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 # transaction. Its own durable receipt has not been saved yet.
                 retired_support = _recheck_posting_support(session["case_id"], [import_id],
                                                             session=current, receipt=receipt)
+                from . import import_posting_overlap
+                import_posting_overlap.check_replay_links(session["case_id"], import_id, table_plan)
                 from app import source_ledger
                 # The source view already applies all financial exclusions.
                 # Joining the display identities of the entire case twice
