@@ -927,17 +927,35 @@
       }
     };
     inflightTraceReviews.add(revoke);
+    // Stop observing at the queue's run budget. Losing a status response
+    // cannot cancel the original request. Keep its revoker for navigation
+    // until the server confirms settlement or the binding changes.
+    const watchUntil = Date.now() + 4 * 60 * 60 * 1000;
+    const live = () => inflightTraceReviews.has(revoke) && isCurrentCase(context);
+    const observe = () => ({ stopOnDenial: true, signal: window.AbortSignal?.timeout?.(30000) });
     try {
-      const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body) });
+      const { checks } = await api('/api/track/review', { method: 'POST', ...jsonOpts(body), ...observe() });
+      if (!live()) return;
       if (!checks.length) { inflightTraceReviews.delete(revoke); return; }
       const positions = new Set(checks.map(item => item.position));
-      for (let attempt = 0; attempt < 60 && isCurrentCase(context); attempt++) {
+      // Only the host owns the investigation deadline. A slow, still
+      // pending review does not invalidate its original canvas ticket.
+      let failures = 0;
+      for (let attempt = 0; live() && Date.now() < watchUntil; attempt++) {
         await new Promise(resolve => setTimeout(resolve, attempt < 6 ? 1500 : 10000));
-        if (!isCurrentCase(context)) return;
-        const status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`);
-        if (!isCurrentCase(context)) return;
-        if (status.pending.some(item => item.domain === 'trace' && positions.has(item.position))
-          || history.status().busy || state.graphLoading || state.graphView.exportDepth) continue;
+        if (!live()) return;
+        let status;
+        try {
+          status = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/decisions/status`, observe());
+          failures = 0;
+        } catch (error) {
+          if (!live()) return;
+          if ([401, 403].includes(error?.status) || ++failures >= 3) throw error;
+          continue;
+        }
+        if (!live()) return;
+        if (status.pending.some(item => item.domain === 'trace' && positions.has(item.position))) continue;
+        if (history.status().busy || state.graphLoading || state.graphView.exportDepth) continue;
         // A queue ending alone proves no destination. Only consume the graph
         // as published by the server, without replaying a tracking command.
         inflightTraceReviews.delete(revoke);
@@ -945,11 +963,11 @@
         if (isCurrentCase(context)) await refreshRows(context);
         return;
       }
-    } catch (_) {
-      if (isCurrentCase(context)) toast('资金去向核对未完成，请点小黄点查看。', 'warn', context);
-    } finally {
-      revoke();
+    } catch (error) {
+      if ([401, 403].includes(error?.status)) revoke();
     }
+    if (!isCurrentCase(context)) revoke();
+    else toast('暂时无法更新资金去向核对进度，请稍后查看。', 'warn', context);
   }
   function traceAnchors(values, { direction = 'target', x = $('#bulkX').value, binding } = {}) {
     const ids = [...new Set(Array.from(values || [], String))];
