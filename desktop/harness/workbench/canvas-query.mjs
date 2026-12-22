@@ -63,6 +63,19 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
           task.claimed = true;
           return;
         }
+        // A model attempt may precede the first route check. Its ticket
+        // neither claims the tool registration nor acknowledges delivery.
+        if (type === 'ftdb.inference' && typeof call === 'string' && call.length <= 64) {
+          const bound = task.messageId && message.messageId === task.messageId &&
+            message.requestId === task.requestId && message.sessionId === task.owner.sessionId &&
+            message.address === address;
+          const reply = bound && await ask({method:'inference', grant:task.grant}).catch(() => null);
+          if (tasks.get(id) !== task) return;
+          const value = reply?.status === 200 && reply.result?.ticket;
+          const ticket = typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
+          send({type:'ftdb.ticket', id, call, ticket});
+          return;
+        }
         if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;
         const verify = type === 'ftdb.verify';
         const response = await ask(verify ? {method:'verify', grant:task.grant}

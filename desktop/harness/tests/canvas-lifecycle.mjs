@@ -664,3 +664,4 @@ try{
   await gateway.dispose();api.close();await ctx.fiber.dispose();
 }
 assert.deepEqual(failed,[]);
+await import('./canvas-inference.mjs');

@@ -3,11 +3,14 @@
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {protectHistory, retireInput} from './canvas-history.mjs';
 import {localProvider} from '../policy/policy.mjs';
 
 export const inject = ['tools', 'llm', 'sessions'];
 const prefix = 'mcp__fundstrace__';
+const inferenceHeader = 'x-fundstrace-inference';
+const attemptHeader = 'x-ft-canvas-attempt';
 const names = ['case_db_schema', 'case_db_query', 'case_db_summary', 'case_db_drill'];
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
@@ -50,10 +53,13 @@ export async function apply(ctx) {
   const load = name => import(pathToFileURL(createRequire(process.argv[1]).resolve(name)).href);
   const {createScope} = await load('@deepseek-ai/dsh-scope');
   const {createMcpToolDefinition} = await load('@deepseek-ai/dsh-mcp-client');
-  mountQueries(ctx, process, {createScope, createMcpToolDefinition});
+  const {isAgentLoopRequest} = await load('@deepseek-ai/dsh-llm');
+  const undici = createRequire(process.argv[1])('undici');
+  mountQueries(ctx, process, {createScope, createMcpToolDefinition, isAgentLoopRequest, undici});
 }
 
-export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition}) {
+export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition, isAgentLoopRequest, undici}) {
+  const attempt = new AsyncLocalStorage();
   const tasks = new Map(), sessions = new Map(), undelivered = new Map();
   const withdrawn = new WeakMap(), settling = new WeakSet(), interrupted = new WeakMap();
   const direct = m => m.source.kind === 'user' || m.source.kind === 'retry';
@@ -71,6 +77,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   }
   function end(task) {
     if (!task || !tasks.delete(task.id)) return;
+    task.inference?.resolve(null);
     for (const call of task.calls.values()) call.reject(unavailable());
     task.calls.clear();
     releaseStep(task);
@@ -113,6 +120,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       }
     }
     if (type === 'ftdb.settled' && !task.messageId) end(task);
+    if (type === 'ftdb.ticket' && task.inference && task.inference.call === message.call)
+      task.inference.resolve(message.ticket);
     if (type === 'ftdb.result' && current(task)) task.calls.get(message.call)?.resolve(message.result);
   }
   channel.on('message', receive);
@@ -177,7 +186,8 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     try {
       task.scope = createScope(ctx, agent);
       const scope = task.scope.ctx;
-      if (databaseOnly(message)) {
+      task.databaseOnly = databaseOnly(message);
+      if (task.databaseOnly) {
         // ToolStep captures the native registry afresh on every step. Keep
         // clarification and skills even when other plugins load mid-turn.
         // The optional program registry owns its own bindings.
@@ -311,6 +321,11 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
   // Headers permit the route before pi-ai sends the body. Only content
   // returned on this input's own live attempt confirms its delivery.
   ctx.on('agent/assistant-stream', ({agent, frame}) => {
+    const owner = sessions.get(agent.session.id);
+    if (owner?.agent === agent && frame.turn === owner.turn) {
+      if (frame.type === 'start') owner.modelAttempt = frame.attemptId;
+      if (frame.type === 'end' && owner.modelAttempt === frame.attemptId) owner.modelAttempt = undefined;
+    }
     const task = undelivered.get(agent.session.id);
     if (!task || task.agent !== agent || !current(task) || task.signal?.aborted) return;
     if (frame.type === 'start') {
@@ -327,6 +342,103 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
       : content.type === 'tool-call' && content.name;
     if (text || tool) undelivered.delete(task.sessionId);
   });
+  // Separate from tool calls: failure to get an optional ticket must not
+  // withdraw a tool, authorize a delivery, or stall the loop on lost IPC.
+  async function requestTicket(task, signal) {
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+    const pending = task.inference = {...Promise.withResolvers(), call:randomUUID()};
+    const cancel = () => pending.resolve(null);
+    waiting.addEventListener('abort', cancel, {once:true});
+    try {
+      const {id, messageId, requestId, sessionId, address} = task;
+      send({type:'ftdb.inference', id, call:pending.call, messageId, requestId, sessionId, address});
+      return await pending.promise;
+    } finally {
+      waiting.removeEventListener('abort', cancel);
+      delete task.inference;
+    }
+  }
+  if (undici && isAgentLoopRequest) {
+    // Insert only in the final, one-shot HTTP dispatch. Neither the SDK's
+    // headers nor a redirected Fetch request should ever carry the ticket.
+    const intercept = dispatch => (options, handler) => {
+      const localPost = options.origin + '/v1' === relay && options.method === 'POST' &&
+        options.path === '/v1/chat/completions';
+      const active = attempt.getStore()?.active;
+      // Later provider hooks can also supply headers. Never accept their
+      // values, even on a request which has no local registration.
+      const foreign = Object.keys(options.headers ?? {}).filter(k =>
+        k.toLowerCase() === attemptHeader || k.toLowerCase() === inferenceHeader);
+      if (foreign.length) {
+        const headers = {...options.headers};
+        for (const key of foreign) delete headers[key];
+        if (localPost && active?.marker && options.headers[attemptHeader] === active.marker) {
+          const ticket = active.take();
+          if (ticket) headers[inferenceHeader] = ticket;
+        }
+        options = {...options, headers};
+      }
+      return dispatch(options, handler);
+    };
+    // The local provider installs its timeout dispatcher on first use.
+    // Compose outside it, so teardown restores the same stack in reverse.
+    let installed = false;
+    ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
+      const headers = next();
+      if (!installed && local(request) && request.baseURL === relay) {
+        const prior = undici.getGlobalDispatcher();
+        const scoped = prior.compose(intercept);
+        ctx.effect(() => {
+          undici.setGlobalDispatcher(scoped);
+          return () => {
+            attempt.disable();
+            if (undici.getGlobalDispatcher() === scoped) undici.setGlobalDispatcher(prior);
+          };
+        });
+        installed = true;
+      }
+      return headers;
+    }, {prepend:true});
+    // The history guard runs first, including its verification of returned
+    // originals. Each official retry comes through this waterfall anew.
+    ctx.on('llm/stream', (request, next) => {
+      const task = sessions.get(request.sessionId);
+      if (!task || request.purpose || !local(request) || !isAgentLoopRequest(request) ||
+          (!task.databaseOnly && !task.reads?.size) || task.inputSeq == null ||
+          !matches(task, request.messages.findLast(m => m.role === 'user' && direct(m)) ?? {}) ||
+          !request.signal || request.signal !== task.signal || task.inference) return next();
+      return (async function* () {
+        const id = task.modelAttempt;
+        const live = () => current(task) && task.signal === request.signal && !request.signal.aborted &&
+          task.modelAttempt === id && local(task.agent.model.current()) && task.address === relay;
+        if (!live()) throw unavailable();
+        if (!id || task.checked === id || !channel.connected) return yield* next();
+        task.checked = id;
+        let ticket = await requestTicket(task, request.signal);
+        if (!live()) throw unavailable();
+        if (typeof ticket !== 'string' || !/^[0-9a-f]{64}$/.test(ticket)) return yield* next();
+        const scope = {active:{task, take() {
+          const value = ticket;
+          ticket = null;
+          return live() && task.routed ? value : null;
+        }}};
+        // pi-ai starts the HTTP request on the first pull. Do not leave
+        // any link to its owner in asynchronous work outliving that pull.
+        const iterator = next()[Symbol.asyncIterator]();
+        try {
+          let result = await attempt.run(scope, () => iterator.next());
+          scope.active = ticket = null;
+          while (!result.done) {
+            yield result.value;
+            result = await iterator.next();
+          }
+        } finally {
+          scope.active = ticket = null;
+          await iterator.return?.();
+        }
+      })();
+    });
+  }
   // Check the effective pi-ai route on every model step. A saved provider name
   // alone cannot authorize a call or send earlier case results to another model.
   ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
@@ -334,17 +446,28 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     if (local(request) && request.baseURL !== relay) { end(task); throw unavailable(); }
     const pending = undelivered.get(request.sessionId);
     if (!request.purpose && pending && (pending !== task || task.signal?.aborted)) throw unavailable();
+    if (task && !request.purpose && (!local(request) || request.baseURL !== task.address)) {
+      end(task); throw unavailable();
+    }
+    const headers = next();
+    headers?.delete?.(inferenceHeader);
+    headers?.delete?.(attemptHeader);
     if (task && !request.purpose) {
-      if (!local(request) || request.baseURL !== task.address) { end(task); throw unavailable(); }
       if (!task.routed) {
-        const headers = next();
         task.proposed = false;
         task.routed = true;
         send({type:'ftdb.claim', id:task.id, sessionId:request.sessionId, requestId:task.requestId, address:request.baseURL});
-        return headers;
+      }
+      const active = attempt.getStore()?.active;
+      // An incidental HTTP request made by a provider hook shares the async
+      // context. Match the exact headers being prepared as well. This random
+      // correlation value has no authority and is stripped before dispatch.
+      if (active?.task === task && !active.marker) {
+        active.marker = randomUUID();
+        headers.set(attemptHeader, active.marker);
       }
     }
-    return next();
+    return headers;
   });
   protectHistory(ctx, {local, unavailable, current:id => sessions.get(id),
     verify:(task, signal) => exchange(task, 'ftdb.verify', undefined, signal)});
