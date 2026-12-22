@@ -158,3 +158,29 @@ def test_canvas_turns_consume_one_ticket_each(channel, lab, monkeypatch, desktop
     send(desktop, {"method": "revoke", "grant": grant})
     post(late, 403)
     post(ticket(another), 200, True)
+
+
+def test_first_install_binds_the_device_after_the_offline_import(lab, monkeypatch):
+    index = lab.models / "verified.json"
+    saved = index.rename(lab.root / "waiting.json")
+    runtime = lab.runtime()
+    # Simulate an eligible desktop with synthetic model files. Status
+    # checks alone must never start a server or consume the pending choice.
+    runtime._device_pending = True
+    calls = []
+    chosen = qwen_device.select(ADAPTERS)
+    def probe(server, env, timeout):
+        calls.append(server)
+        return chosen
+    monkeypatch.setattr(qwen_device, "probe", probe)
+    assert runtime.status()["reason"] == "models_missing"
+    waiting = runtime.facts()
+    assert not calls
+    saved.rename(index)
+    assert runtime.status()["state"] == "ready"
+    assert not calls
+    ready = runtime.facts()
+    assert ready["backend"] == "vulkan" and ready["offload_layers"] == 24
+    assert ready["parameters_sha256"] != waiting["parameters_sha256"]
+    assert runtime.facts() == ready and calls == [lab.server]
+    assert not lab.started()

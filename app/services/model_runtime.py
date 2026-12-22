@@ -529,9 +529,27 @@ class ModelRuntime:
         self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
         self._device = None
-        if (os.name == "nt" and not self._launcher and self._reason() is None
-                and self._server.name == "funds-trace-llama-server.exe"):
-            self._device = qwen_device.probe(self._server, _environment(self._server.parent), 6)
+        # On a fresh installation Main verifies the weights after backend
+        # startup. Missing weights are not a negative hardware probe.
+        self._device_pending = (os.name == "nt" and not self._launcher
+                                and self._server.name == "funds-trace-llama-server.exe")
+        self._device_lock = Lock()
+
+    def _select_device(self, deadline=None):
+        """Choose once when the models are ready, before binding a decision or launching Qwen."""
+        if not self._device_pending:
+            return
+        with self._device_lock:
+            if not self._device_pending or self._reason() is not None:
+                return
+            left = 6 if deadline is None else deadline - monotonic()
+            if left <= 0:
+                return
+            choice = qwen_device.probe(self._server, _environment(self._server.parent), left)
+            with self._state:
+                if not self._closed:
+                    self._device = choice
+                    self._device_pending = False
 
     def inference_slot(self, port):
         if self._launcher:  # injected servers do not implement the private Qwen transport
@@ -611,6 +629,7 @@ class ModelRuntime:
     def facts(self):
         """Read-only facts for the review receipt. `build` is the pinned release
         whether or not a model has started, so a new release invalidates old receipts."""
+        self._select_device()
         with self._state:
             builds = {role: process.build for role, process in self._processes.items() if process.build}
             device = self._device
@@ -770,6 +789,8 @@ class ModelRuntime:
             if deadline is not None and monotonic() >= deadline:
                 raise ProviderError("model deadline reached")
             try:
+                if role == RECHECK:
+                    self._select_device(deadline)
                 device = self._device if role == RECHECK else None
                 if device:
                     # Recheck free VRAM and device numbering after a long idle.
