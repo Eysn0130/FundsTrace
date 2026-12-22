@@ -32,14 +32,14 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
       let address;
       const tasks = new Map();
       const send = message => { if (child.connected) child.send(message, () => {}); };
-      function revoke(id) {
+      function revoke(id, expired = false) {
         const task = tasks.get(id);
         if (!task) return;
         tasks.delete(id);
         clearTimeout(task.timer);
         task.owner.signal.removeEventListener('abort', task.close);
         task.ready.resolve(false);
-        send({type:'ftdb.withdraw', id});
+        send({type:'ftdb.withdraw', id, expired});
         void ask({method:'revoke', grant:task.grant}).catch(() => {});
       }
       const stop = () => { for (const id of tasks.keys()) revoke(id); };
@@ -54,13 +54,26 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
         if (type === 'ftdb.inserted' && !task.messageId) {
           task.messageId = message.messageId;
           clearTimeout(task.timer);
-          task.timer = setTimeout(task.close, 1800000);
+          task.timer = setTimeout(() => revoke(id, true), 1_800_000);
           return;
         }
         if (type === 'ftdb.claim') {
           if (message.sessionId !== task.owner.sessionId || message.requestId !== task.requestId
               || message.address !== address || task.claimed) return revoke(id);
           task.claimed = true;
+          return;
+        }
+        // A model attempt may precede the first route check. Its ticket
+        // neither claims the tool registration nor acknowledges delivery.
+        if (type === 'ftdb.inference' && typeof call === 'string' && call.length <= 64) {
+          const bound = task.messageId && message.messageId === task.messageId &&
+            message.requestId === task.requestId && message.sessionId === task.owner.sessionId &&
+            message.address === address;
+          const reply = bound && await ask({method:'inference', grant:task.grant}).catch(() => null);
+          if (tasks.get(id) !== task) return;
+          const value = reply?.status === 200 && reply.result?.ticket;
+          const ticket = typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
+          send({type:'ftdb.ticket', id, call, ticket});
           return;
         }
         if (!['ftdb.call','ftdb.verify'].includes(type) || !task.claimed || typeof call !== 'string' || call.length > 64) return;
