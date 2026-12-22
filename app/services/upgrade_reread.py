@@ -166,13 +166,14 @@ from .cases import ServiceError
 #  47  posting-identity-v15 checks all rivals of a supporting observation.
 #  48  posting-identity-v16 matches original citations and revisits newly contested support.
 #  49  posting-identity-v17 verifies surviving full copies on both sides of a match.
-REREAD_GENERATION = 49
+#  50  posting-identity-v18 settles the last support independently of storage order.
+REREAD_GENERATION = 50
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {49: "20323dcd4bdb14cba056d0540420e14f"}
+READINGS_PINNED = {50: "e572cac4b006f13d949b650c4247973d"}
 
 
 def readings_digest():

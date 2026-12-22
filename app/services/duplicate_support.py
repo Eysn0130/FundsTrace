@@ -27,7 +27,11 @@ def _old_sources(case_id=None):
                    or exists (select 1 from retired_duplicate_support h join import_records r
                               using(case_id,source_id,record_no)
                               where h.case_id=s.case_id and h.source_id=s.source_id
-                                and r.disposition='unresolved' and r.reason_code=?))""",
+                                and r.disposition='unresolved'
+                                and (r.reason_code=? or exists (
+                                    select 1 from flows t where t.case_id=h.case_id and t.id=h.flow_id
+                                      and not exists (select 1 from flow_sources f where f.case_id=t.case_id
+                                                      and f.flow_id=t.id)))))""",
             [case_id, case_id, overlap.UNREADABLE_REASON]):
         # v13 could skip a cited row when another number differed or when
         # the linked rows came from two members of the same upload.
@@ -35,7 +39,8 @@ def _old_sources(case_id=None):
         # v14 could omit a rival that the excerpt was never linked to.
         # v15 could miss an equivalent citation or retain a link when a rival arrived later.
         # v16 could lose the original and its citations on withdrawal.
-        if version < 17:
+        # v17 could leave a booked observation without a source after the last copy was withdrawn.
+        if version < 18:
             sources[row["case_id"]][row["source_id"]] = version
     return sources
 
@@ -754,11 +759,17 @@ def recheck(case_id, sources=None):
     """Inside the writer's transaction, before publishing a restored or newly opened case."""
     from . import tracing
 
-    if not retire(case_id, sources):
+    from . import withdrawn_observations
+
+    changed = retire(case_id, sources)
+    removed = withdrawn_observations.settle(case_id)
+    if not changed and not removed:
         return False
     analysis_snapshot.invalidate(case_id)
     evidence_resolution.rebuild(case_id)
-    event_resolution.rebuild(case_id, changed_sources=retired_sources(case_id))
+    event_resolution.rebuild(case_id, changed_sources=retired_sources(case_id), force_full=bool(removed))
+    if removed:
+        tracing.forget_flows(case_id, removed)
     if db.q_raw("select 1 from trace_requests where case_id=? limit 1", [case_id]):
         tracing.mark_stale(case_id)
         tracing.retire_restored_drawings(case_id)

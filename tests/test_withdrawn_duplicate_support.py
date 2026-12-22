@@ -116,3 +116,46 @@ def test_last_complete_copy_withdrawal(client, database, make_case, wide, excerp
         assert _row(client, cid, excerpt, 2) == ("unresolved", reason, None)
         assert client.get(f"{url}/imports/{sid}").raise_for_status().json()["result"] == receipt
         assert client.get(f"{url}/sources/{sid}/file").raise_for_status().content == part[1]
+
+
+@pytest.mark.parametrize("proven", [True, False], ids=["withdrawal-proved", "ambiguous-history"])
+def test_upgrade_retires_only_a_proven_last_withdrawal(client, database, make_case, monkeypatch, proven):
+    from app.services import duplicate_support
+    from test_direct_copy_support import _locator
+
+    cid = make_case()
+    rows = base_rows()
+    rows[1]["传票号"] = "SLIP-3003"
+    full = _export(rows, "first", False)
+    first = register(client, cid, full)
+    x = register(client, cid, _export([rows[1]], "excerpt", False))
+    copy = register(client, cid, ("copy.csv", full[1]))
+    assert withdraw(client, cid, first) == 200
+    rival = register(client, cid, _export([dict(rows[1], 传票号="SLIP-3004")], "rival", False))
+    a, b = first["rows"][3]["flow_id"], rival["rows"][2]["flow_id"]
+    # Reproduce the pre-v18 storage ownership. The old code retired X but
+    # settled only the deleted batch. Do not change amounts or source rows.
+    with monkeypatch.context() as old:
+        old.setattr(duplicate_support, "settle_withdrawn_flows", lambda *_: [])
+        assert withdraw(client, cid, copy) == 200
+    assert not _links(client, cid, a)
+    assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "26.88"}])
+    if not proven:
+        _locator(database, cid, first["source_id"], {"2": None})
+    with database.transaction():
+        duplicate_support.recheck(cid, {x["source_id"]: 17})
+    audit = database.q_raw("""select json_extract_string(details_json,'$._withdrawn_observation.original') as origin
+                              from retired_duplicate_support where case_id=? and flow_id=?""", [cid, a])
+    assert audit == [{"origin": first["source_id"] if proven else None}]
+    assert funds(client, cid) == ((1, RIVAL) if proven else (2, [{"currency": "CNY", "amount": "26.88"}]))
+    assert _row(client, cid, x, 2)[0] == "unresolved"
+    if proven:
+        repeat = register(client, cid, _export([rows[1]], "excerpt-replay", False))
+        assert repeat["rows"][2]["disposition"] == "unresolved"
+        assert funds(client, cid) == (1, RIVAL)
+    again = register(client, cid, ("again.csv", full[1]))
+    assert again["rows"][3]["disposition"] == ("imported" if proven else "unresolved")
+    cold_reopen(database)
+    assert funds(client, cid) == (5, BOTH)
+    assert _links(client, cid, b) == [(rival["source_id"], 2, b)]
+    assert _row(client, cid, x, 2)[0] == "unresolved"

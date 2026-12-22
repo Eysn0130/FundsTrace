@@ -686,7 +686,8 @@ POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 # v15: one independent number must distinguish the target from every competing posting.
 # v16: match citations on full number boundaries, including equivalent spellings.
 # v17: verified physical replays can carry the original and its citations after withdrawal.
-POSTING_IDENTITY_VERSION = 17
+# v18: an unlinked legacy booking cannot silently disappear from competition.
+POSTING_IDENTITY_VERSION = 18
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -2482,7 +2483,7 @@ def _find_same_ledger_repeats(plan, incoming, by_position, held, copies, actual,
 
 def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(), check_repeat_v2=False,
               legacy_citations=False, legacy_support=False, legacy_number_bypass=False, legacy_competition=False,
-              legacy_literal_numbers=False, legacy_origins=False):
+              legacy_literal_numbers=False, legacy_origins=False, legacy_unlinked=False):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
@@ -2495,6 +2496,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     ``legacy_number_bypass``: reproduce the v13 single-row number exemption for comparison.
     ``legacy_competition``: v14 checked narrow tables pairwise and rejected wide ties.
     ``legacy_literal_numbers``: v15 searched notes literally and required literal equality for one target.
+    ``legacy_unlinked``: v17 only compared postings with a source link.
     ``legacy_origins``: v16 required a live imported link even for a proved full copy.
     """
     check_support = not (legacy_citations or legacy_support)
@@ -2563,6 +2565,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
     if not incoming:
         return set()
     args = [list(x) for x in zip(*incoming)]
+    from . import withdrawn_observations
+    unlinked = {} if legacy_origins or legacy_literal_numbers or legacy_unlinked else withdrawn_observations.unlinked(case, args)
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     select = ",".join("v." + name for name in fields)
     # Preserve the active source link: neither an unlinked legacy display
@@ -2656,7 +2660,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
         key=_key(item)
         if key in incoming:
             read_only[key].append(item)
-    collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
+    dependent = (set() if legacy_origins or legacy_literal_numbers or legacy_unlinked
+                 else withdrawn_observations.dependent_positions(case, plan))
+    collisions = {key for key, group in incoming.items()
+                  if len(group) > 1 or key in history or key in read_only or key in unlinked or dependent}
     if not collisions:
         return set()
     members = {m["member_path"]:m["sha256"] for m in plan["members"]}
@@ -4214,6 +4221,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=(),
             own = record.member in unreadable_here and actual.get((record.member, record.number)) is None
             if against or own:
                 hold_reasons[pos] = UNREADABLE_REASON
+    if dependent:
+        for pos, record in collision_records.items():
+            if ((members[record.member], record.number) in dependent
+                    and pos not in plan.get("_card_existing_postings", {}) and pos not in implicit):
+                held.add(pos)
+                hold_reasons.setdefault(pos, NUMBER_UNKNOWN_REASON)
+    # A legacy observation may still count while its source is uncertain.
+    # Its absence from the journal is never proof of a second payment.
+    for key, booked in unlinked.items():
+        for item in incoming.get(key, ()):
+            pos = item["_source_row"]
+            if any(importer._posting_key(item) == importer._posting_key(prior)
+                   and (not item.get("self_account") or not prior.get("self_account")
+                        or item["self_account"] == prior["self_account"]) for prior in booked):
+                held.add(pos)
+                hold_reasons.setdefault(pos, NUMBER_UNKNOWN_REASON)
     if hold_reasons:
         plan[HOLD_REASONS] = hold_reasons
     return held
