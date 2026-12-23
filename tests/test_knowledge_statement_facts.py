@@ -5,6 +5,7 @@ import re
 import pytest
 from knowledge_fixtures import SECOND, document
 from test_knowledge_amount_roles import check
+from test_knowledge_citation_binding import verify
 from test_knowledge_service import Models, bind, kb
 from test_knowledge_wiki_edit import change, desk, post, publish, row
 
@@ -62,7 +63,8 @@ def test_application_or_missing_receipt_cannot_prove_payment(tmp_path, text, all
 def test_receiving_paperwork_is_not_receiving_money(tmp_path, material):
     source = f"合同K7已收到{material}。"
     doc = document(tmp_path, 1, "申请.txt", source.encode())
-    check(tmp_path, doc, "合同K7的情况？", source, True)
+    # Paperwork is not a payment, so an answer about it lists the original.
+    verify(tmp_path, [doc], [(doc, doc["chunks"][0])], "合同K7的情况？", source, answer_ok=False, page_ok=True)
     check(tmp_path, doc, "合同K7的情况？", "合同K7退款已入账。", False)
 
 

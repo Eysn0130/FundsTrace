@@ -186,3 +186,11 @@ def test_a_withdrawal_comes_with_the_number_it_is_about(tmp_path, ask):
     rows = ask.provider.excerpts["rows"]
     assert [(row["text"], row["other"]) for row in rows] == [
         ("合同 QH-HT-93 货物完好。", False), ("合同 QH-HT-94 货物丢失。", True), ("该合同已作废。", False)]
+
+
+def test_a_sentence_comes_with_the_one_that_limits_it(tmp_path, ask):
+    text = "合同编号：QH-HT-95\n乙方已交货。\n但经抽查货物系空箱。"
+    doc = document(tmp_path, 1, "合成1.txt", text.encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "合同 QH-HT-95 乙方交货了吗？", "合同 QH-HT-95 乙方已交货。")
+    assert {"乙方已交货。", "但经抽查货物系空箱。"} <= {row["text"] for row in ask.provider.excerpts["rows"]}

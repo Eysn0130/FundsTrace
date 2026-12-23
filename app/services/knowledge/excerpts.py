@@ -375,6 +375,11 @@ def _listing(ident, blocks, listed, chosen, asked=None):
     recants = [i for i, row in enumerate(listed) if evidence.RECANTS.search(row.text)]
     named = [any(owner.number for owner in _named_in(row)) for row in listed]
     chosen = {*chosen, *(under[i] for i in chosen if i in under), *recants}
+    for i in sorted(chosen):
+        # What follows may take the sentence back.
+        while i + 1 < len(listed) and not listed[i + 1].table and not named[i + 1] and evidence.turns(listed[i + 1].text):
+            i += 1
+            chosen.add(i)
     # The number written above a sentence tells whose it is.
     chosen = sorted(chosen | {above for i in chosen if (above := next((k for k in range(i, -1, -1) if named[k]), None)) is not None})
     for i in chosen:

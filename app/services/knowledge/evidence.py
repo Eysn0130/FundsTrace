@@ -3,6 +3,7 @@ from html import unescape
 import json
 import re
 import unicodedata
+from decimal import Decimal
 from typing import NamedTuple
 
 from . import amount_binding
@@ -943,7 +944,9 @@ _DOUBT = re.compile(
     r"但?(?:目前)?(?:据此)?(?:无法|不能|难以)(?:据此)?(?:确认|判断|证明)(?:该|此|这)?(?:笔|项)?(?:款项|退款|货款)?"
     r"(?:是否|已)(?:已|实际|真正)*(?:到账|入账|收到|支付|付款)")
 _NO_RECEIPT = re.compile(r"[^，,]{0,12}未(?:收到|取得|见到?)[^，,]*(?:回单|凭证)")
-_ASIDE = re.compile(r"(?:(?<=[，,（()）。；;\n])|^)([^，,（()）。；;\n]{0,80})[（(]([^（()）]*(?:已|未|不|无|没)[^（()）]*)[)）]", re.M)
+_ASIDE = re.compile(r"[（(]([^（()）\n]*[\u4e00-\u9fff]{2}[^（()）\n]*)[)）]([^，,（()）。；;！!？?：:|\n]*)")
+# What brackets hold without adding a statement.
+_PLAIN_ASIDE = re.compile(r"[^（()）]*(?:简称|元|人民币|税|大写|小写|币种)[^（()）]*|[^（()）]{0,6}(?:款|金|费)|第\d+页")
 _ENDS = re.compile(r"[。！!？?：:]\s*[”」』\"）)]?\s*$")
 _BLOCK = re.compile(r"\s*(?:#|\||[-*+>]\s|\d{1,2}[.、)）]|[（(]?[一二三四五六七八九十]+[)）、.]|第[一二三四五六七八九十百\d]+[条章节款]|[^\s：:，,。]{1,12}[：:])")
 # Words that can withdraw what another sentence says.
@@ -952,7 +955,7 @@ CHANGES = re.compile(
     r"暂定|暂估|预估|为准|取代|替代|不再|废止|停止|注销|未获|未经|拒绝|驳回|修改|修订|改为|改按|有误|错误|笔误|"
     r"[一二三四五六七八九\d]折|折扣|减免|扣减|冲销|冲正|核减|不作数|作罢|取消")
 # Words that speak of the truth of the lines around them, whichever record those are about.
-RECANTS = re.compile(r"(?:说法|陈述|主张|记载|内容|情况|信息|数字|数据|金额)[^，,。]{0,8}(?:不实|不属实|有误|错误|误传|虚假|不认可)|并无此事|不属实|"
+RECANTS = re.compile(r"(?:说法|陈述|主张|记载|内容|情况|信息|数字|数据|金额)[^，,。]{0,8}(?:不实|不属实|有误|错误|误传|虚假|不认可)|并无此事|不属实|不成立|"
                      r"误传|误填|填错|误写|误记|伪造|虚构|虚报|虚假|谎称|样[表例张]|示例|范例|模板|待核|未经核实")
 # A line that opens a list and says nothing about whether the list is true.
 _OPENS = re.compile(r"(?:以下为|具体|主要|双方|本|合同|协议|约定|登记|付款|支付|退款|收款|费用|价款|金额|交货|履行|交易|基本|相关|申请|的)*"
@@ -960,16 +963,20 @@ _OPENS = re.compile(r"(?:以下为|具体|主要|双方|本|合同|协议|约定
 # The next sentence, when it turns on the one before.
 _TURNS = re.compile("但|然而|不过|该|此|其|后来?|随后|之后|实际|经查|经核|上述|前述|另|除非|如")
 # What a sentence may lose without the amount meaning anything else.
-_OMITTED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核)(?:人|方|单位)[^未不无非没否]{1,20}|(?:登记|付款|支付|签订|申请)?(?:日期|时间)[\d年月日\-/.]+|"
-                   r"(?:用途|事由|摘要|原因|备注)[^未不无非没否]{1,20}|原?(?:订单|合同|协议)<[^>]+>")
+_OMITTED = re.compile(r"(?:付款|收款|出借|借款|经办|登记|审核)(?:人|单位|方(?![式法案]))[：:为是]?[^未不无非没否，,]{2,20}|"
+                      r"(?:截至|登记|付款|支付|签订|申请)?(?:日期|时间)?[：:为是]?[\d年月日\-/.]+|原?(?:订单|合同|协议)[：:为是]?<[^>]+>")
+_DISPUTES = re.compile("退|冲|异议|争议|款|金额|价|[付收入到]账?|账|汇")
 _PAID = [re.compile(a) for a in ("付清|结清|还清|付讫|清偿", "到账|入账|收到", "支付|付款|打款|已付|未付", "退款|退还|退回", "收款|收取")]
 _PART = re.compile("部分|余款|尾款|剩余|[未没不][^，,]{0,4}(?:全额|全部|足额)")
 # Columns whose figures the amount rules compare.
 _PRICED = re.compile(r"(?:合同|实付|已?支付|应付|申请|到账|退款|含税)*(?:金额|总额|价款|总价|单价|租金|本金|利息|余额|保证金|违约金|定金|订金|货款|退款|尾款|首付款?|预付款|手续费|费用|运费|实付|已付|应付|支付)"
                      r"(?:/[^/()]{1,3})?(?:\([^()]*\))*")
 # Words that make an amount or a payment less than certain, or tell which one it is.
+_BACK = re.compile("异议|争议|已退|退回|退还|冲|[未不无非没否]")
 _HEDGE = re.compile("争议|预计|预期|计划|拟|打算|承诺|主张|要求|请求|声称|自称|据称|涉嫌|疑似|可能|或许|大约|约合|左右|原定|原为|曾|首笔|首批|最高|最低|不超过|上限|下限")
 _SORT = re.compile("退款|货款|价款|定金|订金|保证金|押金|违约金|预付款|首付款?|尾款|余款|租金|借款|本金|利息|运费|手续费|奖金|工资")
+# What an amount or a payment depends on, or who says so.
+_LIMITS = re.compile(r"(?:如|若|据|除非|待|当|因).*|[^，,]*[后前时的称]|.*(?:待核|核实).*")
 _CURRENCY = re.compile("币种[为是:：]?(?:人民币|[美港欧日]元|英镑|[A-Za-z]{3})")
 _PARTY = re.compile("(?:实际|最终)?(?:(?:收款|付款)(?:人|方|单位)|收取|收款)")
 _ASKING = re.compile(r"什么|多少|多久|多长|是否|怎么|如何|何时|何人|几|哪[个些里份]?|谁|吗|呢|请问|有没有|了|的|是|为|[^\u4e00-\u9fffA-Za-z0-9]+")
@@ -995,6 +1002,11 @@ def _coded(text):
             parts += [_MARKUP.sub("", text[start:begin]), f"<{_MARKUP.sub('', owner.number).casefold()}>"]
             start = end
     return "".join([*parts, _MARKUP.sub("", text[start:])])
+
+
+def _unfold(text):
+    """A bracketed remark becomes a clause of its own, after the clause it interrupts."""
+    return _ASIDE.sub(lambda m: m[1] + m[2] if _PLAIN_ASIDE.fullmatch(m[1]) else f"{m[2]}，{m[1]}", text)
 
 
 def _settle(text):
@@ -1024,6 +1036,13 @@ def governs(line):
         return None
     text = re.sub("<[^>]+>", "", _coded(line)).rstrip(":：")
     return bool(text) and not _OPENS.fullmatch(text)
+
+
+def turns(text):
+    """Whether a sentence may take back or limit the one before it."""
+    text = text.strip()
+    return not text.startswith("#") and bool(_TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text)
+                                             or re.search("退|冲|异议", text))
 
 
 def doubted(lines):
@@ -1064,6 +1083,8 @@ def _say(sentence, own, answer=False):
 
 
 def _claimed(raw):
+    if not re.search(r"\d|[一二两三四五六七八九十百千万亿零壹贰叁肆伍陆柒捌玖拾佰仟][^，,]*[元圆分角]", raw):
+        return []  # No figure, so no need to look for one.
     return [fact for fact in amount_binding.claims(re.sub("<([^>]+)>", r" \1 ", raw), "") if fact.value is not None]
 
 
@@ -1094,7 +1115,7 @@ class _Originals:
     """The original's sentences that state an amount or a payment, each with what it depends on."""
 
     def __init__(self, pairs):
-        self.lines, self.recants, self.tables_doubted, own = [], set(), False, {}
+        self.lines, self.recants, self.rows, own = [], set(), [], {}
         texts = {}
         for doc, chunk in pairs:
             if doc["id"] not in own:
@@ -1104,33 +1125,49 @@ class _Originals:
         for ident, text in texts.items():
             self._read(text, own[ident], ident)
         self.single = next(iter(own.values())) if len(own) == 1 else "?"
-        self.whole = {}
-        for line in self.lines:
-            self.whole.setdefault((line.said.owner, line.said.clauses[0]), []).append(line)
 
     def _read(self, text, own, doc):
-        lines = _joined(_ASIDE.sub(r"\1\2，\1", text))
+        lines = _joined(_unfold(text))
         under, found = doubted(lines), []
         for number, line in enumerate(lines):
             if RECANTS.search(line):
                 self.recants |= {(doc, _settle(_MARKUP.sub("", part))) for part in re.split(r"[。！!？?，,；;]", line) if RECANTS.search(part)}
-            if line.lstrip().startswith("|"):
-                self.tables_doubted = self.tables_doubted or number in under
+            if re.match(r"\s*\|", line) or re.search(r"\u3000|\t", line) or line.count(",") > 1:
+                self.rows.append((line, number in under))
+                if line.lstrip().startswith("|"):
+                    continue
+            if not line.lstrip().startswith("#"):
+                found += [(match[1], number in under) for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line)
+                          if match[2] not in ("？", "?") and match[1].strip()]
+        for i, (sentence, doubt) in enumerate(found):
+            if not _DISPUTES.search(sentence) and not re.search(r"\d", sentence):
                 continue
-            for match in re.finditer(r"([^。！!？?]+)([。！!？?]?)", line):
-                said, _ = _say(match[1], own)
-                if said.clauses and match[2] not in ("？", "?") and not line.lstrip().startswith("#"):
-                    found.append((said, number in under))
-        for i, (said, doubt) in enumerate(found):
+            said, _ = _say(sentence, own)
             values = frozenset(fact.value for raw in said.raw for fact in _claimed(raw))
             paid = tuple(k for k, pattern in enumerate(_PAID) if any(pattern.search(raw) for raw in said.raw))
             if values or paid:
-                self.lines.append(_Line(said, values, paid, doubt, doc, found[i + 1][0] if i + 1 < len(found) else None))
+                self.lines.append(_Line(said, values, paid, doubt, doc,
+                                        _say(found[i + 1][0], own)[0] if i + 1 < len(found) else None))
 
     def about(self, owner):
         owners = set(owner) if isinstance(owner, tuple) else {owner}
         return [line for line in self.lines if line.said.owner == "?" or owners & (
             set(line.said.owner) if isinstance(line.said.owner, tuple) else {line.said.owner})]
+
+    def keeps(self, owner, values, sorts, stated):
+        """Whether every sentence that gives this record this amount lets the answer give it."""
+        lines = [line for line in self.about(owner) if values & line.values]
+        named = [line for line in lines if any(values & {fact.value for fact in _claimed(raw)} and sorts & set(_SORT.findall(raw))
+                                               for raw in line.said.raw)]
+        if lines:
+            return all(self.complete(line, stated, False) for line in named or lines)
+        # An amount in a table. Its own row may not take it back, nor a line above the table.
+        rows = [(row, doubt) for row, doubt in self.rows if any(
+            Decimal(number.replace(",", "")) * scale in values for number in re.findall(r"\d[\d,]*(?:\.\d+)?", row)
+            for scale in (1, 10**4, 10**8, Decimal("0.01")))]
+        everything = "".join(stated)
+        return bool(rows) and not any(doubt or any(
+            hit[0] not in everything for pattern in (CHANGES, RECANTS, _HEDGE, _BACK) for hit in pattern.finditer(row)) for row, doubt in rows)
 
     def complete(self, line, stated, payment):
         """Whether the answer keeps what the sentence depends on and does not hide what takes it back."""
@@ -1140,11 +1177,15 @@ class _Originals:
         for clause, raw in zip(line.said.clauses, line.said.raw):
             if any(word not in everything for word in _HEDGE.findall(raw)):
                 return False
-            if clause in stated or _claimed(raw) or _OMITTED.fullmatch(clause) or _CURRENCY.fullmatch(raw) or not payment and (
+            if _claimed(raw) and re.search("退还|退回|冲", raw) and not {
+                    fact.value for fact in _claimed(raw)} & self.stated:
+                return False
+            if clause in stated or _claimed(raw) or _OMITTED.fullmatch(raw) or _CURRENCY.fullmatch(raw) or not payment and (
                     _NO_RECEIPT.fullmatch(raw) or _DOUBT.fullmatch(raw)):
                 continue
             # The payment itself is said in the answer's words. A condition or a source of it is not a payment.
-            if payment and any(p.search(raw) for p in _PAID) and not re.match(r"如|若|据|除非|待|当|因|[^，,]*[后前时的称]$", raw):
+            if payment and any(p.search(raw) for p in _PAID) and not _LIMITS.fullmatch(raw) and (
+                    not re.search("退|冲", raw) or re.search("退|冲", everything)):
                 continue
             return False
         after = line.follows
@@ -1153,13 +1194,16 @@ class _Originals:
             if any(kind == "classification" for (kind, *_), _ in results(text)):
                 return True  # What the money is has its own rule.
             if not all(_NO_RECEIPT.fullmatch(raw) or _DOUBT.fullmatch(raw) for raw in after.raw) or payment:
-                return not (_TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text))
+                plain = after.owner == line.said.owner and any(_claimed(raw) for raw in after.raw) and not re.search("退|冲|异议", text)
+                return not (_TURNS.match(text) or _NOT.search(text) or CHANGES.search(text) or RECANTS.search(text) or
+                            _DISPUTES.search(text) and not plain)
         return True
 
 
 def _paid_words(answer):
     """What the payment rules have compared, with the words that go with it."""
-    return [r"(?:尚|还|并|从)*(?:未曾|未能|未|没有|不曾|并非)?" + re.escape(phrase) if kind != "classification" else
+    return [r"(?:尚|还|并|从)*(?:未曾|未能|未|没有|不曾|并非)?" + re.escape(
+        re.sub("<[^>]+>的?", "", _LABEL.sub("", _coded(phrase)))) if kind != "classification" else
             "(?:其|该笔?|并|性质|款项|退款|不|非|属于|是|为)*" + re.escape(re.split("属于|不是|并非|是|非", phrase)[-1])
             for (kind, *_), phrase in results(answer) if kind != "unresolved"]
 
@@ -1185,6 +1229,9 @@ def _contrary(said, owner, originals, stated):
 
 def _paid(raw, owner, phrases, originals, stated, question):
     """Whether the clause is a compared payment and nothing else that this record's own payment sentence lacks."""
+    if re.fullmatch("[^，,]{0,12}[未已](?:收到|支付|付清|结清)(?:款项|货款|退款|价款|租金)", raw) and any(
+            _settle(raw) in line.said.clauses for line in originals.about(owner)):
+        phrases = [*phrases, re.escape(raw)]  # The number stood inside it: "未收到合同 X 的款项".
     words, kinds = _rest(raw, phrases), {k for k, pattern in enumerate(_PAID) if pattern.search(raw)}
     if owner == "?" or not any(re.search(phrase, raw) for phrase in phrases):
         return False
@@ -1206,7 +1253,8 @@ def _paid(raw, owner, phrases, originals, stated, question):
             if not any(_PAID[k].search(text) for k in kinds) or _DOUBT.search(text) or clause in stated:
                 continue
             # Whose payment it is may be left out only when the question names that one alone.
-            who = [w for w in _rest(text, [p.pattern for p in _PAID]) if re.search(r"[\u4e00-\u9fff]", w) and not re.search(r"\d", w)]
+            who = [w for w in _rest(text, [p.pattern for p in _PAID]) if re.search(r"[\u4e00-\u9fff]", w) and not re.fullmatch(
+                r"(?:人民币)?\d[\d,.]*(?:[万亿]?元|美元)?|[\d年月日\-/.]+", w)]
             if any(w not in raw and (w not in question or joint) and not re.fullmatch("(?:全额|足额|全部|部分|实际|已|未|本次)+", w) for w in who):
                 return False
     if words and not any(all(any(w in text for text in line.said.raw) for w in words) for line in lines) or CHANGES.search("".join(words)) or \
@@ -1228,47 +1276,42 @@ def _statement_risk(answer, pairs, question):
     if re.search(r"(?m)^\s*:?-+:?\s*\|", answer):
         # A table drawn without its outer lines. An empty first cell stays a cell.
         answer = "\n".join(f"|{line}|" if "|" in line else line for line in answer.split("\n"))
-    owner, proven = base, False
-    for line in [*_ASIDE.sub(r"\1\2，\1", answer).split("\n"), ""]:
+    owner, proven, tables = base, False, []
+    for line in [*answer.split("\n"), ""]:
         if line.lstrip().startswith("|"):
             table.append(line)
             continue
         if table:
-            if originals.tables_doubted or not _figures(table):
-                return True
-            table, proven = [], True
-        for sentence in re.split(r"[。！!？?]", line):
+            tables.append(table)
+            table = []
+        for sentence in re.split(r"[。！!？?]", _unfold(line)):
+            # "补件代码 X" next to an amount does not make X the record of that amount.
+            sentence = re.sub(r"[，,]\s*[\u4e00-\u9fff]{1,6}代码[:：为是\s]*[A-Za-z0-9-]+\s*$", lambda m: "" if any(
+                _MARKUP.sub("", m[0][1:]) in _MARKUP.sub("", chunk["content"]) for _, chunk in pairs) else m[0], sentence)
             one, codes = _say(sentence, owner, True)
             owner = "?" if len(codes) > 1 else one.owner
             said.append(one)
     stated = {clause for one in said for clause in one.clauses}
+    originals.stated = {fact.value for one in said for raw in one.raw for fact in _claimed(raw)}
+    for table in tables:
+        if not _figures(table, base, originals, stated):
+            return True
+        proven = True
     alone = sum(bool(one.clauses) for one in said) == 1
     for one in said:
-        at = 0
-        while at < len(one.clauses):
-            clause, raw = one.clauses[at], one.raw[at]
-            whole = max((len(line.said.clauses) for line in originals.whole.get((one.owner, clause), ())
-                         if one.clauses[at:at + len(line.said.clauses)] == line.said.clauses and originals.complete(line, stated, False)
-                         and not _contrary(line.said.raw, one.owner, originals, stated)),
-                        default=0)
-            if whole:  # A quoted sentence.
-                at, proven = at + whole, True
-                continue
-            at += 1
+        for clause, raw in zip(one.clauses, one.raw):
             if re.fullmatch(r"[\d.,、]+", raw):
                 return True  # A number, and not of what.
             if _ONLY_META.fullmatch(re.sub("<[^>]+>", "", raw)):
                 continue
             proven = True
             if values := {fact.value for fact in _claimed(raw)}:
-                lines = [line for line in originals.about(one.owner) if values & line.values]
-                if lines and not any(originals.complete(line, stated, False) for line in lines) or not lines and originals.tables_doubted:
+                if not originals.keeps(one.owner, values, set(_SORT.findall(raw)), stated):
                     return True
                 continue
             if _paid(raw, one.owner, phrases, originals, stated, question):
                 continue
-            if _CURRENCY.fullmatch(raw) or re.fullmatch(r"[^，,]{0,8}(?:代码|编号|单号|号码?)", raw) and any(
-                    f"{raw}<{one.owner}>" in _coded(line) for _, chunk in pairs for line in chunk["content"].split("\n")):
+            if _CURRENCY.fullmatch(raw):
                 continue
             if (_PARTY.search(raw) or alone and re.fullmatch("[甲乙丙丁戊]方", raw)) and not CHANGES.search(raw):
                 # Who pays whom has been compared, but not what it depends on. The names stand in that sentence.
@@ -1279,8 +1322,12 @@ def _statement_risk(answer, pairs, question):
                     continue
                 return True
             if _DOUBT.fullmatch(raw) and one.owner != "?" and not any(
-                    pattern.search(text) and not _NOT.search(text) and "已" in text for line in originals.about(one.owner)
+                    pattern.search(text) and not _NOT.search(text) for line in originals.about(one.owner)
                     for text in line.said.raw for pattern in _PAID[1:3]):
+                continue
+            # What the amount depends on, or its date, as the same sentence of the original has it.
+            if (_LIMITS.fullmatch(raw) or _OMITTED.fullmatch(raw)) and any(
+                    clause in line.said.clauses and stated & set(line.said.clauses) - {clause} for line in originals.about(one.owner)):
                 continue
             # "尚未收到…回单" may leave out who has not received it, when the original says nothing else with it.
             if _NO_RECEIPT.fullmatch(raw) and any(
@@ -1291,23 +1338,30 @@ def _statement_risk(answer, pairs, question):
     return not proven
 
 
-def _figures(lines):
-    """Whether a table of the answer holds only record numbers, sources and figures the amount rules compare."""
+def _figures(lines, base, originals, stated):
+    """Whether a table of the answer holds only record numbers, sources and amounts that its originals let it give."""
     rows = [line.strip().removeprefix("|").removesuffix("|").split("|") for line in lines]
     if len(rows) < 3 or not all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in rows[1]):
         return False
     headers = [_MARKUP.sub("", header) for header in rows[0]]
+    keyed = [i for i, name in enumerate(headers) if re.fullmatch(rf"(?:{_KIND})?书?(?:编号|单号|号码?)", name)]
     for row in rows[2:]:
         if len(row) != len(headers):
             return False
+        owner = _MARKUP.sub("", row[keyed[0]]).casefold() if len(keyed) == 1 else base
         for name, header, cell in zip(headers, rows[0], row):
             cell = _MARKUP.sub("", unicodedata.normalize("NFKC", cell))
             if not cell or re.fullmatch(rf"(?:{_KIND})?书?(?:编号|单号|号码?)", name) or re.fullmatch("资料来源|来源|出处|文件名?", name) and \
                     re.fullmatch(rf"(?:{_META})*", cell):
                 continue
-            if not (_PRICED.fullmatch(re.sub(r"[\s*_`#]", "", unicodedata.normalize("NFKC", header))) and re.fullmatch(
-                    r"(?:人民币|[A-Za-z]{3}|[美港欧日]元)?[-+¥￥$]?\d[\d,]*(?:\.\d+)?[万亿]?(?:元|美元|港元|欧元)?", cell) or name in ("币种", "货币") and re.fullmatch(
-                    r"[A-Za-z]{3}|人民币|[美港欧日]元|英镑", cell)):
+            if name in ("币种", "货币") and re.fullmatch(r"[A-Za-z]{3}|人民币|[美港欧日]元|英镑", cell):
+                continue
+            if not (_PRICED.fullmatch(re.sub(r"[\s*_`#]", "", unicodedata.normalize("NFKC", header))) and (number := re.fullmatch(
+                    r"(?:人民币|[A-Za-z]{3}|[美港欧日]元)?[-+¥￥$]?(\d[\d,]*(?:\.\d+)?)([万亿]?)(?:元|美元|港元|欧元)?", cell))):
+                return False
+            value = Decimal(number[1].replace(",", "")) * {"": 1, "万": 10**4, "亿": 10**8}[
+                number[2] or next(iter(re.findall("[万亿](?=元)", header)), "")]
+            if not originals.keeps(owner, {value}, set(_SORT.findall(name)), stated):
                 return False
     return True
 
