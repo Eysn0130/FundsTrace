@@ -713,7 +713,9 @@ def _suspect(ledger):
         after = first
         while after < len(over) and over[after][0] - over[first][0] <= REPRINT_REACH:
             after += 1
-        near = long[bisect_left(times, over[first][0] - REPRINT_REACH):bisect_right(times, over[after - 1][0] + REPRINT_REACH)]
+        begin, end = over[first][0], over[after - 1][0]     # differences only: a written year may be 1 or 9999
+        near = long[bisect_left(times, -REPRINT_REACH, key=lambda time: time - begin):
+                    bisect_right(times, REPRINT_REACH, key=lambda time: time - end)]
         _mark_rounds(moments, near, over[first:after])
         first = after
     # A print left out within one moment may as well be the one that stands, and its like nearby the one too many.

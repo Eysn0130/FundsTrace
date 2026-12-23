@@ -334,6 +334,13 @@ def test_a_copy_is_as_doubtful_however_long_the_account_rests_after_it(quiet):
     assert ledger.proofs["copy 1"].verdict == ledger.proofs["copy 2"].verdict == "several"
 
 
+def test_the_first_and_the_last_year_there_are_can_be_read():
+    early, late = datetime(1, 1, 1), datetime(9999, 12, 31, 23, 59, 59)
+    ledger = rebuild([Row("a", early, early, (-10,), 90), Row("b", DAY, DAY, (-10,), 80), Row("a2", early, early, (-10,), 90),
+                      Row("c", late, late, (-10,), 70), Row("c2", late, late, (-10,), 70)])
+    assert ledger.proofs["b"].move == -10 and ledger.proofs["c2"].same_as == "c"
+
+
 def test_a_second_print_beside_the_interval_leaves_the_interval_undecided():
     """The way back was lost a minute after, or before, the second with two equal rows."""
     rows = [at(0, -1, 100, "before"), at(1, -10, 90, 1), at(1, +10, 100, 2), at(1, -10, 90, 3), at(600, -7, 93, "after")]
