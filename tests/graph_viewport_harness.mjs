@@ -573,6 +573,10 @@ test('text contrast follows the paper theme without changing glyph metrics or re
   text.fill(ctx);
   assert.equal(calls[0][0],'rgba(24,24,24,.91)');
   assert.equal(calls[1],'ink');
+  // An export paints on white paper while the screen keeps its dark theme.
+  viewport.setPrinting(true);
+  try { text.fill(ctx); } finally { viewport.setPrinting(false); }
+  assert.equal(calls.splice(-2)[0][0],'rgba(255,255,255,.91)');
   text.zoom=.05;text.fill(ctx);
   assert.equal(calls.length,3);assert.equal(calls[2],'ink');
   assert.deepEqual(text.attrs,{fontSize:13,stroke:null});

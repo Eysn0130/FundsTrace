@@ -9684,6 +9684,7 @@ function installCaseWorkspace() {
     createCase: name => caseRequest('/api/cases', { method: 'POST', ...jsonOpts({ name }) }),
     importCase: file => { const data = new FormData(); data.append('file', file);
       return caseRequest('/api/cases/import', { method: 'POST', body: data }); },
+    caseStats: id => caseRequest(`/api/stats?case_id=${id}`),
     deleteCase: async id => {
       if (window.FundsImportWorkflow && !await window.FundsImportWorkflow.canWrite({caseId:id})) throw new Error('流水导入尚未结束，请先核对');
       if (window.FundsAccountActions?.blocked({caseId:id})) throw new Error('账户操作尚未确认，请先核对后再删除案件');
@@ -10223,7 +10224,11 @@ function bindUI() {
         shape.attr('fill', PRINT_INK);
       }
     }
-    return () => { for (const [shape, property, value] of saved) shape.attr(property, value); };
+    window.FundsGraphViewport?.setPrinting?.(true);
+    return () => {
+      window.FundsGraphViewport?.setPrinting?.(false);
+      for (const [shape, property, value] of saved) shape.attr(property, value);
+    };
   }
   const imageExportQueue = [];
   let imageExportActive = false;

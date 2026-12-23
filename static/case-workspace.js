@@ -138,9 +138,10 @@
           }
           job.mutationSent = true;
           refresh();
-          const deleted = await options.deleteCase(job.context.caseId);
+          const flowsBefore = summary.flows;
+          await options.deleteCase(job.context.caseId);
           job.committed = true;
-          phase = 'done'; feedback = `案件已删除 · ${count(deleted.deleted_flows)} 笔流水`;
+          phase = 'done'; feedback = `案件已删除${flowsBefore == null ? '' : ` · ${count(flowsBefore)} 笔流水`}`;
           try { await options.listCases(); } catch (_) { refreshError = '案件列表刷新失败'; feedback += '。案件列表刷新失败，请重新打开软件后核对。'; }
           if (active(job.context)) await options.openCase(1, job.context, { discardApproved: true });
         } else if (job.view === 'new' || job.view === 'import') {
@@ -148,7 +149,11 @@
           refresh();
           const value = job.view === 'new' ? await options.createCase(job.name) : await options.importCase(job.file);
           job.committed = true;
-          result = { id: value.id ?? value.case_id, name: value.name, ...(value.flows != null ? { flows: value.flows } : {}) };
+          result = { id: value.id ?? value.case_id, name: value.name };
+          // The import counts stored rows. A transaction recorded in two books is one in the case's own count.
+          if (job.view === 'import') {
+            try { result.flows = (await options.caseStats(result.id)).flows; } catch (_) { /* The opened case shows it. */ }
+          }
           phase = 'done'; feedback = '打开案件后开始工作。当前编辑内容继续保留。';
           try { await options.listCases(); } catch (_) { refreshError = '案件列表刷新失败'; feedback = '案件已保存；案件列表刷新失败，可稍后重新打开软件查看。'; }
           if (job.view === 'new' && options.autoOpenCreated && active(job.context)) {
