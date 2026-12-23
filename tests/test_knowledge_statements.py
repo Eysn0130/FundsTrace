@@ -528,11 +528,12 @@ def test_a_row_belongs_to_every_number_it_names(tmp_path, kind, rows, allowed):
 
 @pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
 @pytest.mark.parametrize("code", ["HT20260001", "2026-001", "20260001", "001", "XY（2026）001", "甲测合字2026第001号"])
-@pytest.mark.parametrize("shape", ["remark", "bare", "slip", "ledger"])
+@pytest.mark.parametrize("shape", ["remark", "bare", "paid", "slip", "ledger"])
 @pytest.mark.parametrize("state,allowed", [("交易失败", False), ("交易成功", True)])
 def test_a_table_names_a_record_as_the_text_does(tmp_path, kind, code, shape, state, allowed):
     rows = {"remark": [["回单编号", "HD-2026-001"], ["交易状态", state], ["附言", f"合同 {code} 货款"]],
             "bare": [["回单编号", "HD-2026-001"], ["交易状态", state], ["用途", code]],
+            "paid": [["回单编号", "HD-2026-001"], ["交易状态", state], ["附言", f"付{code}货款"]],
             "slip": [["合同编号", code], ["金额", "500.00 元"], ["交易状态", state]],
             "ledger": [["合同编号", "交易状态"], [code, state], ["QH-AF-20", "交易成功"]]}[shape]
     docs = [document(tmp_path, 1, "说明.txt", f"合同 {code} 货款已支付。".encode()),

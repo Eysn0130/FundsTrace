@@ -1280,8 +1280,11 @@ class _Originals:
                 continue
             raw = row.raws[k]
             name = row.headers[-1].get(k, "") if row.headers else ""
-            if _NUMBERED.fullmatch(name) or _NUMBER_CELL.fullmatch(cell) and re.search("附言|备注|用途|摘要|说明", name):
-                found += [cell, *re.findall("<([^>]+)>", _coded("合同 " + raw))]
+            if _NUMBERED.fullmatch(name):
+                found.append(cell)
+            # A remark such as 付2026-001货款 names the contract without the word.
+            if _NUMBERED.fullmatch(name) or re.search("附言|备注|用途|摘要|说明", name) and not re.search(r"\d(?:元|万|年|月|日|%|次|笔|期)", cell):
+                found += re.findall("<([^>]+)>", _coded("合同 " + re.sub(r"^\s*(?:支付|付|转|汇)", "", raw)))
             # Read as the text is read, so that both name a record the same way.
             found += [*(code for code in _CODES.findall(cell) if _CODE.fullmatch(code)), *re.findall("<([^>]+)>", _coded(raw))]
         return tuple(dict.fromkeys(code.casefold() for code in found))
