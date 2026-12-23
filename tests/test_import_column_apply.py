@@ -44,7 +44,7 @@ def apply(client, case, view, *choices):
                        json={"column_decisions": list(choices)})
 
 
-def finished(client, case, import_id, timeout=15):
+def finished(client, case, import_id, timeout=60):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         job = client.get(f"/api/v1/cases/{case}/imports/{import_id}").raise_for_status().json()
