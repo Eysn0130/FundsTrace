@@ -301,6 +301,11 @@ def spending(text):
     return "spend" if _SPENDING.search(text) else "interest" if _INTEREST.search(text) else None
 
 
+def earned(*texts):
+    """Whether a posting's words can only name interest received."""
+    return any(_EARNED.search(text or "") for text in texts) and not any(_NOT_EARNED.search(text or "") for text in texts)
+
+
 def _stated(text):
     """The text without what it says is not in the table (不含信用卡交易)."""
     return _NOT_HERE.sub("", text)
@@ -346,6 +351,9 @@ BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认�
 # nothing (an employer pays them), nor does 服务费 (a shop receives it).
 _SPENDING = re.compile("消费|取现|取款|手续费|年费|工本费|短信费")
 _INTEREST = re.compile("(?<![贷借]款)结息|存款利息")
+# Interest an account is paid, never one it pays: no tax, charge, loan or overdraft.
+_EARNED = re.compile("结息|入息|收息|利息收入|存款利息")
+_NOT_EARNED = re.compile("扣|税|付|贷|借|透支|还|欠|罚|退|冲|未|不")
 _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
 _BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)")
@@ -358,7 +366,7 @@ _PAGE = re.compile(r"[第共]?\s*\d+\s*(?:页|/\s*\d+)|页[码次]\s*[:：]?\s*\
                    r"|\d{1,2}:\d{2}(?::\d{2})?|[-+]?[\d,]+\.\d{2}(?!\d)|\s+")
 _FOOT = re.compile("余额|合计|小计|总计|总额|笔数|打印|页$")
 # An account money is paid from or to is not the one the table lists.
-_PAYS_FROM = re.compile("(?:扣款|还款|付款|划款|代扣|转出|转入|约定|绑定|关联)[^，,。；;、)）]*")
+_PAYS_FROM = re.compile("(?:使用|通过|用|从|以)[^，,。；;、)）]*(?:扣款|还款|付款|划款|代扣)|(?:扣款|还款|付款|划款|代扣|转出|转入|约定|绑定|关联)[^，,。；;、)）]*")
 
 
 def titles(cells):
@@ -1042,8 +1050,8 @@ def flagged_books(facts):
     - "reversed": three rows at least and half the ledger are against their
       flags, both 进 and 出 twice at least, none agrees, and the balance is
       money held and never negative. An export of one side or one party only
-      leaves rows out by rule, which can turn every row of one flag. The
-      balances decide the whole ledger, the rows they do not reach included.
+      leaves rows out by rule, which can turn every row of one flag, unless
+      most of them name interest received and every balance closes. The balances decide the whole ledger, the rows they do not reach included.
     - "rows": one or two rows are against, or most agree. A row left out of
       the export explains each row against its flag, so the flag stands with
       its breakpoint; only the row's own balances before and after, which
@@ -1082,17 +1090,24 @@ def flagged_books(facts):
             doubtful = len(against | doubted) > same and len(doubted) >= 3
         else:
             doubtful = False
-        starting = _stands_before(ledger) if len(against) >= 3 else 0
-        if starting > same + len(against):
+        # Minuses these balances read as received are as much against the ledger as its flags.
+        raised = sum(fact["flag"] == "out" and bool(fact.get("flagged_negative")) and not fact["held"]
+                     and fact["row"] not in witnessed and moved.get(fact["row"]) == {"in"} for fact in ledger)
+        starting = _stands_before(ledger) if len(against) + raised >= 3 else 0
+        if starting > same + len(against) + raised:
             moved, against = {row: allowed for row, allowed in moved.items() if row in witnessed}, against & witnessed
         meaning, shown = _balance_meaning(ledger, moved)
         solvent = all(Decimal(fact["balance"]) >= 0 for fact in ledger if fact.get("balance") is not None)
         both = all(sum(fact["row"] in against and fact["flag"] == flag for fact in proved) >= 2 for flag in ("in", "out"))
-        turnable = meaning == "held" and solvent and both and starting * 5 < len(against)
+        # Six rows or more of one flag, all interest received but a few, and every balance but the first closing
+        # with the one before: no rule of leaving rows out explains that.
+        one_flag = (not same and len(against) >= 6 and len(against) + 1 >= len(spoken)
+                    and sum(bool(fact.get("earned")) and moved[fact["row"]] == {"in"} for fact in proved) * 2 > len(against))
+        turnable = meaning == "held" and solvent and (both or one_flag) and starting * 5 < len(against)
         if meaning == "owed" and same * 10 <= len(against):
             verdict = "owing" if against or shown else "unshown"
         elif not against:
-            verdict = "question" if meaning == "conflict" and not same else "stand"
+            verdict = "stand"
         elif not same:
             verdict = ("reversed" if turnable and not minus and len(against) >= 3
                        and len(against) * 2 >= len(spoken) else

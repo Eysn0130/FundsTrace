@@ -476,3 +476,72 @@ def test_another_table_of_an_account_written_wrong_waits_when_nothing_shows_its_
     case_id, records = _read(client, make_case, None, body=body)
     assert _money_flows(client, case_id) == _flows(A, movements[:-1])
     assert max(records) in _undecided(records)
+
+
+INCOME = [item for number in range(6) for item in (("in", f"0.{41 + number}", "结息"), ("in", f"0.{61 + number}", "入息"))]
+
+
+@pytest.mark.parametrize("payments", [0, 1])
+def test_a_ledger_of_interest_received_written_as_paid_is_turned(client, make_case, payments):
+    """Nearly every row has one flag; each names interest an account is paid, and every balance closes."""
+    movements = [("in", "300.00", "转账"), *INCOME[:7], *[("out", "2.00", "转账")] * payments, *INCOME[7:]]
+    case_id, _ = _read(client, make_case, None, body=_titled("个人活期账户明细", _book(A, movements, wrong=True)))
+    assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+@pytest.mark.parametrize("words", [("扣息", "利息税"), ("结息扣税", "支付利息"), ("转账", "货款")])
+def test_payments_exported_alone_are_not_turned_by_words_of_interest_paid(client, make_case, words):
+    """Before each payment a receipt of twice its amount is left out."""
+    movements = [item for number in range(8) for item in (
+        ("in", f"{2 * (number + 3)}.00", "货款"), ("out", f"{number + 3}.00", words[number % 2]))]
+    rows = _without(movements, range(1, 16, 2))
+    case_id, records = _read(client, make_case, None, body=_titled("个人活期账户明细", rows))
+    assert _money_flows(client, case_id) == [] and len(_undecided(records)) >= 8
+
+
+@pytest.mark.parametrize("title,word", [("个人贷款账户明细", "结息"), ("信用卡账单明细 账单日：每月5日", "利息"), ("贷款账户明细", "付息")])
+def test_interest_a_debt_grows_by_keeps_its_flags(client, make_case, title, word):
+    movements = [("out", f"{number + 3}.00", word) for number in range(8)]
+    case_id, _ = _read(client, make_case, None, body=_titled(title, _book(A, movements, owed=True)))
+    assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+def test_interest_received_is_not_turned_where_balances_do_not_all_close(client, make_case):
+    movements = [("in", "300.00", "转账"), *INCOME]
+    rows = _book(A, movements, wrong=True)
+    del rows[4], rows[8]
+    case_id, _ = _read(client, make_case, None, body=_titled("个人活期账户明细", rows))
+    assert _money_flows(client, case_id) == []
+
+
+@pytest.mark.parametrize("note", ["如有欠款请及时还款", "借记卡客户如需还款请至网点"])
+@pytest.mark.parametrize("shown", ["none", "last"])
+def test_a_ledger_no_balance_speaks_against_keeps_its_flags(client, make_case, note, shown):
+    """A notice about repayment beside a deposit's title is no reason to doubt a flag."""
+    rows = _book(A, SAVINGS)
+    for row in rows if shown == "none" else rows[:-1]:
+        row[5] = ""
+    body = _csv(["个人活期账户明细", *[""] * 7], [[note, *[""] * 7], HEADERS, *rows])
+    case_id, _ = _read(client, make_case, None, body=body)
+    assert _money_flows(client, case_id) == _flows(A, SAVINGS)
+
+
+def test_a_card_statement_that_names_the_deposit_card_to_repay_from_keeps_its_flags(client, make_case):
+    movements = [("out", "20.00", "超市"), ("out", "35.00", "餐饮"), ("in", "55.00", "还款"), ("out", "41.00", "加油"),
+                 ("out", "12.00", "超市"), ("in", "53.00", "还款")]
+    case_id, _ = _read(client, make_case, None, body=_titled(
+        "账单日：每月5日 请使用本行储蓄卡还款", _book(A, movements, owed=True)))
+    assert _money_flows(client, case_id) == _flows(A, movements)
+
+
+def test_minus_payments_beside_balances_printed_before_each_posting_are_payments(client, make_case):
+    movements = [item for amount in ("500.00", "820.00", "310.00", "275.00", "64.00")
+                 for item in (("in", amount, "货款"), ("out", amount, "转账"))]
+    rows = _book(A, movements)
+    before = ["1000.00", *(row[5] for row in rows[:-1])]
+    for row, balance in zip(rows, before):
+        row[5] = balance
+        if row[4] == FLAG["out"]:
+            row[3] = "-" + row[3]
+    case_id, _ = _read(client, make_case, rows)
+    assert _money_flows(client, case_id) == _flows(A, movements)

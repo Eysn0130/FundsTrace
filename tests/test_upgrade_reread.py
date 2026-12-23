@@ -1853,7 +1853,7 @@ def test_a_ledger_imported_with_its_flags_the_wrong_way_round_is_corrected_and_r
     """Generation 26: a ledger committed by its written flags is read again by its balances."""
     monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
     rows = [("100.00", "支", "1100.00", "转账"), ("20.00", "收", "1080.00", "消费"), ("30.00", "收", "1050.00", "取现"),
-            ("45.00", "收", "1005.00", "手续费")]
+            ("45.00", "收", "1005.00", "手续费"), ("55.00", "支", "1060.00", "转账"), ("12.00", "支", "1072.00", "转账")]
     text = "交易时间,本方账号,对方账号,交易金额,收付标志,余额,币种,摘要\n" + "".join(
         f"2026-03-0{day} 10:00:00,000101,000202,{amount},{flag},{balance},CNY,{note}\n"
         for day, (amount, flag, balance, note) in enumerate(rows, 1))
@@ -1868,10 +1868,10 @@ def test_a_ledger_imported_with_its_flags_the_wrong_way_round_is_corrected_and_r
         former.setattr(table_amount_sign, "READING", "amount-sign-reading-v3")
         load(client, cid, text)
     before, wrong = facts(database, cid), sides()
-    assert [row["payer"] for row in wrong] == ["000202", "000202", "000202", "000101"]
+    assert [row["payer"] for row in wrong] == ["000101", *["000202"] * 3, "000101", "000101"]
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
-    assert [row["payer"] for row in sides()] == ["000101", "000101", "000101", "000202"]
-    assert counted(client, cid) == (4, "195.00")
+    assert [row["payer"] for row in sides()] == ["000202", *["000101"] * 3, "000202", "000202"]
+    assert counted(client, cid) == (6, "262.00")
     assert status(client, cid)["revert_available"] is True
     assert revert_current(client, cid).status_code == 200
     assert sides() == wrong and facts(database, cid) == before
