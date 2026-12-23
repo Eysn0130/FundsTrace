@@ -38,6 +38,7 @@ own ledger and currency with the same issued number and absolute amount and
 opposite signs, pair as one reversal: both rows stay retrievable and neither
 counts. The registered archives' strict pairing keeps its own rule.
 """
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime
 from decimal import Decimal
@@ -704,6 +705,8 @@ def _pairs(facts, majorities, every=None, owing=frozenset()):
     groups, ledgers = defaultdict(list), defaultdict(list)
     for fact in facts if every is None else every:
         ledgers[_ledger(fact)].append(fact)
+    # A table that prints its header again goes on in the next region: the last row of one has a row after it.
+    regions = Counter((path, own, currency) for path, _, own, currency in ledgers)
     for fact in facts:
         if not placeholder_number(fact["number"]) and _pairable(fact):
             groups[_ledger(fact), fact["number"], fact["amount"]].append(fact)
@@ -715,7 +718,7 @@ def _pairs(facts, majorities, every=None, owing=frozenset()):
         if len(members) != 2 or _apart_by_day(*members):
             continue
         if ledger not in read:
-            read[ledger] = _Ledger(ledgers[ledger], majorities, owing)
+            read[ledger] = _Ledger(ledgers[ledger], majorities, owing, regions[ledger[0], ledger[2], ledger[3]] > 1)
         if read[ledger].reverses(*members):
             first, second = members
             paired[first["path"], first["row"]] = second["row"]
@@ -746,14 +749,17 @@ def _own_number(fact):
 class _Ledger:
     """One own ledger, read once: its rows by the clock, and what its minus means."""
 
-    def __init__(self, rows, majorities, owing):
-        self.majorities = majorities
+    def __init__(self, rows, majorities, owing, continued):
+        self.majorities, self.continued = majorities, continued
+        written = sorted(rows, key=lambda fact: fact["row"])
+        self.written = {fact["row"]: index for index, fact in enumerate(written)}
+        self.untimed = [index for index, fact in enumerate(written) if not fact["time"]]
         self.owing = any((fact["path"], fact["row"]) in owing for fact in rows)
         # flagged_books turned the plain rows of a ledger written the wrong way round, not those with a minus.
         self.turned = any(fact["basis"] == BOOK_BASIS for fact in rows)
         signs = Counter((self.flag(fact), fact["sign"]) for fact in rows if fact["flag"] and not fact["held"])
         self.plain_payments = signs["out", "+"] > signs["out", "-"]
-        timed = [fact for fact in rows if fact["time"] and fact["status"] != "other"]
+        timed = [fact for fact in rows if fact["time"]]  # A row whose amount nobody can read keeps its place.
         self.ticks, self.place = [], {}
         if len({bool(fact.get("utc")) for fact in timed}) != 1:
             return
@@ -820,10 +826,14 @@ class _Ledger:
                 or paid["time"][:10] != back["time"][:10] or not _own_number(paid) or not _own_number(back)
                 or start + self.change(paid) != low):
             return False
+        # A row without a clock stands where the table writes it: between the two or next to them it may be the one between.
+        first, last = sorted(self.written[fact["row"]] for fact in (paid, back))
+        if bisect_left(self.untimed, first - 1) != bisect_right(self.untimed, last + 1):
+            return False
         before = {self.balance(fact) for fact in self.ticks[left - 1]}
         after = self.ticks[went + 1] if went + 1 < len(self.ticks) else ()
         return (start in before and not (left == went and low in before)
-                and (not after or any(fact.get("amount") is not None and self.balance(fact) is not None
+                and (not after and not self.continued or any(fact.get("amount") is not None and self.balance(fact) is not None
                                       and abs(self.balance(fact) - start) == Decimal(fact["amount"]) for fact in after)))
 
 

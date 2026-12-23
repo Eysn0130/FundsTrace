@@ -54,12 +54,37 @@ def test_a_payment_whose_balance_comes_straight_back_is_a_reversal(client, make_
     ("one second, either order", [("09:00:00", B, "20.00", "进", "105.00", "SYN-LONG-7", "转账"),
                                   ("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"),
                                   ("09:00:00", C, "20.00", "出", "85.00", "SYN-6", "转账")], "84.00"),
+    ("an amount nobody can read between", [("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"), ("09:00:20", C, "待查", "出", "99.00", "SYN-5", "转账"),
+                                           ("09:00:40", B, "20.00", "进", "105.00", "SYN-LONG-7", "转账")], "104.00"),
+    ("an amount nobody can read just before", [("08:59:00", C, "待查", "出", "99.00", "SYN-5", "转账"), ("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"),
+                                               ("09:00:40", B, "20.00", "进", "105.00", "SYN-LONG-7", "转账")], "104.00"),
+    ("an amount nobody can read last but one", [("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"), ("09:00:40", B, "20.00", "进", "105.00", "SYN-LONG-7", "转账"),
+                                                ("09:01:00", C, "待查", "出", "99.00", "SYN-5", "转账")], "104.00"),
+    ("a time nobody can read between", [("09:00:00", B, "20.00", "出", "85.00", "SYN-LONG-7", "转账"), ("时间不详", C, "3.00", "出", "82.00", "SYN-5", "转账"),
+                                        ("09:00:40", B, "20.00", "进", "105.00", "SYN-LONG-7", "转账")], "104.00"),
 ])
 def test_without_evidence_both_rows_count(client, make_case, why, rows, after):
     paired, flows = _book(client, make_case, rows, after)
     assert not paired, why
     assert flows == sorted([(C, A, "5.00"), (A, C, "1.00")] + [
-        (A, other, amount) if flag == "出" else (other, A, amount) for _, other, amount, flag, *_ in rows if amount != "待查"]), why
+        (A, other, amount) if flag == "出" else (other, A, amount) for clock, other, amount, flag, *_ in rows if amount != "待查" and clock != "时间不详"]), why
+
+
+PAIR = [["2030-06-01 08:00:00", A, C, "5.00", "进", "105.00", "CNY", "SYN-0", "转账"],
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", "85.00", "CNY", "SYN-LONG-7", "转账"],
+        ["2030-06-01 09:00:40", A, B, "20.00", "进", "105.00", "CNY", "SYN-LONG-7", "转账"]]
+
+
+@pytest.mark.parametrize("tail,paired", [
+    ([], True),                                                                                         # nothing after
+    ([["2030-06-01 10:00:00", A, C, "待查", "出", "99.00", "CNY", "SYN-5", "转账"]], False),             # not read
+    ([HEADERS, ["2030-06-01 10:00:00", A, C, "1.00", "出", "64.00", "CNY", "SYN-9", "转账"]], False),   # next page
+])
+def test_what_ends_the_ledger_behind_the_pair(client, make_case, tail, paired):
+    case_id = make_case("Ledger end")
+    view, _ = _import(client, case_id, "book.csv", _csv(HEADERS, [*PAIR, *tail]))
+    found = {row for row, record in _records(client, case_id, view).items() if record["reason_code"] == "reversal_pair"}
+    assert found == ({3, 4} if paired else set())
 
 
 def _signed(client, make_case, rows, start="105.00"):
@@ -80,13 +105,11 @@ def _signed(client, make_case, rows, start="105.00"):
     ([("进", "20.00", "125.00"), ("进", "-20.00", "105.00")], True, []),     # received, taken back
     ([("进", "20.00", "125.00"), ("出", "-20.00", "145.00")], False, [(B, A, "20.00")] * 2),   # received twice
     ([("出", "20.00", "85.00"), ("进", "-20.00", "65.00")], False, [(A, B, "20.00")] * 2),     # paid twice
-    ([("出", "20.00", "85.00"), ("出", "-20.00", "65.00")], False, None),    # the balance says it was paid again
+    ([("出", "20.00", "85.00"), ("出", "-20.00", "65.00")], False, [(A, B, "20.00")] * 2),    # the balance says it was paid again
 ])
 def test_a_minus_pairs_only_the_row_it_takes_back(client, make_case, rows, paired, flows):
     found, booked = _signed(client, make_case, rows)
-    assert found == ({5, 6} if paired else set())
-    if flows is not None:
-        assert booked == flows
+    assert found == ({5, 6} if paired else set()) and booked == flows
 
 
 def test_a_debt_whose_purchase_comes_straight_back(client, make_case):
