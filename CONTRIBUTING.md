@@ -38,7 +38,7 @@ uv pip sync requirements-dev.lock
 
 Windows 使用 `.venv\Scripts\python scripts\test.py`。入口强制使用临时目录、合成交易、合成许可和进程内 API 客户端，不读取已有服务地址；每个测试使用独立 DuckDB。不要复用原目录的 `dbg_*`、`patch_*` 或恢复脚本。
 
-正式业务验收与上述测试分开。由获授权的验收人员在本机或逐台明确授权的 Windows 云验收主机，用隔离副本全量核验真实流水，以管理员模板的原始表头和独立真值为主。其他模板与合成样例用于补充。FundsTrace Agent Harness 使用真实问题和真值核对，模型在验收主机本地运行。公开记录只保留必要的环境、摘要和计数。详见 [AGENTS.md](AGENTS.md) 的验证与交付规则。
+正式业务验收与上述测试分开。由获授权的验收人员在本机或逐台明确授权的 Windows 验收主机，用隔离副本全量核验真实流水，以管理员模板的原始表头和独立真值为主。其他模板与合成样例用于补充。FundsTrace Agent Harness 使用真实问题和真值核对，模型在验收主机本地运行。公开记录只保留必要的环境、摘要和计数。详见 [AGENTS.md](AGENTS.md) 的验证与交付规则。
 
 前端版本锁在 `frontend/package-lock.json`。`frontend/.npmrc` 固定安装选项并禁用依赖安装脚本，当前构建不依赖安装后脚本，无需改变全局 npm 配置。
 
@@ -240,7 +240,7 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻塞讨论，并禁止强推／删除；规则也覆盖管理员。先让检查产生实际成功结果，再将其设为 required，避免配置不存在的检查名。失败应修复或通过修复 PR 处理，不临时关闭保护绕过检查。
 
-[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经顾问模型审阅且检查通过后由 Claude Code 合并，多条施工线并行时的集成车次见 CLAUDE.md「并行施工与集成」；GitHub 无法区分同一账号背后的人工与自动操作。
+[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经独立复核且检查通过后由 Claude Code 合并，多个 PR 待合时的集成车次见 CLAUDE.md「并行与合并」；GitHub 无法区分同一账号背后的人工与自动操作。
 
 成员开始通过独立身份稳定提交后，由 Eysn0130 启用 **1 个批准＋必须由 Code Owner 批准＋新代码提交撤销旧批准**。届时其他成员的 PR 由 Eysn0130 批准；Eysn0130 自己发起的 PR 则需要另一位有写权限的真实 Code Owner，或改为由独立贡献者提交供其审核。不要制造自我批准、机器人代批或默认双审来满足门槛。审批流程、Code Owner 和凭据访问权限是不同层，AGENTS 不是权限隔离机制。
 
