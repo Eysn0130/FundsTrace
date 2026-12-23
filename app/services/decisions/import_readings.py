@@ -3,7 +3,8 @@
 A heading can name a unit the reader does not know, and a column of dates can
 leave open which part is the day. Both are facts about one column of one
 region, and the balance equation can state them exactly: only one scale makes
-every step close, and only one date order never runs against the closed chain.
+every step close beside a column whose unit is written, and only one date order
+never runs against the closed chain.
 Everything the balance-chain rule asks of a region (`import_balance_proof`:
 steps, distinct amounts, movements both ways, one order) is asked here too.
 What it cannot single out stays open for the 2+1 and the user.
@@ -15,8 +16,6 @@ an order the source states: the parser refuses that.
 """
 from decimal import Decimal
 from itertools import product
-import re
-import unicodedata
 
 from ... import import_balance_proof, table_import, table_time_formats
 
@@ -24,9 +23,8 @@ KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
 UNIT, DAY = "unit", "day_order"
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
-# A heading's bracket that only announces a unit without naming one.
-_NEUTRAL = frozenset({"单位", "计量单位", "金额单位", "货币单位"})
-_CURRENCY = re.compile(r"[币圆镑盾铢]|[美欧日港澳加]元|卢[布比]|法郎|比索|[a-z]{3}")
+# What the parser calls the scale of a money heading that writes none.
+_SILENT = "元/默认基础单位"
 _MONEY = ("amount", "income_amt", "expense_amt", "balance")
 
 
@@ -57,21 +55,6 @@ def _combination(roles):
     return import_balance_proof.Combination(
         amount, *((income, expense) if amount is None else (None, None)), roles["balance"],
         roles.get("direction") if amount is not None else None)
-
-
-def _currency_known(region, roles, column):
-    """Whether a scale is all the heading leaves open. A closed chain proves a scale, never a currency:
-    dollars close with dollars. So the heading must name nothing but the word for a unit, or every row
-    must state its currency in a decided column while the heading names none."""
-    named = re.search(r"[(\[]([^()\[\]]*)[)\]]\s*$", unicodedata.normalize("NFKC", region.headings.get(column, "")))
-    word = table_import._norm(named[1]) if named else ""
-    if word in _NEUTRAL:
-        return True
-    if not word or table_import._source_currency(word.upper()) in table_import._ISO_CURRENCIES or _CURRENCY.search(word):
-        return False
-    cells = region.cells.get(roles.get("currency"), ())
-    return bool(cells) and all(text and table_import._source_currency(text.strip()) in table_import._ISO_CURRENCIES
-                               for text in cells)
 
 
 def _scaled(text, factor):
@@ -108,23 +91,33 @@ def settle(region, profile, readings=()):
     if combination is None:
         return []
     known = stated(readings, region.member_path, region.header_row, UNIT)
-    factors, unread = {}, []
+    factors, unread, silent, anchored = {}, [], False, False
     for column in (roles[name] for name in _MONEY if name in roles):
-        factor = (table_import._UNIT[known[column]] if column in known
-                  else table_import._header_parts(region.headings.get(column, ""), profile)[1])
+        _base, factor, unit = table_import._header_parts(region.headings.get(column, ""), profile)
+        if column in known:
+            factor, unit = table_import._UNIT[known[column]], known[column]
         factors[column] = factor
         if factor is None:
+            if unit not in table_import._NEUTRAL_UNIT_WORDS:
+                # It names a scale or a currency nobody here reads: dollars close with dollars.
+                return []
             unread.append(column)
+        elif unit == _SILENT:
+            silent = True
+        else:
+            anchored = True
     found = []
     if unread:
-        if not all(_currency_known(region, roles, column) for column in unread):
-            return []
         if len(unread) == len(factors):
             # No column anchors the scale: every common factor closes alike.
             return []
         closing = [scales for scales in product(_WORDS, repeat=len(unread))
                    if _prove(region, roles, combination, {**factors, **dict(zip(unread, scales))})]
         if len(closing) != 1:
+            return []
+        if any(scale != 1 for scale in closing[0]) and (silent or not anchored):
+            # The chain proves how two columns compare, not which of them is in yuan. Beside a column on
+            # another scale, a heading that writes no unit is no longer yuan by default.
             return []
         factors.update(zip(unread, closing[0]))
         found = [(UNIT, column, _WORDS[scale]) for column, scale in zip(unread, closing[0])]

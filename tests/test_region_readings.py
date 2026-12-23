@@ -335,3 +335,125 @@ def test_the_open_columns_of_a_long_table_are_bounded():
     [document] = _read(_table(*rows))["documents"]
     assert len(document[table_import.COLUMN_QUESTIONS]) == table_import._MAX_COLUMN_QUESTIONS
     assert document[table_import.COLUMN_QUESTIONS + "_omitted"] == 700 - table_import._MAX_COLUMN_QUESTIONS
+
+
+@places
+@pytest.mark.parametrize("line", [
+    ("金额单位：万元", "2026-03-31 00:00:00", "", "", "", ""), ("以上金额均为万元", "", "1250", "", "", ""),
+    ("金额单位：百万元", "", "1250", "", "", ""), ("金额单位：万元", "2026-03-31 00:00:00", "1250", "", "", "合计"),
+    ("合计", "2026-03-31 00:00:00", "1250", "", "", "计量单位：百万元")])
+def test_a_note_standing_in_the_time_or_money_column_counts_for_the_whole_table(path, member, line):
+    content = _table(HEAD, _record("1250", "N1"), _record("1300", "N2"), line)
+    reasons, rows = _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)
+    assert rows == [] and reasons.count("unknown_unit") >= 2
+
+
+@places
+@pytest.mark.parametrize("line", [
+    ("金额单位：分", "2026-03-31 00:00:00", "", "", "", ""), ("制表日期", "2026-03-31 00:00:00", "", "", "", "")])
+def test_such_a_note_that_agrees_or_names_no_unit_leaves_the_answer(path, member, line):
+    content = _table(HEAD, _record("1250", "N1"), line)
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == [("12.50", "2026-03-01")]
+
+
+def test_the_text_of_a_whole_record_is_no_note():
+    content = _table(NOTED, _record("1250", "N1", "报销100元"), _record("1300", "N2", "单位往来"))
+    assert len(_rows(_read(content, units={("table.csv", 1): {3: "分"}}), "table.csv")[1]) == 2
+
+
+def test_an_archive_member_read_again_for_its_reversals_keeps_its_own_answer(monkeypatch):
+    from test_table_cancellations import COLUMNS, transaction
+
+    def member(ours):
+        lines = [transaction(**{"交易金额": "100", "交易余额": "10000"}),
+                 transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "1000", "交易余额": "9000",
+                                "交易流水号": "SYN-PAIR"}),
+                 # The reversal names another number: the pairing leaves it and the member is read again.
+                 transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-1000", "交易余额": "10000",
+                                "摘要说明": "冲正", "交易流水号": "SYN-Q"})]
+        return _table(COLUMNS, *[[line[name] for name in COLUMNS] for line in lines[:3 if ours else 1]])
+    parse, again = table_import.parse, []
+
+    def watched(*args, **options):
+        if options.get("_amount_sign_overrides") is not None:
+            again.append(table_import._member_path("table.csv"))
+        return parse(*args, **options)
+    monkeypatch.setattr(table_import, "parse", watched)
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr(NESTED, member(True))
+        archive.writestr("丙/明细.csv", member(False))
+    answer = {COLUMNS.index(name) + 1: "分" for name in ("交易金额", "交易余额")}
+    plan = imports._parse(io.BytesIO(packed.getvalue()), suffix=".zip", table_profile=table_archive.PROFILE,
+                          region_readings={"units": {(NESTED, 1): answer}},
+                          member_isolation=table_archive.MEMBER_ISOLATION_POLICY)[0].attrs["table_plan"]
+    assert again == [NESTED], "only this shape's member is read again, under its own path"
+    assert _rows(plan, NESTED) == ([], [("1.00", "2026-01-01")])
+    assert [record["reason_code"] for record in plan["records"] if record["member_path"] == NESTED] == [
+        "transaction_valid", "reversal_pair", "reversal_pair"]
+    assert _rows(plan, "丙/明细.csv") == ([], [("100.00", "2026-01-01")])
+
+
+CURRENCY = (*HEAD, "币种")
+
+
+@places
+@pytest.mark.parametrize("written", ["CNY", "人民币", "RMB", ""])
+def test_a_currency_column_that_names_the_currency_says_nothing_of_the_unit(path, member, written):
+    content = _table(CURRENCY, _record("1250", "N1", written), _record("1300", "N2", written))
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member) == (
+        [], [("12.50", "2026-03-01"), ("13.00", "2026-03-01")])
+
+
+@places
+@pytest.mark.parametrize("written", ["万元", "元", "人民币元", "千元", "角"])
+def test_a_unit_written_in_the_currency_column_still_counts(path, member, written):
+    for other in (written, "CNY"):
+        content = _table(CURRENCY, _record("1250", "N1", other), _record("1300", "N2", written))
+        # Written in one row, it speaks for the table: no row is read on the answered scale.
+        assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == []
+
+
+@places
+@pytest.mark.parametrize("note", ["CNY", "人民币元"])
+def test_a_currency_outside_its_column_is_read_as_before(path, member, note):
+    content = _table(NOTED, _record("1250", "N1", note))
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == []
+
+
+@places
+@pytest.mark.parametrize("heading", ["交易金额(单位)", "交易金额（单位：）"])
+def test_a_heading_that_only_announces_a_unit_is_open_and_no_more(path, member, heading):
+    head = tuple(heading if name == "交易金额" else name for name in HEAD)
+    content = _table(head, _record("1250", "N1"))
+    # Without an answer it stays held: it is no yuan by default.
+    assert _rows(_read(content, path=path), member) == (["unknown_unit"], [])
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member) == ([], [("12.50", "2026-03-01")])
+    # A note that gives another unit still wins over the answer.
+    noted = _table(("金额单位：万元", "制表：甲"), head, _record("1250", "N1"))
+    try:
+        assert _rows(_read(noted, path=path, units={(member, 2): {3: "分"}}), member)[1] == []
+    except ServiceError as error:
+        assert error.code == "column_decision_invalid"
+
+
+@places
+@pytest.mark.parametrize("heading", ["交易金额()", "交易金额(单位百万)", "交易金额(单位:美元)", "交易金额(单位:百万元)", "交易金额("])
+def test_a_unit_place_that_writes_anything_unread_still_refuses(path, member, heading):
+    content = _table(tuple(heading if name == "交易金额" else name for name in HEAD), _record("1250", "N1"))
+    with pytest.raises(ServiceError):
+        _read(content, path=path, units={(member, 1): {3: "分"}})
+
+
+@places
+@pytest.mark.parametrize("line", [("", "", "金额单位：万元", "", "", ""), ("", "以上金额均为万元", "", "", "", ""),
+                                  ("", "2026-03-31 00:00:00", "单位：万元", "", "", ""), ("", "单位：万元", "1250", "", "", "")])
+def test_a_note_written_inside_the_money_or_time_column_is_read(path, member, line):
+    content = _table(HEAD, _record("1250", "N1"), line)
+    assert _rows(_read(content, path=path, units={(member, 1): {3: "分"}}), member)[1] == []
+
+
+def test_a_figure_that_says_yuan_still_agrees_with_yuan():
+    content = _table(tuple("交易金额(账面)" if name == "交易金额" else name for name in HEAD),
+                     _record("1250", "N1"), _record("1300元", "N2"))
+    assert ("1250.00", "2026-03-01") in _rows(_read(content, units={("table.csv", 1): {3: "元"}}), "table.csv")[1]

@@ -948,6 +948,19 @@ class ImportModelMapping(ContractModel):
     proof_kind: str
 
 
+class ImportColumnReading(ContractModel):
+    """A money unit or a day/month order this import read a column by where the original leaves it open."""
+    reading: Literal["unit", "day_order"]
+    member_path: str
+    header_row: int
+    column: int
+    value: str
+    decided_by: Literal["rule"]
+    proof_kind: str
+    proof_version: str
+    receipt_id: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -978,6 +991,8 @@ class ImportResult(ContractModel):
                                      description="Session-level readings this source was read by, name to version.")
     # Column uses frozen from 2+1 into this import (codes only).
     model_mapping: list[ImportModelMapping] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # Units and day orders frozen into this import, and what decided them (codes only).
+    column_readings: list[ImportColumnReading] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):

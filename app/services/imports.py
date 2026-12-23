@@ -3262,7 +3262,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped", "trace_withdrawn", "readings", "model_mapping"):
+                "trace_skipped", "trace_withdrawn", "readings", "model_mapping", "column_readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -3809,6 +3809,8 @@ def _run(import_id, prepared=None, *, defer_events=False):
                 receipt["readings"] = provenance["readings"]
             if model_mapping := import_column_decision.receipt(request):
                 receipt["model_mapping"] = model_mapping
+            if column_readings := import_column_decision.readings_receipt(request):
+                receipt["column_readings"] = column_readings  # where each answered unit or day order came from
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.PROFILES:

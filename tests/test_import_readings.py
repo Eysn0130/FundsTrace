@@ -44,7 +44,7 @@ def _zip(**members):
     return packed.getvalue()
 
 
-UNKNOWN = {"交易金额": "交易金额(单位)"}
+UNKNOWN = {"交易金额": "交易金额(账面)", "余额": "余额(元)"}
 
 
 def _region(rows, **renamed):
@@ -60,14 +60,19 @@ OPEN_DAYS = {"dates": "%d/%m/%Y %H:%M:%S"}
 
 
 @pytest.mark.parametrize("scale, word", [(100, "分"), (10, "角"), (1, "元"), (0.001, "千元"), (0.0001, "万元")])
-def test_only_the_scale_that_closes_every_step_is_read(scale, word):
-    assert import_readings.settle(_region(_rows(scale=scale), **UNKNOWN), PROFILE) == [("unit", 5, word)]
+@pytest.mark.parametrize("place", ["账面", "单位"])
+def test_only_the_scale_that_closes_every_step_is_read(scale, word, place):
+    region = _region(_rows(scale=scale), **{**UNKNOWN, "交易金额": f"交易金额({place})"})
+    assert import_readings.settle(region, PROFILE) == [("unit", 5, word)]
 
 
 def test_a_unit_stays_open_without_an_anchor_or_a_closed_chain():
     rows = _rows(scale=100)
-    assert import_readings.settle(_region(rows, **UNKNOWN, 余额="余额(单位)"), PROFILE) == []
+    assert import_readings.settle(_region(rows, **{**UNKNOWN, "余额": "余额(账面)"}), PROFILE) == []
     assert import_readings.settle(_region(rows[:15], **UNKNOWN), PROFILE) == []
+    # The chain proves a ratio: with the balance silent, only the ordinary yuan may be read.
+    assert import_readings.settle(_region(rows, 交易金额="交易金额(账面)"), PROFILE) == []
+    assert import_readings.settle(_region(_rows(scale=1), 交易金额="交易金额(账面)"), PROFILE) == [("unit", 5, "元")]
     broken = [list(row) for row in rows]
     broken[9][5] = "1.00"
     assert import_readings.settle(_region(broken, **UNKNOWN), PROFILE) == []
@@ -75,10 +80,13 @@ def test_a_unit_stays_open_without_an_anchor_or_a_closed_chain():
     assert import_readings.settle(_region(rows, 交易金额="交易金额(分)"), PROFILE) == []
 
 
-@pytest.mark.parametrize("unit", ["美元", "USD", "比索", "人民币", "港币元", "厘子", "metric"])
+@pytest.mark.parametrize("unit", ["美元", "USD", "比索", "人民币", "港币元", "厘子", "metric", "百万元"])
 def test_a_closed_chain_never_decides_what_currency_a_heading_names(unit):
     # Dollars close with dollars: the scale is proved, the currency is not.
-    for renamed in ({"交易金额": f"交易金额({unit})"}, {"交易金额": f"交易金额({unit})", "余额": f"余额({unit})"}):
+    for renamed in ({"交易金额": f"交易金额({unit})"}, {"交易金额": f"交易金额({unit})", "余额": f"余额({unit})"},
+                    {"交易金额": "交易金额(账面)", "余额": f"余额({unit})"}):
+        if unit == "人民币" and "账面" in renamed["交易金额"]:
+            continue  # yuan is written there: an anchor
         assert import_readings.settle(_region(_rows(scale=1), **renamed), PROFILE) == []
 
 
@@ -121,6 +129,13 @@ def test_the_ledger_states_the_amounts_and_days_the_chain_proves_and_a_reimport_
         assert "SYN-" not in json.dumps(held) and "合成" not in json.dumps(held, ensure_ascii=False)
         job = complete(client, case, view, ready=True)
         assert job["stage"] == "done" and job["result"]["ok"] == len(rows) + (3 if packed else 0)
+        # Written with the rows themselves: which reading, by which rule and version, from which decision.
+        [batch] = db.q_raw("select result_json from import_sessions where import_id=?", [view["import_id"]])
+        kept = json.loads(batch["result_json"])["column_readings"]
+        assert sorted((item["reading"], item["column"], item["value"], item["decided_by"], item["proof_version"],
+                       item["member_path"]) for item in kept) == [
+            (kind, column, value, "rule", "region-reading-balance-v1", "甲/明细.csv" if packed else "table.csv")
+            for kind, column, value in (("day_order", 1, "dmy"), ("unit", 5, "分"))]
         base = f"/api/v1/cases/{case}"
         found = sorted((r["trade_time"], r["amount"], r["balance"]) for r in client.get(
             base + "/flows?granularity=observations&page_size=100").raise_for_status().json()["items"]
@@ -143,16 +158,6 @@ def test_changing_the_mapping_by_hand_drops_the_frozen_readings(client, make_cas
     changed = repreview(client, case, {**view, "mapping": mapping}).raise_for_status().json()
     [session] = db.q_raw("select request_json from import_sessions where import_id=?", [changed["import_id"]])
     assert import_column_decision.frozen_readings(json.loads(session["request_json"])) == []
-
-
-def test_a_currency_column_lets_an_unknown_unit_word_be_scaled():
-    rows = [[*row, "PHP"] for row in _rows(scale=1)]
-    names = [*HEAD[:4], "交易金额(厘子)", *HEAD[5:], "币种"]
-    fields = ["trade_time", "self_account", "counter_account", "direction", "amount", "balance", "summary", "currency"]
-    region = evidence_import.region("t.csv", 1, dict(enumerate(names, 1)),
-                                    [(i, dict(enumerate(row, 1))) for i, row in enumerate(rows, 2)],
-                                    decided=dict(enumerate(fields, 1)))
-    assert import_readings.settle(region, PROFILE) == [("unit", 5, "元")]
 
 
 def test_the_cached_preview_is_not_taken_for_another_reading():

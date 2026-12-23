@@ -600,6 +600,15 @@ def receipt(request):
             for entry in frozen(request)]
 
 
+def readings_receipt(request):
+    """Codes only, for the source's receipt: the units and day orders this import read its original by."""
+    return [{"reading": entry["reading"], "member_path": entry["member_path"], "header_row": entry["header_row"],
+             "column": entry["column"], "value": entry["value"], "decided_by": "rule",
+             "proof_kind": entry["decision"]["proof"]["kind"], "proof_version": entry["decision"]["proof"]["version"],
+             "receipt_id": entry["receipt_id"]}
+            for entry in frozen_readings(request)]
+
+
 def listed(request):
     """Frozen and superseded choices in the staged view's shape."""
     from . import import_ready_evidence
