@@ -63,7 +63,7 @@ def again(facts, text, described=False):
     if _of_documents(facts) and not facts.documents and (facts.used or described):
         return "用户还问到合同等资料。用 case_library_search 查原文。"
     if facts.documents and not facts.found() and not facts.flows and not facts.empties and _PAID.search(facts.question):
-        return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。没点名就直接结束，不要拿全案流水去凑。"
+        return "用户还问了实际转了多少钱。" + ("用户点名了对方，就用 case_db_summary 按这个对方查流水。编号像流水号，就填 trade_no 查。都不是就直接结束，不要拿全案流水去凑。"
                                          if facts.absent - facts.trades else "用 case_db_summary 查流水。")
     if not facts.used:
         if described or not text or facts.earlier and not _CHAT.fullmatch(facts.question):

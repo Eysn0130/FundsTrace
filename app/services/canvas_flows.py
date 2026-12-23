@@ -397,6 +397,10 @@ class Flows:
             if len(sides) == 1 and "party" not in given:
                 given["party"] = given.pop(*sides)
         where, params, said = _where(given)
+        if given.get("by") == RETURNED and {"payer", "payee"} <= given.keys():
+            # Both named: what went out has them one way round, what came back the other.
+            back, more, _ = _where({**given, "payer": given["payee"], "payee": given["payer"]})
+            where, params = f"(({where}) or ({back}))", [*params, *more]
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(
             'select count(distinct own_account),min("time")::date::varchar,max("time")::date::varchar from ledger_rows').fetchone()
@@ -410,6 +414,10 @@ class Flows:
                         "select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
                         "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]:
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
+            if "summary" in given:
+                sql, values, _ = _where({k: v for k, v in given.items() if k != "summary"})
+                if more := db.execute(_BASE + f"select count(*) from base where {sql}", values).fetchone()[0]:
+                    notes.insert(0, f"不限摘要的话，其他条件相同的流水有 {more} 条。")
             back = self._back(db, given, False)
             return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *([back] if back else []), *notes]), []
         if "trade_no" in given:
@@ -460,7 +468,9 @@ class Flows:
         if given.get("by", "不分组") != "不分组" or len(named) != 1 or "trade_no" in given:
             return ""
         swapped = {"payer": "payee", "payee": "payer"}
-        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items()})
+        # 借款 comes back as 还款: held to the one word, the books would seem to say it never did.
+        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items() if k != "summary"})
+        lead = "反过来看（不限摘要），" if "summary" in given else "反过来看，"
         totals = self._grouped(db, "不分组", sql, values)
         back = [(self._total(one), self._shown(one, [one], "不分组"),
                  (f"，另有 {one['excluded']} 条有冲突未计入" if one["excluded"] else "")
@@ -469,9 +479,9 @@ class Flows:
         back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
                 for t, sides, left in back if t.way]
         if not back:
-            return "反过来看，按同样条件没有查到流水。" if told else ""
+            return lead + "按同样条件没有查到流水。" if told else ""
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
-        return "反过来看，" + "；".join(back) + "。" + (
+        return lead + "；".join(back) + "。" + (
             "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
 
     def _checked(self, db, given):
@@ -527,7 +537,7 @@ class Flows:
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
             # 借出去 is asked of what the books call 借款.
             meant = [word for word in words if len(word) > 1 and word in asked] or [
-                word for word in words if "借" in word and "借" in asked and "还" not in word]
+                word for word in words if "借" in word and "借" in asked and "还" not in word + asked]
             if len(meant) == 1 and "summary" not in facts.objected:
                 facts.objected.add("summary")
                 doubts.append(f"用户问的可能只是摘要写作“{database._cell(meant[0], 20)}”的流水，这次没有填 summary")

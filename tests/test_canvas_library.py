@@ -182,7 +182,7 @@ def test_a_contract_that_is_not_there_is_not_made_up_from_the_whole_case(ask, fi
     asked = ask()
     asked.facts.question = MISSING
     text = asked.tools["library_search"].run({"query": "QH-HT-99 价款"})[0]
-    assert "没点名就直接结束" in text and "没点名就直接结束" in canvas_answer.again(asked.facts, "[[R1]]")
+    assert "没点名就直接结束" in text and "直接结束" in canvas_answer.again(asked.facts, "[[R1]]")
     assert "没有找到写有 QH-HT-99 的合同，这份合同实际付了多少没有核对。" in asked.answer("")
     asked()
     assert "以上流水没有和这份合同核对。" in asked.answer("")

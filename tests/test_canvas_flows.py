@@ -451,5 +451,31 @@ def test_a_named_party_is_told_both_ways_and_every_doubt_at_once(ask):
 def test_what_went_out_and_came_back_is_found_whichever_side_the_party_is_put_on(ask):
     paid, received = canvas_flows.MONEY
     for given in ({"party": "合成丁"}, {"payee": "合成丁"}, {"payer": "合成丁"}, {"party": "合成丁", "money": paid},
-                  {"party": "合成丁", "money": received}, {"payee": "合成丁", "money": paid}):
+                  {"party": "合成丁", "money": received}, {"payee": "合成丁", "money": paid},
+                  {"payer": "合成甲", "payee": "合成丁"}, {"payer": "合成丁", "payee": "合成甲"}, {"payer": "合成甲", "payee": "合成丁", "money": paid}):
         assert "8,000.00" in ask()(by=canvas_flows.RETURNED, **given), given
+
+
+def test_what_came_back_to_another_own_account_is_not_mixed_in(client, make_case):
+    cid, own, peer = make_case("Synthetic two accounts"), [("6222000000000101", OWN[1]), ("6222000000000202", OWN[1])], PEERS["丁"]
+    files = []
+    for at, (account, amount) in enumerate(zip(own, ("5000.00", "7000.00")), 1):
+        files.append((f"户{at}.csv", csv_rows([{
+            "交易流水号": f"TWO{at}{way}", "交易时间": f"2026-0{way}-0{at} 10:00:00", "本方账号": account[0], "本方户名": account[1],
+            "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
+            "交易金额": amount, "交易币种": "CNY", "摘要": "借款"} for way, (payer, payee) in enumerate(((account, peer), (peer, account)), 1)])))
+    _, result = accepted(client, cid, files, scope_bank=None)
+    assert result["ok"] == 4
+    scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1, "analysis_revision": analysis_snapshot.revision(cid)}
+    summary = next(t for t in review.for_canvas(scope, lambda: True) if t.name == "case_db_summary")
+    text = summary.run({"by": canvas_flows.RETURNED, "payer": own[0][0], "payee": "合成丁"})[0]
+    case_database.release(cid)
+    assert "5,000.00" in text and "7,000.00" not in text
+
+
+def test_a_loan_is_never_told_as_unpaid_for_the_word_it_came_back_under(ask):
+    paid, received = canvas_flows.MONEY
+    text = ask()(money=paid, payee="合成丁", summary="借款")
+    assert "反过来看（不限摘要）" in text and "2026-03-19" in text and "还款" in text
+    text = ask()(money=received, payer="合成丁", summary="借款")
+    assert "没有查到符合条件的流水" in text and "不限摘要的话，其他条件相同的流水有 2 条" in text
