@@ -51,8 +51,11 @@ _LABELLED = re.compile(r"(?:[一-鿿()]{2,}\s*:|(?:账号|账户|卡号|户名|�
 _COUNTED = re.compile(r"(?:第|共|共计)\s*\d+\s*(?:页|笔|条|张|户|行)")
 # What may be a date in another order, cut short, in words or a workbook's day number: which day is not known.
 _LOOSE_DATE = re.compile(r"\d{1,4}\s*[-/年]\s*\d{1,2}|\d{1,4}\.\d{1,2}\.\d{1,4}|[年月日]|\d\s*-?\s*[A-Za-z]{3}"
-                         r"|(?<!\d)(?:19|20)\d{2}\s+\d{1,2}\s+\d|(?<![\d.,])(?:[3-6]\d{4}|\d{6}|\d{8}|\d{14})(?![\d,]|\.\d)")
+                         r"|(?<!\d)(?:19|20)\d{2}\s+\d{1,2}\s+\d|(?<![\d.,])(?:\d{6}|\d{8}|\d{14})(?![\d,]|\.\d)"
+                         r"|(?<![\d.,])[3-6]\d{4}(?:\.\d+)?(?![\d,])")
 _WHOLE_DATE = re.compile(rf"{_DATE.pattern}|(?<!\d)(?:19|20)\d{{6}}(?:\d{{6}})?(?!\d)")
+# A whole date with its time. A time on its own leaves its day unknown.
+_STAMPED = re.compile(rf"(?:{_WHOLE_DATE.pattern})(?:[T\s]*{_CLOCK.pattern})?")
 # A figure that was not written out.
 _HIDDEN = re.compile(r"##|(?:^|;)\s*[*?]+\s*(?:;|$)")
 _PIECE = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d{1,2})?")
@@ -123,10 +126,13 @@ def _another_kind(heading, profile):
 def _line(texts, reading):
     """The reading of a line whose cells answer to no column."""
     rest = _LABELLED.sub(" ; ", _COUNTED.sub(" ; ", " ; ".join(texts)))
-    if not _LEDGER_LINE.search(rest) or any(map(table_structure_reading.footer_word, texts)):
+    if any(map(table_structure_reading.footer_word, texts)):
         return reading
+    if not _LEDGER_LINE.search(rest):
+        return reading._replace(legible=not _HIDDEN.search(" ; ".join(texts)))
     stamps = [table_import._time(item) for item in _WHOLE_DATE.findall(rest)]
-    whole = stamps and all(stamps) and not _LOOSE_DATE.search(_CLOCK.sub(" ; ", _WHOLE_DATE.sub(" ; ", rest)))
+    left = _STAMPED.sub(" ; ", rest)
+    whole = stamps and all(stamps) and not (_LOOSE_DATE.search(left) or _CLOCK.search(left))
     return reading._replace(legible=False, dates=tuple(stamp.date() for stamp in stamps) if whole else ())
 
 

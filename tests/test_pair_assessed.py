@@ -243,6 +243,27 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     assert not _decisions(cid)
 
 
+@pytest.mark.parametrize("stamp,currency,booked,outcome", [
+    ("10:30:00", "CNY", False, "pair_return_open"), ("10:30:00", "", False, "pair_return_open"),
+    ("11:00:00", "CNY", False, "pair_return_open"), ("11:00:20", "CNY", False, "pair_return_open"),
+    ("10:30:00", "CNY", True, None)])
+def test_what_a_third_ledger_pays_in_must_be_in_the_payer_s_own(
+        client, make_case, local, monkeypatch, stamp, currency, booked, outcome):
+    """The payer's ledger lacks a payment and what a third account sent it: its balances still close."""
+    cid = make_case("Synthetic third ledger")
+    left = [row("09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+            *([row("10:30:00", A, C, "贷", 43, 1000, "SN-P009")] if booked else []),
+            row("11:00:00", A, Z, "贷", 1, 1001 if booked else 958)]
+    ours = register(client, cid, book("debit.csv", left))
+    register(client, cid, book("credit.csv", [row("10:00:05", B, A, "贷", 43, 543, "SN-R009")]))
+    sent = row(stamp, C, A, "借", 43, 100, "SN-C001")
+    sent[HEAD.index("币种")] = currency
+    register(client, cid, book("third.csv", [sent]))
+    _runtime(local, monkeypatch)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == outcome and bool(_decisions(cid)) is (outcome is None)
+
+
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
     """Both ledgers whole: the payee paid the same amount before, the payer received it back long after."""
     cid, anchor, _ = _books(client, make_case, received=[row("08:00:00", B, A, "借", 43, 500, "SN-R001")])
@@ -432,6 +453,11 @@ def test_an_unread_row_is_set_aside_only_by_an_amount_positively_read(cells, iss
     # Beside other figures, which of them was the amount is not told. A day outside only when every date is whole.
     (["2041-03-02 44.00"], True), (["2041-03-02", "####", "SN-Q9001", "586.00"], True), (["2030-01-02 43.00"], False),
     *[(["2030-01-02 43.00 " + day], True) for day in ("03-02", "3月2日", "2041 03 02", "02-MAR-41", "51562", "20410302")],
+    # Another cell's whole date says nothing of a time that writes no day.
+    (["10:00:02", "43.00", "2040-01-01"], True), (["51562.41668981482", "43.00", "2040-01-01"], True),
+    (["10:00:02 贷 43.00 合成甲 2040-01-01"], True), (["10:00:02", "####", "2040-01-01"], True),
+    (["2030-01-02 10:00:00,乙,贷,43.00,586.00"], False), (["2030-01-02T10:00:00", "43.00"], False),
+    (["交易时间：2041-03-02 10:00:02", "交易金额：####"], True), (["合计 2041-03-02", "####"], False),
 ])
 def test_a_note_is_a_posting_when_it_writes_the_amount_or_lost_its_own(texts, possible):
     from datetime import date
