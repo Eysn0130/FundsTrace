@@ -132,9 +132,15 @@ class ShardTests(unittest.TestCase):
                 run = lambda extra: (calls.append(extra), left.pop(0))[1]
                 self.assertEqual(regression.run_passes(run, 4, "synthetic"), expected)
             self.assertEqual(calls[0][:4], ["-n", "4", "--dist", "worksteal"])
-            self.assertEqual(calls[1], ["--ci-pass", "alone", "--ci-pass-dir", "synthetic"])
+            self.assertEqual(calls[1], ["--ci-pass=alone", "--ci-pass-dir=synthetic"])
         with redirect_stderr(io.StringIO()), tempfile.TemporaryDirectory(prefix="funds-trace-ci-pass-") as temporary:
             self.assertEqual(regression.run_passes(lambda extra: 0, 4, temporary), 1)
+
+    def test_ids_from_another_root_are_refused(self):
+        # Such IDs match no entry of ALONE, so timed tests would run beside others.
+        items = [SimpleNamespace(nodeid="../../tmp/passes/tests/test_a.py::test_case")]
+        with self.assertRaisesRegex(ValueError, "repository root"):
+            self.deal(items, 1)
 
     def test_tests_that_run_alone_exist(self):
         self.assertEqual([path for path in regression.ALONE if not (ROOT / path).is_file()], [])

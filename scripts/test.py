@@ -54,6 +54,8 @@ def pytest_collection_modifyitems(config, items):
         return
     # Deal tests by sorted node ID so neighbouring parametrizations of a slow
     # test land on different shards; each shard keeps the collection order.
+    if strange := [item.nodeid for item in items if not item.nodeid.startswith("tests/")]:
+        raise ValueError(f"test IDs do not start at the repository root: {strange[0]}")
     ranked = sorted(range(len(items)), key=lambda index: items[index].nodeid)
     dealt = set(ranked if shard is None else ranked[shard - 1::PYTHON_SHARDS])
     kept = {index for index in dealt if in_pass(items[index].nodeid, name)}
@@ -108,7 +110,7 @@ def run_passes(run, workers, directory):
     codes = []
     for name in PASSES:
         parallel = ["-n", str(workers), "--dist", "worksteal"] if name == "together" else []
-        code = run([*parallel, "--ci-pass", name, "--ci-pass-dir", str(directory)])
+        code = run([*parallel, f"--ci-pass={name}", f"--ci-pass-dir={directory}"])
         # pytest exits 5 for an empty selection; check_passes still accounts for every test.
         codes.append(0 if code == 5 else code)
     if any(codes):
@@ -137,9 +139,11 @@ def main(argv=None):
         env["PYTHONDONTWRITEBYTECODE"] = "1"
 
         def run(extra):
+            # Name the root: pytest would otherwise guess it from any argument that is an
+            # existing path, a report file included, and then rename every test.
             return subprocess.call(
-                [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "scripts.test",
-                 *extra, *arguments], cwd=root, env=env,
+                [sys.executable, "-m", "pytest", "-c", str(root / "pyproject.toml"), f"--rootdir={root}",
+                 "-p", "no:cacheprovider", "-p", "scripts.test", *extra, *arguments], cwd=root, env=env,
             )
 
         if options.ci_workers is None:
