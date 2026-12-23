@@ -484,14 +484,13 @@ def names_us(case_id, record, mirror):
         return "blank"
     own = own_numbers(case_id, record)
     raw = written
-    has_original = bool(getattr(mirror, "ends", ()))
-    if has_original:
+    if getattr(mirror, "ends", ()):
         from . import evidence_trace
 
         raw = evidence_trace._raw(mirror, "raw_payer_account" if mirror.way == "in" else "raw_payee_account")
     if _key(written) not in own:
         return "other" if all(excludes_own(value, own) for value in {written, raw}) else "blank"
     # The projection can say "us" solely because of a user's same-payment answer.
-    if has_original and _key(raw) not in own_numbers(case_id, record, originals_only=True):
+    if _key(raw) not in own_numbers(case_id, record, originals_only=True):
         return "blank"
     return "us"

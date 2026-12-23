@@ -354,6 +354,7 @@ def test_holder_names_are_apart_only_where_none_can_be_another():
     apart = account_identity.names_apart
     assert apart({"李四"}, {"王五"}) and apart({"*四"}, {"王五"})
     assert not apart({"李四"}, {"李 四"}) and not apart({"李四"}, {"李四（借记卡）"}) and not apart({"ＡＢ商贸"}, {"ab商贸"})
+    assert apart({"合成甲", "合成*"}, {"合成乙"})
     assert not apart({"李*"}, {"李四"}) and not apart({"李四", "王五"}, {"王五"})
     # A side that states no name keeps nothing apart.
     assert not apart({"李四"}, set()) and not apart({""}, {"王五"})
@@ -453,7 +454,12 @@ def test_the_same_rows_without_serials_or_with_short_integers_are_not_joined_wit
     # A filtered table numbers its rows with gaps: short integers are no issued serials either.
     gaps = [leg._replace(serial=str(3 * number + 1)) for number, leg in enumerate(_export(rows))]
     assert account_identity.copies(gaps, gaps)[:2] == ("open", "copy_short_rows")
-    assert _twice(rows, serial="{:08d}")[:2] == ("same", None)
+    # Folder evidence rule 9c excludes consecutive ordinals regardless of their width.
+    assert _twice(rows, serial="{:08d}")[:2] == ("open", "copy_short_rows")
+    descending = [leg._replace(serial=str(10000012 - i)) for i, leg in enumerate(_export(rows))]
+    assert account_identity.copies(descending, descending)[:2] == ("open", "copy_short_rows")
+    issued = [leg._replace(serial=str(73412501 + i * 117)) for i, leg in enumerate(_export(rows))]
+    assert account_identity.copies(issued, issued).detail.endswith(" bar=issued")
 
 
 def test_two_issued_debits_or_a_row_apart_do_not_join_without_the_bar():
