@@ -841,7 +841,7 @@ _FREE = re.compile(
 _FIGURE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*[万亿]?|[" + amount_binding._HAN + r"]{2,}(?=\s*(?:元|美元|港元|欧元|[万亿]))|[A-Z]{3}(?![A-Za-z])|[（(/／]\s*[万亿]?\s*(?=" + amount_binding._UNIT + ")|[万亿](?=" + amount_binding._UNIT + "|\\W|$)")
 # What the original says its amount covers. An answer that leaves such a word out has widened it.
 # Totals, limits and corrections are read as fields of the amount (`Fact`), not here.
-_COVERS = re.compile(r"每[一个]?[月年季周日天期]|第[一二三四五六七八九十\d]+[期笔次]|另案|另一?[份笔项]|剩余|其余|首[期付笔]|尾[款期]")
+_COVERS = re.compile(r"每[一个]?[月年季周日天期]|第[一二三四五六七八九十\d]+[期笔次]|另案|另一?[份笔项]|剩余|其余|首[期付笔]|尾[款期]|不?含税|暂[定估]|预估")
 _SEVERAL = re.compile(r"[两二三四五六七八九十\d]+[份笔项][^，,。；;]*(?:合计|共计|总计)")
 _SUMS = {"合计", "共计", "总计"}
 # An amount that is only named ("申请金额为"). Who paid whom is checked by its fields already.
@@ -955,7 +955,9 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     issue = _verified_records(folder, pairs, names, requested, original_question, answer)
     if issue == "amount":
         return hold("amount_from_other_source", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
-    reason = ("unverified_identifier" if unsupported or issue == "identifier" else "no_text" if not answer else
+    # A number the answer added is not a conflict about the asked record's own number.
+    reason = ("unverified_identifier" if unsupported else "identifier_conflict" if issue == "identifier" else
+              "no_text" if not answer else
               "file_number_mismatch" if cross_document_heading(answer, pairs, names) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
@@ -994,17 +996,30 @@ def source_positions(pairs, question):
     return found
 
 
+def _label(documents, ordinal):
+    name = documents[ordinal]["name"]
+    same = sum(doc["name"].casefold() == name.casefold() for doc in documents) > 1
+    return (f"{name} · 第 {ordinal + 1} 份" if same else name), same
+
+
+def excerpt_links(documents, excerpts):
+    """Every listed sentence with the file and position it was read from."""
+    ordinals = {doc["id"]: i for i, doc in enumerate(documents)}
+    rows = [{"text": row["text"], "bare": row["bare"], "ordinal": ordinals[row["id"]], "position": list(row["position"]),
+             "name": _label(documents, ordinals[row["id"]])[0] + " · " + row["where"]} for row in excerpts["rows"]]
+    notes = [{"text": text, "files": [{"name": _label(documents, ordinals[i])[0], "ordinal": ordinals[i]} for i in ids]}
+             for text, ids in excerpts["notes"]]
+    return {"lead": excerpts["lead"], "rows": rows, "notes": notes}
+
+
 def reference_links(documents, answer):
     """A name in prose cannot identify one of multiple same-named attachments."""
     seen, citations = [], []
-    names = [d["name"].casefold() for d in documents]
     _, mentions = SourceNames(documents).display(answer["text"], set(answer["ids"]))
     for ordinal, doc in enumerate(documents):
         if doc["id"] not in answer["ids"]:
             continue
-        name = doc["name"]
-        shared = names.count(name.casefold()) > 1
-        label = f"{name} · 第 {ordinal + 1} 份" if shared else name
+        label, shared = _label(documents, ordinal)
         row = {"name": label, "ordinal": ordinal}
         point = answer.get("positions", {}).get(doc["id"])
         if point is not None:

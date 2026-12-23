@@ -17,6 +17,7 @@ from tempfile import mkdtemp
 import time
 
 from .. import model_runtime, official_review_runtime
+from . import excerpts
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
 from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
@@ -197,6 +198,13 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         answer = "现有原文没有提供足以核实这一判断的依据。请查看下列来源。"
         guard = True
         stats["guard_reason"] = "unsupported_qualification"
+    if guard and stats.get("guard_reason") in excerpts.REASONS:
+        # The model's words stay out. The original's sentences about the asked number are listed instead.
+        if listed := excerpts.collect(store.root, documents, question):
+            provider.excerpts = {"lead": excerpts.LEAD, **listed}
+            refs = list(dict.fromkeys([*refs, *(row["id"] for row in listed["rows"]),
+                                       *(i for _, ids in listed["notes"] for i in ids)]))
+            stats.update(excerpts=len(listed["rows"]), excerpt_notes=len(listed["notes"]))
     provider.verified_ids = refs
     provider.positions = source_positions(matched, question) if refs else {}
     stats["positioned_sources"] = len(provider.positions)

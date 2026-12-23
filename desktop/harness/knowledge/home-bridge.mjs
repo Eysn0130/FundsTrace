@@ -101,22 +101,28 @@ export function homeRoute(options,port,header,bootstrap,origin){
           }
           const answer=res.text.replace(/[\\[\]<>]/g,'\\$&')
           let text=route==='general'?'**通用资料 · 仅供参考**\n\n'+answer:answer
-          if(res.references?.length){
+          if(res.references?.length||res.excerpts){
             // DSH interprets relative destinations as files. This absolute identifier is
             // consumed in capture phase, never registered as an OS or network protocol.
             const gateway=new URL(origin)
             if(gateway.origin!==origin||gateway.protocol!=='http:'||gateway.hostname!=='127.0.0.1'||!gateway.port)
               throw Error('Invalid gateway')
-            const links=res.references.map(({name,ordinal,position,locator})=>{
+            const plain=value=>value.replace(/[\r\n]+/g,' ').replace(/[\\`*_~<>[\]|#&$]/g,'\\$&')
+            const link=({name,ordinal,position,locator})=>{
               const point=position?'-b'+position.join('-'):''
               const prefix=route+'-v'+res.revision+'-r'+ordinal+point+'-'
               if(typeof locator!=='string'||!locator.startsWith(prefix)||
                 !/^(case|general)-v[1-9]\d*-r\d+(?:-b\d+-\d+-\d+)?-[a-f0-9]{64}$/.test(locator))
                 throw Error('Invalid locator')
-              const label=name.replace(/[\r\n]/g,' ').replace(/[`*_~<>\[\]\\]/g,'\\$&')
-              return '['+label+'](ftkb:'+locator+')'
-            })
-            text+='\n\n'+res.caption+(route==='general'?' · 通用知识库 v':' · 本案知识库 v')+res.revision+'\n\n'+links.join('　')
+              return '['+plain(name)+'](ftkb:'+locator+')'
+            }
+            const edition=(route==='general'?' · 通用知识库 v':' · 本案知识库 v')+res.revision
+            if(res.excerpts){
+              // The originals' own sentences. Their symbols are text here, never Markdown.
+              const {lead,rows,notes}=res.excerpts
+              text+=['',...rows.length?[lead,rows.map(row=>'- “'+plain(row.text)+'”'+(row.bare?'（原句未写编号）':' ')+link(row)).join('\n')]:[],
+                ...notes.map(note=>note.text+'\n\n'+note.files.map(link).join('　')),'原文摘录'+edition].join('\n\n')
+            }else text+='\n\n'+res.caption+edition+'\n\n'+res.references.map(link).join('　')
           }
           reply(text)
         }catch{reply('本次查证未完成。请确认当前案件和知识库版本。')}
