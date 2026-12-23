@@ -302,6 +302,9 @@ class Flows:
         scope(db, facts)
         given = _settled(given, facts.own)
         self._checked(db, given)
+        if given.get("by") == RETURNED:
+            # A pair has one record each way: the own side on one side only would leave half of every pair.
+            given = {k: v for k, v in given.items() if k not in ("payer", "payee") or v not in OWN_WORDS}
         where, params, said = _where(given)
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(

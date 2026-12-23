@@ -235,6 +235,12 @@ def test_a_time_of_day_is_read_apart_from_the_day(words, found):
     assert canvas_dates.clocks(words) == found
 
 
+def test_returned_pairs_are_found_whichever_way_was_asked(ask):
+    paid, received = canvas_flows.MONEY
+    texts = {ask()(by="同额往返", **given) for given in ({}, {"money": paid}, {"money": received})}
+    assert len(texts) == 1 and "8,000.00" in texts.pop()
+
+
 def test_few_records_are_listed_and_the_other_way_is_named(ask):
     text = ask()(payer="合成戊咨询")
     assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text

@@ -26,6 +26,8 @@ def sums(rows):
 
 
 def _amounts(text):
+    # A limit the question set is no amount of the books.
+    text = re.sub(r"金额(?:超过|不到|不低于|不高于)\s*[\d,.]+", " ", text)
     text = re.sub(r"\d{4}\s*[-年]\s*\d{1,2}(?:\s*[-月]\s*\d{1,2}\s*日?)?|\d{1,2}:\d\d(?::\d\d)?|第\s*\d+\s*行|\d{9,}|SYN\d+|[A-Z][A-Z0-9]*\d", " ", text)
     for before, number, after in MONEY.findall(text):
         sign = SIGNS.get(after) or SIGNS.get(before)

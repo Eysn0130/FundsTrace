@@ -251,7 +251,7 @@ test('only a local current prompt can use its registration, including queued and
   await assert.rejects(call(current,agent,signal),/失效/);
   win.bind({revision:'b'.repeat(32)});
   await assert.rejects(call(current),/失效/);
-  const guarded = host.ctx.listeners('llm/stream')[0];
+  const guarded = host.ctx.listeners('llm/stream').at(-1);
   const messages = [{content:[{type:'tool-call', name:'mcp__fundstrace__case_db_schema'}]}];
   assert.throws(()=>guarded({...remote,messages},()=>assert.fail()), /失效/);
   assert.equal(guarded({...remote,messages:[]},()=>true),true);
