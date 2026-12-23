@@ -71,3 +71,86 @@ def test_an_assessed_use_reaches_the_ledger(client, make_case, models, monkeypat
     [used] = job["result"]["model_mapping"]
     assert (used["field"], used["column"], used["basis"], used["proof_kind"]) == (
         field, column, "model_verified", "assessed_column")
+
+
+def _csv(head, rows):
+    return "\n".join(",".join(line) for line in [head, *rows]).encode() + b"\n"
+
+
+def _zip(members):
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        for path, content in members.items():
+            archive.writestr(path, content)
+    return packed.getvalue()
+
+
+def _calibrate(client, monkeypatch, *paths):
+    model = calibration.model_revision(client.app.state.model_runtime, review.REVIEW_VERSION)
+    monkeypatch.setattr(calibration, "ENTRIES", tuple(calibration.Entry(
+        "import", import_assessed.CLAIM, path, import_assessed.question(narrowed), model, 0.9, None, 300, 0, "0" * 64)
+        for path in paths for narrowed in (False, True)))
+
+
+def _renamed(changes):
+    return [changes.get(name, name) for name in HEAD]
+
+
+def _other(rows, account):
+    """The same table for another account, days and references."""
+    return [[row[0].replace("2026-01-01", "2026-02-02"), account, *row[2:6], row[6] + account, row[7], row[8].replace("N", "M"), row[9]]
+            for row in rows]
+
+
+def _adopt(client, case, view, decisions):
+    return repreview(client, case, view, column_decisions=[
+        {"receipt_id": decision["position"], "confirmed_by_user": False} for decision in decisions])
+
+
+def test_columns_that_open_rows_and_columns_that_do_not_are_adopted_together(client, make_case, models, monkeypatch):
+    head, rows = _renamed({"收支标志": "标记", "摘要": "业务事由"}), [
+        [*row[:3], {"支出": "借", "收入": "贷"}[row[3]], *row[4:]] for row in ROWS]
+    models[1]["answer"] = lambda _role, text: (
+        {"C4": "direction", "C7": "summary"}.get(asked_column(text), "NONE"), 0.95)
+    _calibrate(client, monkeypatch, "direction__chain_closed", "summary__whole_column")
+    case = make_case()
+    view = preview(client, case, _csv(head, rows))
+    assert view["table_summary"]["accepted"] == 2
+    assert import_queue.settle(client.app, 10)
+    decisions = staged(client, case, view).raise_for_status().json()["decisions"]
+    assert {(d["field"], d["admission"]) for d in decisions} == {("direction", "auto"), ("summary", "auto")}
+    ready = _adopt(client, case, view, decisions).raise_for_status().json()
+    assert complete(client, case, ready, ready=True)["result"]["ok"] == 3
+
+
+def test_an_answer_reaches_only_its_own_member(client, make_case, models, monkeypatch):
+    # The same file name in two folders, one further down, another heading row, and a damaged workbook.
+    unread = _renamed({"余额": "本次余额"})
+    members = {"甲/明细.csv": _csv(unread, ROWS), "乙/明细.csv": _csv(HEAD, _other(ROWS, "SYN-D")),
+               "乙/丙/丁/明细.csv": _csv(["编号", *unread], [["1", *row] for row in _other(ROWS, "SYN-E")]),
+               "乙/坏.xlsx": b"PK\x03\x04 not a workbook"}
+    models[1]["answer"] = lambda _role, text: (
+        ("balance", 0.95) if asked_column(text) in ("C6", "C7") else ("NONE", 0.99))
+    _calibrate(client, monkeypatch, "balance__chain_closed")
+    case = make_case()
+    view = preview(client, case, _zip(members), filename="合成.zip")
+    assert import_queue.settle(client.app, 20)
+    decisions = [d for d in staged(client, case, view).raise_for_status().json()["decisions"] if d["admission"] == "auto"]
+    assert {(d["scope"]["member_path"], d["column"]) for d in decisions} == {("甲/明细.csv", 6), ("乙/丙/丁/明细.csv", 7)}
+    # Only the first is adopted: neither its namesake nor the deeper member gains anything.
+    [first] = [d for d in decisions if d["scope"]["member_path"] == "甲/明细.csv"]
+    ready = _adopt(client, case, view, [first]).raise_for_status().json()
+    def balances(shown):
+        return {(e["member_path"], e["column_index"], e["basis"]) for e in shown["table_summary"]["mapping_evidence"]
+                if e["field"] == "balance"}
+    before, after = balances(view), balances(ready)
+    assert {tuple(map(str, e)) for e in after - before} == {("甲/明细.csv", "6", "model_verified")}
+    assert ready["table_summary"]["accepted"] == view["table_summary"]["accepted"] == 9
+    job = complete(client, case, ready, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == 9
+    rows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").raise_for_status().json()["items"]
+    held = {}
+    for row in rows:
+        held.setdefault(row["summary"][2:] or "SYN-A", []).append(row["balance"])
+    assert sorted(held["SYN-A"]) == sorted(held["SYN-D"]) == ["114.50", "120.00", "90.00"]
+    assert held["SYN-E"] == [None] * 3

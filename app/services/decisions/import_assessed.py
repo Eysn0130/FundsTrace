@@ -272,15 +272,15 @@ def base(plan):
     return Base(ranges, len(core), _digest([[member, row, core[member, row]] for member, row in sorted(core)]))
 
 
-def keeps(before, plan, field):
-    """Whether `plan` still states everything `before` accepted. Only a use the balance
-    equation reads, a time or a currency can make further rows readable."""
+def keeps(before, plan, fields):
+    """Whether `plan`, read with the assessed `fields`, still states everything `before` accepted.
+    Only a use the balance equation reads, a time or a currency can make further rows readable."""
     core = _core(plan)
     kept = [(member, row) for member, spans in sorted(before["rows"].items())
             for first, last in spans for row in range(first, last + 1)]
     if len(kept) != before["accepted"] or any(key not in core for key in kept):
         return False
-    if field not in CHAINED | {"trade_time", "currency"} and len(core) != len(kept):
+    if not (CHAINED | {"trade_time", "currency"}).intersection(fields) and len(core) != len(kept):
         return False
     return _digest([[member, row, core[member, row]] for member, row in kept]) == before["digest"]
 
@@ -321,7 +321,7 @@ def trial(case_id, import_id, revision, scope, field, column):
         before = read(earlier, base)
         kept = read([*earlier, {"member_path": scope["member_path"], "header_row": scope["header_row"],
                                 "field": field, "column": column, "basis": decisions.CONFIRMED}],
-                    lambda plan: keeps(before._asdict(), plan, field))
+                    lambda plan: keeps(before._asdict(), plan, {field}))
     except (ServiceError, table_import.TableImportError):
         return FACTS_CHANGED if import_queue._current(case_id, import_id, revision) else None
     if import_queue._current(case_id, import_id, revision) is None:

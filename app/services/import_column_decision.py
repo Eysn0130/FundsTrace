@@ -497,13 +497,15 @@ def check_applied(request, plan):
     evidence = {(item.get("member_path"), item.get("header_row"), item.get("field"), item.get("column_index"),
                  item.get("basis"))
                 for item in (plan or {}).get("mapping_evidence", ())}
+    # Columns taken together share one reading: rows one of them opens are not another's change.
+    assessed = {entry["field"] for entry in frozen(request)}
     for entry in frozen(request):
         if (entry["member_path"], entry["header_row"], entry["field"], entry["column"], entry["basis"]) not in evidence:
             raise ServiceError(422, "column_decision_not_applied", "映射未能用于所指表区，请重新预览")
         if entry["basis"] == VERIFIED and entry["proof_kind"] == import_assessed.KIND:
             # The column may add its own facts; whatever the preview accepted before still stands.
             if (import_assessed.unit_entry(entry["decision"]) is None
-                    or not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, entry["field"])):
+                    or not import_assessed.keeps(entry["decision"]["proof"]["base"], plan, assessed)):
                 raise ServiceError(422, "column_decision_not_applied", "采用映射会改变原行或其他已核字段，请重新预览")
         if entry["field"] == "summary" and entry["basis"] == AGREED:
             from .decisions import import_proofs
