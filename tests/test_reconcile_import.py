@@ -6,6 +6,10 @@
 import ast
 import datetime as dt
 import io
+import os
+import subprocess
+import sys
+import warnings
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
@@ -284,16 +288,47 @@ def test_output_carries_counts_only(tmp_path, client):
     assert "SECRET" not in written and "secret-name" not in written
 
 
-def test_a_lone_negative_payment_is_left_to_the_balance_chain():
-    """付出行都写负号时负号只是重复方向；只有个别写负号时可能是冲正，不由标志认定。"""
-    def direction(*amounts):
-        rows = (f"2026-01-02 1{i}:00:00,SYN-A1,SYN-B1,出,{amount}," for i, amount in enumerate(amounts))
-        [item] = tables("a.csv", table(PLAIN, *rows))
-        [region] = tool.regions(item)
-        return [region.read(number).direction for number in region.numbers()]
+def flagged(*rows):
+    """(标志, 金额, 余额) 逐行 -> 各行 (方向, 依据, 扣留理由)。"""
+    lines = (f"2026-01-02 1{i}:00:00,SYN-A1,SYN-B1,{flag},{amount},{left}" for i, (flag, amount, left) in enumerate(rows))
+    [region] = tool.regions(tables("a.csv", table(PLAIN, *lines))[0])
+    region._settle()
+    return [(out.direction, out.settled, out.hold) for out in map(region.read, region.numbers())], region.opposed
 
-    assert direction("-3.00", "-4.00") == ["out", "out"]
-    assert direction("3.00", "-3.00") == ["out", None]
+
+def test_a_flag_with_a_negative_amount_is_settled_by_the_balance():
+    known = [("出", "10.00", "90.00"), ("出", "20.00", "70.00")]
+    assert flagged(*known, ("出", "-5.00", "75.00"))[0][2] == ("in", "balance", "")
+    assert flagged(*known, ("出", "-5.00", "65.00"))[0][2] == ("out", "balance", "")
+    assert flagged(*known, ("收入", "-5.00", "65.00"))[0][2] == ("out", "balance", "")
+    assert flagged(*known, ("贷", "-5.00", "65.00"))[0][2] == ("out", "balance", "")
+    # 倒排的账单按倒排读
+    assert flagged(("出", "-5.00", "75.00"), *known[::-1], ("出", "1.00", "100.00"))[0][0] == ("in", "balance", "")
+
+
+def test_the_same_kind_of_row_in_the_table_settles_the_rest_only_when_unanimous():
+    known = [("出", "10.00", "90.00"), ("出", "20.00", "70.00"), ("出", "-5.00", "75.00")]
+    assert flagged(*known, ("出", "-3.00", ""))[0][3] == ("in", "table", "")
+    assert flagged(*known, ("出", "-5.00", "70.00"), ("出", "-3.00", ""))[0][4] == (None, "", "minus_undecided")
+    assert flagged(*known, ("进", "-3.00", ""))[0][3] == (None, "", "minus_undecided")
+    assert flagged(("出", "10.00", ""), ("出", "-3.00", ""))[0][1] == (None, "", "minus_undecided")
+    # 付出行一律写负号、没有余额可证：不认定方向，也不断言计入有错
+    assert flagged(("出", "-3.00", ""), ("出", "-4.00", ""))[0] == [(None, "", "")] * 2
+
+
+def test_a_plain_flag_the_balance_opposes_is_listed():
+    rows = [("出", "10.00", "90.00"), ("出", "20.00", "70.00"), ("出", "5.00", "75.00"), ("出", "1.00", "74.00")]
+    assert flagged(*rows) == ([("out", "", "")] * 4, {4})
+
+
+def test_available_balance_does_not_support_an_unnamed_flag():
+    def hold(flag, balance):
+        head = f"交易时间,本方账号,对方账号,{flag},交易金额,{balance}"
+        [region] = tool.regions(tables("a.csv", table(head, ROW))[0])
+        return region.read(2).hold
+
+    assert hold("标记", "可用余额") == hold("标记", "余额【可用】") == "flag_unclear"
+    assert hold("标记", "余额") == hold("收付标志", "可用余额") == ""
 
 
 def test_two_sided_tables_compare_each_account_column():
@@ -354,6 +389,12 @@ def test_merged_rows_that_differ_only_in_wording_or_blanks_are_listed():
         report = report_of(table(PLAIN + ",交易流水号,摘要", *rows), disposition="duplicate", flow_id=3)
         return set(report.wrong), {code for code in report.review if code.startswith("merged")}
 
+    for title in ("交易单号", "业务编号", "交易流水", "SERIAL_NO", "对方户名", "编号", "终端号"):
+        rows = (ROW + ",甲1", ROW + ",甲2")
+        assert "merged_distinct" in report_of(table(f"{PLAIN},{title}", *rows), disposition="duplicate", flow_id=3).wrong
+    assert "merged_with_blank_cells" in report_of(table(PLAIN, ROW, ROW + ",多出"), disposition="duplicate", flow_id=3).review
+    branch = report_of(table(PLAIN + ",交易网点名称", ROW + ",甲支行", ROW + ",乙分理处"), disposition="duplicate", flow_id=3)
+    assert not branch.wrong and branch.review["merged_with_other_text"] == 1
     assert found("转账", "转账（续页）") == (set(), {"merged_with_other_text"})
     assert found("转账", "") == (set(), {"merged_with_blank_cells"})
 
@@ -420,8 +461,9 @@ def test_an_original_that_contradicts_its_own_balance_is_listed_not_blamed():
         return tool.reconcile([item], {}, source)
 
     report = found("出", "5.00")
-    assert not report.wrong and report.review == {"balance_contradicts_original": 1}
-    assert found("出", "-5.00").wrong == {"balance_contradicts": 1}
+    assert not report.wrong and report.review == {"balance_opposes_flag": 1, "balance_break": 1}
+    report = found("出", "-5.00")
+    assert report.wrong == {"minus_direction": 1} and report.info["minus_by_balance"] == 1
 
 
 def test_a_limit_change_counts_only_when_the_balance_moved():
@@ -481,6 +523,8 @@ def test_rows_and_tables_the_registration_makes_up_or_misses():
     other = tool.Table("二.csv", "", item.rows)
     assert codes(item, source) == set()
     assert tool.reconcile([item, other], {}, source).wrong == {"table_not_registered": 1}
+    heading = tool.Table("二.csv", "", {1: item.rows[1]})
+    assert not tool.reconcile([item, heading], {}, source).wrong
 
 
 def test_total_lines_are_not_trades_and_must_add_up():
@@ -491,6 +535,12 @@ def test_total_lines_are_not_trades_and_must_add_up():
     item, source = registered(data.replace(b"{}", b"10.00"))
     source.records[1] = source.records[0] | {"record_no": 3, "source_row": 3, "flow_id": 9}
     assert "total_imported" in codes(item, source)
+
+
+def test_the_currency_total_is_recomputed_from_the_original():
+    item, source = registered(BOOK, amount=Decimal("11.00"))
+    assert codes(item, source) == {"amount", "currency_total"}
+    assert not tool.reconcile(*(lambda pair: ([pair[0]], {}, pair[1]))(registered(BOOK))).wrong
 
 
 def test_a_total_that_needs_the_rows_left_out_is_listed():
@@ -657,3 +707,136 @@ def test_exit_codes_and_failures_carry_no_names(tmp_path, capsys):
 def test_why_a_row_cannot_be_settled_is_named(data, reason):
     [region] = tool.regions(tables("a.csv", data)[0])
     assert region.read(region.first).hold == reason
+
+
+def held(*rows):
+    return [{"record_no": number, "member_path": "table.csv", "source_row": number, "disposition": "unresolved", "reason_code": "x",
+             "flow_id": None, "amount": None, "currency": None} for number in rows]
+
+
+def test_rows_neither_side_can_read_are_not_a_pass():
+    for lines, rows in ((("甲,乙,丙", "2026-01-02 10:00:00,张,10.00"), (1, 2)), ((PLAIN, ROW.replace("10.00", "十元")), (2,)),
+                        ((ROW, PLAIN, ROW), (1, 3))):
+        [item] = tables("a.csv", table(*lines))
+        report = tool.reconcile([item], {}, tool.Source(held(*rows), [], {}, []))
+        assert report.unverified["left_out_unread:unresolved:x"] == 1 and report.review["nothing_counted"] == 1, lines
+
+
+def test_every_registered_heading_row_is_checked():
+    item, source = registered(BOOK)
+    source.records.pop(0)
+    source.totals["CNY"] = "25.00"
+    source.documents.append({"member_path": "table.csv", "header_row": 1, "header_rows": [1, 2], "columns": PLAIN.split(","), "fields": {}})
+    assert codes(item, source) == {"data_row_as_header"}
+
+
+def test_currency_written_in_the_row_outranks_the_note_above_only_for_posted_amounts():
+    data = table("账户币种：港币", *posted("入账金额,入账币种", "71.00,人民币").decode().split())
+    assert read_total(data) == "CNY 71.00"
+
+
+def test_an_account_written_once_above_repeated_headings():
+    head = "交易时间,对方账号,收付标志,交易金额"
+    data = table("账号：SYN-A1", head, "2026-01-02 10:00:00,SYN-B1,出,1.00", head, "2026-01-02 11:00:00,SYN-B1,出,2.00")
+    [_first, second] = tool.regions(tables("a.csv", data)[0])
+    assert second.states_account("SYN-A1") and not second.states_account("SYN-A")
+
+
+def test_a_type_column_that_only_says_which_side_is_the_flag():
+    [region] = tool.regions(tables("a.csv", table(PLAIN.replace("收付标志", "交易类型"), ROW.replace("出", "支出")))[0])
+    assert region.read(2).direction == "out"
+
+
+def test_state_words_that_deny_a_cancellation_and_limit_changes_in_the_state_column():
+    data = table(PLAIN + ",交易状态", ROW + ",成功", "2026-01-02 11:00:00,SYN-A1,SYN-B1,出,20.00,90.00,{}")
+    source = registered(data.replace(b"{}", "成功".encode()))[1]
+    for word, wrong in (("未撤销", set()), ("撤销失败", set()), ("未关闭", set()), ("冻结", {"hold:limit_change"}), ("已撤销", {"hold:status_failed"})):
+        [item] = tables("a.csv", data.replace(b"{}", word.encode()))
+        assert codes(item, source) - {"currency_total"} == wrong, word
+
+
+def test_a_single_account_trade_noted_as_total():
+    data = table("交易时间,对方账号,收付标志,交易金额,摘要", "2026-01-02 10:00:00,SYN-B1,出,10.00,合计")
+    [region] = tool.regions(tables("a.csv", data)[0])
+    assert not region.total(2)
+
+
+def test_a_borrowed_amount_is_not_the_originals_own_word():
+    columns = PLAIN.replace("交易金额", "Q7").split(",")
+    rows = [ROW, *(f"2026-01-02 1{hour}:00:00,SYN-A1,SYN-B1,出,{amount},{left}" for hour, amount, left in
+                   ((1, "10.00", "80.00"), (2, "5.00", "85.00"), (3, "1.00", "84.00")))]
+    _item, source = registered(table(PLAIN, *rows))
+    [item] = tables("a.csv", table(",".join(columns), *rows))
+    source.documents.append({"member_path": "table.csv", "header_row": 1, "columns": columns, "fields": {"amount": 4}})
+    assert codes(item, source) == {"balance_contradicts"}
+
+
+def test_merging_across_files_with_different_serial_numbers_is_listed():
+    head = PLAIN + ",交易流水号"
+    one, source = registered(table(head, ROW + ",SYN-1"))
+    [two] = tables("a.csv", table(head, ROW + ",SYN-2"))
+    two.member = "二.csv"
+    source.records.append(source.records[0] | {"member_path": "二.csv", "record_no": 9, "disposition": "duplicate"})
+    report = tool.reconcile([one, two], {}, source)
+    assert not report.wrong and report.review["merged_across_files_serial_differs"] == 1
+
+
+def test_a_missing_path_is_a_failure_and_library_warnings_stay_silent(tmp_path, capsys, client):
+    from app import db
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append([*PLAIN.split(","), "备用"])
+    sheet.append([dt.datetime(2026, 1, 2, 10), "SYN-A1", "SYN-B1", "出", 10.5, 90, 6222000099])
+    sheet["G2"].number_format = "yyyy-mm-dd"
+    stream = io.BytesIO()
+    book.save(stream)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        report = tool.check_file(tool._Product(client, db.q_raw), "a.xlsx", stream.getvalue())
+    assert not report.wrong and report.unverified["kept:cell_unreadable"] == 1
+    path = tmp_path / "a.xlsx"
+    path.write_bytes(stream.getvalue())
+    env = os.environ | {"TMPDIR": str(tmp_path), "PYTHONPATH": str(ROOT)}
+    ran = subprocess.run([sys.executable, "scripts/reconcile_import.py", str(path), str(tmp_path / "none.csv")], cwd=ROOT, env=env,
+                         capture_output=True, text=True)
+    assert ran.returncode == 3 and '"files": 2' in ran.stdout and "6222000099" not in ran.stdout + ran.stderr
+
+
+def test_an_amount_the_balance_scales_differently_is_listed():
+    rows = [ROW, *(f"2026-01-02 1{hour}:00:00,SYN-A1,SYN-B1,出,{amount},{left}" for hour, amount, left in
+                   ((1, "10.00", "80.00"), (2, "1000.00", "70.00"), (3, "1.00", "69.00")))]
+    report = report_of(table(PLAIN, *rows))
+    assert not report.wrong and report.review == {"balance_contradicts_original": 1}
+
+
+@pytest.mark.parametrize("header, row, changes, code", [
+    (PLAIN, ROW.replace("出", "Q7"), {}, "direction:word"),
+    (PLAIN, ROW, {"payer_account": "SYN-A1", "payee_account": "SYN-A1"}, "peer_account:side"),
+    (PLAIN.replace("对方账号", "Q7"), ROW, {}, "peer_account:no_column"),
+    (PLAIN.replace("本方账号", "收款人账号").replace("对方账号", "Q7"), ROW, {"self_account": ""}, "payer_account:no_column")])
+def test_what_the_original_gives_no_column_or_word_for_is_unverified(header, row, changes, code):
+    _item, source = registered(table(PLAIN, ROW), **changes)
+    if code.startswith("payer"):
+        source.records[0].update(payer_account="SYN-X1", payee_account="SYN-A1")
+    [item] = tables("a.csv", table(header, row))
+    assert code in tool.reconcile([item], {}, source).unverified
+
+
+def test_a_total_nobody_can_read_and_a_row_outside_any_table_are_unverified():
+    data = table(PLAIN, ROW, "合计,,,,约十元,")
+    assert report_of(data).unverified == {"total:cell": 1}
+    _item, source = registered(table(PLAIN, ROW))
+    [item] = tables("a.csv", table("甲,乙,丙", "2026-01-02 10:00:00,张,10.00"))
+    report = tool.reconcile([item], {}, source)
+    assert report.unverified["row:no_header"] == 1 and report.unverified["currency_total"] == 1
+
+
+def test_members_and_rows_that_cannot_be_shown_are_unverified():
+    item, source = registered(BOOK)
+    unread = {}
+    assert not list(tool.read_original("a.rar", b"Rar!\x1a\x07", unread))
+    assert tool.reconcile([item], unread, source).unverified == {"file:container": 1}
+    report = tool.Report()
+    tool.compare_kept_cells(report, item, [{"source_row": 2, "original": None}])
+    assert report.unverified == {"kept:not_shown": 1}

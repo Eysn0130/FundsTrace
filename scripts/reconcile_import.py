@@ -13,6 +13,17 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 本机定位清单（文件序号、成员序号、行号、字段、原因码），同样不含原值。隔离数据目录建在
 ``TMPDIR`` 下，结束时自动删除；进程被强行终止时须自行删除其中的 ``funds-trace-reconcile-*``。
 
+每次资金规则改动合入前都要跑，改前改后各一遍，在同一批原件的只读副本上比较两份计数：
+
+1. ``TMPDIR=<构建盘目录> python scripts/reconcile_import.py <语料目录> --output 改后.json --detail <仓库外>/改后.jsonl``；
+2. ``wrong`` 任何一项都不得增加，本次要修的一项应减少；``review`` 中 ``held:`` 增加说明有行不再计入，须逐项说明；
+3. ``refused:``、``tool_error:`` 和 ``unverified`` 增加说明核到的变少，不能当作通过；
+4. 需要定位时按 ``--detail`` 的文件序号（按大小排列）和物理行号在本机打开原件，不外传。
+
+标志写了收付、金额却是负数的行单列：``minus_by_balance`` 余额证明了方向，``minus_by_table`` 由同表同账户
+能证明的同类行一致推出，``minus_undecided`` 都不能。前两种登记方向不同为 ``minus_direction``；第三种计入为
+``hold:minus_undecided``，整表付出行一律写负号的只列未核。标志和金额正常、余额却相反的为 ``balance_opposes_flag``。
+
 退出码：0 没有不符且每份都导入并核对过；1 有不符；3 没有不符，但有文件读不了、被拒收或没有文件可核。
 ``files_fully_checked`` 只计既无不符也无未核的文件。
 
@@ -37,11 +48,13 @@ import sys
 import tempfile
 import time
 import unicodedata
+import warnings
 import zipfile
 from bisect import bisect
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from itertools import zip_longest
 from pathlib import Path
 
 CENT = Decimal("0.01")
@@ -59,6 +72,7 @@ class Cell:
 
 
 EMPTY = Cell("", None)
+BROKEN = object()  # 读取库读不出的格（如超出日期范围的序号），原值不可得
 
 
 @dataclass
@@ -129,7 +143,7 @@ def _read_xlsx(data):
             sheet.reset_dimensions()
             rows = {}
             for number, row in enumerate(sheet.iter_rows(), 1):
-                rows[number] = [EMPTY if cell.value is None else
+                rows[number] = [EMPTY if cell.value is None else Cell(_plain(cell.value), BROKEN) if cell.data_type == "e" else
                                 Cell(_plain(cell.value), cell.value, cell.number_format or "") for cell in row]
             yield index, sheet.title, rows
     finally:
@@ -532,6 +546,8 @@ class Reading:
     payee: tuple = ()
     signed: Decimal | None = None
     unknown: dict = field(default_factory=dict)  # 字段 -> 认不出的原因
+    minus: str = ""                              # 标志写了收付、金额却是负数：标志写的方向
+    settled: str = ""                            # minus 行的方向依据：balance 余额证明，table 同表推出，"" 定不了
     limit: bool = False                          # 摘要或类型写的是冻结、止付一类额度变动
 
 
@@ -549,9 +565,13 @@ class Region:
     misused: set = field(default_factory=set)    # 产品把写明是别的用途的列当作该字段
     contradiction: str = ""
     signed_out: bool = False
+    unclear_flag: bool = False                   # 只有「标记」一类栏和可用余额，不足以定方向
+    _settled: dict | None = None
+    opposed: set = field(default_factory=set)    # 标志和金额正常、余额却证明方向相反的行
     registered_only: bool = False                # 表头行只由产品登记，本工具没有认出
     previous: Region | None = None               # 上一表区；两表头之间不是交易的行是本表区的表前说明
     _notes: tuple | None = None
+    _stated: str | None = None
 
     def __post_init__(self):
         self.heads = [classify(name) for name in self.names]
@@ -593,11 +613,19 @@ class Region:
     def states_account(self, account):
         """本方账号整号写在表前说明、文件名或工作表名里。"""
         whole = re.compile(r"(?<![0-9A-Z])" + re.escape(account_text(account)) + r"(?![0-9A-Z])")
-        texts = [text for row in self.notes() for text in row] + self.table.context.split("\n")
+        texts, region = self.table.context.split("\n"), self
+        while region:   # 每页重印表头时，账号只写在首页
+            texts += [text for row in region.notes() for text in row]
+            region = region.previous
         return any(whole.search(account_text(text)) for text in texts)
 
     def stated_currency(self):
         """表前写明的外币；没有写或写的是人民币为 ""。"""
+        if self._stated is None:
+            self._stated = self._find_stated_currency()
+        return self._stated
+
+    def _find_stated_currency(self):
         for row in self.notes():
             texts = [squash(text) for text in row]
             for index, text in enumerate(texts):
@@ -621,7 +649,8 @@ class Region:
         marks = self.columns("peer") + self.columns("payee") + [
             index for index, name in enumerate(self.names) if _MARK.search(squash(name))]
         out = self.read(number)
-        return not (out.moment and out.amount is not None and (out.own or out.payer) and (
+        own = out.own or out.payer or marks and not self.columns("own") + self.columns("payer")
+        return not (out.moment and out.amount is not None and own and (
             not marks or any(index < len(row) and row[index].text.strip() for index in marks)))
 
     def _name_by_values(self, rows):
@@ -630,9 +659,12 @@ class Region:
             values = [squash(row[index].text).upper() for row in rows if index < len(row) and row[index].text.strip()]
             if head.role == "unit" and (not values or not all(unit_of(value) for value in values)):
                 self.heads[index] = Heading("other")
-            elif head.role == "other" and values and set(values) <= _IN | _OUT and not self.columns("direction") \
+            elif head.role in {"other", "note"} and values and set(values) <= _IN | _OUT and not self.columns("direction") \
                     and re.search(r"标[志记识]|方向|类型", squash(self.names[index])):
                 self.heads[index] = Heading("direction")
+                # 可用余额不是账面余额，不能佐证标题没写明是收付方向的「标记」栏
+                self.unclear_flag = bool(re.fullmatch(r"标[志记识]", squash(self.names[index]))) and not self.columns("balance") \
+                    and any("可用" in squash(name) and "余额" in squash(name) for name in self.names)
 
     def _borrow(self):
         """认不出必需的列时借用产品登记的位置。借用的列只核取值和换算，不核用途。"""
@@ -711,6 +743,10 @@ class Region:
             asked = "是否" in self.names[index]
             if not text:
                 continue
+            if _LIMIT.fullmatch(text):
+                out.limit = True
+                continue
+            text = re.sub(r"未(撤销|取消|关闭|作废)|(撤销|取消|关闭)(失败|不成功|未成功)", "未变", text)
             if re.search(r"失败|不成功|未成功|未支付|未付款|作废|撤销|取消|关闭|拒绝", text) or asked and text in {"否", "N"}:
                 out.hold = out.hold or "status_failed"
             elif re.search(r"受理|提交", text) or not (
@@ -722,6 +758,56 @@ class Region:
                 out.limit = True
 
     def read(self, number):
+        """读一行。标志写了收付而金额是负数的，方向先看本行余额，再看同表同账户能证明的同类行。"""
+        out = self._read_row(number)
+        if out.minus and not out.hold:
+            direction, out.settled = self._settle().get(number, (None, ""))
+            if direction:
+                out.direction = direction
+                del out.unknown["direction"]
+            elif not self.signed_out or out.minus == "in":
+                out.hold = "minus_undecided"
+        return out
+
+    def _settle(self):
+        """只凭原件的余额，给各 minus 行定方向：{行号: (方向, balance 或 table)}；另记余额与标志相反的行。"""
+        if self._settled is not None:
+            return self._settled
+        self._settled, books, minus = {}, defaultdict(list), {}
+        for number in self.numbers():
+            if is_total(self.table.rows[number]):
+                continue
+            out = self._read_row(number)
+            own = tuple(account_text(cell.text) for cell in out.own)
+            usable = out.amount and out.balance is not None and not out.hold and "status" not in out.unknown and not out.limit
+            books[own, out.currency].append((number, out.amount, out.balance, out.direction, out.minus) if usable else None)
+            if out.minus:
+                minus[number] = own, out.currency, out.minus
+        for book in books.values():
+            pairs = [(a, b) for a, b in zip(book, book[1:]) if a and b]
+            known = {"in": 1, "out": -1}
+            forward = [(b, b[2] - a[2]) for a, b in pairs]
+            backward = [(a, a[2] - b[2]) for a, b in pairs]
+            closed = [sum(row[3] in known and moved == row[1] * known[row[3]] for row, moved in steps) for steps in (forward, backward)]
+            if closed[0] == closed[1]:
+                continue   # 看不出账是顺排还是倒排，余额不作证
+            for row, moved in forward if closed[0] > closed[1] else backward:
+                if abs(moved) != row[1]:
+                    continue
+                side = "in" if moved > 0 else "out"
+                if row[4]:
+                    self._settled[row[0]] = side, "balance"
+                elif row[3] in known and row[3] != side:
+                    self.opposed.add(row[0])
+        proved = defaultdict(set)
+        for number, (side, _basis) in self._settled.items():
+            proved[minus[number]].add(side)
+        for number, kind in minus.items():
+            if number not in self._settled and len(proved[kind]) == 1:
+                self._settled[number] = next(iter(proved[kind])), "table"
+        return self._settled
+
+    def _read_row(self, number):
         row = self.table.rows[number]
         out = Reading()
         self._read_amount(row, out)
@@ -795,7 +881,7 @@ class Region:
             out.currency = stated            # 入账金额没有自己的币种栏时按表前写明的账户币种，不沿用交易币种
         else:
             out.currency = next(iter(codes | named), "CNY")
-            if stated and out.currency == "CNY":
+            if stated and out.currency == "CNY" and not (scope == "post" and codes | named):
                 out.hold = "currency_stated_above"
                 return
             if not clear and not named and any(foreign_format(row[index].fmt) for index in columns if index < len(row) and row[index].text.strip()):
@@ -815,7 +901,7 @@ class Region:
         return sides
 
     def _sign_of_payments(self, rows):
-        """付出行的金额是否一律写负号。是则负号只重复了收付标志；否则个别负数可能是冲正，本工具不认定，留给余额链。"""
+        """付出行的金额是否一律写负号。是则负号多半只重复了收付标志，余额证明不了时列为未核；否则不能计入。"""
         signs = Counter()
         for row in rows:
             if self._flags(row) == {"out"}:
@@ -845,9 +931,11 @@ class Region:
                 pass
         if len(sides) == 1 and None not in sides:
             out.direction = sides.pop()
-            if sign < 0 and (out.direction == "in" or not self.signed_out):
-                out.direction = None
-                out.unknown["direction"] = "sign_against_flag"
+            if self.unclear_flag:
+                out.hold, out.direction = "flag_unclear", None
+            elif sign < 0:
+                out.minus, out.direction = out.direction, None
+                out.unknown["direction"] = "minus_undecided"
         elif sides:
             out.unknown["direction"] = "word"
         elif sign < 0:
@@ -1070,7 +1158,7 @@ def _compare(report, region, record, out, where):
         if "currency" not in skipped and (record["currency"] or "") != out.currency:
             wrong("currency")
     if "direction" not in skipped and out.direction and (stored := _direction(record)) and stored != out.direction:
-        wrong("direction")
+        wrong("minus_direction" if out.minus else "direction")
     if out.moment:
         stored = record["trade_time"]
         if stored is None:
@@ -1181,7 +1269,9 @@ def _chain(report, region, rows, others, agreed=()):
             misread = moved == -amount or any(moved in (amount * factor, -amount * factor) for factor in (100, CENT, 10000, Decimal("0.0001")))
             if near and all(near) and misread:
                 where = region.table.member, book[index + 1][0]
-                if where[1] in agreed:
+                if where[1] in agreed and moved == -amount:
+                    report.add("review", "balance_break", *where)   # 方向与余额相反的另计 balance_opposes_flag
+                elif where[1] in agreed:
                     report.add("review", "balance_contradicts_original", *where)
                 else:
                     report.add("wrong", "balance_contradicts", *where)
@@ -1244,20 +1334,25 @@ def reconcile(tables, unread, source, kept=None):
     for record in source.records:
         if record["disposition"] == "duplicate" and record["amount"]:
             repeated[record["currency"]] += record["amount"]
+    serials = {}   # 流水 -> (成员, 流水号)：不同成员并成一笔而流水号不同的列为待看
     for table in tables:
         member = table.member
         records = by_member.pop(member, None)
         if records is None:
-            if any(cell.text.strip() for row in table.rows.values() for cell in row):
+            filled = [number for number, row in table.rows.items() if any(cell.text.strip() for cell in row)]
+            if filled and [area.header for area in regions(table)] == filled:
+                report.info["table_heading_only"] += 1   # 只有表头，没有一行数据
+            elif filled:
                 report.add("wrong", "table_not_registered", member)
             continue
         report.info["tables"] += 1
         registered = [(int(document["header_row"]), document["columns"], document["fields"])
                       for document in documents[member] if document.get("header_row") and document.get("columns")]
         areas = regions(table, registered)
-        _rows_kept(report, table, records, {area.header for area in areas} | {
-            int(row) for document in documents[member] for row in (document.get("header_rows") or [document.get("header_row") or 0])})
-        _headers_are_not_data(report, table, areas, records)
+        headers = {int(row) for document in documents[member] for row in
+                   [document.get("header_row") or 0, *(document.get("header_rows") or ())]}
+        _rows_kept(report, table, records, {area.header for area in areas} | headers)
+        _headers_are_not_data(report, table, areas, headers)
         area_of = {number: area for area in areas for number in area.numbers()}
         readings, dispositions, chains, uses = {}, {}, defaultdict(list), defaultdict(list)
         for record in records:
@@ -1270,8 +1365,12 @@ def reconcile(tables, unread, source, kept=None):
                     complete = False
                     if record["disposition"] == "imported" and record["amount"] is not None:
                         booked[record["currency"]] += record["amount"]
+                elif number in table.rows and _like_a_trade(table.rows[number]):
+                    report.add("unverified", f"left_out_unread:{record['disposition']}:{record['reason_code'] or ''}")
                 continue
             out = readings[number] = area.read(number)
+            if out.minus:
+                report.info[f"minus_by_{out.settled}" if out.settled else "minus_undecided"] += 1
             if record["disposition"] not in {"imported", "duplicate"}:
                 _left_out(report, area, record, out, (member, number))
                 continue
@@ -1279,6 +1378,11 @@ def reconcile(tables, unread, source, kept=None):
                 report.add("wrong", "flow_missing", member, number)
                 continue
             uses[record["flow_id"]].append(number)
+            serial = next((squash(table.rows[number][index].text) for index, name in enumerate(area.names)
+                           if index < len(table.rows[number]) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
+            if serial and (kept_member := serials.setdefault(record["flow_id"], (member, serial))) and kept_member[0] != member \
+                    and kept_member[1] != serial:
+                report.add("review", "merged_across_files_serial_differs", member, number)
             for name in area.misused:
                 report.add("wrong", f"column_use:{name}", member, number)
             whole = _compare(report, area, record, out, (member, number))
@@ -1294,10 +1398,14 @@ def reconcile(tables, unread, source, kept=None):
         for numbers in uses.values():
             _merged(report, table, area_of, numbers)
         for area in areas:
+            area._settle()
+            for number in sorted(area.opposed):
+                report.add("review", "balance_opposes_flag", member, number)
             _totals(report, area, readings, dispositions)
             proven = _chain(report, area, sorted(chains[area.header]),
                             [number for number in readings if dispositions[number] not in {"imported", "duplicate"}],
-                            {number for number, out in readings.items() if out.direction and out.amount is not None})
+                            {number for number, out in readings.items() if out.direction and out.amount is not None
+                             and not area.borrowed & {"amount", "income", "expense", "direction"}})
             for number in area.numbers():
                 if number not in readings or dispositions[number] not in {"imported", "duplicate"}:
                     continue
@@ -1318,7 +1426,7 @@ def reconcile(tables, unread, source, kept=None):
                 complete = False
     for reason in unread.values():
         report.add("unverified", f"file:{reason}")
-    if report.review.total() and not report.info["rows_imported"] and any(code.startswith("held:") for code in report.review):
+    if not report.info["rows_imported"] + report.info["rows_duplicate"]:
         report.add("review", "nothing_counted")
     stated = {code: Decimal(value) for code, value in source.totals.items() if Decimal(value)}
     if stated == {code: value for code, value in (booked + repeated).items() if value} and repeated:
@@ -1343,16 +1451,38 @@ def _left_out(report, region, record, out, where):
         report.info["left_out_agreed"] += 1
     elif record["reason_code"] in {"matched_cancellation", "reversal_pair"}:
         report.info["left_out_cancelled_pair"] += 1
+    elif out.amount == 0:
+        report.info["left_out_zero"] += 1
     elif not out.amount or set(out.unknown) - {"balance"}:
-        report.info["left_out_unreadable"] += 1
+        if _like_a_trade(region.table.rows[where[1]]) or out.amount or out.moment and any(
+                column < len(region.table.rows[where[1]]) and region.table.rows[where[1]][column].text.strip()
+                for column in region.columns("amount") + region.columns("in") + region.columns("out")):
+            report.add("unverified", f"left_out_unread:{reason}")
+        else:
+            report.info["left_out_not_a_trade"] += 1
     else:
         report.add("review", f"held:{reason}", *where)
 
 
-def _headers_are_not_data(report, table, areas, records):
+def _like_a_trade(row):
+    """不靠表头也看得出像一笔交易：一格是日期，另有一格是金额。"""
+    dated = money = False
+    for cell in row:
+        try:
+            if (moment := read_moment(cell, "dmy")) and 1990 <= moment.day.year < 2100:
+                dated = True
+                continue
+        except (ValueError, OverflowError, LookupError):
+            pass
+        text = cell.text.strip()
+        money = money or bool(_NUMBER.fullmatch(text)) and ("." in text or isinstance(cell.value, (int, float)) or len(text) < 9)
+    return dated and money
+
+
+def _headers_are_not_data(report, table, areas, headers):
     """产品登记为表头、本工具却读得出时间和金额的行，是被吞掉的一笔。"""
-    seen = {int(record["source_row"]) for record in records}
-    if odd := [area.header for area in areas if area.header not in seen and area.registered_only]:
+    known = {area.header for area in areas if not area.registered_only}
+    if odd := [number for number in sorted(headers - known) if number in table.rows]:
         for area in regions(table):
             for number in odd:
                 if area.first <= number <= area.last and (out := area.read(number)).moment and out.amount is not None \
@@ -1369,12 +1499,13 @@ def _merged(report, table, area_of, numbers):
         names = area.names
         balances = [index for index in area.columns("balance") if index < len(table.rows[number]) and table.rows[number][index].text.strip()]
         differs = blank = text = False
-        for index, (one, other) in enumerate(zip(table.rows[first], table.rows[number])):
+        for index, (one, other) in enumerate(zip_longest(table.rows[first], table.rows[number], fillvalue=EMPTY)):
             left, right = squash(one.text), squash(other.text)
-            if left == right or index < len(names) and re.fullmatch(r"序号|行号|编号|NO\.?", squash(names[index]), re.I):
+            if left == right or index < len(names) and re.fullmatch(r"序号|行号|NO\.?", squash(names[index]), re.I):
                 continue
             if left and right:
-                plain = balances and index < len(names) and area.heads[index].role in {"other", "note"} and not _MARK.search(squash(names[index]))
+                plain = balances and index < len(names) and (
+                    area.heads[index].role == "note" or re.fullmatch(r"(交易)?(渠道|网点|机构)(名称)?", squash(names[index])))
                 text, differs = text or bool(plain), differs or not plain
             blank = True
         if differs:
@@ -1421,7 +1552,10 @@ def compare_kept_cells(report, table, items, outside=()):
                     good = False
                     report.add("wrong", "kept:cell_invented", table.member, number)
                 continue
-            if kept is None or not _same_text(cell, kept["value"]):
+            if cell.value is BROKEN and kept is not None and str(kept["value"]).strip() != cell.text:
+                report.add("unverified", "kept:cell_unreadable")
+                good = False
+            elif kept is None or not _same_text(cell, kept["value"]):
                 good = False
                 report.add("wrong", "kept:cell_missing" if kept is None or not str(kept["value"]).strip() else "kept:cell_differs", table.member, number)
         report.info["rows_kept_whole"] += good
@@ -1510,7 +1644,7 @@ class _Product:
             return None, None, f"preview:{_code(view)}"
         base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
         body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
-        if revision := (view.get("ready_evidence") or {}).get("revision"):
+        if revision := (view.get("ready_evidence") or view.get("layout_review") or {}).get("revision"):
             body["ready_revision"] = revision
         answer = self.client.post(base + "/commit", json=body)
         if answer.status_code != 200:
@@ -1620,8 +1754,11 @@ def _run(argv):
             parser.error("输出目录不存在")
     if args.detail and args.detail.resolve().is_relative_to(root):
         parser.error("定位清单不得放在仓库内")
+    warnings.simplefilter("ignore")  # 读取库的告警会带出格内原值
     files, seen, unreadable = [], set(), 0
     for path in args.paths:
+        if not path.exists():
+            unreadable += 1
         for item in sorted(path.rglob("*")) if path.is_dir() else [path]:
             if item.is_file() and item.suffix.lower() in SUFFIXES and not item.name.startswith("."):
                 try:
