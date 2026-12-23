@@ -55,10 +55,10 @@ class ShardTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("PYTEST_XDIST_WORKER", None)
 
-    def deal(self, items, shard, report=None, name=None, directory=None):
+    def deal(self, items, shard, report=None, name=None, directory=None, shards=regression.PYTHON_SHARDS):
         retained, deselected = list(items), []
         options = {"--ci-shard": shard, "--ci-shard-report": report, "--ci-pass": name,
-                   "--ci-pass-dir": directory}
+                   "--ci-pass-dir": directory, "--ci-shards": shards}
         config = SimpleNamespace(getoption=options.get,
             hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
         regression.pytest_collection_modifyitems(config, retained)
@@ -81,6 +81,18 @@ class ShardTests(unittest.TestCase):
             kept = set(map(id, shard))
             self.assertEqual(list(map(id, shard)), [id(item) for item in items if id(item) in kept])
             self.assertEqual(sum(item.nodeid in slow for item in shard), 1)
+
+    def test_a_smaller_run_is_dealt_whole_to_its_own_number_of_machines(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_a.py::test_case[{index}]") for index in range(9)]
+        parts = [self.deal(items, part, shards=4) for part in range(1, 5)]
+        self.assertEqual([len(part) for part in parts], [3, 2, 2, 2])
+        self.assertEqual(sorted(id(item) for part in parts for item in part), sorted(map(id, items)))
+        with self.assertRaisesRegex(ValueError, "shard 5 does not exist among 4"):
+            self.deal(items, 5, shards=4)
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        [matrix] = re.findall(r"^ +part: \[([0-9, ]+)\]$", workflow, re.MULTILINE)
+        numbers = [int(number) for number in matrix.split(",")]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
 
     def test_each_shard_reports_the_same_collection_and_its_own_count(self):
         items = [SimpleNamespace(nodeid=f"tests/test_\u5408\u6210.py::test_case[{index}]") for index in range(25)]
