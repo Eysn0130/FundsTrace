@@ -228,7 +228,10 @@ def test_an_account_and_a_card_written_onto_each_other():
                     f"账号：{CARD}（人民币）、账号：{OTHER}（美元）", f"账号：{CARD}(人民币)/账号：{OTHER}(美元)",
                     f"账号：{CARD}（张三）、账号：{OTHER}（李四）", f"卡号：{CARD}（主卡）、卡号：{OTHER}（附属卡）",
                     f"账号：{CARD}和账号：{OTHER}", f"账号：{CARD}（人民币）和账号：{OTHER}（美元）",
-                    f"账号：{CARD}（中国银行太原分行）、账号：{OTHER}", f"账号：{CARD}（旧）、账号：{OTHER}"):
+                    f"账号：{CARD}（中国银行太原分行）、账号：{OTHER}", f"账号：{CARD}（旧）、账号：{OTHER}",
+                    f"账号：{CARD}人民币和账号：{OTHER}美元", f"账号：{CARD}、和账号：{OTHER}", f"账号：{CARD}（收款户）、账号：{OTHER}",
+                    f"账号：{CARD}（收款户）和账号：{OTHER}", f"账号：{CARD}，和账号：{OTHER}",
+                    f"账号：{CARD} 人民币户及账号：{OTHER} 美元户", f"账号：{CARD} 户名：张三以及账号：{OTHER}"):
         assert stated([written]) == "pending", written
     assert stated([f"卡号：{OTHER} 开户行：中国银行太原分行（账号：{CARD}）"]) == CARD
     # Another kind of account is not the owner's.

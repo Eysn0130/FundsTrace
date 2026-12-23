@@ -330,6 +330,22 @@ _ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]")
 _SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 21, 25
 
 
+_JOINED_LABEL = re.compile(r"(?:户名|名称|姓名|开户行|银行|人|方)$|收款|付款|还款|扣款|转入|转出|他行")
+
+
+def _further_own(between):
+    """Whether a label after ``between`` names a further own number of the cell.
+
+    A separator or a conjunction stands before it, but not a conjunction inside
+    one label (收款人户名及账号), and nothing names the counterparty.
+    """
+    if re.search("对方|对手|对端", between):
+        return False
+    if joined := re.search("(?:以及|及|和|与)$", between):
+        return not _JOINED_LABEL.search(re.split(r"[\s,;、。/()\[\]【】:]", between[:joined.start()])[-1])
+    return between[-1:] in tuple("0123456789、。/()[]【】")
+
+
 def _digits(value):
     return len(re.sub(r"[^0-9*]", "", value))
 
@@ -469,9 +485,7 @@ def _stated_numbers(rows, text, kind):
             for match in _LABEL_START[kind].finditer(cell):
                 # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
                 if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
-                        or own is not None and re.search(r"[0-9、。/()\[\]【】]$|[0-9)\]】]\s*(?:以?及|和|与)$",
-                                                        cell[own:match.start()])
-                        and not re.search("对方|对手|对端", cell[own:match.start()])):
+                        or own is not None and _further_own(cell[own:match.start()])):
                     own = match.end()
                     places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
             label = cell.rstrip(":").strip()
