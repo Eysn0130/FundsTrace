@@ -37,7 +37,29 @@ COLUMN_PROCEDURE = "import-column"
 MAX_ITEMS = 256
 # Side attribution failed on original headings, too. Keep these roles in
 # the deterministic mapper and offer unresolved positions to the user.
+# One exception: the other party's account may be asked of a column whose heading
+# speaks of the other party and whose use the rule (F85) could not settle. The
+# program checks the whole column against the row's own account, and the answer
+# is only offered.
+PARTY_FIELD = "counter_account"
 RULE_ONLY_FIELDS = import_agreement.SHAPED
+
+
+def _rule_only(headings):
+    """The fields no question asks among these open columns."""
+    return RULE_ONLY_FIELDS - ({PARTY_FIELD} if any(map(table_import.party_account_heading, headings)) else set())
+
+
+def _party_shape(region, column):
+    """Whether a whole column holds the other parties' accounts: "fits", "misfits" or "too_few"."""
+    if not region or column in region.decided or not table_import.party_account_heading(region.headings.get(column, "")):
+        return "misfits"
+    if table_import._MODEL_COVERS[PARTY_FIELD].intersection(region.decided.values()):
+        return "misfits"
+    own = [region.cells[n] for n, role in region.decided.items() if role in ("self_account", "self_card")]
+    found = table_import.party_account_values([
+        ((text or "").strip(), {(cells[i] or "").strip() for cells in own}) for i, text in enumerate(region.cells.get(column, ()))])
+    return "too_few" if found is None else "fits" if found else "misfits"
 
 
 def _private_identity(heading, roles=()):
@@ -394,11 +416,16 @@ def _layout(case_id, import_id, preview):
                               hints={field for names in hints.values() for field in names})
         if not fields:
             continue
-        askable = set(fields) - RULE_ONLY_FIELDS
+        held_back = _rule_only(labels[n - 1].removesuffix(f" [列{n}]") for n in targets)
+        askable = set(fields) - held_back
         if not askable.intersection(import_columns.FIELDS):
             # The item a table cannot be booked without is asked of any open column written as one (plan).
             targets = [n for n in targets if askable.intersection(hints[n]) or askable == {_missing(fields)}]
-        open_cells.append((key, fields, targets, private))
+        elif not askable.intersection(set(import_columns.FIELDS) - {PARTY_FIELD}):
+            # Only the other party's account is open beside optional fields: other columns are asked for theirs alone.
+            targets = [n for n in targets if askable.intersection(hints[n])
+                       or table_import.party_account_heading(labels[n - 1].removesuffix(f" [列{n}]"))]
+        open_cells.append((key, fields, targets, private, held_back))
     return session, manifest, revision, members, regions, reserved, open_cells
 
 
@@ -437,12 +464,12 @@ def plan(case_id, import_id, preview, *, layout=None):
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     asks, skipped = [], []
     fixed = _unique_fields(preview.get("table_summary") or {})
-    for (member, header), fields, targets, private in open_cells:
+    for (member, header), fields, targets, private, held_back in open_cells:
         entry = regions[(member, header)]
         prefix = f"{revision[:12]}:{members.index(member)}:{header}:"
         skipped.extend((prefix + field, (member, header, field), RULE_ONLY)
-                       for field in fields if field in RULE_ONLY_FIELDS)
-        fields = tuple(field for field in fields if field not in RULE_ONLY_FIELDS)
+                       for field in fields if field in held_back)
+        fields = tuple(field for field in fields if field not in held_back)
         if not fields or not targets:
             continue
         if len(asks) >= MAX_ITEMS:
@@ -516,7 +543,8 @@ def plan(case_id, import_id, preview, *, layout=None):
             # Only extended roles require a compatible heading. In particular
             # a column of unfamiliar direction markers is still askable.
             roles = _column_roles(headings[n], profile)
-            choices = tuple(field for field in fields if field in import_columns.FIELDS or field in roles
+            choices = tuple(field for field in fields if field == PARTY_FIELD and table_import.party_account_heading(headings[n])
+                            or field != PARTY_FIELD and field in import_columns.FIELDS or field in roles
                             or field == _missing(fields) and _written_as(field, n, cells, header))
             if not choices:
                 skipped.append((position, key, COLUMN_ROLE_CONFLICT))
@@ -638,7 +666,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         if (calibration.model_revision(runtime(), review.REVIEW_VERSION) != unit[2]
                 or calibration.binding(*unit) != calibrated):
             return "stale"
-        if RULE_ONLY_FIELDS.intersection(scope["fields"]):
+        if _rule_only([headings[target_column]]).intersection(scope["fields"]):
             return RULE_ONLY
         # Availability can change without a change to runtime.facts(). Bind
         # each submission independently; the queue compares the frozen copy
@@ -865,6 +893,9 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
                     # attempt receipt in the very same transaction as staging.
                     decision = replace(decision, counts={**decision.counts, "summary_verified_column": column},
                                        payload={**decision.payload, "summary_proof": proof})
+        elif field == PARTY_FIELD:
+            region = _whole_region(case_id, import_id, scope)
+            shapes[column] = "stale" if region is None else _party_shape(region, column) if region else "too_few"
         elif field in import_agreement.SHAPED:
             texts = _whole_column(case_id, import_id, scope, column)
             shapes[column] = "stale" if texts is None else import_agreement.field_shape(field, texts)
@@ -902,7 +933,7 @@ def _item(case_id, import_id, revision, policy, analysis, position, target_colum
         # to retain an extra source column never resolves a standard field.
         if field == import_columns.NEW_COLUMN:
             return NEW_COLUMN_SUGGESTED
-        if field in RULE_ONLY_FIELDS:
+        if field in _rule_only([headings[column]]):
             return RULE_ONLY
         if field in import_agreement.SHAPED or field in table_import._MODEL_CONFIRM_HEADINGS:
             # Judged in `answer`; a column it did not judge is not offered.
@@ -1636,7 +1667,7 @@ def apply_rules(case_id, import_id, preview):
     ends = _region_ends(manifest, preview.get("table_summary") or {})
     receipts, looked, started = [], False, time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
-    eligible = [(key, fields) for key, fields, _targets, _private in open_cells
+    eligible = [(key, fields) for key, fields, _targets, _private, _held in open_cells
                 if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
     for (member, header), fields in _affordable(preview, eligible):
         # What one repreview cannot take, or takes too long to read, is left to the questions.
@@ -2039,9 +2070,9 @@ def pending(case_id, import_id, revision):
 def _positions(layout):
     """Positions to watch, including manual-only fields."""
     count = 0
-    for _key, fields, targets, _private in layout[-1]:
-        count += len(RULE_ONLY_FIELDS.intersection(fields))
-        if set(fields) - RULE_ONLY_FIELDS:
+    for _key, fields, targets, _private, held_back in layout[-1]:
+        count += len(held_back.intersection(fields))
+        if set(fields) - held_back:
             count += len(targets)
     return count
 

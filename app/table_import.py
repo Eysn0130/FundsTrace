@@ -2325,6 +2325,24 @@ _ACCOUNT_SHAPE = re.compile(r"[0-9*]{8,32}|[0-9]{8,25}[-_A-Za-z][-_0-9A-Za-z]{1,
 _PERSON_NUMBER = re.compile(r"[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]|1[3-9]\d{9}")
 
 
+def party_account_heading(heading):
+    """Whether a heading of no known meaning speaks of the other party and of nothing that is no account."""
+    name = _norm(_text(heading))
+    return bool(_OTHER_PARTY_WORD.search(name) and not _NO_PARTY_ACCOUNT.search(name)
+                and counter_instrument_role(name) not in {"query", "history", "possible"})
+
+
+def party_account_values(cells):
+    """Whether (value, the row's own accounts) pairs hold accounts of several other parties; None when too few to tell."""
+    written = [(value, own) for value, own in cells if value]
+    if sum(value in own for value, own in written) * 20 > len(written):
+        return False
+    if len(written) < 5 or len({value for value, _own in written}) < 3:
+        return None
+    return (sum(bool(_ACCOUNT_SHAPE.fullmatch(value)) for value, _own in written) * 5 >= len(written) * 4
+            and sum(bool(_PERSON_NUMBER.fullmatch(value)) for value, _own in written) * 5 < len(written))
+
+
 def _party_account(headers, profile, found, region_rows):
     """The other party's account under a heading of no known meaning, told by its heading and its values together (F85).
 
@@ -2342,14 +2360,11 @@ def _party_account(headers, profile, found, region_rows):
         return
     placed = {item["index"] for items in found.values() for item in items if "index" in item}
     open_columns = [index for index, header in enumerate(headers)
-                    if index not in placed and _OTHER_PARTY_WORD.search(name := _norm(_text(header)))
-                    and not _NO_PARTY_ACCOUNT.search(name)
-                    and counter_instrument_role(name) not in {"query", "history", "possible"}]
+                    if index not in placed and party_account_heading(header)]
     if not open_columns:
         return
     rows, first = region_rows
-    seen = {index: {"written": 0, "shaped": 0, "person": 0, "own": 0, "names": defaultdict(set), "values": set()}
-            for index in open_columns}
+    seen = {index: ([], defaultdict(set)) for index in open_columns}
     own = [item for field in ("self_account", "self_card") for item in found.get(field, ())]
     for row in rows[first:]:
         if not row or len(row) != len(headers):
@@ -2359,21 +2374,14 @@ def _party_account(headers, profile, found, region_rows):
                 break
             continue
         mine, name = {_text(_value(row, item)) for item in own} - {""}, _text(_value(row, names[0]))
-        for index, column in seen.items():
-            if not (value := _text(row[index])):
-                continue
-            column["written"] += 1
-            column["values"].add(value)
-            column["shaped"] += bool(_ACCOUNT_SHAPE.fullmatch(value))
-            column["person"] += bool(_PERSON_NUMBER.fullmatch(value))
-            column["own"] += value in mine
-            if name:
-                column["names"][value].add(name)
-    chosen = [index for index, column in seen.items()
-              if column["written"] >= 5 and len(column["values"]) >= 3 and column["shaped"] * 5 >= column["written"] * 4
-              and column["person"] * 5 < column["written"] and column["own"] * 20 < column["written"]
-              and len(column["names"]) >= 3
-              and sum(len(held) == 1 for held in column["names"].values()) * 5 >= len(column["names"]) * 4]
+        for index, (cells, named) in seen.items():
+            if value := _text(row[index]):
+                cells.append((value, mine))
+                if name:
+                    named[value].add(name)
+    chosen = [index for index, (cells, named) in seen.items()
+              if party_account_values(cells) and len(named) >= 3
+              and sum(len(held) == 1 for held in named.values()) * 5 >= len(named) * 4]
     if len(chosen) == 1:
         found["counter_account"] = [{"index": chosen[0], "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                                      "unit_currency": "", "basis": table_structure_reading.PARTY_BASIS}]
