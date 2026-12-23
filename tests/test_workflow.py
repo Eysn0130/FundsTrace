@@ -93,9 +93,8 @@ def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monk
     assert list(ledger["付款账号"]) == ["000SYN-A", "000SYN-B"]
     assert set(ledger["流水ID"]) == {str(row["id"]) for row in query["rows"]}
     assert list(sheets["原始账簿观察"]["观察金额"]) == ["123.45", "67.89"]
-    assert sheets["资金统计"].to_dict("records") == [{"币种": "CNY", "精确事件金额": "",
-        "已确认下界": "0.00", "可能上界": "191.34", "事件数下界": "0", "事件数上界": "2",
-        "所选原分录数": "2", "修订": query["analysis_revision"]}]
+    assert sheets["资金统计"].to_dict("records") == [{"币种": "CNY", "交易笔数": "2",
+        "交易金额": "191.34", "所选原分录数": "2", "同笔待认定组数": "0", "修订": query["analysis_revision"]}]
     pending = sheets["待调取账号"]
     assert pending[["账号", "转出笔数", "转出金额", "转入笔数", "转入金额", "交易总额"]].to_dict("records") == [
         {"账号": "000SYN-B", "转出笔数": "1", "转出金额": "67.89", "转入笔数": "1", "转入金额": "123.45", "交易总额": "191.34"},

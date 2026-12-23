@@ -2979,6 +2979,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         source_ledger.decorate(case_id, rows)
         ledger_rows = [row for row in rows if row.get("source_ledger")]
         rows, funds = funds_projection.from_rows(case_id, [row for row in rows if not row.get("source_ledger")])
+        transactions = funds_projection.currency_transactions(rows)
         rows = [*rows, *ledger_rows]
         rows.sort(key=lambda row: (*transaction_time.order_key(row), row["id"]))
         # Preserve the existing CSV/Excel export shape. The additional coverage
@@ -2992,9 +2993,10 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
             member = memberships.get(str(row["id"]), {})
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
         # Inside the same lock as the rows it describes.
-        mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
         from . import same_side_pairs
-        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id),
+        two_sided, same_side = mirror_pairs.undecided_count(case_id, canvas_id), same_side_pairs.undecided_count(case_id, canvas_id)
+        mirror_note = mirror_pairs.least_count_note(two_sided)
+        same_side_note = same_side_pairs.note(same_side,
                                               same_side_pairs.outside_count(case_id, canvas_id))
         registry = {}
         if resolution:
@@ -3007,7 +3009,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 source_sql="select f.* from effective_flows f join tracked_flows tf on tf.flow_id=f.id where tf.case_id=? and tf.canvas_id=? and f.case_id=?",
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
-    snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
+    snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
+                "transactions": transactions, "undecided": two_sided + same_side}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
 
@@ -3090,12 +3093,12 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
         df.to_excel(w, index=False, sheet_name="追踪流水")
         if snapshot and "funds" in snapshot:
-            funds = snapshot["funds"]
-            pd.DataFrame([{"币种": item["currency"] or "币种待定", "精确事件金额": item["amount"],
-                           "已确认下界": item["lower"], "可能上界": item["upper"],
-                           "事件数下界": funds["count"]["lower"], "事件数上界": funds["count"]["upper"],
-                           "所选原分录数": funds["observation_count"], "修订": snapshot["analysis_revision"]}
-                          for item in funds["totals"]]).to_excel(w, index=False, sheet_name="资金统计")
+            pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
+                           "所选原分录数": item["observations"], "同笔待认定组数": snapshot["undecided"],
+                           "修订": snapshot["analysis_revision"]}
+                          for item in snapshot["transactions"]],
+                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "同笔待认定组数", "修订"],
+                         ).to_excel(w, index=False, sheet_name="资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
                 originals = [{**row, **transaction_time.public(row)} for row in originals]
