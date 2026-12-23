@@ -1,4 +1,9 @@
-"""Run the complete synthetic regression suite without using business state."""
+"""Run the complete synthetic regression suite without using business state.
+
+CI adds --ci-workers: the tests then run in several processes at once (pytest-xdist,
+requirements-ci.lock), and the files in ALONE follow one at a time in a second pass.
+"""
+import argparse
 import hashlib
 import json
 import os
@@ -8,10 +13,25 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = 28
+PYTHON_SHARDS = 18
+# These measure elapsed time, memory or their own process tree, so nothing else
+# may run beside them on a CI machine.
+ALONE = frozenset(f"tests/test_{name}.py" for name in (
+    "agent_model", "bank_pair_scope_payload", "benchmarks", "capture_budget", "case_headroom",
+    "db_spill_guard", "db_thread_budget", "desktop_backend", "graph_benchmark",
+    "import_auto_resume", "import_completion_report", "import_process_recovery",
+    "import_queue_benchmark", "import_upload_benchmark", "intake_formats",
+    "intake_markup_safety", "knowledge_desktop", "knowledge_service", "mirror_pending_groups",
+    "model_runtime", "official_review_archive", "official_review_runtime",
+    "reread_memory_headroom", "validation_guard",
+))
+PASSES = ("together", "alone")
+_finished = 0
 
 
 def pytest_addoption(parser):
+    parser.addoption("--ci-pass", choices=PASSES, help="run only the tests of one CI pass")
+    parser.addoption("--ci-pass-dir", help="record what this pass collected and finished here")
     parser.addoption("--ci-shard", type=int, choices=range(1, PYTHON_SHARDS + 1),
                      help=f"run one of the {PYTHON_SHARDS} Python/G6 CI shards")
     parser.addoption("--ci-shard-report",
@@ -24,25 +44,88 @@ def shard_report(items, shard, selected):
     return f"{hashlib.sha256(collected).hexdigest()} {shard} {len(selected)} {len(items)}"
 
 
+def in_pass(nodeid, name):
+    return name is None or (nodeid.split("::", 1)[0] in ALONE) == (name == "alone")
+
+
 def pytest_collection_modifyitems(config, items):
-    shard = config.getoption("--ci-shard")
-    if shard is None:
+    shard, name = config.getoption("--ci-shard"), config.getoption("--ci-pass")
+    if shard is None and name is None:
         return
     # Deal tests by sorted node ID so neighbouring parametrizations of a slow
     # test land on different shards; each shard keeps the collection order.
     ranked = sorted(range(len(items)), key=lambda index: items[index].nodeid)
-    kept = set(ranked[shard - 1::PYTHON_SHARDS])
+    dealt = set(ranked if shard is None else ranked[shard - 1::PYTHON_SHARDS])
+    kept = {index for index in dealt if in_pass(items[index].nodeid, name)}
     selected = [item for index, item in enumerate(items) if index in kept]
     report = config.getoption("--ci-shard-report")
     if report:
-        Path(report).write_text(shard_report(items, shard, selected) + "\n", encoding="ascii")
+        share = [item for index, item in enumerate(items) if index in dealt]
+        Path(report).write_text(shard_report(items, shard, share) + "\n", encoding="ascii")
+    if name is not None:
+        # Every worker process collects for itself; main() compares their records.
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+        record = {"collected": shard_report(items, shard or 0, selected), "dealt": len(dealt),
+                  "selected": len(selected)}
+        Path(config.getoption("--ci-pass-dir"), f"{name}-{worker}.json").write_text(json.dumps(record))
     deselected = [item for index, item in enumerate(items) if index not in kept]
     if deselected:
         config.hook.pytest_deselected(items=deselected)
     items[:] = selected
 
 
-def main():
+def pytest_runtest_logreport(report):
+    # Teardown is reported once for every test that ran, whatever its outcome.
+    global _finished
+    _finished += report.when == "teardown"
+
+
+def pytest_sessionfinish(session):
+    name = session.config.getoption("--ci-pass")
+    if name is not None and "PYTEST_XDIST_WORKER" not in os.environ:
+        Path(session.config.getoption("--ci-pass-dir"), f"{name}.finished").write_text(str(_finished))
+
+
+def check_passes(directory):
+    """Every dealt test finished in exactly one pass; return how many there were."""
+    total, dealt = 0, set()
+    for name in PASSES:
+        records = [json.loads(path.read_text()) for path in Path(directory).glob(f"{name}-*.json")]
+        if not records or any(record != records[0] for record in records):
+            raise ValueError(f"the processes of the {name!r} pass did not collect the same tests")
+        finished = int(Path(directory, f"{name}.finished").read_text())
+        if finished != records[0]["selected"]:
+            raise ValueError(f"the {name!r} pass finished {finished} of {records[0]['selected']} tests")
+        total += finished
+        dealt.add(records[0]["dealt"])
+    if dealt != {total}:
+        raise ValueError(f"the passes finished {total} tests; dealt {sorted(dealt)}")
+    return total
+
+
+def run_passes(run, workers, directory):
+    """Run both passes even when the first fails, so one CI run shows every failure."""
+    codes = []
+    for name in PASSES:
+        parallel = ["-n", str(workers), "--dist", "worksteal"] if name == "together" else []
+        code = run([*parallel, "--ci-pass", name, "--ci-pass-dir", str(directory)])
+        # pytest exits 5 for an empty selection; check_passes still accounts for every test.
+        codes.append(0 if code == 5 else code)
+    if any(codes):
+        return next(code for code in codes if code)
+    try:
+        total = check_passes(directory)
+    except (OSError, ValueError) as error:
+        print(f"CI test accounting failed: {error}", file=sys.stderr)
+        return 1
+    print(f"CI passes finished all {total} dealt tests")
+    return 0 if total else 5
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--ci-workers", type=int)
+    options, arguments = parser.parse_known_args(argv)
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory(prefix="funds-trace-tests-") as temporary:
         env = dict(os.environ)
@@ -52,10 +135,18 @@ def main():
         env["FUNDS_TRACE_LICENSE_SECRET"] = "synthetic-regression-key-not-for-use"
         env.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
-        return subprocess.call(
-            [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "scripts.test", *sys.argv[1:]],
-            cwd=root, env=env,
-        )
+
+        def run(extra):
+            return subprocess.call(
+                [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "scripts.test",
+                 *extra, *arguments], cwd=root, env=env,
+            )
+
+        if options.ci_workers is None:
+            return run([])
+        passes = Path(temporary) / "passes"
+        passes.mkdir()
+        return run_passes(run, options.ci_workers, passes)
 
 
 if __name__ == "__main__":
