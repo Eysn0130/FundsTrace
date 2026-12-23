@@ -287,17 +287,18 @@ def test_two_equal_payments_in_one_second_with_the_refund_missing_are_not_called
     assert ledger.span(DAY + 50 * SECOND, DAY + 70 * SECOND).state == "undecided"
 
 
-def test_a_round_that_comes_again_within_minutes_may_be_a_second_export():
-    """100 -> 90 -> 100 and all of it two seconds later: no gap shows it."""
+def test_a_round_that_comes_again_within_half_a_day_may_be_a_second_export():
+    """100 -> 90 -> 100 and all of it two seconds later: no gap shows it, and nothing says whose clock is right."""
     rows = [at(0, -1, 100, "before"), at(60, -10, 90, 1), at(61, +10, 100, 2), at(62, -10, 90, 3), at(63, +10, 100, 4), at(90, -5, 95, "after")]
     ledger = rebuild(rows)
-    assert ledger.gaps == () and [ledger.proofs[key].verdict for key in (1, 2, 3, 4)] == ["only", "only", "several", "several"]
+    assert ledger.gaps == () and [ledger.proofs[key].verdict for key in (1, 2, 3, 4)] == ["several"] * 4
     assert ledger.span(DAY + 50 * SECOND, DAY + 80 * SECOND).state == "undecided"
     assert ledger.proofs["after"].verdict == "several"
-    # An hour later: two rounds.
-    rows[3:] = [at(3660, -10, 90, 3), at(3661, +10, 100, 4), at(3700, -5, 95, "after")]
+    assert [ledger.proofs[key].move for key in (1, 2, 3, 4)] == [-10, +10, -10, +10]
+    # Thirteen hours later: two rounds.
+    rows[3:] = [at(46860, -10, 90, 3), at(46861, +10, 100, 4), at(46900, -5, 95, "after")]
     ledger = rebuild(rows)
-    assert ledger.proofs["after"].prior == 4 and ledger.span(DAY + 50 * SECOND, DAY + 3680 * SECOND).state == "closed"
+    assert ledger.proofs["after"].prior == 4 and ledger.span(DAY + 50 * SECOND, DAY + 46880 * SECOND).state == "closed"
 
 
 @pytest.mark.parametrize("copies", [
@@ -379,6 +380,20 @@ def test_a_second_export_under_other_seconds_is_never_the_only_prior(later):
     assert not any(proof.verdict == "only" and isinstance(proof.prior, tuple) for proof in ledger.proofs.values())
     assert "repeat" in {gap.kind for gap in ledger.gaps}
     assert ledger.span(DAY + 100 * SECOND, DAY + 400 * SECOND).state != "closed"
+
+
+def test_a_direction_left_open_is_not_read_from_a_balance_beside_a_doubtful_print():
+    """80 -> 90, but the row before it is a print of an earlier one and says 100: the direction is not known."""
+    rows = [at(60, -10, 100, 2), at(7060, -20, 80, 3), at(9060, -10, 100, "copy"), at(14060, (10, -10), 90, 4)]
+    proof = rebuild(rows).proofs[4]
+    assert proof.verdict == "several" and proof.move is None
+    rows[3] = at(14060, +10, 90, 4)
+    assert rebuild(rows).proofs[4].verdict != "only"
+    # Without a gap: left out, the copy leaves 150, and the open row after it goes the other way.
+    rows = [at(100, +10, 110, 0), at(140, +20, 130, 1), at(141, +20, 150, 2), at(142, (20, -20), 170, 3), at(7141, (20, -20), 150, 4),
+            at(9141, (20, -20), 170, "copy"), at(14141, (10, -10), 160, 5)]
+    ledger = rebuild(rows)
+    assert ledger.proofs["copy"].verdict == ledger.proofs[5].verdict == "several" and ledger.proofs[5].move is None
 
 
 def test_a_second_export_that_writes_only_minutes_or_dates_is_never_the_only_prior():
