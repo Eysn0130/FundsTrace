@@ -188,7 +188,7 @@ def ahead(case, facts, whole, short, named):
         best = max((score for score, _ in scored), default=0)
         found = [every[at] for score, at in scored if score and score == best]
     found = found[:DOCUMENTS]
-    if len(whole) == 1:
+    if len(whole) == 1 and any(re.search("合同|协议", text) for (doc, _), text in zip(every, texts) if any(doc is one for one, _ in found)):
         facts.agreed = _agreed(whole[0], found)
     facts.absent = {n for n in whole if n not in short} if not found else set()
     if not found and not named:

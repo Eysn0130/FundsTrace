@@ -27,8 +27,9 @@ def wanted(question):
     return bool(whole or short or PAPER.search(question) or _SETTLED.search(question))
 
 
-def read(case, facts, run):
-    """`run` calls one of the canvas's own tools, so that every condition, check and refusal is the same as the model's."""
+def read(case, facts, run, prepare=lambda: None):
+    """`run` calls one of the canvas's own tools, so that every condition, check and refusal is the same as the model's.
+    `prepare` fills in who the case's own side and the others are."""
     whole, short = numbers(facts.question)
     named = bool(whole or short or PAPER.search(facts.question))
     documents, whole = library.ahead(case, facts, whole, short, named)
@@ -39,17 +40,20 @@ def read(case, facts, run):
         if number.upper() not in facts.trades:
             _ask(facts, run, {"summary": number})
     if documents:
+        prepare()  # The names of the other sides, to know them in the documents.
         from .canvas_answer import amounts_of
         text = "\n".join(clause for _, clauses in documents for clause in clauses)
         amounts = list(dict.fromkeys(amount for clause in library.telling(documents, facts.question, whole)
                                      for amount, _ in amounts_of(clause) if amount > 0))[:AMOUNTS]
         named = [name for name in facts.parties if name in text and name not in facts.own]
         parties = [name for name in named if not any(name != other and name in other for other in named)][:PARTIES]
-        for name in parties:
-            _ask(facts, run, {"party": name, "order": "时间从早到晚", "limit": 10})
         for amount in amounts:
             for given in [{"party": name} for name in parties] or [{}]:
                 _ask(facts, run, {**given, "at_least": str(amount), "at_most": str(amount)})
+        for name in parties:
+            _ask(facts, run, {"party": name})
+    if whole + short and not documents and not any(one.upper() in facts.trades for one in whole + short):
+        facts.nowhere = "知识库和流水里都没有这个编号，换写法再找也没有。用户另外点名了对方，就按这个对方查一次流水。没点名就现在结束，不要去查全案。"
     facts.ahead.update(facts.blocks[before:])
 
 

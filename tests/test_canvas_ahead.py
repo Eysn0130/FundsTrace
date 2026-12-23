@@ -1,7 +1,7 @@
 """What the program reads by itself when a question speaks of the case's papers. Synthetic."""
 import pytest
 
-from app.services import canvas_ahead, canvas_answer
+from app.services import canvas_ahead, canvas_answer, case_database_review as review
 from app.services.knowledge import library, lookup
 from tests.test_canvas_flows import ask, total  # noqa: F401  the synthetic books
 from tests.test_canvas_library import ASKED, HEAD, PRICE, filed  # noqa: F401
@@ -13,7 +13,7 @@ OTHER = ["催告函\n致合成乙商贸：请于三日内付清货款人民币 6
 def looked(ask, question):  # noqa: F811
     asked = ask()
     asked.facts.question = question
-    canvas_ahead.read(1, asked.facts, lambda name, given: asked(**given))
+    canvas_ahead.read(1, asked.facts, lambda name, given: asked(**given), lambda: review.sides(asked.case, asked.facts))
     return asked
 
 
@@ -47,6 +47,8 @@ def test_a_paper_that_is_not_there_is_said_to_be_missing(ask, filed, monkeypatch
     filed(OTHER)
     said = looked(ask, "QH-RX-740 退款到账了吗？").answer("")
     assert "没有出现 QH-RX-740" in said and "61,000.00" not in said and "合成乙商贸" not in said
+    said = looked(ask, "催告函里说的欠款，对方付了吗？").answer("")
+    assert "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in said and "金额等于 61,000.00" in said and "没有比对" not in said
     monkeypatch.setattr(lookup, "bind", lambda case: (_ for _ in ()).throw(lookup.Unavailable("closed")))
     assert "知识库现在读不了" in looked(ask, "催告函里的钱付了吗？").answer("")
 

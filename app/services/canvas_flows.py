@@ -97,6 +97,7 @@ class Facts:
     absent: set = field(default_factory=set)  # Numbers of contracts asked for that no document has.
     trades: set = field(default_factory=set)  # Numbers that turned out to be a payment's.
     agreed: object = None
+    nowhere: str = ""  # What to do about a number that neither the documents nor the books have.
     papers: set = field(default_factory=set)  # Numbers of papers the question names.
     ahead: set = field(default_factory=set)  # What the program read before the model's first look.
     repeats: int = 0
@@ -356,8 +357,11 @@ def _where(given):
                     when strftime("time",'%H:%M')<=? then "time"::date - 1 end night))""", [], "")
             said[-1] = ("、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in given["when"]) + f" 每晚 {start} 至次日 {stop}")
             params[-len(days):] = [*days, start, stop]
+    same = given.get("at_least") is not None and given.get("at_least") == given.get("at_most")
+    if same:
+        add("amount=?", [given["at_least"]], f"金额等于 {given['at_least']:,f}")
     for name, (sign, words) in _AMOUNTS.items():
-        if name in given:
+        if name in given and not (same and name in ("at_least", "at_most")):
             add(f"amount{sign}?", [given[name]], f"金额{words.split('，')[0]} {given[name]:,f}")
     return " and ".join(parts) or "true", params, "；".join(said)
 
@@ -433,7 +437,7 @@ class Flows:
                         "select count(*) from ledger_rows where contains(lower(concat_ws(' ',own_name,own_account,own_card,"
                         "payer_name,payer_account,payee_name,payee_account,peer_name,peer_account)),lower(?))", [value]).fetchone()[0]:
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
-            if "summary" in given:
+            if "summary" in given and given.keys() - {"summary", "by", "order", "limit", "original"}:
                 sql, values, _ = _where({k: v for k, v in given.items() if k != "summary"})
                 if more := db.execute(_BASE + f"select count(*) from base where {sql}", values).fetchone()[0]:
                     notes.insert(0, f"不限摘要的话，其他条件相同的流水有 {more} 条。")
@@ -457,7 +461,8 @@ class Flows:
                     None if notes or one["pending"] or one["excluded"] or total.amount is None else total)
             facts.paid.update((pair, sums) for pair, sums in fresh.items() if all(pair))
         side = next((name for name in ("payer", "payee") if given.get(name) in OWN_WORDS), None)
-        if given.get("by") == "对方" and side:
+        other = {"payer": "payee", "payee": "payer"}.get(side)
+        if given.get("by") == "对方" and side and other not in given:
             # "谁收他的钱" and "谁给他钱" are easily taken for each other. Both are named, each in full words.
             turned = {**{k: v for k, v in given.items() if k not in ("payer", "payee")},
                       "payee" if side == "payer" else "payer": OWN}
@@ -489,7 +494,7 @@ class Flows:
         # Asked for what went out and what came in, and given one of them: the other half is part of the answer.
         half = not named and "party" not in given and len({"payer", "payee"} & given.keys()) == 1 and (
             _PAID_WORD.search(self.facts.question) and _RECEIVED_WORD.search(self.facts.question))
-        if given.get("by", "不分组") != "不分组" or len(named) != 1 and not half or "trade_no" in given:
+        if given.get("by", "不分组") not in ("不分组", *(["对方"] if named else [])) or len(named) != 1 and not half or "trade_no" in given:
             return ""
         swapped = {"payer": "payee", "payee": "payer"}
         # 借款 comes back as 还款: held to the one word, the books would seem to say it never did.

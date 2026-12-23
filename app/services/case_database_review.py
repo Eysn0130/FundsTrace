@@ -130,6 +130,13 @@ class CanvasTool:
     run: object
 
 
+def sides(case_id, facts):
+    """Who is who in the books, before anything is asked of them."""
+    snap = _snapshot(case_id)
+    with case_database.checked_read(snap, "select flow_no from ledger_rows"):
+        canvas_flows.scope(snap.connection, facts)
+
+
 def for_canvas(scope, active, facts=None, opened=lambda source: None):
     """MCP registration for the local case agent. The host owns and revokes this exact session generation.
     `facts` gathers what the program read, to hold the answer to. `opened` is told each original that was reread."""

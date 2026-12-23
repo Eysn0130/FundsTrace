@@ -31,7 +31,7 @@ def ask(client, make_case):
 
     class Asked:
         def __init__(self):
-            self.facts = canvas_flows.Facts()
+            self.facts, self.case = canvas_flows.Facts(), cid
             scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1,
                      "analysis_revision": analysis_snapshot.revision(cid)}
             self.tools = {t.name.removeprefix("case_db_").removeprefix("case_"): t for t in review.for_canvas(scope, lambda: True, self.facts, opened.append)}
@@ -540,3 +540,8 @@ def test_the_other_way_says_which_conditions_it_was_held_to(ask):
 def test_a_party_whose_name_is_part_of_the_own_name_is_still_the_party():
     own, parties = ["合成区丁某小吃店"], ["丁某"]
     assert not canvas_flows._ours("丁某", own, parties) and canvas_flows._ours("小吃店", own, parties)
+
+
+def test_a_named_party_is_told_both_ways_when_grouped_by_party_too(ask):
+    text = ask()(money="本方付出，别人收了本方的钱", payee="合成丙物流", by="对方")
+    assert "反过来看，按同样条件没有查到流水" in text and "钱最多的：合成乙" not in text
