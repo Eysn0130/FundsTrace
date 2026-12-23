@@ -5359,6 +5359,7 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                           if source['parser_version'] == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE
                           and document.get("header_rows") == [1]
                           and table_import.is_bank_feedback39(document.get("columns", ())) else None)
+        cells = {}
         try:
             with original:
                 cells = import_originals.read_cells(original, session['suffix'], members[0], document, evidence,
@@ -5456,14 +5457,15 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                                     or recorded[0].get('column') != original_heading):
                                 raise ValueError('方向用途与已登记原格不一致')
                         cell.update(header=original_heading, header_row=first, fields=['direction'])
-                # Every check above compared the stored scalars. What goes out shows a
-                # workbook date cell as its sheet does, like the same cell of an .xls.
-                for cell in row_cells:
-                    if (shown := cell.pop('shown', None)) is not None:
-                        cell.update(value=shown, kind='date')
                 item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'
+        # Every check above compared the stored scalars, also where two records
+        # share a row. What goes out shows a workbook date cell as the import read it.
+        for row_cells in cells.values():
+            for cell in row_cells:
+                if (shown := cell.pop('shown', None)) is not None:
+                    cell.update(value=shown, kind='date')
         if not original_error and current_book_rows and len(current_book_rows) == document["source_rows"]:
             notes = retained_directions.review_book_rows(current_book_rows, book_column, items)
             if notes:

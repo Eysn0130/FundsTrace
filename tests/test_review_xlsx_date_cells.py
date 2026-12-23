@@ -8,7 +8,9 @@ under the General format, an elapsed-time cell and a text cell stay as stored.
 """
 import datetime as dt
 import io
+import re
 import time
+import zipfile
 
 import pytest
 from openpyxl import Workbook
@@ -87,3 +89,56 @@ def test_the_review_shows_the_date_the_import_read(client):
     # The looked-up cell agrees with the transaction that was read from it.
     flows = {item["trade_no"]: item for item in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]}
     assert flows["SYN-1"]["trade_time"] == rows[2]["交易时间"]["value"]
+
+
+def _rewritten(blob, change):
+    """The same workbook with xl/styles.xml passed through ``change``."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(blob)) as source, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            target.writestr(info, change(data.decode("utf-8")).encode("utf-8") if info.filename == "xl/styles.xml" else data)
+    return out.getvalue()
+
+
+def _midnights(first, second):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["甲", "乙"])
+    sheet.append([dt.datetime(2026, 1, 3), dt.datetime(2026, 1, 3)])
+    sheet["A2"].number_format, sheet["B2"].number_format = first, second
+    blob = io.BytesIO()
+    book.save(blob)
+    return blob.getvalue()
+
+
+def _as_imported(blob):
+    """What the import reader itself reads from row 2, in the review's text form."""
+    from app import table_import
+    [sheet] = table_import._excel(blob, ".xlsx")
+    return [import_originals._scalar(value.value.date() if value.date_only and isinstance(value.value, dt.datetime) else value.value)
+            for value in sheet["rows"][1]]
+
+
+@pytest.mark.parametrize("first,second", [("yyyy/m/d;@", "yyyy-mm-dd hh:mm:ss"), ("yyyy-mm-dd hh:mm:ss", "yyyy/m/d;@")])
+@pytest.mark.parametrize("renumber", [False, True])
+def test_a_midnight_reads_by_its_own_custom_format_whatever_ids_the_file_uses(first, second, renumber):
+    blob = _midnights(first, second)
+    if renumber:
+        # Excel and WPS number custom formats from 176; the ids need not follow style order.
+        blob = _rewritten(blob, lambda xml: re.sub(r'numFmtId="(16[4-9])"', lambda found: f'numFmtId="{340 - int(found[1])}"', xml))
+    rows, kinds = import_originals._xlsx_rows(io.BytesIO(blob), 1, "", {2}, shown_dates=True)
+    expected = ["2026-01-03" if "h" not in fmt else "2026-01-03 00:00:00" for fmt in (first, second)]
+    assert [kinds.shown[2, 1], kinds.shown[2, 2]] == expected == _as_imported(blob)
+
+
+def test_an_oversized_or_unreadable_stylesheet_still_shows_the_stored_cells(monkeypatch):
+    blob = _workbook()
+    stored = import_originals._xlsx_rows(io.BytesIO(blob), 1, "", {2, 3})[0]
+    monkeypatch.setattr(import_originals, "MAX_STYLES_BYTES", 16)
+    rows, kinds = import_originals._xlsx_rows(io.BytesIO(blob), 1, "", {2, 3}, shown_dates=True)
+    assert rows == stored and kinds.shown == {}
+    monkeypatch.undo()
+    broken = _rewritten(blob, lambda xml: xml[: len(xml) // 2])
+    rows, kinds = import_originals._xlsx_rows(io.BytesIO(broken), 1, "", {2, 3}, shown_dates=True)
+    assert rows == stored and kinds.shown == {}

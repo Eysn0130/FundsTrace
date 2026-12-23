@@ -23,6 +23,7 @@ from . import feedback_import, rar_archive, source_column_use, table_archive, ta
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
+MAX_STYLES_BYTES = 32 * 1024 * 1024
 MAX_CELL_CHARS = 16384
 
 
@@ -258,29 +259,38 @@ class _Kinds(dict):
         self.shown = {}
 
 
-def _xlsx_shown_dates(archive, metadata, workbook):
-    """How this workbook's date cells read on the sheet, by the import reader's own rule.
+def _xlsx_shown_dates(archive, workbook):
+    """How this workbook's date cells read, by the import reader's own rule.
 
-    Returns ``shown(style, serial text)``: the date, time or timestamp the sheet
-    shows for a numeric cell whose style is a date format, else None. The style
-    classes and the 1900/1904 epoch are openpyxl's, which the import reads with,
-    so a row looked up again shows the value that was read. Elapsed-time formats
-    and serials outside the calendar keep their stored number."""
-    from openpyxl.styles.numbers import is_datetime
+    Returns ``shown(style, serial text)``: the date, time or timestamp the import
+    reads from a numeric cell whose style is a date format, else None. The style
+    classes, the format of each style and the 1900/1904 epoch are openpyxl's,
+    which the import reads with, so a row looked up again shows the value that
+    was read: a clock time kept under a date-only format still shows, and under
+    a date format 0.5 reads 12:00:00. Three cases keep the stored number: an
+    elapsed-time format, a serial outside the calendar, and a negative serial
+    (Excel shows no date for it). A stylesheet that is missing, oversized or
+    unreadable converts nothing: the stored cells are still shown."""
+    from openpyxl.styles.numbers import BUILTIN_FORMATS, BUILTIN_FORMATS_MAX_SIZE, is_datetime
     from openpyxl.styles.stylesheet import Stylesheet
     from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel
     try:
-        styles = Stylesheet.from_tree(metadata(archive, 'xl/styles.xml'))
-    except KeyError:
+        if archive.getinfo('xl/styles.xml').file_size > MAX_STYLES_BYTES:
+            raise ValueError('工作簿样式超出来源阅览范围')
+        styles = Stylesheet.from_tree(ET.fromstring(archive.read('xl/styles.xml')))
+        dates, elapsed = set(styles.date_formats), set(styles.timedelta_formats)
+        # from_tree renumbers custom formats to 164 + their position in number_formats,
+        # as ReadOnlyCell.number_format reads them; the file's own ids no longer apply.
+        formats = [styles.number_formats[style.numFmtId - BUILTIN_FORMATS_MAX_SIZE] if style.numFmtId >= BUILTIN_FORMATS_MAX_SIZE
+                   else BUILTIN_FORMATS.get(style.numFmtId, 'General') for style in styles.cell_styles]
+    except Exception:
         return lambda style, text: None
-    dates, elapsed = set(styles.date_formats), set(styles.timedelta_formats)
-    formats = [style.numFmtId for style in styles.cell_styles]
     properties = workbook.find('{*}workbookPr')
     epoch = (CALENDAR_MAC_1904 if properties is not None and properties.attrib.get('date1904', '0').lower() in {'1', 'true'}
              else CALENDAR_WINDOWS_1900)
 
     def shown(style, text):
-        if style not in dates or style in elapsed:
+        if style not in dates or style in elapsed or style >= len(formats):
             return None
         try:
             serial = float(text) if any(mark in text for mark in '.eE') else int(text)
@@ -290,16 +300,10 @@ def _xlsx_shown_dates(archive, metadata, workbook):
             value = from_excel(serial, epoch)
         except (ValueError, OverflowError):
             return None
-        fmt = styles.custom_formats.get(formats[style]) or _builtin_format(formats[style])
-        if table_import._shown_date_only(value, fmt, is_datetime):
+        if table_import._shown_date_only(value, formats[style], is_datetime):
             value = value.date() if isinstance(value, dt.datetime) else value
         return _scalar(value)
     return shown
-
-
-def _builtin_format(number):
-    from openpyxl.styles.numbers import BUILTIN_FORMATS
-    return BUILTIN_FORMATS.get(number, 'General')
 
 
 def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES, shown_dates=False):
@@ -318,7 +322,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, 
             raise ValueError('工作簿展开大小超出来源阅览范围')
         links = {item.attrib['Id']: item for item in metadata(archive, 'xl/_rels/workbook.xml.rels')}
         workbook = metadata(archive, 'xl/workbook.xml')
-        shown = _xlsx_shown_dates(archive, metadata, workbook) if shown_dates else None
+        shown = _xlsx_shown_dates(archive, workbook) if shown_dates else None
         sheets = [sheet for sheet in workbook.findall('.//{*}sheet')
                   if links[next(value for key, value in sheet.attrib.items() if key.endswith('}id'))].attrib.get('Type', '').endswith('/worksheet')]
         sheet = sheets[sheet_index - 1]
