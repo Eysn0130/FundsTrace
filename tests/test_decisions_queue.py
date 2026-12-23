@@ -982,3 +982,85 @@ def test_a_large_cases_adoption_runs_on_borrowed_headroom_after_the_models_made_
     # The adoption itself ran on the loan, after the models made way; the budget is back afterwards.
     assert domain.adopted and asked == [True] and limits == [4 * GiB]
     assert db._current_limit(db.con()) == GiB
+
+
+def _checked(domain, before):
+    item = domain.item()
+    item.before = before
+    return item
+
+
+@pytest.mark.parametrize("settled, outcome", [(None, "adopted"), ("review_evidence_missing", "undecided")])
+def test_the_originals_are_read_before_any_model_is_taken(make_queue, make_case, settled, outcome):
+    runtime = Runtime()
+    queue, domain, seen = make_queue(runtime), Domain(make_case()), []
+
+    def before(stop):
+        seen.append((list(runtime.leases), getattr(db._transaction_state, "depth", 0), stop()))
+        return settled
+
+    assert run(queue, _checked(domain, before)) == [True]
+    assert seen == [([], 0, False)]
+    assert receipt(domain)["outcome"] == outcome and receipt(domain)["reason"] == settled
+    assert len(domain.asked) == len(runtime.leases) == (settled is None)
+    # Settled or not, it is not asked again for the same question.
+    assert run(queue, _checked(domain, before)) == [False] and len(seen) == 1
+
+
+def test_reading_the_originals_is_not_model_time_and_a_changed_question_ends_there(make_queue, make_case, monkeypatch):
+    runtime = Runtime()
+    queue, domain = make_queue(runtime), Domain(make_case())
+    now = [0.0]
+    monkeypatch.setattr(decision_queue.time, "monotonic", lambda: now[0])
+
+    def before(stop):
+        now[0] += 200
+        domain.digest = "f" * 64
+
+    assert queue.submit(_checked(domain, before))
+    while receipt(domain) is None:
+        threading.Event().wait(0.01)
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("stale", "evidence_changed")
+    assert runtime.leases == [] and queue.spent(domain.case_id) == 0
+
+
+def _until(stop):
+    for _ in range(1000):
+        if stop():
+            return True
+        threading.Event().wait(0.01)
+    return False
+
+
+def test_a_question_the_user_asks_does_not_wait_for_the_originals_of_another(make_queue, make_case):
+    queue, case, order = make_queue(Runtime()), make_case(), []
+    first, clicked = Domain(case, "m1:h2:c1"), Domain(case, "m1:h2:c2")
+    first.during_answer, clicked.during_answer = (lambda: order.append("first")), (lambda: order.append("clicked"))
+    reading = threading.Event()
+
+    def before(stop):
+        order.append("read")
+        if not reading.is_set():
+            reading.set()
+            assert _until(stop)
+            return "review_evidence_missing"  # Cut short: not an answer.
+
+    assert queue.submit(_checked(first, before)) and reading.wait(10)
+    assert queue.submit(clicked.item(), front=True) and queue.wait_idle(10)
+    assert order == ["read", "clicked", "read", "first"]
+    assert receipt(first)["outcome"] == receipt(clicked)["outcome"] == "adopted"
+
+
+def test_switching_cases_ends_the_reading_of_the_originals(make_queue, make_case):
+    runtime = Runtime()
+    queue, domain, reading = make_queue(runtime), Domain(make_case()), threading.Event()
+
+    def before(stop):
+        reading.set()
+        assert _until(stop)
+
+    assert queue.submit(_checked(domain, before)) and reading.wait(10)
+    queue.drop_case(domain.case_id)
+    assert queue.wait_idle(10)
+    assert (receipt(domain)["outcome"], receipt(domain)["reason"]) == ("stale", "case_changed")
+    assert runtime.leases == [] and domain.asked == []

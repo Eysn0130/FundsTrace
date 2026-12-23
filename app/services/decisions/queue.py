@@ -125,6 +125,11 @@ class Pending:
     suggestion_only: bool = False
     # Checked in the final transaction before calling adopt. A reason withholds permission.
     authorize: Callable[[Decision], "str | None"] | None = None
+    # What the domain settles from the originals before any model is taken: None goes on to the models, a reason
+    # code ends the item. Runs without a lease or a database lock, outside the run budget, possibly for minutes.
+    # It is handed `stop`, to be looked at often: once true, whatever it returns is discarded. It should keep what
+    # it has read, since an item that only made way for one the user asked is run again from here.
+    before: Callable[[Callable[[], bool]], "str | None"] | None = None
     # Set by the queue.
     snapshot: Evidence | None = field(default=None, init=False)
     binding_sha256: str | None = field(default=None, init=False)
@@ -585,6 +590,16 @@ class DecisionQueue:
             self._again[item.key] = item
         return True
 
+    def _made_way(self, item):
+        """Whether the user has asked something else while a background item is still at its originals."""
+        with self._cond:
+            return not item.asked_by_user and any(other.asked_by_user for other in self._items.values())
+
+    def _wait_for_models(self, item):
+        while (db._busy or self._blocked()) and not self._cancelled_now(item):
+            time.sleep(_YIELD_SECONDS)
+        return self._cut_reason(item)
+
     def _run(self, item):
         if item.review_owner is not None:
             # The earlier card may have finished before revocation reached
@@ -592,9 +607,7 @@ class DecisionQueue:
             prior = registry.terminal(item.case_id, item.domain, item.position, item.binding_sha256)
             if prior and prior["outcome"] in registry.SETTLED:
                 return
-        while (db._busy or self._blocked()) and not self._cancelled_now(item):
-            time.sleep(_YIELD_SECONDS)
-        if (cut := self._cut_reason(item)) is not None:
+        if (cut := self._wait_for_models(item)) is not None:
             return self._ended_by(item, cut)
         runtime = self._runtime()
         revision = runtime_revision(runtime)
@@ -604,6 +617,21 @@ class DecisionQueue:
         # A question that changed while queued does not take the models.
         if binding_sha256(item, item.snapshot, revision) != item.binding_sha256 or item.evidence() != item.snapshot:
             return self._record(item, "stale", "evidence_changed", revision=revision)
+        if item.before is not None:
+            settled = item.before(lambda: self._cancelled_now(item) or self._made_way(item))
+            with self._cond:
+                if not self._cancelled_now(item) and self._made_way(item):
+                    self._items[item.key] = item  # Behind the user's, and ahead of nothing else.
+                    return None
+            if (cut := self._cut_reason(item)) is not None:
+                return self._ended_by(item, cut, revision)
+            if settled is not None:
+                return self._record(item, *_outcome(settled), revision=revision)
+            # Minutes may have passed: the conversation, a large write and the question itself are looked at anew.
+            if (cut := self._wait_for_models(item)) is not None:
+                return self._ended_by(item, cut, revision)
+            if item.evidence() != item.snapshot:
+                return self._record(item, "stale", "evidence_changed", revision=revision)
         # One lease per item: the provider's time limit starts when its models are ready.
         provider = None
         try:
