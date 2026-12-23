@@ -288,9 +288,10 @@ def test_output_carries_counts_only(tmp_path, client):
     assert "SECRET" not in written and "secret-name" not in written
 
 
-def flagged(*rows):
+def flagged(*rows, latest_first=False):
     """(标志, 金额, 余额) 逐行 -> 各行 (方向, 依据, 扣留理由)。"""
-    lines = (f"2026-01-02 1{i}:00:00,SYN-A1,SYN-B1,{flag},{amount},{left}" for i, (flag, amount, left) in enumerate(rows))
+    lines = (f"2026-01-02 1{i}:00:00,SYN-A1,SYN-B1,{flag},{amount},{left}" for i, (flag, amount, left) in
+             (reversed(list(enumerate(rows[::-1]))) if latest_first else enumerate(rows)))
     [region] = tool.regions(tables("a.csv", table(PLAIN, *lines))[0])
     region._settle()
     return [(out.direction, out.settled, out.hold) for out in map(region.read, region.numbers())], region.opposed
@@ -303,7 +304,7 @@ def test_a_flag_with_a_negative_amount_is_settled_by_the_balance():
     assert flagged(*known, ("收入", "-5.00", "65.00"))[0][2] == ("out", "balance", "")
     assert flagged(*known, ("贷", "-5.00", "65.00"))[0][2] == ("out", "balance", "")
     # 倒排的账单按倒排读
-    assert flagged(("出", "-5.00", "75.00"), *known[::-1], ("出", "1.00", "100.00"))[0][0] == ("in", "balance", "")
+    assert flagged(("出", "-5.00", "75.00"), *known[::-1], ("出", "1.00", "100.00"), latest_first=True)[0][0] == ("in", "balance", "")
 
 
 def test_the_same_kind_of_row_in_the_table_settles_the_rest_only_when_unanimous():
@@ -846,8 +847,9 @@ def test_members_and_rows_that_cannot_be_shown_are_unverified():
     assert report.unverified == {"kept:not_shown": 1}
 
 
-@pytest.mark.parametrize("notes, kind", [(("结息", "取款", "手续费", "代发工资"), "asset"), (("消费", "还款", "还款", "消费"), "liability"),
-                                         (("甲", "乙", "丙", "丁"), "unclear")])
+@pytest.mark.parametrize("notes, kind", [(("甲", "取款", "手续费", "代发工资"), "asset"), (("消费", "还款", "手续费退回", "消费"), "liability"),
+                                         (("甲", "乙", "丙", "丁"), "unclear"),
+                                         (("甲", "取款", "丙", "丁"), "unclear")])
 def test_a_whole_book_whose_flags_run_against_the_balance(notes, kind):
     """同一秒内次序打乱也要按时间排；整本相反只报一次，不逐行报。"""
     moves = [("出", "5.00", "105.00"), ("进", "20.00", "85.00"), ("进", "3.00", "82.00"), ("出", "50.00", "132.00")]
@@ -862,6 +864,12 @@ def test_a_whole_book_whose_flags_run_against_the_balance(notes, kind):
     wrong = {"asset": {"book_direction": 5}, "liability": {}, "unclear": {"hold:book_unclear": 5, "currency_total": 1}}[kind]
     assert report.wrong == wrong
     assert report.info[f"rows_in_reversed_books:{kind}"] == 5
+
+
+def test_a_debt_book_is_checked_as_debt_without_a_break_on_every_row():
+    rows = day_by_day(("出", "100.00", "100.00", "消费"), ("出", "50.00", "150.00", "消费"), ("进", "150.00", "0.00", "还款"), ("出", "20.00", "20.00", "消费"))
+    report = report_of(table(PLAIN + ",摘要", *rows))
+    assert not report.wrong and report.review == {"book_reversed:liability": 1} and report.info["balance_links_closed"] == 3
 
 
 def test_a_reversed_savings_book_is_right_once_read_by_the_balance():
@@ -879,10 +887,63 @@ def test_a_reversed_savings_book_is_right_once_read_by_the_balance():
 
 @pytest.mark.parametrize("interest, kind", [("1.00", "asset"), ("9.00", "unclear")])
 def test_deposit_interest_tells_a_savings_book_from_a_loan(interest, kind):
-    lines = [f"2026-0{3 * index}-21 10:00:00,SYN-A1,SYN-B1,出,{interest},{1000 + index * Decimal(interest)},结息" for index in (1, 2, 3)]
-    [region] = tool.regions(tables("a.csv", table(PLAIN + ",摘要", *lines))[0])
+    """每季结息：年息不到百分之一的是存款。"""
+    lines = [f"2026-{3 * index:02}-21 10:00:00,SYN-A1,SYN-B1,出,{interest},{1000 + index * Decimal(interest)},结息" for index in (1, 2, 3, 4)]
+    assert books_of(*lines) == [(4, kind)]
+
+
+def books_of(*lines, before=(), head=PLAIN + ",摘要"):
+    region = tool.regions(tables("a.csv", table(*before, head, *lines))[0])[-1]
     region._settle()
-    assert [item[1:] for item in region.reversed_books] == [(3, kind)]
+    return [item[1:] for item in region.reversed_books]
+
+
+def day_by_day(*rows):
+    return [f"2026-01-{day:02} 10:00:00,SYN-A1,SYN-B1,{','.join(row)}" for day, row in enumerate(rows, 1)]
+
+
+@pytest.mark.parametrize("rows, before, kind", [
+    ([("借", "10000.00", "10000.00", "放款"), ("借", "8.00", "10008.00", "结息"), ("借", "500.00", "10508.00", "放款")], (), "unclear"),
+    ([("借", "100000.00", "100000.00", "放款"), ("借", "175.00", "100175.00", "结息"), ("借", "175.31", "100350.31", "结息")], (), "unclear"),
+    ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "代发工资"), ("进", "50.00", "850.00", "代发工资")], (), "unclear"),
+    ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "转存定期存款"), ("出", "50.00", "950.00", "个人消费贷款放款")], (), "unclear"),
+    ([("借", "100.00", "100.00", "甲店"), ("借", "50.00", "150.00", "乙店"), ("贷", "150.00", "0.00", "丙")], ("信用卡对账单",), "liability"),
+    ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "甲"), ("进", "50.00", "850.00", "乙")], ("活期账户明细",), "asset"),
+    ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费")], (), "unclear"),
+    ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费退货")],
+     (), "asset")])
+def test_savings_and_debt_are_told_apart_only_on_sufficient_grounds(rows, before, kind):
+    assert books_of(*day_by_day(*rows), before=before) == [(len(rows), kind)]
+
+
+def test_a_normal_book_of_equal_amounts_is_not_reversed():
+    """同额的几笔倒过来读正好处处相反；时间写明了先后，或有一种排法说得通，就是正常账。"""
+    assert books_of(*day_by_day(("出", "5.00", "95.00", ""), ("出", "5.00", "90.00", ""), ("出", "5.00", "85.00", ""), ("进", "-5.00", "80.00", ""))[::-1]) == []
+    assert books_of(*day_by_day(("出", "5.00", "90.00", ""), ("出", "5.00", "85.00", ""), ("进", "5.00", "80.00", ""))) == []
+    same = [line.replace(line[:19], "2026-01-01") for line in day_by_day(*(("出", "5.00", f"{left}.00", "") for left in (95, 90, 85, 80)))]
+    assert books_of(*same) == books_of(*same[::-1]) == []
+
+
+def test_two_opposed_moves_and_four_fifths_are_the_least_that_count():
+    one = day_by_day(("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", ""))
+    assert books_of(*one) == []
+    loose = day_by_day(("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", ""), ("进", "50.00", "850.00", ""), ("进", "7.00", "500.00", ""))
+    assert books_of(*loose) == [] and books_of(*loose[:3]) == [(3, "unclear")]
+
+
+@pytest.mark.parametrize("between", [",,,,", "第1页 共2页,,,,", "本页小计,,,30.00,"])
+def test_page_marks_do_not_start_another_book(between):
+    head = "交易时间,对方账号,收付标志,交易金额,账户余额"
+    rows = ["2026-01-02 09:00:00,SYN-B1,出,10.00,90.00", "2026-01-02 10:00:00,SYN-B1,出,20.00,70.00"]
+
+    def last(between, amount="-5.00", left="75.00"):
+        data = table("账号：SYN-A1,,,,", head, *rows, between, head, f"2026-01-02 11:00:00,SYN-B1,出,{amount},{left}")
+        out = tool.regions(tables("a.csv", data)[0])[-1].read(7)
+        return out.direction, out.settled, out.hold
+
+    assert last(between) == ("in", "balance", "")
+    assert last(between, left="") == (None, "", "minus_undecided")      # 前一页有正数的付出行，不是一律写负号
+    assert last("账号：SYN-A2,,,,", left="") == (None, "", "")            # 另一个账号，自成一本
 
 
 def test_a_normal_book_in_any_order_is_not_called_reversed():
@@ -938,7 +999,13 @@ def test_what_looks_like_a_trade_without_a_heading(when, money):
     report = tool.reconcile([item], {}, tool.Source(held(1, 2), [], {}, []))
     assert report.unverified["left_out_unread:unresolved:x"] == 1 and report.info["left_out_not_a_trade"] == 1
     document = {"member_path": "table.csv", "header_row": 1, "columns": [cell.text for cell in item.rows[1]], "fields": {}}
-    assert "data_row_as_header" in tool.reconcile([item], {}, tool.Source(held(2), [document], {}, [])).wrong
+    found = tool.reconcile([item], {}, tool.Source(held(2), [document], {}, [])).wrong
+    assert ("data_row_as_header" in found) is when.startswith("2026")
+
+
+@pytest.mark.parametrize("text", ["10.0.0.8", "2012345678", "00:11:22:33:44:55"])
+def test_addresses_and_numbers_are_not_dates(text):
+    assert not tool._like_a_trade([tool.Cell(text, text), tool.Cell("5", "5")])
 
 
 def test_an_unnamed_flag_needs_the_ledger_balance():
@@ -964,3 +1031,23 @@ def test_blank_rows_and_unordered_ties_do_not_hide_a_reversed_book():
     rows = [rows[index] for index in (14, 5, 12, 0, 15, 3, 13, 1, 2, 4, 11, 6, 9, 7, 8, 10)]
     [region] = tool.regions(tables("a.csv", table(PLAIN + ",摘要", *rows[:6], ",,,,,,", *rows[6:]))[0])
     assert region.read(2).direction == "out" and [item[2] for item in region.reversed_books] == ["asset"]
+
+
+def test_equal_amounts_that_read_either_way_prove_nothing():
+    """同一天几笔同额：顺排倒排都说得通，负数行的方向却相反。"""
+    rows = [f"2026-01-02,SYN-A1,SYN-B1,{flag},{amount},{left}" for flag, amount, left in
+            (("出", "5.00", "95.00"), ("出", "-5.00", "100.00"), ("进", "5.00", "105.00"), ("进", "5.00", "110.00"))]
+    [region] = tool.regions(tables("a.csv", table(PLAIN, *rows))[0])
+    assert region.read(3).direction is None
+
+
+def test_ten_opposed_moves_count_only_when_they_are_half_of_the_book():
+    def book(loose):
+        """前 11 笔处处相反，后面 loose 笔余额另有变动。"""
+        rows, left = [], 10000
+        for index in range(11 + loose):
+            left -= index + 1 if index < 11 else 1000 + index
+            rows.append(("进", f"{index + 1}.00", f"{left}.00", ""))
+        return books_of(*day_by_day(*rows[:28]))
+
+    assert book(9) == [(20, "unclear")] and book(12) == []

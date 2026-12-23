@@ -29,7 +29,7 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 docs/automatic-import.md 之前，与其中「方向与余额链不符时方向不变」一条不一致，以裁定为准。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
-``book_reversed``，并按类核对：``asset`` 是取款、消费时余额减少的存款账，没有一处与标志相同，整本以余额为准，
+``book_reversed``，并按类核对：``asset`` 是表前写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
 登记仍照标志的每行报 ``book_direction``；``liability`` 是余额为欠款的信用卡、贷款，照标志；``unclear`` 凭摘要
 分不清，计入的每行报 ``hold:book_unclear``；``mixed`` 另有与标志相同的变动，照标志。
 
@@ -573,12 +573,12 @@ class Region:
     borrowed: set = field(default_factory=set)
     misused: set = field(default_factory=set)    # 产品把写明是别的用途的列当作该字段
     contradiction: str = ""
-    signed_out: bool = False
+    excused: set = field(default_factory=set)    # 整本账付出行一律写负号、余额又证明不了的付出行
     unclear_flag: str = ""                       # 收付只写在「标记」一类栏里，又没有账面余额佐证
     _settled: dict | None = None
     siblings: list = field(default_factory=list)         # 同一张表的全部表区
     reversed_books: list = field(default_factory=list)   # 整本账余额与标志相反：[(首行, 行数, asset/liability/unclear/mixed)]
-    turned: dict = field(default_factory=dict)           # 其中 asset、unclear 两类的各行：{行号: (类别, 余额证明的方向或 None)}
+    turned: dict = field(default_factory=dict)           # 其中除 mixed 外的各行：{行号: (类别, 余额证明的方向或 None)}
     opposed: set = field(default_factory=set)    # 标志和金额正常、余额却证明方向相反的行
     registered_only: bool = False                # 表头行只由产品登记，本工具没有认出
     previous: Region | None = None               # 上一表区；两表头之间不是交易的行是本表区的表前说明
@@ -593,7 +593,6 @@ class Region:
         self._borrow()
         dates = [index for index, head in enumerate(self.heads) if head.role in {"date", "time"}]
         self.order = {index: day_order([row[index] for row in rows if index < len(row)]) for index in dates}
-        self.signed_out = self._sign_of_payments(rows)
         self._check_unit(rows)
 
     def numbers(self):
@@ -621,6 +620,16 @@ class Region:
                         found.append([cell.text for cell in row])
             self._notes = tuple(found)
         return self._notes
+
+    def named_account(self):
+        """表前说明里写在账号、卡号、户名标签后面的内容。"""
+        found = []
+        for row in self.notes():
+            texts = [squash(text) for text in row]
+            for index, text in enumerate(texts):
+                if match := re.match(r"(?:本方|客户|查询)?(?:账号|卡号|账户|户名|账户名称|客户姓名)(?::|$)(.*)", text):
+                    found.append(match.group(1) or next((later for later in texts[index + 1:] if later), ""))
+        return tuple(text for text in found if text)
 
     def states_account(self, account):
         """本方账号整号写在表前说明、文件名或工作表名里。"""
@@ -778,7 +787,7 @@ class Region:
             kind, side = self.turned[number]
             if kind == "unclear":
                 out.hold, out.direction = "book_unclear", None
-            elif side or out.direction:    # 整本以余额为准：能逐笔证明的照余额，其余照标志反读
+            elif kind == "asset" and (side or out.direction):    # 整本以余额为准：能逐笔证明的照余额，其余照标志反读
                 out.direction = side or {"in": "out", "out": "in"}[out.direction]
                 out.settled = "book"
                 out.unknown.pop("direction", None)
@@ -788,24 +797,25 @@ class Region:
             if direction:
                 out.direction = direction
                 del out.unknown["direction"]
-            elif not self.signed_out or out.minus == "in":
+            elif number not in self.excused:
                 out.hold = "minus_undecided"
         return out
 
     def _settle(self):
         """只凭原件的余额，给整张表的 minus 行定方向：{行号: (方向, balance 或 table)}；另记余额与标志相反的行和账。
-        范围是整张表，每页重印表头不另起一本账；没有本方账号栏而表前另有说明的，按表区分开。"""
+        范围是整张表，每页重印表头不另起一本账；没有本方账号栏的，表前写了另一个账号或户名才分开。"""
         if self._settled is not None:
             return self._settled
-        settled, books, minus, owner, block = {}, defaultdict(list), {}, {}, 0
+        settled, books, minus, owner, block = {}, defaultdict(list), {}, {}, ()
         for area in self.siblings:
             area._settled = settled
-            block = area.header if not block or area.notes() else block
+            if (named := area.named_account()) and named != block:   # 页脚、小计和空行不另起一本账
+                block = named
             for number in area.numbers():
                 if is_total(self.table.rows[number]):
                     continue
                 out = area._read_row(number)
-                own = tuple(account_text(cell.text) for cell in out.own) or (block,)
+                own = tuple(account_text(cell.text) for cell in out.own) or block
                 usable = out.amount and out.balance is not None and not out.hold and "status" not in out.unknown and not out.limit
                 books[own, out.currency].append(_Entry(number, out.amount, out.balance, out.direction, out.minus, usable, out.moment))
                 owner[number] = area
@@ -820,6 +830,10 @@ class Region:
         for number, kind in minus.items():
             if number not in settled and len(proved[kind]) == 1:
                 settled[number] = next(iter(proved[kind])), "table"
+        plain = {key for key, book in books.items() if any(row.direction == "out" for row in book)}
+        for number, (own, currency, flag) in minus.items():
+            if flag == "out" and (own, currency) not in plain:
+                owner[number].excused.add(number)
         return settled
 
     def _read_row(self, number):
@@ -914,19 +928,6 @@ class Region:
             read = ["in" if part in _IN else "out" if part in _OUT else None for part in parts]
             sides.add(None if set(read) >= {"in", "out"} else read[0])   # 括号注释与主词矛盾的不读
         return sides
-
-    def _sign_of_payments(self, rows):
-        """付出行的金额是否一律写负号。是则负号多半只重复了收付标志，余额证明不了时列为未核；否则不能计入。"""
-        signs = Counter()
-        for row in rows:
-            if self._flags(row) == {"out"}:
-                for index in self.columns("amount", "txn"):
-                    try:
-                        if index < len(row) and (read := read_money(row[index])):
-                            signs[read[0] < 0] += 1
-                    except ValueError:
-                        pass
-        return signs[True] > 0 and not signs[False]
 
     def _read_direction(self, row, out):
         if self.columns("payer") and self.columns("payee") and not self.columns("direction"):
@@ -1077,6 +1078,14 @@ def _read_book(book, owner):
         same, against = (sum(row.direction in known and moved == sign * row.amount * known[row.direction] for row, moved in moves.values())
                          for sign in (1, -1))
         tried.append((max(same, against), same - against, index > 1, moves, same))
+    plausible, clocks = [], [row.clock() for row in book if row.moment]
+    if len(set(clocks)) == len(clocks) and not any(row.usable and not row.moment for row in book) \
+            and (clocks in (sorted(clocks), sorted(clocks)[::-1])
+                 or max(item[4] for item in tried[:2]) <= max(item[4] for item in tried[2:])):
+        tried = tried[2:]      # 时间互不相同，先后就是确定的；原件次序与时间对不上、又更说得通时才另看原件次序
+    elif (same := max(item[4] for item in tried)) and same >= max(item[0] for item in tried) - 1:
+        # 同额的几笔倒过来读，每行都正好与标志相反，还会多出一处符合；有一种排法说得通就是正常账
+        plausible, tried = tried, [item for item in tried if item[1] > 0] or tried
     if not max(item[0] for item in tried):   # 没有标志正常的行可以对照：只看变动的大小与金额是否相符
         tried = [(sum(abs(moved) == row.amount for row, moved in moves.values()), 1, by_time, moves, 0) for _top, _lean, by_time, moves, _same in tried]
     top = max(item[0] for item in tried)
@@ -1088,7 +1097,9 @@ def _read_book(book, owner):
     found = {}
     for number, (row, moved) in best[0][3].items():
         sides = {item[3][number][1] if number in item[3] else None for item in best}
-        if abs(moved) == row.amount and sides == {moved}:
+        # 另一种排法也说得通、却给出相反方向的，不作证
+        other = any(number in item[3] and item[3][number][1] == -moved and item[4] >= top - 1 for item in plausible)
+        if abs(moved) == row.amount and sides == {moved} and not other:
             found[number] = "in" if moved > 0 else "out", row
     if leans == {-1}:
         alone = not any(item[4] for item in best)
@@ -1097,7 +1108,7 @@ def _read_book(book, owner):
             first = min(row.number for row in book)
             kind = "mixed" if not alone else _kind_of_book(found, owner)
             owner[first].reversed_books.append((first, len(book), kind))
-            if kind in {"asset", "unclear"}:
+            if kind != "mixed":
                 for row in book:
                     owner[row.number].turned[row.number] = kind, found[row.number][0] if row.number in found else None
         return {}
@@ -1108,23 +1119,31 @@ def _read_book(book, owner):
 
 
 def _kind_of_book(moves, owner):
-    """取款、消费、手续费使余额减少，或存款、代发使余额增加的是存款账；反过来的是信用卡、贷款一类负债账。
-    结息使余额增加、且不到余额千分之二的也是存款账：活期一季约千分之一，贷款一季在千分之七以上。"""
-    votes = Counter()
-    for number, (side, entry) in moves.items():
+    """余额是存款还是欠款。先看表头、表前说明和工作表名，再看摘要；证据不足或互相矛盾的归 unclear。
+    取款、消费、手续费使存款减少、使欠款增加，至少要两行，反证不到十分之一。代发、工资、存款既可能是收入也
+    可能是付出，不作证。结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
+    votes, interest, said = Counter(), {}, set()
+    for area in {id(area): area for area in owner.values()}.values():
+        text = squash("".join([area.table.sheet, *area.names, *(cell for row in area.notes() for cell in row)]))
+        said |= {"liability"} if re.search(r"信用卡|贷记卡|账单日|应还|还款日|贷款", text) else set()
+        said |= {"asset"} if re.search(r"借记卡|储蓄|活期|存款", text) else set()
+    if len(said) == 1:
+        return said.pop()
+    for number, (side, entry) in sorted(moves.items(), key=lambda item: item[1][1].clock() if item[1][1].moment else ()):
         area = owner[number]
         row = area.table.rows[number]
-        text = "".join(squash(row[index].text) for index in area.columns("note") if index < len(row))
-        if re.search(r"退|冲正|撤销|还款", text):
-            continue
-        if "结息" in text and side == "in" and entry.amount * 500 < entry.balance:
-            votes["asset"] += 1
-            continue
-        spent = re.search(r"取款|取现|消费|手续费|年费", text)
-        gained = re.search(r"存款|代发|工资", text)
-        if bool(spent) != bool(gained):
-            votes["asset" if (side == "out") == bool(spent) else "liability"] += 1
-    return max(votes, key=votes.get) if votes and (len(votes) == 1 or max(votes.values()) >= 4 * min(votes.values())) else "unclear"
+        text = "".join(squash(row[index].text) for index, name in enumerate(area.names)
+                       if index < len(row) and (area.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言", name)))
+        if "结息" in text and side == "in" and entry.moment and entry.balance > 0:
+            interest[entry.moment.day] = entry.amount / entry.balance
+        elif re.search(r"取款|取现|消费(?!贷)|手续费|年费", text) and not re.search(r"退|冲正|撤销|还款|贷款|放款", text):
+            votes["asset" if side == "out" else "liability"] += 1
+    days = sorted(interest)
+    low = [interest[later] * 365 < Decimal("0.01") * (later - earlier).days for earlier, later in zip(days, days[1:])]
+    if low.count(True) >= 2 and low.count(True) > 10 * low.count(False):
+        votes["asset"] += low.count(True)
+    (kind, most), (_other, least) = (votes + Counter()).most_common(2) + [("unclear", 0)] * (2 - len(votes)) if votes else [("unclear", 0)] * 2
+    return kind if most >= 2 and most > 10 * least else "unclear"
 
 
 _TOTAL = re.compile(r"(本页|本期|累计|当页)?(合计|小计|总计|累计)(金额)?:?")
@@ -1493,8 +1512,9 @@ def reconcile(tables, unread, source, kept=None):
                 complete = complete and not area.borrowed & {"amount", "income", "expense", "currency"} and (
                     whole or out.amount is not None and out.currency is not None or bool(out.hold))
             if record["balance"] is not None and (side := _direction(record)):
+                owes = area.turned.get(number, ("",))[0] == "liability"   # 余额是欠款，付出使余额增加
                 chains[area.header].append((number, record["self_account"], record["currency"],
-                                            record["amount"] if side == "in" else -record["amount"], record["balance"]))
+                                            record["amount"] if (side == "in") != owes else -record["amount"], record["balance"]))
         for numbers in uses.values():
             _merged(report, table, area_of, numbers)
         for area in areas:
@@ -1567,7 +1587,8 @@ def _left_out(report, region, record, out, where):
         report.add("review", f"held:{reason}", *where)
 
 
-_DATED = re.compile(r"\d{2,4}[-/.年]\d{1,2}[-/.月]\d{1,2}|(19|20)\d{6}|[上下]午|星期|周[一二三四五六日]|\d{1,2}:\d{2}")
+_DATED = re.compile(r"\d{2,4}[-/.年]\d{1,2}[-/.月]\d{1,2}(?![\d.])|(19|20)\d{6}(\d{4}|\d{6})?(?!\d)|[上下]午|星期|周[一二三四五六日]"
+                    r"|\d{1,2}:\d{2}(:\d{2})?(?![:\d])")
 
 
 def _like_a_trade(row):
@@ -1585,12 +1606,19 @@ def _like_a_trade(row):
     return dated and money
 
 
+def _real_date(cell):
+    try:
+        return bool((moment := read_moment(cell, "dmy")) and 1990 <= moment.day.year < 2100)
+    except (ValueError, OverflowError, LookupError):
+        return False
+
+
 def _headers_are_not_data(report, table, areas, headers):
     """产品登记为表头、本工具却读得出时间和金额的行，是被吞掉的一笔。"""
     known = {area.header for area in areas if not area.registered_only}
     if not known:
         for number in sorted(headers & set(table.rows)):
-            if _like_a_trade(table.rows[number]):
+            if _like_a_trade(table.rows[number]) and any(_real_date(cell) for cell in table.rows[number]):
                 report.add("wrong", "data_row_as_header", table.member, number)
     elif odd := [number for number in sorted(headers - known) if number in table.rows]:
         for area in regions(table):
