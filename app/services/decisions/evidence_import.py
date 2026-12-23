@@ -834,6 +834,27 @@ def check(name, target, columns):
     return taken
 
 
+def column_spec(column, shown, contenders, abstain):
+    """What the final answer of a column question may name (`investigate.VerdictSpec`): the shown columns ("C3").
+    Every use stands on the asked column; `contenders` maps each option to the other columns that could hold the
+    same use, its competition ("column:5"). The abstention excludes nothing."""
+    from .investigate import VerdictSpec
+
+    shown = sorted(set(shown))
+    if column not in shown or any(other == column or other not in shown
+                                  for others in contenders.values() for other in others):
+        raise ValueError("a column answer names columns the question shows")
+    against = {option: tuple(f"column:{other}" for other in sorted(set(others)))
+               for option, others in contenders.items()}
+    if against.get(abstain):
+        raise ValueError("an abstention stands against no column")
+    rivals = sorted({rival for others in against.values() for rival in others}, key=lambda rival: int(rival[7:]))
+    asked = (f"C{column}",)
+    return VerdictSpec(tuple(f"C{number}" for number in shown), tuple(rivals),
+                       {option: asked for option in contenders if option != abstain}, abstain=asked,
+                       against={**against, abstain: ()})
+
+
 def _run(name, *, read_region=None):
     def run(binding, target):
         candidates = binding.get("columns") if isinstance(binding, Mapping) else None

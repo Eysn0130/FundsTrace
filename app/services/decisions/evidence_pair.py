@@ -23,7 +23,9 @@ from .evidence import Finding, Tool, Unavailable, render
 
 # v3: rows of one ledger at one instant numbered in the order their sources state (or marked of unknown order).
 # v4: each listed record carries its handle (@source.record) so the review may name it.
-VERSION = "evidence-pair-v4"
+# v5: original cells of two records side by side, the other end's cells and ledger, and same-amount rows outside
+# the group; a list the dossier already carries is no longer lent to the review (`REVIEW_TOOLS`).
+VERSION = "evidence-pair-v5"
 LIST = 1_500
 SHORT = 300
 MAX_ITEMS = 12
@@ -666,22 +668,34 @@ def interval_closure(case_id, group, record, other):
 # --- the two exits: the product's stepwise scheduler and the MCP tool list ---
 
 _TARGETS = {"group_list": (), "same_time": ("record",), "compare_numbers": ("record", "other"),
-            "interval_closure": ("record", "other")}
+            "interval_closure": ("record", "other"), "compare_cells": ("record", "other"),
+            "counterpart_cells": ("record",), "same_amount_rivals": ("record", "window")}
+_WINDOWS = ("day", "3days", "7days", "10days")
+# The tools a review reads the group dossier with: every one but the group's own list.
+REVIEW_TOOLS = tuple(name for name in _TARGETS if name != "group_list")
 DESCRIPTIONS = {
     "interval_closure": "选组内一付一收两条记录，核对该区间两侧同币种账本的余额链是否闭合。",
+    "compare_cells": "回读两条记录的原件，按用途逐格比对：原样相同、同值异写、不同、不能比、仅一方有。",
+    "counterpart_cells": "回读一条记录写对方的各格原值，并查对方在本案自己的账本里前后3天内同金额反向的记录。",
+    "same_amount_rivals": "列出一条记录所在日期前后所选时间窗（同一天、前后2天、6天、9天）内本案各账本同币种同金额的记录，"
+                          "标出本组已列的；列表可能不全，以计数为准。",
     "group_list": "列出待判组各笔记录（按时间编号 #1…）：哪个账本、时间、出入、金额、余额、流水号、摘要。",
     "same_time": "某条记录所在账本在同一时刻（只有日期的取同一天）另记的各笔：组内的、组外同额同向的、其它的。",
     "compare_numbers": "比对两条记录写的流水号和摘要里的号码（日期、金额、账号不算）：共同号码、同前缀同长不同值、只有一方有。",
 }
 
 
+_WINDOW = {"type": "string", "enum": list(_WINDOWS)}
+
+
 def schema(name, records):
     """The MCP input schema of a tool for a group of `records` records: record numbers closed to 1..records."""
     numbers = list(range(1, records + 1))
-    if name not in _TARGETS or len(numbers) < len(_TARGETS[name]):
+    if name not in _TARGETS or len(numbers) < sum(field != "window" for field in _TARGETS[name]):
         return None
     return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
-            "properties": {field: {"type": "integer", "enum": numbers} for field in _TARGETS[name]}}
+            "properties": {field: dict(_WINDOW) if field == "window" else {"type": "integer", "enum": numbers}
+                           for field in _TARGETS[name]}}
 
 
 def check(name, target, records):
@@ -695,6 +709,11 @@ def check(name, target, records):
     found = {}
     for field in fields:
         value = target[field]
+        if field == "window":
+            if value not in _WINDOWS:
+                raise ArgumentError(f"window 须是 {'、'.join(_WINDOWS)} 之一。")
+            found[field] = value
+            continue
         if isinstance(value, str) and re.fullmatch(r"[0-9]{1,3}", value):
             value = int(value)
         if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= records:
@@ -703,7 +722,38 @@ def check(name, target, records):
     return found
 
 
+def _name(index):
+    return f"#{index + 1}"
+
+
+def compare_cells(case_id, group, record, other):
+    """Two records' original cells side by side, by registered use."""
+    from . import evidence_dossier
+
+    return evidence_dossier.compare_records(case_id, group.records, (_record(group, record), _record(group, other)),
+                                            _name)
+
+
+def counterpart_cells(case_id, group, record):
+    """What one record's original writes about its other end, and the rows that end's own ledger books for it."""
+    from . import evidence_trace
+
+    index = _record(group, record)
+    return evidence_trace.counterpart(case_id, group.records[index], _name(index))
+
+
+def same_amount_rivals(case_id, group, record, window):
+    """The case's rows of the record's currency and amount around its day; the group's own are marked."""
+    from . import evidence_trace
+
+    index = _record(group, record)
+    shown = {item.id: f"本组{_name(number)}" for number, item in enumerate(group.records)}
+    return evidence_trace.same_amount(case_id, group.records[index], _name(index), shown, window)
+
+
 _RUN = {"group_list": group_list, "same_time": same_time, "compare_numbers": compare_numbers}
+_ON_ORIGINALS = {"compare_cells": compare_cells, "counterpart_cells": counterpart_cells,
+                 "same_amount_rivals": same_amount_rivals}
 
 
 def _run(name):
@@ -715,6 +765,11 @@ def _run(name):
                 result = interval_closure(binding["case_id"], group, **check(name, target, len(group.records)))
                 _current(binding)
                 return result
+        if name in _ON_ORIGINALS:
+            group = _read(binding, neighbours=False)
+            result = _ON_ORIGINALS[name](binding["case_id"], group, **check(name, target, len(group.records)))
+            _current(binding)
+            return result
         group = _read(binding)
         return _RUN[name](group, **check(name, target, len(group.records)))
     return run
@@ -723,11 +778,62 @@ def _run(name):
 def _target_schema(name):
     """The target's JSON schema before a group's size is known; `schema` closes the record numbers per group."""
     return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
-            "properties": {field: {"type": "integer", "minimum": 1} for field in _TARGETS[name]}}
+            "properties": {field: dict(_WINDOW) if field == "window" else {"type": "integer", "minimum": 1}
+                           for field in _TARGETS[name]}}
 
 
 TOOLS = {name: Tool(SHORT if name in ("compare_numbers", "interval_closure") else LIST, _run(name), DESCRIPTIONS[name],
                     _target_schema(name)) for name in _TARGETS}
+
+
+# --- the question's dossier and what its final answer may name ---
+
+DOSSIER = "pair-dossier-v1"
+PROCEDURE = "pair-correspondence"
+
+
+def _code(index):
+    return f"R{index + 1}"
+
+
+def competition(group, anchor):
+    """The same-pair question's competing explanations, by rival code, with their fixed sentences: every other
+    record of the group, two separate payments, and a same-amount row outside the group. The dossier lists
+    exactly these and the program's check must enumerate exactly these: both call this function. `anchor` is
+    the anchor's index in `group.records`."""
+    side = group.records[anchor].side
+    rivals = {f"row:{_code(index)}": (f"{_code(index)}与{_code(anchor)}同侧，它才与所选记录是同一笔"
+                                      if item.side == side else f"{_code(index)}才与{_code(anchor)}是同一笔")
+              for index, item in enumerate(group.records) if index != anchor}
+    rivals["two:separate"] = "所选记录与锚点是两笔不同的收付"
+    rivals["outside:rows"] = "本组之外另有同额记录才是对方"
+    return rivals
+
+
+def dossier(case_id, group, anchor, options):
+    """(the dossier, its `evidence_dossier.Row`s) of a group read now. Codes R1… are the tools' record numbers."""
+    from . import evidence_dossier
+
+    records = group.records
+    found = evidence_dossier.rows(case_id, records, [_code(index) for index in range(len(records))],
+                                  [_SIDE[item.side] for item in records])
+    return (evidence_dossier.build(DOSSIER, {"锚点": _code(anchor)}, found, competition(group, anchor), options),
+            found)
+
+
+def inquiry(found, anchor, options, abstain):
+    """The question's structured final answer: naming a record stands on it and the anchor, against every rival
+    but that record itself. `anchor` is the anchor's code, `abstain` the option that leaves the group open."""
+    from . import evidence_dossier
+    from .investigate import VerdictSpec
+
+    named = [code for code in options if code != abstain]
+    if anchor not in found.refs or any(code not in found.refs or code == anchor for code in named):
+        raise ValueError("every option names another record of the dossier")
+    against = {code: tuple(rival for rival in found.rivals if rival != f"row:{code}") for code in named}
+    spec = VerdictSpec(tuple(found.refs), found.rivals, {code: (anchor, code) for code in named}, abstain=(anchor,),
+                       against={**against, abstain: ()}, procedure=PROCEDURE)
+    return evidence_dossier.Inquiry(found, spec, ("compare_cells",))
 
 
 def _revision(case_id):
