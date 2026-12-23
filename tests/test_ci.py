@@ -40,6 +40,7 @@ def needs_for(*groups):
             for group in GROUPS
         },
         "affected": {"result": "skipped"},
+        "upgrade": {"result": "success" if "python" in groups else "skipped"},
     }
     if "python" in groups:
         needs["python"]["outputs"] = shard_outputs()
@@ -473,11 +474,18 @@ class AwaitTrainTests(unittest.TestCase):
             self.assertEqual(self.gate(needs, self.waiting_name())[0], 1)
 
     def test_every_light_job_must_succeed_while_waiting(self):
-        for job in ("affected", "react", "desktop"):
+        for job in ("affected", "upgrade", "react", "desktop"):
             for result in ("failure", "cancelled", "skipped", None):
                 needs = self.light("python", "react", "desktop")
                 needs[job]["result"] = result
                 with self.subTest(job=job, result=result), self.assertRaises(ValueError):
+                    ci.check_gate(needs)
+
+    def test_the_prior_library_check_is_required_with_and_without_the_full_run(self):
+        for needs in (needs_for("python"), self.light("python")):
+            for result in ("failure", "cancelled", "skipped", None):
+                needs["upgrade"]["result"] = result
+                with self.subTest(result=result), self.assertRaisesRegex(ValueError, "upgrade must be success"):
                     ci.check_gate(needs)
 
     def test_the_affected_job_never_stands_in_for_the_full_run(self):
