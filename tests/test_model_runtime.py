@@ -968,6 +968,17 @@ def test_with_little_memory_a_search_keeps_the_background_waiting_for_the_grace(
     assert not large.background_blocked() and large.background_wait() is None
 
 
+def test_a_review_does_not_take_qwen_between_two_steps_of_a_conversation(lab, monkeypatch):
+    monkeypatch.setattr(mr, "CHAT_GRACE_SECONDS", 30)
+    runtime = lab.runtime()
+    with runtime.lease() as provider:
+        with runtime.front(10):
+            pass
+        with pytest.raises(ProviderError, match="lease ended"):
+            provider.endpoints[mr.RECHECK]
+    assert runtime.take_preempted()
+
+
 def test_with_little_memory_batch_work_on_a_model_stopped_for_the_other_group_is_cut_first(lab):
     runtime = lab.runtime(total_memory=SMALL)
     cuts = []

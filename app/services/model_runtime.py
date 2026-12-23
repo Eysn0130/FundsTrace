@@ -748,8 +748,9 @@ class ModelRuntime:
                 raise ProviderError("model lease ended")
             if self._background_qwen:
                 return
-            if self._front[(RECHECK, "chat")]:
-                # A conversation is using Qwen: this item yields and is asked again later.
+            if self._front[(RECHECK, "chat")] or monotonic() < self._chat_until:
+                # A conversation is using Qwen, or is between two steps of an answer, where another prompt would
+                # push what it has read out of the one slot: this item yields and is asked again later.
                 self._preempted, self._was_preempted = self._lease, True
                 raise ProviderError("model lease ended")
             self._background_qwen = True
