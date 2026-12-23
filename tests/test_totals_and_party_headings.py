@@ -325,3 +325,81 @@ def test_the_same_postings_under_party_labels_are_booked_once(client, database, 
         complete(client, case, view, ready=bool(view.get("ready_evidence")), timeout=120)
     booked = database.q_raw("select count(*) n, sum(amount) s from flows where case_id=?", [case])[0]
     assert (booked["n"], booked["s"]) == (24, sum(Decimal(row[3]) for row in ROWS))
+
+
+# Second review of the reading (2026-12-23) ------------------------------------
+
+def reversed_with_payment(amount, *, balance=None, older=8):
+    """Newest first: four receipts, then a receipt 收款合计 of its own time, then older rows."""
+    left, rows = Decimal(1000), []
+    for number in range(older):
+        left += 7
+        rows.append([f"2025-01-{number + 1:02d} 09:00:00", "SYN-A1", "收入", "7", str(left), "合成往来", f"SYN-B{number}", "合成乙", f"SYN-N{number}"])
+    left += Decimal(amount)
+    rows.append(total("收款合计", amount, str(left) if balance is None else balance, time="2025-01-10 11:22:33"))
+    for number, value in enumerate((40, 30, 20, 10), 11):
+        left += value
+        rows.append([f"2025-01-{number} 10:00:00", "SYN-A1", "收入", str(value), str(left), "合成往来", f"SYN-B{number}", "合成乙", f"SYN-N{number}"])
+    return rows[::-1]
+
+
+@pytest.mark.parametrize("amount", ["100", "250"])
+def test_a_payment_both_neighbours_prove_is_counted_newest_first(amount):
+    rows = reversed_with_payment(amount)
+    assert len(read([HEAD, *rows])["rows"]) == 13
+    assert len(read([HEAD, *rows[::-1]])["rows"]) == 13
+
+
+def test_newest_first_a_row_one_neighbour_proves_is_held_and_one_none_proves_is_a_total():
+    held = read([HEAD, *reversed_with_payment("100", older=0)])
+    assert (len(held["rows"]), last(held)) == (4, ("unresolved", "total_line_pending"))
+    assert table_structure_reading.TOTAL_ONE_SIDE_TEXT in json.dumps(held["records"][-1]["details"], ensure_ascii=False)
+    none = read([HEAD, *reversed_with_payment("100", balance="55555")])
+    assert len(none["rows"]) == 12
+    assert [r["reason_code"] for r in none["records"] if r["disposition"] == "non_transaction"][-1] == "total_line"
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("lower, upper", [
+    (["交易时间", "账号", "户名", "账号", "开户行", "收支标志", "交易金额"], [None, "本方信息", None, "对方信息"]),
+    (["交易时间", "账号", "开户行", "户名", "账号", "收支标志", "交易金额"], [None, "本方信息", None, None, "对方信息"])])
+def test_a_name_between_two_party_labels_is_nobodys(lower, upper, suffix):
+    cells = {"账号": iter(()), "户名": "合成乙", "开户行": "合成银行"}
+    rows = []
+    for number in range(1, 25):
+        accounts = iter(("SYN-A1", f"SYN-B{number}"))
+        rows.append([f"2025-01-{number:02d} 10:00:00" if name == "交易时间" else next(accounts) if name == "账号"
+                     else "收入" if name == "收支标志" else str(10 + number) if name == "交易金额" else cells[name] for name in lower])
+    plan = read([upper + [None] * (len(lower) - len(upper)), lower, *rows], suffix=suffix)
+    assert not plan["mapping"].get("self_name")
+    assert all(row.get("self_name") != "合成乙" for row in plan["rows"])
+
+
+def test_a_name_under_an_unknown_wording_of_the_other_party_is_not_the_owners():
+    head = ["交易时间", "本方账号", "户名", "开户行", "收支标志", "交易金额"]
+    rows = [[f"2025-01-{n:02d} 10:00:00", "SYN-A1", "合成乙", "合成银行", "收入", str(10 + n)] for n in range(1, 25)]
+    plan = read([[None, None, "对方单位", None, None, None], head, *rows])
+    assert not plan["mapping"].get("self_name")
+
+
+@pytest.mark.parametrize("merges, suffix", [((), ".csv"), ((), ".xlsx"), (("A1:E1",), ".xlsx")])
+@pytest.mark.parametrize("title", ["交易对手明细表", "对手方流水", "合成甲对方往来明细", "含对方信息的流水明细", "对方往来明细（人民币）"])
+def test_a_title_speaking_of_the_other_party_holds_no_table(title, merges, suffix):
+    head = ["账号", "户名", "交易时间", "对方账号", "对方户名", "收支标志", "交易金额", "余额"]
+    left, rows = 1000, []
+    for n in range(1, 25):
+        left += 10 + n
+        rows.append(["SYN-A1", "合成甲", f"2025-01-{n:02d} 10:00:00", f"SYN-B{n}", "合成乙", "收入", str(10 + n), str(left)])
+    plan = read([[title] + [None] * 7, head, *rows], merges, suffix)
+    assert len(plan["rows"]) == 24 and plan["mapping"]["self_account"] == "账号" and plan["mapping"]["counter_account"] == "对方账号"
+
+
+@pytest.mark.parametrize("merges, place", [(("A1:B1",), 0), ((), 1), (("B1:C1",), 1)])
+def test_a_title_like_label_over_party_columns_alone_stays_their_group(merges, place):
+    """对方明细 over 账号 and 户名 only: whose they are is not told, so nothing is booked for them."""
+    head = ["账号", "户名", "交易时间", "收支标志", "交易金额"] if place == 0 else ["交易时间", "账号", "户名", "收支标志", "交易金额"]
+    cells = {"账号": "SYN-B1", "户名": "合成乙", "收支标志": "收入", "交易金额": "10"}
+    rows = [[cells.get(name, f"2025-01-{n:02d} 10:00:00") for name in head] for n in range(1, 25)]
+    upper = [None] * 5
+    upper[place] = "对方明细"
+    assert not read([upper, head, *rows], merges)["rows"]
