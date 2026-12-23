@@ -21,7 +21,7 @@ def test_the_own_account_as_counterparty_keeps_the_row_an_inflow(client, make_ca
     view = preview(client, case, (HEADING + ROWS).encode())
     job = complete(client, case, view, ready=True)
     assert job["stage"] == "done" and job["result"]["ok"] == 4
-    assert job["result"]["readings"]["table_structure"] == table_structure_reading.POLICY == "table-structure-reading-v8"
+    assert job["result"]["readings"]["table_structure"] == table_structure_reading.POLICY
     rows = flows(client, case)
     own = "6222000011110001"
     # Never the account's own payer and payee: the income stays income, with no counterparty.

@@ -44,4 +44,4 @@ def test_an_earlier_reading_replays_without_the_suffixes():
         assert table_structure_reading.own_identity_headings()
     with table_structure_reading.reading(True):
         assert table_structure_reading.split_suffixes() and table_structure_reading.own_identity_headings()
-    assert table_structure_reading.POLICIES[-2] == "table-structure-reading-v7"
+    assert "table-structure-reading-v7" in table_structure_reading.POLICIES

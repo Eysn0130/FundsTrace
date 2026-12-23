@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v8).
+"""Ordinary statement structures read by rule (table-structure-reading-v9).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -31,6 +31,12 @@ decision and is never shown as a pending layout.
   number, or a vertically merged number cell) whose cells complement each
   other into one transaction are read as that transaction; the other rows
   are recorded as its parts. Complete rows are never joined.
+- F81 (v9, 2026-12-23): the own number stated above the header is read whole:
+  written in groups (spaces, tabs, hyphens, line breaks), beside the holder's
+  name, or followed by a currency. A suffix (-1) stays part of the number as
+  written. A number that cannot be read whole, a second number beside it, or
+  one too short to be an account leaves the own account for a decision; a part
+  of a number is never an account.
 - F80 (v8, 2026-12-17): a counterparty account or card written as this very
   row's own account or card (by the identity spelling key) names no counterparty (a bank writes the account itself
   for interest, wealth-product income or cash); the counterparty is then not
@@ -59,8 +65,8 @@ import re
 import unicodedata
 
 
-VERSION = 8
-POLICY = "table-structure-reading-v8"
+VERSION = 9
+POLICY = "table-structure-reading-v9"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -74,12 +80,13 @@ PLAN_FLAG = "_table_structure_read"
 # description. v6 reads further own identity headings (F78). v7 reads a split
 # income or expense heading with its matching deposit or withdrawal suffix (F79).
 # v8 does not take the row's own account as its counterparty (F80).
+# v9 reads the own number stated above the header whole (F81).
 # Decoding is unchanged.
 # Earlier versions a replay reads under their own number.
-_REPLAYED = (2, 3, 4, 5, 6, 7)
+_REPLAYED = (2, 3, 4, 5, 6, 7, 8)
 POLICIES = ("table-structure-reading-v1", "table-structure-reading-v2", "table-structure-reading-v3",
             "table-structure-reading-v4", "table-structure-reading-v5", "table-structure-reading-v6",
-            "table-structure-reading-v7", POLICY)
+            "table-structure-reading-v7", "table-structure-reading-v8", POLICY)
 
 
 # Set on a plan whose original this reading decoded under a profile it then
@@ -117,29 +124,32 @@ def session_reading(version):
 
 
 def role_headers():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (3, 4, 5, 6, 7, 8)
 
 
 def holder_names():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (4, 5, 6, 7, 8)
 
 
 def summary_descriptions():
-    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (5, 6, 7, 8)
 
 
 def split_suffixes():
-    return _ACTIVE.get() is True or _ACTIVE.get() == 7
+    return _ACTIVE.get() is True or _ACTIVE.get() in (7, 8)
 
 
 def own_counterparty():
-    """F80 reads only under the current version."""
+    return _ACTIVE.get() is True or _ACTIVE.get() == 8
+
+
+def whole_own_number():
+    """F81 reads only under the current version."""
     return _ACTIVE.get() is True
 
 
 def own_identity_headings():
-    """F78 reads only under the current version."""
-    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7)
+    return _ACTIVE.get() is True or _ACTIVE.get() in (6, 7, 8)
 
 
 SUMMARY_DESCRIPTION = "摘要描述"
@@ -199,7 +209,7 @@ def source_name():
 
 
 def active():
-    """False when off, True for current, or 2-5 on replay (including archive members)."""
+    """False when off, True for current, or 2-8 on replay (including archive members)."""
     return _ACTIVE.get()
 
 
@@ -260,6 +270,119 @@ def _name_value(value):
     return 0 < len(value) <= 40 and not any(char.isdigit() for char in value)
 
 
+# F81: the own number written after its label.
+_DASHES = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63]")
+_INVISIBLE = re.compile("[\u200b-\u200f\u2060\ufeff]")
+_LABEL_START = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:")
+                for kind, labels in (("account", _ACCOUNT_LABELS), ("query", _QUERY_LABELS))}
+# The next label of the same cell ends what a label states.
+_NEXT_LABEL = re.compile(r"[^\s,;|:]*[^\s,;|:\d]\s*:")
+_WRITTEN_DAY = r"(?:19|20)\d\d([-/.年])\d{1,2}[-/.月]\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
+_WRITTEN_TIME = re.compile(rf"(?<![0-9*\-])(?:19|20)\d{{6}}\s*[-~至到]\s*(?:19|20)\d{{6}}(?![0-9*\-])|(?<![0-9*\-]){_WRITTEN_DAY}(?![0-9*])|(?<![0-9*:])\d{{1,2}}:\d{{2}}(?::\d{{2}})?(?![0-9*:])")
+_CURRENCY_NAMES = ("CNY|RMB|CNH|USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|NZD|CHF|KRW|THB|MYR|MOP|TWD|RUB|INR|BRL|ZAR|AED|SAR|SEK|"
+                   "NOK|DKK|PLN|CZK|HUF|TRY|IDR|PHP|VND|MXN|ILS")
+_CURRENCY_SUFFIX = re.compile(rf"[\s\-/_]*(?:{_CURRENCY_NAMES})(?![0-9A-Za-z])", re.IGNORECASE)
+# Digits, letters and masks, in groups divided by spaces or hyphens.
+_NUMBER_RUN = re.compile(r"[0-9A-Za-z*]+(?:(?:\s*-\s*|\s+)[0-9*]+)*")
+_WRITTEN_NUMBER = re.compile(r"[0-9*]+(?:[ \-][0-9*]+)*")
+# A number after one of these words is another kind of number.
+_OTHER_NUMBER = re.compile(r"(?:对方|对手|对端|证件|身份证|电话|手机|联系|客户号|行号|流水|编号|单号|机构|网点|柜员|合同|凭证|序号|代码)"
+                           r"[^0-9*]*$")
+_SHORTEST_ACCOUNT, _SHORTEST_GROUPED, _LONGEST_ACCOUNT = 8, 10, 25
+
+
+def _digits(value):
+    return sum(char.isdigit() or char == "*" for char in value)
+
+
+def _one_number(run):
+    """A written run of digit groups as one account number, else None (several numbers, a part, no even groups)."""
+    if re.search(r"\d[xX]{3,}\d", run):
+        return None
+    if re.search(r"[A-Za-z]", run):
+        # A number with letters is one unbroken word, as before (SYN-0001).
+        return run if not re.search(r"\s", run) and _account_value(run) else None
+    chunks = [_digits(chunk) for chunk in re.split(r"\s*-\s*|\s+", run)]
+    spaced = [_digits(chunk) for chunk in re.split(r"(?<!-)\s+(?!-)", run)]
+    if not (_SHORTEST_ACCOUNT if len(chunks) == 1 else _SHORTEST_GROUPED) <= sum(chunks) <= _LONGEST_ACCOUNT:
+        return None
+    if len(chunks) == 1 and len(run) == 8 and _calendar(run + run):
+        return None  # a day written without separators
+    if len(spaced) > 1:
+        lines = [_digits(line) for line in re.split(r"\s*\n\s*", run)]
+        if (max(spaced) >= _SHORTEST_GROUPED                              # a whole number and more digits
+                or len(lines) > 1 and max(lines) >= _SHORTEST_GROUPED     # one number a line
+                or len(set(chunks)) > 1 and chunks[:len(chunks) // 2] == chunks[len(chunks) // 2:]
+                and sum(chunks) >= 2 * _SHORTEST_GROUPED):                # the same grouping twice
+            return None
+    elif sum(size >= _SHORTEST_GROUPED for size in chunks) > 1:
+        return None
+    return re.sub(r"\s*-\s*", "-", re.sub(r"\s+", " ", run))
+
+
+def _whole_number(written):
+    """(value, whole, before, after) of the own number ``written`` after its label, or None where it states none (F81).
+
+    The value keeps the source's groups and suffix. Where the number cannot be
+    read whole, or a second one is written, it is the text as written and
+    ``whole`` is False: nothing is registered from it. ``before`` and ``after``
+    are the words written beside it.
+    """
+    written = _INVISIBLE.sub("", _DASHES.sub("-", written))
+    if following := _NEXT_LABEL.search(_WRITTEN_TIME.sub(lambda found: "0" * len(found[0]), written)):
+        written = written[:following.start()]
+    written = written.strip()
+    said = _WRITTEN_TIME.sub("；", written)
+    if _digits(said) < 4:
+        return None
+    held = (re.sub(r"\s+", " ", written)[:64], False, "", "")
+    # Before the number only words without digits (a name, a currency).
+    start = re.search(r"[0-9*]", said).start()
+    lead = re.search(r"[0-9A-Za-z*\-]*$", said[:start])
+    run = _NUMBER_RUN.match(said, lead.start() + len(lead[0]) - len(lead[0].lstrip("-")))
+    if run is None or _OTHER_NUMBER.search(said[:start]):
+        return held
+    number, rest = run[0], said[run.end():]
+    if currency := re.fullmatch(rf"([0-9* \-]*[0-9*])({_CURRENCY_NAMES})", number, re.IGNORECASE):
+        number, rest = currency[1], currency[2] + rest
+    before, after = said[:start], rest
+    if lead[0] and (currency := re.match(rf"(?:{_CURRENCY_NAMES})-?(?=[0-9*])", number, re.IGNORECASE)):
+        number = number[currency.end():]
+    rest = rest[currency.end():] if (currency := _CURRENCY_SUFFIX.match(rest)) else rest
+    value = _one_number(number)
+    # Digits that no word divides from the number may be its rest or another number.
+    if value is None or re.match(r"[^\w；*]*[0-9*]", rest):
+        return held
+    for other in _WRITTEN_NUMBER.finditer(rest):
+        if 12 <= _digits(other[0]) and not _OTHER_NUMBER.search(rest[:other.start()]):
+            return held
+    return value, True, before, after
+
+
+def _stated_numbers(rows, text, kind):
+    """As ``_stated`` for account numbers, each read whole with its cell (F81)."""
+    found = []
+    for number, row in enumerate(rows, 1):
+        cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
+        for column, cell in enumerate(cells, 1):
+            places = [(column, cell[match.end():], match[1]) for match in _LABEL_START[kind].finditer(cell)
+                      if match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"]
+            label = cell.rstrip(":").strip()
+            if label in _BARE[kind]:
+                places = [(index, value, label) for index, value in enumerate(cells[column:], column + 1) if value][:1]
+            for index, written, label in places:
+                if read := _whole_number(written):
+                    found.append({"row": number, "column": index, "value": read[0], "label": label, "whole": read[1],
+                                  "before": read[2], "after": read[3]})
+    return found
+
+
+def beside_own_numbers(rows, text):
+    """[(row, words before, words after)] of each own or query number above the header read whole (F81)."""
+    return [(cell["row"], cell["before"], cell["after"]) for kind in ("account", "query")
+            for cell in _stated_numbers(rows, text, kind) if cell["whole"]] if whole_own_number() else []
+
+
 def _stated(rows, text, kind):
     """Each cell above the header that states a ``kind`` (account or name) by its label.
 
@@ -293,30 +416,37 @@ def own_account(rows, text):
     count only where no own account is labelled; the caller decides whether
     the table lets a query condition be the own one (F48).
     """
-    cells = _stated(rows, text, "account")
+    stated = _stated_numbers if whole_own_number() else _stated
+    cells = stated(rows, text, "account")
     query = not cells
     if query:
-        cells = _stated(rows, text, "query")
+        cells = stated(rows, text, "query")
     if not cells:
         return None
-    numbers = {re.sub(r"-", "", cell["value"]) for cell in cells}
+    if not all(cell.get("whole", True) for cell in cells):
+        return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    numbers = {_number_key(cell["value"]) for cell in cells}
     card = None
     if len(numbers) == 2 and not query and own_identity_headings():
         # v6 (H1): one plainly labelled account and one plainly labelled card,
         # both written in full, are the owner's account and its card.
         kinds = {}
         for cell in cells:
-            kinds.setdefault(_label_kind(cell["label"]), set()).add(re.sub(r"-", "", cell["value"]))
+            kinds.setdefault(_label_kind(cell["label"]), set()).add(_number_key(cell["value"]))
         if set(kinds) == {"account", "card"} and all(len(values) == 1 for values in kinds.values()) and not any(
                 "*" in value for values in kinds.values() for value in values):
             card = next(cell for cell in cells if _label_kind(cell["label"]) == "card")
             cells = [cell for cell in cells if _label_kind(cell["label"]) == "account"]
-            numbers = {re.sub(r"-", "", cells[0]["value"])}
+            numbers = {_number_key(cells[0]["value"])}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
     names = _stated(rows, text, "name")
     return {"status": "one", "account": cells[0], "query": query, "card": card,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+def _number_key(value):
+    return re.sub(r"[\s\-]", "", value)
 
 
 def _label_kind(label):

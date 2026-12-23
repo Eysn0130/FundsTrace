@@ -871,6 +871,16 @@ def _preamble_amount_currency():
     return _PREAMBLE_AMOUNT_CURRENCY[0]
 
 
+def _own_number_currency_row(rows):
+    """The first preamble row whose own account number carries a foreign currency (账号：6222…/USD), else None (F81)."""
+    for number, before, after in table_structure_reading.beside_own_numbers(rows, _text):
+        mention = _foreign_currency_alternatives()
+        if (re.match(rf"[\s\-/_(\[]*(?:(?:人民币|(?i:cny|rmb))[\s/、]+)?{mention}(?![\u4e00-\u9fff]|[A-Za-z])", after)
+                or re.search(rf"(?<![\u4e00-\u9fffA-Za-z]){mention}[\s\-/_)\]]*$", before)):
+            return number
+    return None
+
+
 def _preamble_foreign_currency(rows):
     """(foreign row, blank row): the first preamble rows that contradict a CNY currency cell.
 
@@ -903,7 +913,8 @@ def _preamble_foreign_currency(rows):
                 blank_row = blank_row or number
                 if level == "foreign":
                     return number, blank_row
-    return None, blank_row
+    own_number = _own_number_currency_row(rows)
+    return own_number, blank_row or own_number
 
 
 # ISO 4217 numeric codes of CNY and of the foreign currencies with letter codes above.
@@ -1266,7 +1277,7 @@ def _preamble_withholds_cny(rows):
             value = _label_reading(label, labels, number, column)
             if value is not None and not _permitted_currency_value(value):
                 return number
-    return None
+    return _own_number_currency_row(rows)
 
 
 _MONEY_TEXT = re.compile(r"^[+\-]?[¥$]?[+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
