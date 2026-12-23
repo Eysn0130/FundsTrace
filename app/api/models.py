@@ -27,8 +27,20 @@ class Case(ContractModel):
     created_at: str | None
 
 
+class CurrencyCount(ContractModel):
+    currency: str
+    count: int
+
+
+class CaseListItem(Case):
+    # Present only when asked for (with_counts).
+    flow_count: int | None = None
+    account_count: int | None = None
+    undecided_groups: list[CurrencyCount] | None = None
+
+
 class CaseList(ContractModel):
-    items: list[Case]
+    items: list[CaseListItem]
 
 
 class CaseCreate(ContractModel):
@@ -165,6 +177,12 @@ class CaseStats(ContractModel):
     amount_total: Amount | None
     currency: str | None
     amount_totals: list[ProjectedCurrencyAmount]
+    # Always sent; an omission would stay absent (exclude_unset), never read as none.
+    currency_counts: list[CurrencyCount] = Field(default_factory=list)
+    tmin: str | None = None
+    tmax: str | None = None
+    time_basis: Literal["utc", "unqualified", "mixed"] | None = None
+    undecided_groups: list[CurrencyCount] | None = None
     import_coverage: ImportCoverage | None = None
 
 
@@ -264,6 +282,9 @@ class FlowPage(ContractModel):
     analysis_revision: str | None = None
     case_id: Identifier
     items: list[Flow]
+    # The filtered range's transactions as currently decided; total counts listed rows.
+    cnt: int | None = None
+    amount_totals: list[ProjectedCurrencyAmount] | None = None
     total: int
     page: int
     page_size: int
