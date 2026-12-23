@@ -142,6 +142,9 @@ function Board({initial, resourceAddress, host}) {
   // The board as shown, in the history's form.
   const shown = useRef(history.current.last);
   const board = useRef(null), active = useRef(false);
+  // This board was dropped. Its requests still under way may finish, and may no longer touch the history's course:
+  // the board that opened in its place reads the file for itself.
+  const gone = useRef(false);
   const path = filePathOf(resourceAddress);
 
   // A newer file (the Agent drew on it, another window saved) replaces what is shown; it becomes an undo step.
@@ -150,7 +153,7 @@ function Board({initial, resourceAddress, host}) {
     try { next = JSON.parse(latest.text); } catch { return; }
     if (!next || typeof next !== 'object' || Array.isArray(next)) return;
     const read = fromCanvas(next), compact = compactOf(read.nodes, read.edges, next), h = history.current;
-    doc.current = next; base.current = latest.hash; h.file = compact; h.unsaved = false; h.restoring = false;
+    doc.current = next; base.current = latest.hash; h.file = compact; h.sent = null; h.unsaved = false; h.restoring = false;
     if (compact === h.last) return;
     step(h, compact);
     setNodes(read.nodes); setEdges(read.edges);
@@ -159,9 +162,20 @@ function Board({initial, resourceAddress, host}) {
     const text = pending.current, h = history.current;
     if (text === null || saving.current) return;
     pending.current = null; saving.current = true;
+    // What is written is a step of the history, also when it goes out ahead of its save delay behind an earlier write.
+    if (!gone.current && !h.restoring) { clearTimeout(timer.current); step(h, shown.current); h.unsaved = true; }
     const wanted = normal(text);
-    const done = () => { saving.current = false; h.file = wanted; if (pending.current === null) { h.unsaved = false; setState('已保存'); } else flush(); };
-    const elsewhere = latest => { saving.current = false; pending.current = null; adopt(latest); setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存'); };
+    const done = () => {
+      saving.current = false; h.file = wanted;
+      if (gone.current) { if (pending.current !== null) flush(); return; }
+      h.sent = null;
+      if (pending.current === null) { h.unsaved = false; setState('已保存'); } else flush();
+    };
+    const elsewhere = latest => {
+      saving.current = false; pending.current = null;
+      if (gone.current) return;
+      adopt(latest); setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存');
+    };
     // Never a blind write. Without the file's hash as base, read the file first: unreadable means not saved, and
     // content this board neither read nor wrote was put there by someone else.
     if (path && base.current === null) {
@@ -183,6 +197,7 @@ function Board({initial, resourceAddress, host}) {
       // An earlier board's parting write landed after this one read the file: still this board's own content, write over it.
       if (there !== null && there === h.sent) { h.sent = null; h.file = there; base.current = latest.hash; saving.current = false; if (pending.current === null) pending.current = text; return flush(); }
       saving.current = false; pending.current = null;
+      if (gone.current) return;
       if (latest) adopt(latest);
       setState('白板已在别处改动，已载入最新内容，刚才这一步没有保存');
       return;
@@ -197,7 +212,8 @@ function Board({initial, resourceAddress, host}) {
     const h = history.current, compact = compactOf(nodes, edges, doc.current);
     if (h.restoring) { h.restoring = false; h.last = compact; }
     shown.current = compact;
-    if (compact === h.last && !h.unsaved) return;
+    // Back at what the file holds (an edit taken back within its save delay): nothing waits any more.
+    if (compact === h.last && !h.unsaved) { if (pending.current !== null && !saving.current) { pending.current = null; setState('已保存'); } return; }
     pending.current = JSON.stringify(toCanvas(nodes, edges, doc.current), null, '\t') + '\n';
     clearTimeout(timer.current);
     setState('正在保存…');
@@ -208,7 +224,7 @@ function Board({initial, resourceAddress, host}) {
   // Closing the tab, switching files or upstream dropping the body right after a change still saves it, and the
   // history is left at what the board showed, marked as not yet in the file for the board that opens next.
   useEffect(() => () => {
-    clearTimeout(timer.current);
+    clearTimeout(timer.current); gone.current = true;
     const h = history.current;
     if (pending.current === null) return;
     step(h, shown.current); h.unsaved = true;
@@ -222,6 +238,9 @@ function Board({initial, resourceAddress, host}) {
     const check = async () => {
       if (stopped || saving.current || pending.current !== null) return;
       if (base.current !== null && (document.hidden || !board.current?.offsetParent)) return;
+      // A step that failed to reach the file is tried again; the write itself checks what the file holds by now.
+      const h = history.current;
+      if (h.unsaved && !h.restoring) { pending.current = JSON.stringify(JSON.parse(h.last), null, '\t') + '\n'; setState('正在保存…'); flush(); return; }
       const latest = await host.read(path, base.current);
       if (stopped || !latest || typeof latest.text !== 'string' || saving.current || pending.current !== null) return;
       if (base.current === null) { if (latest.text.trim()) adopt(latest); else base.current = latest.hash; }

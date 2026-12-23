@@ -28,13 +28,23 @@ import {makeBody} from ${JSON.stringify(path.join(canvas, 'src', 'index.jsx'))};
 const file = {text: window.__initial, n: 0};
 const hash = () => 'h' + file.n;
 window.__file = file;
+// Requests take time on their way in and out, when the check asks for it: a board can be dropped with one under way.
+const lag = window.__lag || {}, wait = ms => (ms ? new Promise(done => setTimeout(done, ms)) : null);
 const host = {
   async save(id, text, base) {
-    if (base !== hash()) return {saved: false, conflict: true};
+    await wait(lag.save);
+    if (base !== hash()) { await wait(lag.save); return {saved: false, conflict: true}; }
     file.text = text; file.n++; window.__afterSave?.();
-    return {saved: true, hash: hash()};
+    const written = hash();
+    await wait(lag.save);
+    return {saved: true, hash: written};
   },
-  async read(id, known) { return known === hash() ? {hash: hash()} : {hash: hash(), text: file.text}; },
+  async read(id, known) {
+    await wait(lag.read);
+    const now = hash(), text = file.text;
+    await wait(lag.read);
+    return known === now ? {hash: now} : {hash: now, text};
+  },
   openFile() {}, openLink() {},
 };
 window.__elsewhere = text => { file.text = text; file.n++; };
@@ -49,7 +59,8 @@ function App() {
   window.__real = () => {
     let seen = file.n;
     const reload = () => { seen = file.n; const read = whole(); window.__kept = read; setMounted(false); setTimeout(() => { setContent(read); setMounted(true); }, 20); };
-    setInterval(() => { if (file.n !== seen && !window.__left) reload(); }, 20);
+    let noticed = seen;
+    setInterval(() => { if (file.n !== noticed) { noticed = file.n; setTimeout(() => { if (file.n !== seen && !window.__left) reload(); }, lag.watch || 0); } else if (file.n !== seen && !window.__left && !lag.watch) reload(); }, 20);
     window.__kept = whole();
     window.__leave = () => { window.__left = true; setMounted(false); };
     window.__back = () => { window.__left = false; setContent(window.__kept); setMounted(true); };
@@ -68,11 +79,11 @@ const script = await readFile(path.join(work, 'page.js'), 'utf8');
 
 const card = (id, x, y) => ({ id, type: 'text', x, y, width: 200, height: 80, text: id });
 const browser = await chromium.launch(process.env.FT_CHROMIUM_BINARY ? { executablePath: process.env.FT_CHROMIUM_BINARY } : {});
-async function open(doc, afterSave) {
+async function open(doc, afterSave, lag) {
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.setContent('<div id="root"></div>');
-  await page.evaluate(([text, after]) => { window.__initial = text; if (after && after !== '__real') window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave]);
+  await page.evaluate(([text, after, lag]) => { window.__initial = text; window.__lag = lag; if (after && after !== '__real') window.__afterSave = () => window[after](); }, [JSON.stringify(doc), afterSave, lag || null]);
   await page.addScriptTag({ content: script });
   if (afterSave === '__real') await page.evaluate(() => window.__real());
   await page.locator('.react-flow__node').first().waitFor();
@@ -144,7 +155,10 @@ try {
     const kept = await board.saved();
     assert.deepEqual(kept.nodes.map(node => node.id).filter(id => id === '别处' || id === '同时'), ['别处', '同时'], label + ': the file keeps what was written elsewhere');
     assert.equal(await board.shown(), kept.nodes.length, label + ': and the board shows it');
-    if (afterSave !== '__real') assert.equal(kept.nodes.length, 6, label);
+    // Either the edit was refused and said so, or it was written on top of the other content: never dropped in silence.
+    const refused = /已在别处改动/.test(await page.locator('.ftc-state').innerText());
+    assert.equal(kept.nodes.length, refused ? 6 : 7, label);
+    if (afterSave !== '__real') assert.ok(refused, label);
     assert.deepEqual(board.errors, [], label);
     await page.close();
   }
@@ -185,6 +199,52 @@ try {
     const kept = await board.saved();
     assert.ok(kept.nodes.some(node => node.id === '离开时'), 'the file keeps what was written while the tab was away');
     assert.equal(await board.shown(), kept.nodes.length);
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  // ---- Requests under way while upstream drops and builds the body -------------------------------------------------
+  const slow = { save: 30, read: 30, watch: 60 }, elsewhere = (page, extra) => page.evaluate(([node]) => {
+    const doc = JSON.parse(window.__file.text); doc.nodes.push(node); window.__elsewhere(JSON.stringify(doc));
+  }, [extra]);
+  for (const gap of [510, 525, 540, 560]) {
+    // A second edit made while the first is being written is a step and stays in the file.
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real', slow);
+    const { page } = board, click = name => page.getByRole('button', { name, exact: true }).click();
+    await click('文字卡'); await page.waitForTimeout(gap); await click('分组');
+    await page.waitForTimeout(1500); await board.settled();
+    assert.deepEqual((await board.saved()).nodes.map(node => node.type), ['text', 'text', 'group'], `a second edit ${gap}ms after the first`);
+    await click('撤销'); await board.settled(); assert.equal((await board.saved()).nodes.length, 2, `and it can be undone, ${gap}ms`);
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  for (const before of [20, 40, 80]) {
+    // Written elsewhere just before this board's save goes out: that content stays, whichever board answers the refusal.
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real', slow);
+    const { page } = board;
+    await page.getByRole('button', { name: '文字卡', exact: true }).click();
+    await page.waitForTimeout(500 - before); await elsewhere(page, card('别处', 600, 600));
+    await page.waitForTimeout(1500); await board.settled(true);
+    assert.ok((await board.saved()).nodes.some(node => node.id === '别处'), `written elsewhere ${before}ms before the save`);
+    assert.deepEqual(board.errors, []);
+    await page.close();
+  }
+  {
+    // What a board wrote as it was dropped is its own only until the next write: the same content put there later
+    // by someone else is theirs.
+    const board = await open({ nodes: [card('甲', 0, 0)], edges: [] }, '__real', slow);
+    const { page } = board, click = name => page.getByRole('button', { name, exact: true }).click();
+    await page.waitForTimeout(500);  // the board has read its file: a parting write needs that as its base
+    await click('文字卡'); await page.waitForTimeout(150);
+    await page.evaluate(() => window.__leave());
+    await page.waitForFunction(() => JSON.parse(window.__file.text).nodes.length === 2, null, { timeout: 5000 });
+    const parting = await page.evaluate(() => window.__file.text);
+    await page.evaluate(() => window.__back()); await board.settled();
+    await click('文字卡'); await board.settled(); assert.equal((await board.saved()).nodes.length, 3);
+    await click('文字卡'); await page.waitForTimeout(300);
+    await page.evaluate(text => window.__elsewhere(text), parting);
+    await page.waitForTimeout(1500); await board.settled(true);
+    const refused = /已在别处改动/.test(await page.locator('.ftc-state').innerText()), held = (await board.saved()).nodes.length;
+    assert.ok(refused ? held === 2 : held === 3, `the other window's content is kept or built on, never written over unseen (refused ${refused}, ${held} cards)`);
     assert.deepEqual(board.errors, []);
     await page.close();
   }
