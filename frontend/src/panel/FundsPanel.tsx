@@ -197,7 +197,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
         <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
           {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
-        {stats?.undecided_group_count != null && <div><span>同笔待认定</span><strong>{count(stats.undecided_group_count)} 组</strong></div>}
+        {stats?.undecided_group_count != null && <div><span>待认定组数</span><strong>{count(stats.undecided_group_count)}</strong></div>}
         {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
         <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
       </section>
@@ -219,13 +219,12 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
             <thead><tr>
               <th scope="col">交易时间</th><th scope="col">付款户名</th><th scope="col">付款账号</th><th scope="col" className="flow-arrow" aria-label="流向" />
               <th scope="col">收款户名</th><th scope="col">收款账号</th>
-              <th scope="col" className="align-right money-heading">交易金额</th><th scope="col">币种</th>
               <th scope="col" className="align-right balance-heading">余额</th>
               <th scope="col" className="summary-heading">摘要</th>
               <th scope="col" className="extra-column">渠道</th><th scope="col" className="extra-column">流水号</th>
               <th scope="col" className="extra-column">付款行</th><th scope="col" className="extra-column">收款行</th>
               {ledgerNotes && <th scope="col">来源记账</th>}
-              <th scope="col"><span className="sr-only">操作</span></th>
+              <th scope="col" className="align-right money-heading">交易金额</th><th scope="col"><span className="sr-only">操作</span></th>
             </tr></thead>
             <tbody>{page?.items.map(row => <tr key={row.id} onClick={event => {
               if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
@@ -237,14 +236,13 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
               <td className="flow-arrow">{row.source_ledger?.direction === 'unknown' ? <span aria-label="方向未提供">—</span> : <span aria-label="付给">→</span>}</td>
               <td className="party-cell" title={row.payee_name}>{row.payee_name || '未标注户名'}</td>
               <td className="mono account-cell" title={row.payee_display_account || row.payee_account}>{row.payee_display_account || row.payee_account}</td>
-              <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span></td>
-              <td className="currency-cell">{row.currency || '未标注币种'}</td>
               <td className="align-right mono balance-cell">{row.balance == null ? '' : formatMoney(row.balance)}</td>
               <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
               <td className="extra-column">{row.channel}</td>
               <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
               <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
               {ledgerNotes && <td className="ledger-source" title={sourceLedgerText(row)}>{sourceLedgerText(row)}</td>}
+              <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
               <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
           </table>

@@ -7,10 +7,10 @@
   transition: var(--workbench-transition);
 }
 .funds-trace .more-menu-trigger img { width: 16px; height: 16px; filter: var(--icon-filter); }
-.funds-trace .more-menu-trigger:hover:not(:disabled) { background: var(--workbench-hover); }
+.funds-trace .more-menu-trigger:hover:not([aria-disabled="true"]) { background: var(--workbench-hover); }
 .funds-trace .more-menu-trigger[aria-expanded="true"] { border-color: var(--accent); background: var(--selection-surface); }
 .funds-trace .more-menu-trigger[aria-expanded="true"] img { filter: var(--icon-accent-filter); }
-.funds-trace .more-menu-trigger:disabled { opacity: .5; }
+.funds-trace .more-menu-trigger[aria-disabled="true"] { opacity: .5; cursor: default; }
 .funds-trace .more-menu-list {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: max-content; min-width: 200px; max-width: min(280px, calc(100vw - 16px)); padding: 5px;
   border: 1px solid var(--border); border-radius: var(--menu-radius); background: var(--surface-raised); color: var(--text-primary);

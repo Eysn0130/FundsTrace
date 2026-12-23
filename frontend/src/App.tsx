@@ -313,19 +313,18 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     window.history.replaceState(null, '', url);
   }, [selectedId, embedded]);
   useEffect(() => {
-    if (!cases.length) return;
+    // A count read before this change, case switch or rebinding may no longer hold: withdraw it, then read again.
+    setCaseCounts({});
+    if (!cases.length || !api.caseCounts) return;
     const controller = new AbortController();
     // Counting every case can be slow: the list is drawn first, then this fills in. An older service returns no counts.
-    void (async () => {
-      try {
-        const response = await fetch('/api/v1/cases?with_counts=true', { signal: controller.signal });
-        const items: unknown = response.ok ? (await response.json())?.items : null;
-        if (controller.signal.aborted || !Array.isArray(items)) return;
-        setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
-      } catch { /* The list stays as drawn. */ }
-    })();
+    api.caseCounts(controller.signal).then(result => {
+      const items: unknown = result?.items;
+      if (controller.signal.aborted || !Array.isArray(items)) return;
+      setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
+    }).catch(() => { /* The list stays as drawn, without counts. */ });
     return () => controller.abort();
-  }, [cases, dataRevision]);
+  }, [api, cases, dataRevision, selectedId, generation]);
   useEffect(() => {
     const controller = new AbortController(); let active = true;
     setCasesLoading(true);

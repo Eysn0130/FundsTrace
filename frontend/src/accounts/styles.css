@@ -152,18 +152,16 @@
 .account-workspace .aw-facts dd { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .account-workspace .aw-facts dd.mono { font-size: var(--font-size-meta); font-weight: 500; }
 .account-workspace .aw-transactions > p { margin-top: 8px; color: var(--muted); font-size: var(--font-size-meta); }
-.account-workspace .aw-peer-scroll { overflow-x: auto; scrollbar-width: thin; }
-.account-workspace .aw-money-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--font-size-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.account-workspace .aw-money-table :is(th,td) { height: 28px; padding: 0 0 0 var(--space-12); border-bottom: 1px solid var(--workbench-divider); text-align: right; font-weight: 400; }
-.account-workspace .aw-money-table :is(th,td):first-child { padding-left: 0; text-align: left; }
-.account-workspace .aw-money-table thead th { color: var(--muted); }
-.account-workspace .aw-money-table tbody th { color: var(--text-primary); }
+.account-workspace .aw-money-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--font-size-meta); font-variant-numeric: tabular-nums; }
+.account-workspace .aw-money-table :is(th,td) { height: 28px; padding: 3px 0 3px var(--space-12); border-bottom: 1px solid var(--workbench-divider); text-align: right; font-weight: 400; white-space: nowrap; }
+.account-workspace .aw-money-table :is(th,td):first-child { width: 1%; padding-left: 0; color: var(--muted); text-align: left; }
 .account-workspace .aw-money-table td.mono { color: var(--text-primary); }
 .account-workspace .aw-money-table td > span { display: block; }
 .account-workspace .aw-money-table small { color: var(--muted); }
-.account-workspace .aw-peer-table tbody th { max-width: 180px; padding-block: 4px; line-height: 18px; }
-.account-workspace .aw-peer-table tbody th > span { display: block; overflow: hidden; text-overflow: ellipsis; }
-.account-workspace .aw-peer-table tbody th > .mono { color: var(--muted); }
+.account-workspace .aw-peer-table th[scope="rowgroup"] { width: auto; max-width: 0; overflow: hidden; text-overflow: ellipsis; border-bottom: 0; color: var(--text-primary); }
+.account-workspace .aw-peer-table th[scope="rowgroup"] > .mono { margin-left: var(--space-8); color: var(--muted); }
+.account-workspace .aw-peer-table tbody tr:nth-child(2) > * { border-bottom: 0; }
+.account-workspace .aw-peer-table td:nth-child(2) { width: 1%; color: var(--muted); }
 .account-workspace .aw-counterparties { margin-top: 6px; color: var(--muted); font-size: var(--font-size-meta); overflow-wrap: anywhere; }
 .account-workspace .aw-counterparties summary { cursor: pointer; color: var(--accent-link); padding: 5px 0; }
 .account-workspace .modal { color: var(--text-primary); background: var(--surface-raised); border: 1px solid var(--border-strong); box-shadow: 0 20px 90px var(--shadow-color); }

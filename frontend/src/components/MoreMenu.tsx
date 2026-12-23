@@ -23,6 +23,7 @@ export function MoreMenu({ disabled = false, resetKey, children }: { disabled?: 
     document.addEventListener('pointerdown', closeOutside);
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [open]);
+  // The trigger stays focusable while busy (aria-disabled): a native disabled button would drop keyboard focus for good.
   // Return focus before the command runs, so a dialog it opens restores focus here.
   const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -34,9 +35,9 @@ export function MoreMenu({ disabled = false, resetKey, children }: { disabled?: 
     else if (event.key === 'Tab') setOpen(false);
   };
   return <div ref={root} className="more-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <button ref={trigger} type="button" className="more-menu-trigger" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded={!!open} aria-controls={open ? id : undefined} disabled={disabled}
-      onClick={() => setOpen(value => value ? false : 'first')}
-      onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(event.key === 'ArrowUp' ? 'last' : 'first'); } }}>
+    <button ref={trigger} type="button" className="more-menu-trigger" aria-label="更多" title="更多" aria-haspopup="menu" aria-expanded={!!open} aria-controls={open ? id : undefined} aria-disabled={disabled}
+      onClick={() => { if (!disabled) setOpen(value => value ? false : 'first'); }}
+      onKeyDown={event => { if (!disabled && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); setOpen(event.key === 'ArrowUp' ? 'last' : 'first'); } }}>
       <img src="/static/ui-icons/dots.svg" alt="" />
     </button>
     {open && <div ref={menu} id={id} role="menu" aria-label="更多" className="more-menu-list" onKeyDown={move}><MenuClose.Provider value={close}>{children}</MenuClose.Provider></div>}

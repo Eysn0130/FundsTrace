@@ -116,12 +116,11 @@ narrowAnalysis?.addEventListener('change', () => {
   if (configOpen === null && !$('#panel').contains(document.activeElement)) showAnalysisConfig(null);
 });
 
-// The header already shows the current source. Repeat it below the results
-// only when the finished run used a different snapshot.
+// The header shows the current source. The finished run says so only when the
+// case has changed since: its own snapshot is counted on another basis, so no
+// second count or amount is printed beside the header's.
 function syncResultScope() {
-  const source = lastRun?.sourceStats, line = stats => `${sourceSummary(stats)} · ${count(stats.accounts)} 个账户`;
-  $('#resultScope').hidden = !!source && !!currentStats && (lastRun.revision && currentStats.analysis_revision
-    ? lastRun.revision === currentStats.analysis_revision : line(source) === line(currentStats));
+  if (lastRun?.revision && currentStats?.analysis_revision && lastRun.revision !== currentStats.analysis_revision) $('#resultScope').textContent = '案件数据已更新 · 原结果为历史快照，请重新运行';
 }
 function disposeResultTables(root = null) {
   for (const [element, control] of resultScrolls) if (!root || root.contains(element)) { control?.destroy(); resultScrolls.delete(element); }
@@ -333,11 +332,11 @@ async function run() {
     const result = await api('/api/analysis/run', { case_id: context.caseId, params: frozenParams });
     if (!current()) return;
     validateAnalysisResult(result, algs, context);
-    lastResults = result; lastRun = { ...context, revision: result.analysis_revision, params: frozenParams, sourceStats: result.source_snapshot ? { ...result.source_snapshot } : null };
+    lastResults = result; lastRun = { ...context, revision: result.analysis_revision, params: frozenParams };
     render(result, algs); setAnalysisPhase('done');
     if (narrowAnalysis?.matches && !$('#panel').hidden) showAnalysisConfig(null);
     publishAnalysisFeedback(feedback, 'success', '分析已完成，可在全案分析页面查看本次结果。');
-    $('#resultScope').textContent = lastRun.sourceStats ? `本次结果 · 流水 ${sourceSummary(lastRun.sourceStats)} · ${count(lastRun.sourceStats.accounts)} 个账户` : '本次结果 · 全部导入流水';
+    $('#resultScope').textContent = ''; syncResultScope();
   } catch (error) {
     if (!current()) return;
     lastResults = lastRun = renderedResults = null; renderedAlgorithms = [];

@@ -54,7 +54,7 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
   background: var(--surface-input); color: var(--text-primary); border: 1px solid var(--border-strong);
   border-radius: var(--control-radius); font-size: var(--font-size-body); margin-top: var(--space-8);
 }
-.analysis-methods:not(:has(.analysis-method:not([hidden]), #outlierParams:not([hidden]))) { display: none; }
+.analysis-methods:not(:has(.analysis-method:not([hidden]))) { display: none; }
 .analysis-field { display: flex; align-items: center; gap: var(--space-8); margin-top: 6px; min-width: 0; }
 .analysis-field label { color: var(--muted); font-size: var(--font-size-body); flex: 1; min-width: 0; }
 .analysis-field :is(input,select) { width: 104px; min-width: 0; height: var(--workbench-control); border-radius: var(--control-radius); }

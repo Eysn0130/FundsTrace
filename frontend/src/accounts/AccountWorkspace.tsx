@@ -215,7 +215,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
       await actions.reconcile(operation.operationId, lifetime.signal);
       if (lifetime.signal.aborted) return;
       setLocalUnknown(current => current.filter(item => item.operationId !== operation.operationId));
-      feedback.task({ id: `account-operation:${operation.operationId}`, operation: 'account', status: 'success', title: '账户资料写入结果已核对', announce: false });
+      feedback.task({ id: `account-operation:${operation.operationId}`, operation: 'account', status: 'success', title: '账户资料写入结果已核对' });
       setReload(value => value + 1);
     } catch (reason) {
       if (lifetime.signal.aborted) return;
@@ -355,13 +355,18 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
         <section className="aw-main-section"><div><h3>主账号标识</h3>{profile.is_main && <span className="aw-main-badge active">{profile.main_source === 'auto' ? '自动' : '手动'}</span>}</div><div className="aw-main-buttons">{profile.main_source === 'auto' && <button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: true })}>改为手动</button>}<button className="aw-button" aria-busy={busy === 'main-set'} disabled={writeBlocked || (!profile.has_flows && !profile.is_main)} onClick={() => void mutate({ kind: 'main-set', account: profile.account, on: !profile.is_main })}>{profile.is_main ? '取消主账号' : '设为主账号'}</button></div></section>
         <section className="aw-transactions"><h3>本案交易</h3>
           <dl className="aw-facts"><div><dt>{profile.cnt == null ? '来源观察' : '交易笔数'}</dt><dd>{profile.cnt ?? profile.funds?.observation_count ?? '—'}</dd></div><div><dt>收入笔数</dt><dd>{profile.in_cnt ?? '—'}</dd></div><div><dt>支出笔数</dt><dd>{profile.out_cnt ?? '—'}</dd></div><div><dt>最早交易时间</dt><dd className="mono">{displayTime(profile.tmin)}</dd></div><div><dt>最晚交易时间</dt><dd className="mono">{displayTime(profile.tmax)}</dd></div></dl>
-          <table className="aw-money-table" aria-label="收支合计"><thead><tr><th scope="col">币种</th><th scope="col">收入合计</th><th scope="col">支出合计</th></tr></thead>
-            <tbody>{moneyRows(profile.in_totals, profile.out_totals, profile.in_cnt, profile.out_cnt).map(row => <tr key={row.currency}><th scope="row">{row.currency}</th><td className="mono">{row.income}</td><td className="mono">{row.expense}</td></tr>)}</tbody></table>
+          <table className="aw-money-table" aria-label="收支合计"><tbody>
+            <tr><th scope="row">收入合计</th><td className="mono">{moneyLines(profile.in_totals, profile.in_cnt)}</td></tr>
+            <tr><th scope="row">支出合计</th><td className="mono">{moneyLines(profile.out_totals, profile.out_cnt)}</td></tr>
+          </tbody></table>
           {profile.source_ledger?.count ? <p>另有来源记账 {profile.source_ledger.count} 条：资金影响未确定 {profile.source_ledger.unknown_effect_count} 条，零额 {profile.source_ledger.zero_count} 条，有据抵销 {profile.source_ledger.paired_count} 条。点击查看流水核对原值与来源方向。</p> : null}
         </section>
         {profile.top_counterparties.length > 0 && <section className="aw-transactions"><h3>主要交易对手</h3>
-          <div className="aw-peer-scroll"><table className="aw-money-table aw-peer-table"><thead><tr><th scope="col">对手</th><th scope="col">收入笔数</th><th scope="col">收入金额</th><th scope="col">支出笔数</th><th scope="col">支出金额</th></tr></thead>
-            <tbody>{profile.top_counterparties.map(item => <tr key={item.acct}><th scope="row"><span>{item.name || '未提供户名'}</span><span className="mono">{item.display_account || item.acct}</span></th><td>{item.in_cnt ?? '—'}</td><td className="mono">{moneyList(item.in_totals)}</td><td>{item.out_cnt ?? '—'}</td><td className="mono">{moneyList(item.out_totals)}</td></tr>)}</tbody></table></div>
+          <table className="aw-money-table aw-peer-table">{profile.top_counterparties.map(item => <tbody key={item.acct}>
+            <tr><th scope="rowgroup" colSpan={3}>{item.name || '未提供户名'}<span className="mono">{item.display_account || item.acct}</span></th></tr>
+            <tr><th scope="row">收入</th><td>{item.in_cnt == null ? '—' : `${item.in_cnt} 笔`}</td><td className="mono">{moneyList(item.in_totals)}</td></tr>
+            <tr><th scope="row">支出</th><td>{item.out_cnt == null ? '—' : `${item.out_cnt} 笔`}</td><td className="mono">{moneyList(item.out_totals)}</td></tr>
+          </tbody>)}</table>
         </section>}
       </>}</aside>
     </div>
@@ -376,13 +381,9 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
 }
 
 /** Lay the backend's per-currency totals side by side; nothing is added up here. */
-function moneyRows(income: CurrencyTotal[], expense: CurrencyTotal[], incomeCount: number | null, expenseCount: number | null) {
-  const amount = (totals: CurrencyTotal[], currency: string, count: number | null) => {
-    const total = totals.find(item => item.currency === currency);
-    return total ? total.amount == null ? '—' : formatMoney(total.amount) : count === 0 ? '0.00' : totals.length ? '' : '—';
-  };
-  const currencies = [...new Set([...income, ...expense].map(item => item.currency))];
-  return (currencies.length ? currencies : ['']).map(currency => ({ currency: currency || (currencies.length ? '未标注币种' : '—'), income: amount(income, currency, incomeCount), expense: amount(expense, currency, expenseCount) }));
+/** Each currency's own total as the service gave it: never added up, and unknown stays unknown. */
+function moneyLines(totals: CurrencyTotal[], count: number | null) {
+  return totals.length ? moneyList(totals) : count === 0 ? '0.00' : '—';
 }
 const moneyList = (totals: CurrencyTotal[]) => totals.map(total => <span key={total.currency}>{total.amount == null ? '—' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>);
 

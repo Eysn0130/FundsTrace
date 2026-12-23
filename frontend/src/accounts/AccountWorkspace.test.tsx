@@ -135,7 +135,7 @@ describe('AccountWorkspace', () => {
     expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(2);
     expect(within(details()).getByText('9,999,999,999,999,999.99')).toBeTruthy();
     expect(within(details()).getByText('0.01')).toBeTruthy();
-    expect(within(details()).getByRole('rowheader', { name: 'USD' })).toBeTruthy();
+    expect(within(within(details()).getByRole('row', { name: /^收入合计/ })).getByText('USD')).toBeTruthy();
     expect(within(details()).getByText('2026-01-01 10:00:00')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `选择账户 ${accountB}` })); await ready();
     await waitFor(() => expect(within(details()).getByText(accountB)).toBeTruthy());

@@ -497,11 +497,16 @@ test('missing selected algorithm output is an invalid response rather than an em
   assert.equal(h.element('results').textContent.includes('未发现资金闭环'), false); assert.notEqual(h.element('analysisError').textContent.trim(), '');
 });
 
-test('result scope remains bound to this response snapshot after a fresher stats read', async () => {
-  const h = harness(); await h.ready(); const value = result(); value.source_snapshot = { flows: 111, accounts: 222 }; await finishedRun(h, value);
-  h.network(() => ({ flows: 777, accounts: 888 })); await h.run('showStats()');
-  assert.match(h.element('resultScope').textContent, /111/); assert.match(h.element('resultScope').textContent, /222/);
-  assert.doesNotMatch(h.element('resultScope').textContent, /777|888/); assert.match(h.element('caseStats').textContent, /777/);
+test('a finished run prints no second count beside the header, and says so once the case has changed since', async () => {
+  const h = harness({ initialNetwork: path => path === '/api/cases' ? cases : { flows: 111, accounts: 222, analysis_revision: 'r1' } }); await h.ready();
+  const value = result(); value.analysis_revision = 'r1'; value.source_snapshot = { flows: null, accounts: 222, amount_totals: [{ currency: 'CNY', amount: null }], funds: { observation_count: 3 } };
+  await finishedRun(h, value);
+  assert.equal(h.element('resultScope').textContent, '');
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r1' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, ''); assert.match(h.element('caseStats').textContent, /777/);
+  h.network(() => ({ flows: 777, accounts: 888, analysis_revision: 'r2' })); await h.run('showStats()');
+  assert.equal(h.element('resultScope').textContent, '案件数据已更新 · 原结果为历史快照，请重新运行');
+  assert.doesNotMatch(h.element('resultScope').textContent, /\d|待定|来源观察/);
 });
 
 test('editing draft parameters marks pending changes without mutating the completed run', async () => {
@@ -924,18 +929,14 @@ test('cycle details span their seven-column result table', async () => {
   assert.equal(h.element('results').querySelector('.detail-row td')?.getAttribute('colspan'), '7');
 });
 
-test('analysis header and immutable result scope show one count and amount as currently determined, never a range', async () => {
+test('the analysis header shows one count and amount as currently determined, never a range', async () => {
   const funds = {status:'bounded',count:{lower:0,upper:2},totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]};
-  const settled = {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds};
-  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : settled}); await h.ready();
+  const h = harness({initialNetwork:path => path === '/api/cases' ? cases : {flows:1,accounts:2,amount_totals:[{currency:'CNY',amount:'100.00'}],funds}}); await h.ready();
   assert.equal(h.element('caseStats').textContent, '流水 1 笔 · ¥100.00 · 2 个账户');
-  const value = result(); value.source_snapshot = settled; await finishedRun(h,value);
-  assert.match(h.element('resultScope').textContent, /流水 1 笔 · ¥100\.00 · 2 个账户/);
   h.network(() => ({flows:2,accounts:2,amount_totals:[{currency:'CNY',amount:null},{currency:'',amount:'0.01'}],funds}));
   await h.run('showStats()');
   assert.match(h.element('caseStats').textContent, /^流水 2 笔 · CNY 金额待定 · /);
   assert.doesNotMatch(h.element('caseStats').textContent, /–|待核|¥0\.00|200\.00/);
-  assert.match(h.element('resultScope').textContent, /流水 1 笔 · ¥100\.00/);
   h.network(() => ({flows:2,accounts:2,funds})); await h.run('showStats()');
   assert.equal(h.element('caseStats').textContent, '流水 2 笔 · 2 个账户');
 });

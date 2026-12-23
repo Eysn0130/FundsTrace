@@ -464,6 +464,10 @@
   line-height: 1.4
 }
 
+:where(.funds-trace) .transactions:not([data-columns="all"]) .flow-table .extra-column {
+  display: none
+}
+
 :where(.funds-trace) .flow-table .party-cell {
   max-width: 220px;
   overflow: hidden;
