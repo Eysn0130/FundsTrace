@@ -58,7 +58,7 @@ CONTEXT = 8192
 # so its batch is the full context; a smaller batch rejects wide tables on
 # /v1/systemone.
 # Qwen also serves the foreground Harness. Its tool definitions alone can
-# exceed 8192. The separate review profile and gate retain their 8192 cap.
+# exceed 8192. The review profile and gate hold a review to 16384 of it (`official_review_wire.CONTEXT`).
 AGENT_CONTEXT = 32768
 # Who may use Qwen, highest first: the foreground conversation, the background 2+1, batch work.
 KINDS = ("chat", "batch")

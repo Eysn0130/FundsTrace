@@ -481,3 +481,33 @@ def test_clock_role_controls(client, make_case, columns, expected):
     result = _ask(tools, "query", sql="select source_time,time_precision from source_records")
     assert _lines(result) == [expected]
     case_database.release(cid)
+
+
+@pytest.mark.parametrize("register", [_tools, _canvas])
+def test_counterparty(books, register):
+    """The other side by direction, largest first within a currency and way, through both grants."""
+    tools = register(books[0])
+    _ask(tools, "schema")
+    # LATE is A paying B again: the outflows of A to B are three records in two currencies.
+    text = _ask(tools, "summary", sql="select flow_no from ledger_rows where own_account='SYN-A'",
+                by="currency,way,peer_account")
+    assert [[c for i, c in enumerate(line.split(" | ")[1:]) if i in (0, 1, 2, 3, 6)] for line in _lines(text)] == [
+        ["CNY", "入", "SYN-B", "1", "100.01"], ["CNY", "出", "SYN-B", "2", "200.02"],
+        ["USD", "入", "SYN-B", "1", "100.01"], ["USD", "出", "SYN-B", "2", "200.02"]]
+    text = _ask(tools, "query", sql="select distinct own_account,peer_account from ledger_rows order by 1")
+    assert text.splitlines()[1:3] == ["SYN-A | SYN-B", "SYN-B | SYN-A"]
+
+
+def test_largest_counterparty_first(client, make_case):
+    cid = make_case("Synthetic peers")
+    rows = [{"交易流水号": f"SYN-{n}", "交易时间": f"2026-01-0{n} 09:00:00", "本方账号": "SYN-A", "付款账号": "SYN-A",
+             "收款账号": to, "收款人名称": to + "名", "交易金额": amount, "交易币种": "CNY"}
+            for n, (to, amount) in enumerate([("SYN-1", "5.00"), ("SYN-2", "70.10"), ("SYN-1", "6.00"), ("SYN-3", "20.00")], 1)]
+    accepted(client, cid, [("a.csv", csv_rows(rows))], scope_bank=None)
+    tools = _canvas({"case_id": cid, "analysis_revision": analysis_snapshot.revision(cid)})
+    _ask(tools, "schema")
+    text = _ask(tools, "summary", sql="select flow_no from ledger_rows where way='出'", by="currency,way,peer_account,peer_name")
+    assert [line.split(" | ")[3:5] + [line.split(" | ")[8]] for line in _lines(text)] == [
+        ["SYN-2", "SYN-2名", "70.10"], ["SYN-3", "SYN-3名", "20.00"], ["SYN-1", "SYN-1名", "11.00"]]
+    assert "原件由循迹保管" in _ask(tools, "drill", handle=_lines(text)[0].split()[0])
+    case_database.release(cid)

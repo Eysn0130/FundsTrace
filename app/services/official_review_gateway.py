@@ -729,7 +729,7 @@ class _ReviewExchange:
         if window is None:
             if not self.thinking and not self.provider.decision:
                 return
-            window = models._CONTEXT
+            window = wire.CONTEXT
         stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         texts = [self.prompt]
         rounds = [done[:2] for done in self.rounds] + ([] if self.call is None else [(self.call, self.witness)])
@@ -754,12 +754,13 @@ class _ReviewExchange:
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
             "content": text, "add_special": False, "parse_special": False},
             sending=self._sending).get("tokens")
-        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
+        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > wire.CONTEXT:
             self._refuse(stage, "Review text exceeds the model's context")
+        budget = min(wire.CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE, wire.ANSWER_LIMIT)
         if self.thinking:
-            self.thinking_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
+            self.thinking_budget = budget
         elif self.provider.decision and self.provider.protocol == wire.CHAT:
-            self.answer_budget = models._CONTEXT - len(tokens) - _TEMPLATE_ALLOWANCE
+            self.answer_budget = budget
 
     def receipt(self, result):
         self.before_request()
@@ -1167,7 +1168,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
         # for the longer private stream.
-        limit = (models._CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
+        limit = (wire.CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
         if expected_port is not None and port != expected_port:
             raise models.ProviderError("model lease ended")

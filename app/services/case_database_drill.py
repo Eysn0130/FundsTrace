@@ -11,7 +11,8 @@ from .decisions import evidence, import_identity
 
 # Always keep currencies apart. SQL identifiers below come only from this list.
 GROUPS = ("currency", "currency,way", "currency,amount", "currency,way,amount",
-          "currency,own_account,way", "currency,own_account,way,amount")
+          "currency,own_account,way", "currency,own_account,way,amount",
+          "currency,way,peer_account", "currency,way,peer_account,peer_name")
 _FIELDS = frozenset({"trade_time", "trade_date", "time_part", "currency", *table_financial.MONEY_FIELDS,
                      *(field + "_unit" for field in table_financial.MONEY_FIELDS)})
 
@@ -68,6 +69,8 @@ def _read(snap, page, limit):
             from ledger_rows l semi join json_execute_serialized_sql(?) f on f.flow_no=l.flow_no
         ) """
         if page.group is None:
+            # Counterparties are listed largest first within a currency and way, so the first page answers "who most".
+            order = page.by.replace("peer_account", "total desc nulls last,observed desc nulls last,peer_account", 1)
             sql = selection + f""", ranked as (
                 select *, row_number() over (partition by {page.by},fact_key order by flow_no) rn
                 from chosen
@@ -84,7 +87,7 @@ def _read(snap, page, limit):
                     then sum(fact_amount) filter (where rn=1 and fact_key is not null) end total,
                 sum(n) supports,count(*) filter (where pending) pending,
                 count(*) filter (where fact_key is null) excluded
-            from ranked join supports using(flow_no) group by {page.by} order by {page.by}"""
+            from ranked join supports using(flow_no) group by {page.by} order by {order}"""
             params.extend([list(principal_ledger.UNKNOWN_CURRENCIES)] * 2)
         else:
             predicate = " and ".join(f"l.{key} is not distinct from ?" for key in page.by.split(","))
@@ -200,6 +203,8 @@ class Drill:
         if more and not listed:
             raise database.QueryError("wide", "行太宽，请缩小查询范围。")
         note = "按组内 fact_key 折计，组间不能累加。" if grouping else "每份支持一行，同 flow_no 勿重复计。"
+        if self.log and not grouping:
+            note += "原件由循迹保管，不在工作目录，用 D 编号回读原格。"
         note += f"从第{page.offset + 1}项列{listed}项。"
         if more:
             note += "未查完，下一页 " + self._save("P", replace(page, offset=page.offset + listed))

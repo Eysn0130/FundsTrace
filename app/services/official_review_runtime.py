@@ -40,7 +40,7 @@ RECEIPTS = {
 }
 PROFILE_FILES = {
     "package.json": "547727d08919678c2b42adec0e3d7a591d0243797a90b6085a636e9ca252c10a",
-    "cordis.patch.yml": "3d3beab18119293c1f69867bed5019a07d3eac59ea17e0b56449277da149d60b",
+    "cordis.patch.yml": "5b8c35bcf982b24f80ce01749eb996fe2865ee8f5fb7d4cf5fd9eb23a2662426",
 }
 # FundsTrace's own files beside the profile folder. They run inside the Windows
 # review container, outside the Harness packages: the way out to the gate and the

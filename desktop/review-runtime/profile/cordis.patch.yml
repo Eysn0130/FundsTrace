@@ -84,7 +84,7 @@
             models:
               - id: qwen35-9b
                 input: [text]
-                contextWindow: 8192
+                contextWindow: 16384
                 maxTokens: 256
                 reasoningEfforts: false
 

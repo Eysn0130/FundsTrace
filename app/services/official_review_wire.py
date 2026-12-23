@@ -21,9 +21,13 @@ DECISION_SECONDS = 1800
 # Kept for the final answer: with less than one more turn and this left, no further tool is offered.
 TURN_SECONDS = 240
 FINAL_SECONDS = 180
-# The most reasoning one turn may be granted. The review's text and answer keep the 8192 tokens they
-# have without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
-REASONING_LIMIT = 24576
+# The window a review works in: its text, every tool result and the answer. The profile declares the same number.
+CONTEXT = 16384
+# The most one answer may take of it. A longer window is for evidence, not for a longer answer.
+ANSWER_LIMIT = 7680
+# The most reasoning one turn may be granted. The review's text and answer keep the window they have
+# without reasoning; the reasoning comes on top, inside the 32768 the review server is started with.
+REASONING_LIMIT = 16384
 DIRECTION_REPEAT_PENALTY = 1.015
 CHAT = "openai-completions"
 RESPONSES = "openai-responses"

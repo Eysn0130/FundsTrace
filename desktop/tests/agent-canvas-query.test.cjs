@@ -76,7 +76,7 @@ async function setup(t) {
       };
     }
     mountQueries(ctx, channel, {
-      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{register(definition) {
+      createScope:(_ctx, agent) => ({dispose(){},ctx:{get(){},tools:{getAll:() => [],register(definition) {
         const owned = tools.get(agent) || new Map();
         tools.set(agent, owned);
         owned.set(definition.rawName, definition);

@@ -61,6 +61,8 @@ select c.source_id,c.record_no::varchar record_no,f.id::varchar flow_no,
     f.raw_self_account own_account,f.self_name own_name,f.self_source_card own_card,
     f.raw_payer_account payer_account,f.payer_name,f.payer_bank,
     f.raw_payee_account payee_account,f.payee_name,f.payee_bank,
+    case when f.self_account=f.payer_account then f.raw_payee_account when f.self_account=f.payee_account then f.raw_payer_account end peer_account,
+    case when f.self_account=f.payer_account then f.payee_name when f.self_account=f.payee_account then f.payer_name end peer_name,
     f.summary,f.channel,f.trade_no,f.trade_time_utc::varchar utc_time,
     case when em.status='conflict' then null when f.fact_event_id is not null then 'event:'||eg.member_no::varchar
          else 'flow:'||coalesce(f.fact_rep_id,f.id)::varchar end fact_key,
@@ -161,6 +163,7 @@ _SCHEMA = {
         own_account varchar, own_name varchar, own_card varchar,
         payer_account varchar, payer_name varchar, payer_bank varchar,
         payee_account varchar, payee_name varchar, payee_bank varchar,
+        peer_account varchar, peer_name varchar,
         summary varchar, channel varchar, trade_no varchar,
         utc_time timestamp, fact_key varchar, fact_amount decimal(18,2), fact_currency varchar,
         event_status varchar, event_reason varchar, primary key (source_id, record_no))""",
@@ -177,17 +180,18 @@ _SCHEMA = {
 
 # One sentence per column, shown by the schema tool (Chinese, the panel's language).
 DESCRIPTIONS = {
-    "ledger_rows": ("本案生效观察，每个 flow_no 一行。登记值，来源仅列首选项。同笔两侧可能都在", {
+    "ledger_rows": ("本案生效观察，每个 flow_no 一行、只有一个方向。登记值，来源仅列首选项。同笔两侧可能都在", {
         "source_id": "来源号", "record_no": "登记记录序号（不是物理行号）", "flow_no": "流水号",
         "file": "材料名", "sheet": "工作表或压缩包成员", "src_row": "原件物理行号",
         "time": "登记本地时间，缺时退到 UTC，精度见 source_records", "amount": "金额", "balance": "余额，未知为空", "currency": "币种",
         "way": "出、入，或空", "own_account": "本方账号（原件所写）", "own_name": "本方户名",
         "own_card": "本方卡号（原件所写）", "payer_account": "付款方账号（原件所写）", "payer_name": "付款方户名",
         "payer_bank": "付款方开户行", "payee_account": "收款方账号（原件所写）", "payee_name": "收款方户名",
-        "payee_bank": "收款方开户行", "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
+        "payee_bank": "收款方开户行", "peer_account": "对方账号，出取收款方、入取付款方", "peer_name": "对方户名，取法同上",
+        "summary": "摘要", "channel": "渠道", "trade_no": "交易流水号",
         "utc_time": "有时区依据的 UTC 时刻", "fact_key": "普通统计同键计一次，冲突排除项为空",
         "fact_amount": "普通统计金额，须按 fact_key 去重", "fact_currency": "普通统计币种",
-        "event_status": "事件判定，conflict 为冲突，普通统计排除", "event_reason": "判定原因码"}),
+        "event_status": "事件判定，多数为空，conflict 为冲突。剔除冲突写 fact_key IS NOT NULL", "event_reason": "判定原因码"}),
     "source_records": ("活动来源每个登记位置一行，主键 (source_id,record_no)。按 flow_no 找多份支持，勿联表累加金额", {
         "source_id": "来源号", "record_no": "登记序号", "flow_no": "关联观察，可空，未必生效",
         "file": "材料名", "sheet": "成员路径", "header_row": "已登记表头行，可空", "src_row": "物理行",

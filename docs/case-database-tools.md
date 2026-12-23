@@ -17,6 +17,8 @@
 - [查证历史](../desktop/harness/workbench/canvas-history.mjs)用 `readonlyView().evaluateState` 从会话原始事件识别查证来源，覆盖压缩前缀、重开和继承历史。跨会话引用按来源和截点递查，引用之后才发生的查证不改变此前快照。来源或截点无法核清时，按本机限制处理。含查证的会话在 `llm/stream` 拒绝其他模型，并通过 `sessionLogDeepSeek.registerExclusion` 排除会话日志贡献。没有查证记录的会话仍可正常选择模型。
 - 已记录工具结果与模型实收分开。下一次送模前复核原任务、案件创建时间、画布、分析修订和已回读的原件。失效则停止该次调查，保留其他排队消息。尚未交付的失效结果用官方 `tool/result` 替换当前上下文中的内容，原事件仍在本地。PTC 子读取成功后，即便外层运算失败，输出仍归原题。未交付即失效时，在下一步前释放该会话的 PTC 计算环境，避免后续运算复用旧变量。
 - 可用的 DSH Skills 注册表在本题收到 `case-database` 规程。后台[复审规程](../app/services/decisions/procedures.py)仍由复审按题装入。知识库查证沿独立的[本机入口](../desktop/harness/knowledge/home-bridge.mjs)及其开关。四工具不授予 Wiki、通用库或复审会话访问权。
+- 带画布授权的提问默认收起 DSH 自身的编排工具（定时任务、持续目标、子代理、工作流、插件管理等），名单写在画布插件里。收起只看工具名，不看提问措辞，文件、命令、Office、知识库和以后新装的工具照常可见。用户明确要用时，模型调用 `open_management_tools`，下一步恢复，只对本次提问有效。Agent 用程序方式调用工具（`run_code`）时不收起。
+- 同一次提问从首轮起即可申请推理票，后续各轮复用本题已算过的前文。提问之间、会话之间和案件之间不复用。
 - 升级时核对[运行包契约](../desktop/harness/runtime/README.md)、Web 的 RPC 结构、收件箱事件顺序、工具作用域、模型路由和回送。仓库根运行 `npm --prefix desktop test`，再用 `FT_HARNESS_STAGE=<本机锁定的运行树> FT_HARNESS_NODE=<对应 Node> .venv/bin/python scripts/test.py -q -s tests/test_canvas_query.py`。后者用[合成客户端](../desktop/harness/tests/canvas-query.mjs)和本机脚本化应答核查真实工具注册、连续查询和原件回送。[生命周期用例](../desktop/harness/tests/canvas-lifecycle.mjs)以锁定版会话命令、真实压缩与内存接收端核对切换、拒绝和回收，不调用外部模型或上传日志。未提供运行树时仅跳过需要 DSH 模块的用例。安装入口和本机真模型需另验。
 
 ## 查表和计数
@@ -25,7 +27,7 @@
 
 | 表 | 粒度与用途 |
 | --- | --- |
-| `ledger_rows` | 一条生效观察一个 `flow_no`，按 `effective_flows` 读。首选来源与复审核证一致，优先有留存会话的活动来源、入账记录，再按来源号和登记序号排列。金额、余额为精确小数，未知余额为空。号码保留原件写法。 |
+| `ledger_rows` | 一条生效观察一个 `flow_no`，按 `effective_flows` 读。首选来源与复审核证一致，优先有留存会话的活动来源、入账记录，再按来源号和登记序号排列。金额、余额为精确小数，未知余额为空。号码保留原件写法。`peer_account`、`peer_name` 是对方，出取收款方、入取付款方，方向未定时为空。 |
 | `source_records` | 活动来源的每个登记位置 `(source_id,record_no)` 一行。按 `flow_no` 查全部入账和重复支持。用 `sheet`、`header_row`、`src_row` 定位成员、表头区域和物理行。另查 `disposition` 为 `review` 或 `unresolved` 的待核记录，可能没有生效观察。 |
 | `pending_members` | 以 `(kind,group_key)` 查双边、同侧或事件待核组全体成员。组内成员未必能互相配对，`candidates_complete` 仅说明登记的候选范围。仍要查组外和未入账的竞争。 |
 | `pairs_known` | 已认定的同侧重复、两侧同笔、清算说明同笔，列明成员、保留号、依据和认定方。清算说明关系未记录认定方，写 `unrecorded`。不含待定关系。 |
@@ -49,7 +51,7 @@
    WHERE kind='mirror' ORDER BY trade_no
    ```
 
-2. 用 `case_db_summary` 固定完整选择和分组。仅接受从 `ledger_rows` 直接选 `flow_no` 的单表查询，可带 WHERE。省略关联、子查询、计算列、分组、排序和分页。分组始终包含币种，可按工具枚举细分方向、金额和本方账号。
+2. 用 `case_db_summary` 固定完整选择和分组。仅接受从 `ledger_rows` 直接选 `flow_no` 的单表查询，可带 WHERE。省略关联、子查询、计算列、分组、排序和分页。分组始终包含币种，可按工具枚举细分方向、金额、本方账号和对方。按对方分组时，同币种同方向内合计大的排在前面。
 
    ```json
    {
@@ -67,5 +69,6 @@
 
 - [语句检查](../app/services/case_database_check.py)使用 DuckDB 的 `json_serialize_sql`。只允许一条 SELECT、快照表及白名单内的语法和函数。运行的是检查通过的语法树。下钻只在这份选择外使用固定查询和绑定参数。
 - 独立内存库或数据目录 `case-query/` 下的临时库。装数前限制单线程、借用内存 256 MiB 至 2 GiB 并关闭 Python 替换扫描，装数后禁用外部访问、锁定配置。每条查询默认 20 秒。生效流水缺登记来源时建库失败。最多缓存两份快照，按修订重建，闲置清理阈值 10 分钟。
-- 注册工具的 SQL 最长 2000 字。复审每页至多 50 行、1500 字，画布每页至多 200 行、6000 字。表结构另限 4000 字。表格长格以 … 结尾，竖线转为 ¦，换行转为空格，空值为 ∅。原件工具单独返回 JSON，不将截短值充作原格。
+- 注册工具的 SQL 最长 2000 字。复审每页至多 50 行、1500 字，画布每页至多 200 行、6000 字。表结构另限 4000 字，画布因附查账说明限 5000 字。表格长格以 … 结尾，竖线转为 ¦，换行转为空格，空值为 ∅。原件工具单独返回 JSON，不将截短值充作原格。
 - 自由查询按指定 ORDER BY 输出，否则按整行排序。总行数只针对当前语句，超过 10 万行只报下限。按唯一键排序后用 LIMIT、OFFSET 续查，偏移按已列行数推进。错误可根据返回说明修正。筛选、截断、空结果和超时都不能排除竞争。
+- 画布的自由查询由[合计核对](../app/services/case_money_guard.py)先看语法树。本次流水含多种币种，而金额的 sum、avg、max、min 等既未按币种分组也未限定单一币种时拒绝执行。本案有同笔折计，而金额合计没有用到 `fact_key` 时也拒绝，并指向 `case_db_summary`。后台复审的自由查询不经此项。

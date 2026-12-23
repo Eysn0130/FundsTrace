@@ -16,6 +16,7 @@ CHAR_LIMIT = 1500
 SQL_LIMIT = 2000
 # The schema lists every column with one sentence each: longer than a query's result.
 SCHEMA_LIMIT = 4000
+CANVAS_SCHEMA_LIMIT = 5000
 
 _NO_ARGUMENTS = {"type": "object", "additionalProperties": False, "required": [], "properties": {}}
 _QUERY = {"type": "object", "additionalProperties": False, "required": ["sql"],
@@ -79,10 +80,20 @@ _DRILL = {"type": "object", "additionalProperties": False, "required": ["handle"
 
 _GUIDE = """
 用 case_db_summary 按组下钻，例如 sql 为 SELECT flow_no FROM ledger_rows WHERE way='出'，by 为 currency,way,amount。
+按对方看，by 用 currency,way,peer_account,peer_name，同币种同方向内金额大的在前。
 observations、observed 是观察数和金额，transactions、total 是本组普通折计笔数和金额，supports 是登记支持数，
 pending 是涉及待核组的观察数，excluded 是冲突排除数。核对组外同额、反向及未入账记录，不能以组内结果排除竞争。
 用 case_db_drill 的 handle 依次查 G 组、P 后页、D 已授权的原件金额及时间格。仅定位的行请用本题工具核对。
 查询与下钻均不授予终答引文，须按题回原件核证。"""
+
+
+# For the person's own questions on the canvas. The background review keeps its text to its own question.
+_CANVAS_GUIDE = """
+问一共多少、几笔、谁最多，用 case_db_summary，不同币种分开答，不相加。
+找一出一入同额，要两条不同流水相配：SELECT a.flow_no,b.flow_no,a.currency,a.amount,a.time,b.time,a.peer_name,b.peer_name
+FROM ledger_rows a JOIN ledger_rows b ON a.currency=b.currency AND a.amount=b.amount AND a.way='出' AND b.way='入'。
+原件由循迹保管，不在工作目录，不要用命令或读文件去找。file 是材料名，sheet 是其中的文件或工作表，src_row 是原件第几行。
+回答时写明金额、币种、对方，并给出原件的文件和行号。"""
 
 
 def for_question(scope, active):
@@ -151,7 +162,8 @@ def _bound(scope, active, permitted, *, canvas):
             raise evidence.Unavailable("stale")
         try:
             if name == SCHEMA_TOOL:
-                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE, SCHEMA_LIMIT)
+                text, cut = evidence.render(case_database.schema_text(snap) + _GUIDE + (_CANVAS_GUIDE if canvas else ""),
+                                            CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT)
                 result = evidence.Finding(text, {}, (), cut)
             elif name == QUERY_TOOL:
                 result = _query_result(snap, target, bound=True, canvas=canvas)
@@ -171,7 +183,7 @@ def _bound(scope, active, permitted, *, canvas):
         return result
 
     return {
-        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(run=lambda b, t: read(b, t, SCHEMA_TOOL)),
+        SCHEMA_TOOL: TOOLS[SCHEMA_TOOL]._replace(limit=CANVAS_SCHEMA_LIMIT if canvas else SCHEMA_LIMIT, run=lambda b, t: read(b, t, SCHEMA_TOOL)),
         QUERY_TOOL: evidence.Tool(limit, lambda b, t: read(b, t, QUERY_TOOL),
             "先查本案表结构，再用只读 SELECT 找线索。查错可改，截断须按唯一键补页。需下钻的统计用 case_db_summary。",
             _QUERY, texts=("sql",)),
