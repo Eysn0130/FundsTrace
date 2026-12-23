@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ColumnPurpose, ColumnPurposes, ImportSession } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
@@ -16,16 +16,24 @@ const session = { case_id: '1', import_id: 'SYN-SOURCE', filename: 'synthetic.cs
     documents: [{ member_path: 'table.csv', header_row: 1, columns, role: 'transaction' }],
     mapping_evidence: [{ member_path: 'table.csv', header_row: '1', field: 'trade_time', column: columns[0], column_index: '1', basis: 'header_alias' }] } } };
 
-function show(overrides: Partial<FundsCaseClientV1> = {}) {
+function show(overrides: Partial<FundsCaseClientV1> = {}, resume: unknown = session) {
   const client = { binding: { caseId: '1', scopeKey: 'purposes', generation: 0 }, stats: vi.fn(), flows: vi.fn(), preview: vi.fn(),
-    repreview: vi.fn(), commit: vi.fn(), job: vi.fn(async () => session), imports: vi.fn(), sources: vi.fn(), cleanup: vi.fn(),
+    repreview: vi.fn(), commit: vi.fn(), job: vi.fn(async () => resume), imports: vi.fn(), sources: vi.fn(), cleanup: vi.fn(),
     columnPurposes: vi.fn(async () => found), ...overrides } as unknown as FundsCaseClientV1;
   const scope = new AbortController();
   render(<ImportDialog target={{ caseId: '1', name: '合成' }} client={client} scopeSignal={scope.signal}
-    resume={session as unknown as ImportSession} onClose={vi.fn()} onImported={vi.fn()} />);
+    resume={resume as ImportSession} onClose={vi.fn()} onImported={vi.fn()} />);
   return { client, scope };
 }
 const row = (heading: string) => within(screen.getByLabelText('字段映射，可上下左右滚动')).getByText(heading).closest('tr')!;
+
+/** An entry picked with the pointer. */
+function pick(heading: string, value: string) {
+  const list = screen.getByRole('combobox', { name: new RegExp(heading) });
+  fireEvent.pointerDown(list);
+  fireEvent.change(list, { target: { value } });
+}
+const settled = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
 it('shows what each column outside the ledger holds and leaves the mapped ones alone', async () => {
   const { client } = show();
@@ -53,8 +61,16 @@ it('saves a choice in place, offers only fitting purposes and never previews or 
   expect(document.activeElement).toBe(opener);
   expect(chooseColumnPurpose).not.toHaveBeenCalled();
   fireEvent.click(opener);
-  fireEvent.change(screen.getByRole('combobox', { name: /的用途/ }), { target: { value: 'note' } });
+  // Arrow keys on a closed list only move the value; Enter saves it once.
+  const list = screen.getByRole('combobox', { name: /的用途/ });
+  fireEvent.keyDown(list, { key: 'ArrowDown' });
+  fireEvent.change(list, { target: { value: 'device' } });
+  fireEvent.keyDown(list, { key: 'ArrowDown' });
+  fireEvent.change(list, { target: { value: 'note' } });
+  expect(chooseColumnPurpose).not.toHaveBeenCalled();
+  fireEvent.keyDown(list, { key: 'Enter' });
   await waitFor(() => expect(row(columns[3]).textContent).toMatch(/说明.*已确认/));
+  expect(chooseColumnPurpose).toHaveBeenCalledTimes(1);
   expect(chooseColumnPurpose).toHaveBeenCalledWith('SYN-SOURCE',
     { member_path: 'table.csv', header_row: 1, column: 4, purpose: 'note' }, expect.any(AbortSignal));
   for (const call of [client.preview, client.repreview, client.commit]) expect(call).not.toHaveBeenCalled();
@@ -63,7 +79,7 @@ it('saves a choice in place, offers only fitting purposes and never previews or 
 it('keeps the shown purpose when saving fails', async () => {
   show({ chooseColumnPurpose: vi.fn(async () => { throw new Error('合成保存失败'); }) });
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`改选用途，${columns[1]}`) }));
-  fireEvent.change(screen.getByRole('combobox', { name: new RegExp(columns[1]) }), { target: { value: 'note' } });
+  pick(columns[1], 'note');
   expect((await screen.findByText('合成保存失败')).getAttribute('role')).toBe('alert');
   expect(row(columns[1]).textContent).toContain('IP地址');
 });
@@ -74,13 +90,53 @@ it('ignores an answer for another source and one that arrives after the case is 
   await waitFor(() => expect(answer).toBeTruthy());
   scope.abort();
   answer(found);
-  await Promise.resolve();
+  await settled();
   expect(screen.queryByText('IP地址')).toBeNull();
 });
 
 it('leaves the columns unmapped when the answer names another case', async () => {
   const { client } = show({ columnPurposes: vi.fn(async () => ({ ...found, case_id: '2' })) });
   await waitFor(() => expect(client.columnPurposes).toHaveBeenCalled());
-  await Promise.resolve();
+  await settled();
   expect(row(columns[1]).textContent).toContain('未映射');
+});
+
+it('sends a second choice after the first one instead of dropping it', async () => {
+  const answers: ((value: ColumnPurposes) => void)[] = [];
+  const chooseColumnPurpose = vi.fn(() => new Promise<ColumnPurposes>(resolve => { answers.push(resolve); }));
+  show({ chooseColumnPurpose });
+  for (const heading of [columns[3], columns[1]]) {
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`改选用途，${heading}`) }));
+    pick(heading, 'device');
+  }
+  await waitFor(() => expect(answers.length).toBe(1));
+  answers[0](found);
+  await waitFor(() => expect(answers.length).toBe(2));
+  expect((chooseColumnPurpose.mock.calls as unknown[][]).map(call => (call[1] as { column: number }).column)).toEqual([4, 2]);
+});
+
+it('drops a saved answer that returns after the case is revoked', async () => {
+  let answer!: (value: ColumnPurposes) => void;
+  const { scope } = show({ chooseColumnPurpose: vi.fn(() => new Promise<ColumnPurposes>(resolve => { answer = resolve; })) });
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(`改选用途，${columns[3]}`) }));
+  pick(columns[3], 'note');
+  await waitFor(() => expect(answer).toBeTruthy());
+  scope.abort();
+  answer({ ...found, columns: [column(4, { purpose: 'note', basis: 'user' })] });
+  await settled();
+  expect(screen.queryByText('说明')).toBeNull();
+});
+
+it('lists the columns of a later table under other headings', async () => {
+  const later = { ...column(2, { header_row: 9, heading: 'SYN-柜员', purpose: 'teller', basis: 'heading' }) } as ColumnPurpose;
+  const documents = [{ member_path: 'table.csv', header_row: 1, header_rows: [1, 9], columns, role: 'transaction' }];
+  show({ columnPurposes: vi.fn(async () => ({ ...found, columns: [...found.columns, later] })) },
+    { ...session, result: { ...session.result, table_summary: { ...session.result.table_summary, documents } } });
+  await screen.findByText('SYN-柜员');
+  expect(row('SYN-柜员').textContent).toMatch(/表头第 9 行第 2 列.*柜员号.*已识别/);
+});
+
+it('says so when the purposes cannot be read', async () => {
+  show({ columnPurposes: vi.fn(async () => { throw new Error('合成读取失败'); }) });
+  expect(await screen.findByText('未参与记账的列暂无法读取用途。')).toBeTruthy();
 });

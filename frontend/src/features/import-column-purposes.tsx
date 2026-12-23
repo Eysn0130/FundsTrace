@@ -17,8 +17,8 @@ export type ColumnPurposeSource = Readonly<{ client: FundsCaseClientV1; scopeSig
 /** Purposes of one registered table's columns outside the ledger. An answer for another source is never shown. */
 export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
   const { client, scopeSignal, sourceId, memberPath } = source ?? {};
-  const [state, setState] = useState<{ client?: FundsCaseClientV1; data?: ColumnPurposes; busy?: boolean; error?: string }>({});
-  const lifetime = useRef<AbortController | undefined>(undefined);
+  const [state, setState] = useState<{ client?: FundsCaseClientV1; data?: ColumnPurposes; loading?: boolean; error?: string }>({});
+  const lifetime = useRef<AbortController | undefined>(undefined), saving = useRef<Promise<void>>(Promise.resolve());
   const belongs = (data: ColumnPurposes) =>
     data.case_id === client?.binding.caseId && data.source_id === sourceId && data.member_path === memberPath;
   useEffect(() => {
@@ -27,29 +27,33 @@ export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
     const controller = new AbortController(), unlink = linkAbortSignal(scopeSignal, controller);
     lifetime.current = controller;
     const revoke = () => setState({});
+    setState({ client, loading: true });
     scopeSignal.addEventListener('abort', revoke, { once: true });
-    // Without an answer the columns simply stay unmapped; the import itself is complete.
     client.columnPurposes(sourceId, memberPath, controller.signal).then(data => {
-      if (!controller.signal.aborted && belongs(data)) setState({ client, data });
-    }).catch(() => {});
+      if (!controller.signal.aborted) setState(belongs(data) ? { client, data } : {});
+    }).catch(() => { if (!controller.signal.aborted) setState({ client, error: '未参与记账的列暂无法读取用途。' }); });
     return () => { scopeSignal.removeEventListener('abort', revoke); unlink(); controller.abort(); };
   }, [client, scopeSignal, sourceId, memberPath]);
   const data = state.data && state.client === client && belongs(state.data) && !scopeSignal?.aborted ? state.data : undefined;
-  async function choose(column: ColumnPurpose, purpose: PurposeName | null) {
+  // Choices made while one is being saved are sent after it, in order.
+  function choose(column: ColumnPurpose, purpose: PurposeName | null) {
     const controller = lifetime.current;
-    if (!client?.chooseColumnPurpose || !sourceId || !memberPath || !data || !controller || controller.signal.aborted || state.busy) return;
-    setState({ client, data, busy: true });
-    try {
-      const next = await client.chooseColumnPurpose(sourceId,
-        { member_path: memberPath, header_row: column.header_row, column: column.column, purpose }, controller.signal);
+    if (!client?.chooseColumnPurpose || !sourceId || !memberPath || !controller) return;
+    saving.current = saving.current.then(async () => {
       if (controller.signal.aborted) return;
-      if (!belongs(next)) throw new Error('返回的用途与当前来源不一致。');
-      setState({ client, data: next });
-    } catch (error) {
-      if (!controller.signal.aborted) setState({ client, data, error: error instanceof Error ? error.message : '用途未能保存。' });
-    }
+      try {
+        const next = await client.chooseColumnPurpose!(sourceId,
+          { member_path: memberPath, header_row: column.header_row, column: column.column, purpose }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!belongs(next)) throw new Error('返回的用途与当前来源不一致。');
+        setState({ client, data: next });
+      } catch (error) {
+        if (!controller.signal.aborted) setState(current => ({ ...current, error: error instanceof Error ? error.message : '用途未能保存。' }));
+      }
+    });
   }
-  return { columns: data?.columns ?? [], error: data && state.error,
+  const current = state.client === client && !scopeSignal?.aborted;
+  return { columns: data?.columns ?? [], loading: current && !!state.loading, error: current ? state.error : undefined,
     choose: data && client?.chooseColumnPurpose ? choose : undefined };
 }
 
@@ -57,10 +61,26 @@ export function useColumnPurposes(source: ColumnPurposeSource | undefined) {
 export function ColumnPurposeSelect({ column, label, onChoose, onClose }: {
   column: ColumnPurpose; label: string; onChoose(purpose: PurposeName | null): void; onClose(returnFocus: boolean): void;
 }) {
-  return <select autoFocus style={{ paddingBlock: 1 }} aria-label={label} value={column.basis === 'user' ? column.purpose! : ''}
-    onChange={event => { onChoose((event.target.value || null) as PurposeName | null); onClose(true); }}
-    onBlur={() => onClose(false)}
-    onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(true); } }}>
+  const initial = column.basis === 'user' ? column.purpose! : '';
+  const [value, setValue] = useState<string>(initial);
+  // A closed list changes with every arrow key: those wait for Enter or for
+  // leaving the field. An entry picked with the pointer is final at once.
+  const typing = useRef(true), closed = useRef(false);
+  const finish = (next: string, returnFocus: boolean) => {
+    if (closed.current) return;
+    closed.current = true;
+    if (next !== initial) onChoose((next || null) as PurposeName | null);
+    onClose(returnFocus);
+  };
+  return <select autoFocus style={{ paddingBlock: 1 }} aria-label={label} value={value}
+    onPointerDown={() => { typing.current = false; }}
+    onChange={event => { setValue(event.target.value); if (!typing.current) finish(event.target.value, true); }}
+    onBlur={() => finish(value, false)}
+    onKeyDown={event => {
+      typing.current = true;
+      if (event.key === 'Enter') { event.preventDefault(); finish(value, true); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(initial, true); }
+    }}>
     <option value="">按表头识别</option>
     {column.options.map(name => <option key={name} value={name}>{purposeNames[name]}</option>)}
   </select>;

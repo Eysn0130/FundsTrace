@@ -70,14 +70,21 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
     // a question or decision, never every page of a long statement.
     const relevant = new Set([...(item.columnQuestions ?? []), ...(item.columnDecisions ?? []).map(d => d.scope)]
       .filter(scope => scope.member_path === document.member_path).map(scope => scope.header_row));
+    // A later table under other headings holds columns of its own.
+    const others = document.member_path === purposeSource?.memberPath ? purposes.columns : [];
+    others.forEach(entry => relevant.add(entry.header_row));
     return [document, ...headers.filter(row => Number.isInteger(row) && row > 0 && row !== document.header_row && relevant.has(row))
       .map(row => {
         const labels = headings?.[String(row)];
-        return { ...document, header_row: row, columns: labels === 'same_as_first' ? document.columns : labels };
+        return { ...document, header_row: row, columns: labels === 'same_as_first' ? document.columns
+          : labels ?? others.filter(entry => entry.header_row === row).reduce<string[]>((found, entry) => {
+            found[entry.column - 1] = entry.heading;
+            return found;
+          }, []) };
       })];
   });
   const rows = regions.flatMap(document => Array.isArray(document.columns)
-    ? document.columns.flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
+    ? Array.from(document.columns as unknown[]).flatMap((column, index) => typeof column === 'string' ? [{ document, column, index: index + 1 }] : []) : []);
   if (!rows.length && !classified) {
     item.preview?.columns.forEach((column, index) => rows.push({ document: {}, column, index: index + 1 }));
   }
@@ -230,8 +237,8 @@ export function ImportColumnMappings({ item, documents, mappingRows, classified,
               <ImportIcon name={entries.length || purpose?.purpose ? 'import-circle-check' : 'import-circle'} />
               <span>{entries.some(row => row.basis === 'manual_override') ? '已确认' : entries.length ? '已识别'
                 : purpose ? purpose.basis === 'user' ? '已确认' : purpose.purpose ? '已识别' : purpose.conflict_row ? `第 ${purpose.conflict_row} 行不符` : '表头未说明'
-                  : '未映射'}</span>
-              {purpose && purposes.choose && <button type="button" className="ft-text-button" disabled={disabled}
+                  : purposes.loading ? '识别中' : '未映射'}</span>
+              {purpose && purposes.choose && <button type="button" className="ft-text-button" disabled={disabled || !!item.job?.withdrawn}
                 aria-label={`改选用途，${column}，${location}`} onClick={event => { chooser.current = event.currentTarget; setChoosing(purposeKey); }}>改选</button>}
               {canEditFile && manual && item.preview?.ready_evidence && <button type="button" className="ft-text-button"
                 aria-label={`撤销确认，${name}，${location}`} onClick={() => {

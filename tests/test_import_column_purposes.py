@@ -1,13 +1,17 @@
 """Purposes of the columns outside the ledger: read from the heading, checked against every cell, chosen by the user."""
+import datetime as dt
 import io
+import zipfile
 
 import openpyxl
 import pytest
 
 from app import db
 from app.services import import_column_purposes as purposes
+from test_archive_auxiliary_rows import source as auxiliary_archive
 from test_automatic_table_import import preview
 from test_folder_evidence import complete
+from test_table_structure_reading import LEDGER, ledger_rows, raw_lines
 
 HEADINGS = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "IP地址", "MAC地址", "设备号", "终端号", "柜员号",
             "交易网点", "打印日期", "自定义栏"]
@@ -147,6 +151,100 @@ def test_workbook_serial_dates_need_the_whole_column(client, make_case):
         assert columns["IP地址"]["purpose"] == "ip"
 
 
+def sheet_bytes(rows):
+    book = openpyxl.Workbook()
+    for row in rows:
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+FLAT = ["交易日期", "付款方账号", "收款方账号", "交易金额", "币种"]
+
+
+def flat(day, *rest):
+    return [f"2026-01-{day:02d}", "SYN-A", "SYN-B", f"{day}.00", "CNY", *rest]
+
+
+def where(body):
+    return {(column["header_row"], column["heading"]): (column["purpose"], column["conflict_row"]) for column in body["columns"]}
+
+
+def test_native_workbook_moments_and_formulas(client, make_case):
+    case = make_case()
+    source, member = imported(client, case, sheet_bytes([
+        [*FLAT, "登录时间", "登录时刻", "IP地址"],
+        flat(1, dt.datetime(2026, 1, 1, 9, 10, 11), dt.time(8, 1, 2), "10.0.0.1"),
+        flat(2, dt.datetime(2026, 1, 2, 9, 10, 11), dt.time(9, 1, 2), '=CONCATENATE("10.0.0.","2")')]), "synthetic.xlsx")
+    assert where(read(client, case, source, member)) == {
+        (1, "登录时间"): ("excel_date", None), (1, "登录时刻"): ("time", None), (1, "IP地址"): (None, 3)}
+
+
+def test_pages_of_one_table_are_one_and_another_heading_row_is_its_own(client, make_case):
+    case = make_case()
+    first, other = [*FLAT, "IP地址", "柜员号"], [*FLAT, "MAC地址", "交易网点"]
+    source, member = imported(client, case, csv_bytes([
+        flat(1, "10.0.0.1", "0001"), first, flat(2, "10.0.0.2", "0002"), first, flat(3, "bad", "0003"),
+        other, flat(4, "00-1A-2B-3C-4D-5E", "合成支行")], first))
+    assert where(read(client, case, source, member)) == {
+        (1, "IP地址"): (None, 6), (1, "柜员号"): ("teller", None),
+        (7, "MAC地址"): ("mac", None), (7, "交易网点"): ("branch_name", None)}
+
+
+def test_a_two_tier_region_after_a_flat_one_is_not_read_under_the_first_headings(client, make_case):
+    # The receipt records no labels for the later region (header rows only).
+    case = make_case()
+    up = ["入账", "收款方", "付款方", "账面余额", "本笔发生额", "交易", "结算", "终端信息", "网点信息"]
+    down = ["年月日", "账户标识", "账户标识", "元", "分", "年月日", "币种", "MAC地址", "网点名称"]
+    source, member = imported(client, case, sheet_bytes([
+        [*FLAT, None, None, "IP地址", "柜员号"], flat(1, None, None, "10.0.0.1", "0001"), [None] * 9, up, down,
+        ["2026-01-20", "SYN-B", "SYN-A", "100", "301", "2026-01-07", "CNY", "00-1A-2B-3C-4D-5E", "合成支行"]]), "synthetic.xlsx")
+    found = where(read(client, case, source, member))
+    assert (found[1, "IP地址"], found[1, "柜员号"]) == (("ip", None), ("teller", None))
+    assert (found[5, "MAC地址"], found[5, "网点名称"]) == (("mac", None), ("branch_name", None))
+
+
+def test_a_line_joined_back_by_the_import_is_checked_in_its_joined_columns(client, make_case):
+    case = make_case()
+    rows = [[*row, f"00{number}", f"10.0.0.{number}"] for number, row in enumerate(ledger_rows(), 1)]
+    rows[2][7] = "货款,首付"
+    source, member = imported(client, case, raw_lines([*LEDGER, "柜员号", "IP地址"], *rows))
+    assert db.q_raw("select count(*) n from flows where case_id=?", [case])[0]["n"] == 6
+    assert where(read(client, case, source, member)) == {(1, "柜员号"): ("teller", None), (1, "IP地址"): ("ip", None)}
+
+
+def test_a_line_of_another_width_is_no_evidence_against_a_column(client, make_case):
+    case = make_case()
+    rows = [list(row) for row in ROWS]
+    rows[1].insert(3, "SYN-extra")
+    source, member = imported(client, case, csv_bytes(rows))
+    assert db.q_raw("select reason_code from import_records where case_id=? and source_row=3", [case]) == [{"reason_code": "row_width"}]
+    assert by_heading(read(client, case, source, member))["IP地址"]["purpose"] == "ip"
+
+
+def test_members_of_one_archive_are_read_apart(client, make_case):
+    case = make_case()
+    bad = [list(row) for row in ROWS]
+    bad[0][6] = "bad"
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("a.csv", csv_bytes())
+        archive.writestr("b.csv", csv_bytes([[cell.replace("SYN-OWN-1", "SYN-OWN-2") for cell in row] for row in bad]))
+    source, _ = imported(client, case, stream.getvalue(), "synthetic.zip")
+    members = {row["member_path"]: by_heading(read(client, case, source, row["member_path"]))["IP地址"] for row in db.q_raw(
+        "select member_path from import_members where source_id=? order by member_path", [source])}
+    assert [(column["purpose"], column["conflict_row"]) for column in members.values()] == [("ip", None), (None, 2)]
+
+
+def test_auxiliary_members_without_listed_columns_answer_unavailable(client, make_case):
+    case = make_case()
+    source, _ = imported(client, case, auxiliary_archive(), "synthetic.zip")
+    members = [row["member_path"] for row in db.q_raw(
+        "select member_path from import_members where source_id=? and role='auxiliary'", [source])]
+    assert members and not any(read(client, case, source, member)["available"] for member in members)
+
+
 def test_a_missing_original_answers_unavailable(client, make_case):
     case = make_case()
     source, member = imported(client, case, csv_bytes())
@@ -161,17 +259,19 @@ def test_a_missing_original_answers_unavailable(client, make_case):
     ("设备序列号", "device"), ("IMEI", "device"), ("终端IP", "ip"), ("终端编号", "terminal"), ("交易柜员号", "teller"),
     ("网点代码", "branch_code"), ("交易网点名称", "branch_name"), ("交易发生地", "place"), ("打印日期", "date"),
     ("入账时间", "datetime"), ("对方身份证号", "document_number"), ("交易对手余额", "counter_balance"),
-    ("金额", None), ("合成标记", None), ("邮箱地址", "email"), ("联系地址", "address"),
+    ("交易柜员", "teller"), ("终端", "terminal"), ("设备", "device"),
+    ("记账日", "date"), ("开户行名称", "branch_name"), ("IP地址（登录）", "ip"), ("网点地址", "address"),
+    ("VIP", None), ("是否vip", None), ("zip", None), ("update", None), ("Login IP", "ip"), ("金额", None), ("合成标记", None), ("邮箱地址", "email"), ("联系地址", "address"),
 ])
 def test_heading_grammar(heading, first):
     assert next(iter(purposes.nominated(heading)), None) == first
 
 
 @pytest.mark.parametrize("name,good,bad", [
-    ("ip", ["1.2.3.4", "1.2.3.4:8080", "::1", "1.2.3.4;5.6.7.8"], ["1.2.3", "1.2.3.4 某地", "1.2.3.4:70000", "12345", ";"]),
-    ("mac", ["aa:bb:cc:dd:ee:ff", "AABBCCDDEEFF", "aabb.ccdd.eeff"], ["aa:bb-cc:dd:ee:ff", "aa:bb:cc:dd:ee", "gg:bb:cc:dd:ee:ff"]),
+    ("ip", ["1.2.3.4", "1.2.3.4:8080", "::1", "1.2.3.4;5.6.7.8", "010.001.002.003"], ["1.2.3", "1.2.3.4 某地", "1.2.3.4:70000", "12345", ";"]),
+    ("mac", ["aa:bb:cc:dd:ee:ff", "AABBCCDDEEFF", "aabb.ccdd.eeff", "aa bb cc dd ee ff"], ["aa:bb-cc:dd:ee:ff", "aa:bb:cc:dd:ee", "gg:bb:cc:dd:ee:ff"]),
     ("date", ["2046-04-05", "2046年4月5日", "20460405", "13/04/2046"], ["2046-13-40", "20461399", "13/13/2046", "45321"]),
-    ("datetime", ["2046-04-05 08:01", "2046-04-05T08:01:02.123Z", "20460405080102"], ["2046-04-05", "2046-04-05 25:00:00"]),
+    ("datetime", ["2046-04-05 08:01", "2046-04-05T08:01:02.123Z", "20460405080102", "204604050801", "2046-04-05-08.01.02.123456", "2046/4/5 8:1:2"], ["2046-04-05", "2046-04-05 25:00:00"]),
     ("time", ["08:01:02", "080102", "8时1分"], ["250102", "45321"]),
     ("phone", ["138 0000 0000", "010-00000000"], ["无号码"]),
 ])
