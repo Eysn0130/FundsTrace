@@ -11,6 +11,9 @@ What is proved
     between them. ``ONLY`` means: so in every arrangement with the fewest gaps. ``SEVERAL``: arrangements with
     the fewest gaps differ, and none is picked. ``NONE``: nothing joins the row to an earlier one.
 
+    Rows given that cannot be read (no balance, no amount, no time, balances that disagree) took place all the
+    same: no row they may stand before is ``ONLY``. A row without a time may stand anywhere.
+
 What is never proved
     ``ONLY`` speaks of the rows given, not of the original: it never proves that no row was left out, and where
     one was, ``prior`` may name the wrong row. Missing
@@ -28,8 +31,8 @@ Rows of several files
     rows that follow them, are ``SEVERAL``, with ``same_as`` naming the row a surplus print repeats, and no
     interval with one in it or beside it is closed. That covers copies of the same written time, copies whose
     clock is off by up to a day and that leave a gap or stand at an end of the ledger, and a round (out and back)
-    printed again within ten minutes. A round printed again later leaves no gap, looks like a second round and
-    is not told from one.
+    printed again within ten minutes. Two kinds leave nothing to see and are not found: a round printed again
+    later, which looks like a second round, and a copy that happens to fill the place of a lost row.
 
 Input, one ``Row`` per posting
     ``key``      any hashable, returned as given.
@@ -45,7 +48,7 @@ Input, one ``Row`` per posting
                  debt from a ledger whose flags are inverted: ``closings`` counts how well each reading closes,
                  the caller decides from the account's kind.
                  Read the wrong way round, such a ledger falls apart; the few rows that close by accident are
-                 answered ``SEVERAL``, "direction".
+                 answered ``SEVERAL``, "direction", where the rows beside them show it.
     ``folds``    {key of a copy: key of the row it repeats}, as decided elsewhere (two exports of one ledger).
                  The copy is answered ``COPY`` and takes no part; the row it repeats must be given.
     ``unsettled``  keys whose repetition is undecided: they take part, and no interval holding one is closed.
@@ -68,7 +71,8 @@ Input, one ``Row`` per posting
         "missing". A kind is a lead for whoever settles the gap, not a proof.
     ``series``   the stretches grouped into balance series, joining only where one continuation is possible.
         In a ledger not known to be shared this is a reading, not a proof.
-    ``order(a, b)``   "before", "after", "either", or None when a row has no place.
+    ``order(a, b)``   "before", "after", "either", or None when a row has no place (it was left out as
+        a copy or a surplus print, or could not be placed or read).
     ``span(start, end)``  whether the interval is closed, from the nearest row before it to the nearest after it.
         Rows whose written times overlap are taken together, so ``keys`` may reach past the interval and
         ``lowest`` be lower than the interval's own, never higher.
@@ -174,6 +178,7 @@ class _Moment:
     settled: bool = True         # directions are the same in every reading that closes, and not all reversed
     shifting: bool = False       # an arrangement as good puts the neighbouring gap inside the moment
     copied: bool = False         # its rows may be rows printed shortly before, once more
+    spare: bool = False          # it holds more prints of a row than the balances leave room for
     crossed: bool = False        # a row given but not readable may lie between it and the row before
     adrift: bool = False         # ends where it began with nothing on one side to say where that is
     unheld: bool = False         # nothing before it says where it began, and it passes a balance twice
@@ -421,7 +426,8 @@ class Ledger:
         a, b = (moment.classes[place[1]] for place in (first, second))
         if a.end < b.start or b.end < a.start:
             return "before" if a.end < b.start else "after"
-        if moment.state != "joined" or moment.shifting or not moment.counted or moment.entry is None or a is b:
+        if (moment.state != "joined" or moment.entry is None or a is b or not moment.counted
+                or moment.shifting or moment.copied or moment.spare or moment.crossed or moment.adrift):
             return "either"
         index = {step[3]: number for number, step in enumerate(moment.chosen)}
         if len(index) < len(moment.chosen) or not moment.settled or len(a.keys) > 1 or len(b.keys) > 1:
@@ -439,6 +445,8 @@ class Ledger:
 
     def span(self, start, end):
         """Whether the ledger is closed over [start, end], with a row on each side that joins it."""
+        if start > end:
+            raise ValueError("the interval ends before it starts")
         first, last = bisect_left(self._ends, start), bisect_right(self._starts, end)
         return self._span(first, last, start, end)
 
@@ -491,9 +499,7 @@ class Ledger:
                 continue
             if moment.adrift:
                 reasons.append("loose_edge")
-            taken = Counter(step[3] for step in moment.chosen)
-            if not moment.counted or moment.copied or any(
-                    len(item.keys) > taken[place] for place, item in enumerate(moment.classes)):
+            if not moment.counted or moment.copied or moment.spare:
                 reasons.append("repeat_or_real")
             if not moment.settled:
                 reasons.append("direction")
@@ -560,6 +566,7 @@ def rebuild(rows, *, liability=False, shared=False, folds=None, unsettled=()):
             ledger.proofs.update((key, Proof(NONE, "no_balance")) for key in item.keys)
         return ledger
     _join(ledger, ordered)
+    _cross(ledger)
     _shift(ledger)
     _suspect(ledger)
     _doubt_turned(ledger)
@@ -642,6 +649,11 @@ def _shift(ledger):
             for item in moment.classes)
 
     waiting.extend(number for number, moment in enumerate(moments) if moment.shifting)
+    for number, moment in enumerate(moments):
+        if moment.crossed:              # what the row between them did to the balance is not known
+            for near, end in ((number - 1, 1), (number, 0)):
+                if near >= 0 and moments[near].state == "joined" and loose(moments[near], end):
+                    mark(near)
     for number in range(1, len(moments)):
         left, right = moments[number - 1], moments[number]
         if right.linked and left.state == right.state == "joined":
@@ -664,51 +676,70 @@ def _shift(ledger):
 
 def _suspect(ledger):
     """Mark rows that may be rows printed shortly before, once more (a second export under another clock), or as
-    well the like amount again. Take every print of a step but its first. Those that can be left out with no
-    gap more than before form rounds: back to where they began, by themselves or across gaps they leave or the ends of the ledger."""
-    moments = ledger._moments
-    for reach, gapped in ((ECHO_REACH, False), (REPRINT_REACH, True)):
-        seen, edges, latest = {}, [], None
-        for number, moment in enumerate(moments):
-            found, before = [], moments[number - 1] if number else None
-            if gapped and before and not (moment.linked and before.state == "joined"):
-                found += [(balance, (number,), None) for balance in _ends(before, 1)]
-                found += [((number,), balance, None) for balance in _ends(moment, 0)]
-            if gapped and not before:
-                found += [((number,), balance, None) for balance in _ends(moment, 0)]
-                found.append((None, (number,), None))
-            for item in moment.classes:
-                for step in item.steps:
-                    if step[2]:
-                        if len(item.keys) > 1 or step in seen and item.start - seen[step] <= reach:
-                            found.append((*step[:2], number))
-                        seen[step] = max(seen.get(step, item.end), item.end)
-            if gapped and number == len(moments) - 1:
-                found += [(balance, (number + 1,), None) for balance in _ends(moment, 1)]
-                found.append(((number + 1,), None, None))
-            if found:
-                if latest is not None and moment.start - latest > reach:
-                    _mark_rounds(moments, edges, gapped)
-                    edges = []
-                edges += found
-                latest = moment.end
-        _mark_rounds(moments, edges, gapped)
+    well the like amount again. Take every print of a step but its first. Those that can be left out with no gap
+    more than before form rounds: back to where they began, by themselves (within ECHO_REACH), or (within
+    REPRINT_REACH) up to or from a gap or an end of the ledger."""
+    moments, seen, brief, long, over = ledger._moments, {}, [], [], []
+    for number, moment in enumerate(moments):
+        before = moments[number - 1] if number else None
+        if not (before and moment.linked and before.state == "joined"):
+            if before:
+                over += _broken(moment.start, ("end", number), before, 1)
+            over += _broken(moment.start, ("begin", number), moment, 0)
+        for item in moment.classes:
+            for step in item.steps:
+                if step[2]:
+                    since = item.start - seen[step] if step in seen else None
+                    if len(item.keys) > 1 or since is not None and since <= REPRINT_REACH:
+                        long.append((item.start, *step[:2], number))
+                        if len(item.keys) > 1 or since <= ECHO_REACH:
+                            brief.append(long[-1])
+                    seen[step] = max(seen.get(step, item.end), item.end)
+    if moments:
+        over += _broken(moments[-1].end, ("end", len(moments)), moments[-1], 1)
+    # A round spans no more than its reach, so two neighbouring windows of that length hold it.
+    windows, begun = defaultdict(list), moments[0].start if moments else None
+    for edge in brief:
+        place = (edge[0] - begun) // ECHO_REACH
+        windows[place].append(edge)
+        windows[place + 1].append(edge)
+    for edges in windows.values():
+        _mark_rounds(moments, edges, None)
+    # The gaps, taken together while they lie within the reach of the first, and what stands about them.
+    long.sort(key=lambda edge: edge[0])
+    over.sort(key=lambda edge: edge[0])
+    times, first = [edge[0] for edge in long], 0
+    while first < len(over):
+        after = first
+        while after < len(over) and over[after][0] - over[first][0] <= REPRINT_REACH:
+            after += 1
+        near = long[bisect_left(times, over[first][0] - REPRINT_REACH):bisect_right(times, over[after - 1][0] + REPRINT_REACH)]
+        _mark_rounds(moments, near, over[first:after])
+        first = after
     # A print left out within one moment may as well be the one that stands, and its like nearby the one too many.
-    standing, spare = defaultdict(list), set()
+    standing, spare = defaultdict(list), defaultdict(list)
     for number, moment in enumerate(moments):
         taken = Counter(step[3] for step in moment.chosen)
         for place, item in enumerate(moment.classes):
             standing[item.steps].append(number)
             if moment.state == "joined" and len(item.keys) > taken[place]:
-                spare.add((item.steps, number))
-    for steps, number in spare:
-        among, place = standing[steps], bisect_left(standing[steps], number)
-        for way in (1, -1):
-            for other in among[place + 1:] if way > 0 else among[:place][::-1]:
-                early, late = sorted((moments[number], moments[other]), key=lambda moment: moment.start)
-                if late.start - early.end > REPRINT_REACH:
-                    break
-                moments[other].copied = moments[number].copied = True
+                moment.spare = True
+                spare[item.steps].append(number)
+    for steps, numbers in spare.items():
+        for number in standing[steps]:
+            place = bisect_left(numbers, number)
+            for other in (*numbers[max(place - 1, 0):place], *numbers[place:place + 2]):
+                early, late = moments[min(number, other)], moments[max(number, other)]
+                if number != other and late.start - early.end <= REPRINT_REACH:
+                    early.copied = late.copied = True
+
+
+def _broken(time, name, moment, end):
+    """The ways (time, from, to) into a break after ``moment`` (1) or out of one before it (0). On the far side of
+    a break any balance may be: None."""
+    if end:
+        return [(time, balance, name) for balance in _ends(moment, 1)] + [(time, name, None)]
+    return [(time, None, name)] + [(time, name, balance) for balance in _ends(moment, 0)]
 
 
 def _ends(moment, end):
@@ -719,16 +750,17 @@ def _ends(moment, end):
     return {step[end] for item in moment.classes for step in item.steps}
 
 
-def _mark_rounds(moments, edges, gapped):
-    """Mark the moments of the edges (from, to, moment) on a closed way; with ``gapped``, of ways over a gap."""
-    if not any(edge[2] is not None for edge in edges) or gapped and all(edge[2] is not None for edge in edges):
+def _mark_rounds(moments, prints, over):
+    """Mark the moments of the ``prints`` (time, from, to, moment) that lie on a closed way; given the gaps
+    ``over`` (time, from, to), on one that leads over a gap."""
+    if not prints:
         return
+    balances = {balance for edge in prints for balance in edge[1:3]}
+    gaps = [(one, other) for _, one, other in over or () if one is not None and other is not None]
+    for _, one, other in over or ():
+        gaps += [(balance, other) if one is None else (one, balance) for balance in balances if None in (one, other)]
     onward, back = defaultdict(set), defaultdict(set)
-    balances = {balance for one, other, number in edges if number is not None for balance in (one, other)}
-    ends = [edge for edge in edges if None in edge[:2]]      # before the first row and after the last any balance may be
-    edges = [edge for edge in edges if None not in edge[:2]] + [
-        (balance, other, None) if one is None else (one, balance, None) for one, other, _ in ends for balance in balances]
-    for one, other, _ in edges:
+    for one, other in (*gaps, *(edge[1:3] for edge in prints)):
         onward[one].add(other)
         back[other].add(one)
 
@@ -756,38 +788,64 @@ def _mark_rounds(moments, edges, gapped):
     for node in reversed(order):
         if node not in visited:
             part.update(dict.fromkeys(visit(back, node, visited), node))
-    over = {part[one] for one, other, number in edges if number is None and part[one] == part[other]}
-    for one, other, number in edges:
-        if number is not None and part[one] == part[other] and (not gapped or part[one] in over):
+    held = {part[one] for one, other in gaps if part[one] == part[other]}
+    for _, one, other, number in prints:
+        if part[one] == part[other] and (over is None or part[one] in held):
             moments[number].copied = True
 
 
-def _loosen(ledger):
-    """Mark what rows that could not be read, and the ends of the ledger, leave open."""
-    moments, starts, ends = ledger._moments, ledger._starts, ledger._ends
+def _cross(ledger):
+    """Mark the joins a row that was given but could not be read may lie in: it may stand before any row that
+    ends later than it starts, and after any that starts earlier than it ends. Without a time it may stand
+    anywhere."""
+    moments = ledger._moments
     crossing = [0] * (len(moments) + 2)
-    for start, end in ledger._unread:       # it may stand before any row that ends later, after any that starts earlier
-        first, last = bisect_left(ends, start), bisect_right(starts, end)
+    for start, end in ledger._unread:
+        first, last = bisect_left(ledger._ends, start), bisect_right(ledger._starts, end)
         crossing[first] += 1
         crossing[max(first, last) + 1] -= 1
     across = 0
     for number, moment in enumerate(moments):
         across += crossing[number]
-        moment.crossed = across > 0 or ledger._undated and any(len(item.steps) > 1 for item in moment.classes)
-    def turns(moment):
-        steps = [step for step in moment.chosen if step[0] != step[1]]
-        return len(steps) > 1 and any(step[0] in _reach(steps, step[1]) for step in steps)
+        moment.crossed = across > 0 or ledger._undated
 
-    # Where nothing holds a round (out and back) it may begin at any balance it passes, and so may the round beside
-    # it at those of them it passes too.
+
+def _loosen(ledger):
+    """Mark the rounds (out and back) nothing holds: at an end of the ledger, beside a gap, a doubtful print or
+    a row that could not be read. Such a round may begin at any balance it passes, and so may the round beside
+    it at those of them it passes too."""
+    moments = ledger._moments
+
+    def turns(moment):
+        """Whether the rows pass a balance twice: taking rows nothing leads to away does not exhaust them."""
+        steps = [step[:2] for step in moment.chosen if step[0] != step[1]]
+        arriving, onward = Counter(after for _, after in steps), defaultdict(list)
+        for before, after in steps:
+            onward[before].append(after)
+        waiting, gone = [balance for balance in onward if not arriving[balance]], 0
+        while waiting:
+            for after in onward[waiting.pop()]:
+                gone += 1
+                arriving[after] -= 1
+                if not arriving[after]:
+                    waiting.append(after)
+        return gone < len(steps)
+
+    def holds(number):
+        """Whether the join between a moment and the one before it is beyond doubt."""
+        if not 0 < number < len(moments):
+            return False
+        left, right = moments[number - 1], moments[number]
+        return left.state == "joined" and right.linked and not (
+            right.crossed or left.copied or left.spare or right.copied or right.spare)
+
     for way in (1, -1):
         others = None                                   # None: any balance
         for number in range(len(moments))[::way]:
             moment = moments[number]
             if moment.state != "joined":
-                others = None
                 continue
-            if not (moment.linked if way > 0 else number + 1 < len(moments) and moments[number + 1].linked):
+            if not holds(number if way > 0 else number + 1):
                 others = None
                 moment.unheld |= way > 0 and turns(moment)
             passed = {balance for step in moment.chosen for balance in step[:2]} if moment.entry == moment.exit else set()
@@ -946,9 +1004,8 @@ def _prove(ledger, unsettled):
             final = None
             if firm and last is not None and len(last) == 1 and single(steps[last[0]][3]):
                 final = moment.classes[steps[last[0]][3]].keys[0]
-        taken = Counter(step[3] for step in steps)
         named = {key for key in every if proofs[key].verdict == ONLY}
-        if moment.adrift or any(len(item.keys) > taken[place] for place, item in enumerate(moment.classes)):
+        if moment.adrift or moment.spare:
             withdraw(moment, named, "order")
             final = None
         if moment.copied:

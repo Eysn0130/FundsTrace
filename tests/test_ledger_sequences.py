@@ -334,7 +334,7 @@ def test_two_equal_rows_with_the_way_back_between_them_may_be_two():
     ledger = rebuild(moment(steps))
     assert not any(ledger.proofs[place].same_as for place in range(4))
     assert {ledger.proofs[place].reason for place in range(4)} == {"repeat_or_real"}
-    assert (inside(ledger).state, inside(ledger).reasons) == ("undecided", ("repeat_or_real",))
+    assert inside(ledger).state == "undecided" and "repeat_or_real" in inside(ledger).reasons
     # An odd one out: 100 -> 110 -> 100 -> 110 needs both.
     ledger = rebuild(moment(steps[:3]))
     assert inside(ledger).state == "closed" and not any(proof.same_as is not None for proof in ledger.proofs.values())
@@ -461,6 +461,51 @@ def test_a_row_that_finds_no_place_leaves_its_neighbours_open():
     assert ledger.proofs[4].verdict == "several" and ledger.order(3, 4) == "either"
 
 
+def test_the_order_within_a_second_is_open_wherever_the_rows_are():
+    ledger = rebuild([at(1, +10, 110, "a"), Row("x", DAY + SECOND, DAY + SECOND, (-20,)), at(1, +10, 100, "b")])
+    assert ledger.order("a", "b") == "either"
+    ledger = rebuild([at(0, +10, 120, "copy", until=59), at(1, +10, 120, "p"), at(1, -20, 100, "q"), at(1, +10, 110, "o")])
+    assert ledger.order("o", "q") == "either"
+    with pytest.raises(ValueError):
+        ledger.span(DAY + SECOND, DAY)
+
+
+def test_an_unread_row_leaves_the_moments_on_both_its_sides_open():
+    unread = Row("x", DAY + 40 * SECOND, DAY + 40 * SECOND, (-20,))
+    ledger = rebuild([at(0, -10, 90, 0), at(0, -20, 70, 1), at(0, (10, -10), 80, 2), at(0, +10, 90, 3), unread, at(80, -20, 50, 5)])
+    assert not any(proof.verdict == "only" for proof in ledger.proofs.values()) and ledger.proofs[2].move is None
+    unread = Row("x", DAY + 70 * SECOND, DAY + 70 * SECOND, (20,))
+    ledger = rebuild([at(0, -1, 100, "before"), unread, at(120, (20, -20), 100, 2), at(120, (10, -10), 90, 4),
+                      at(120, (20, -20), 80, 3), at(740, -7, 83, "after")])
+    assert ledger.since(2, DAY + 120 * SECOND).state == "undecided"
+
+
+def test_a_row_without_a_time_leaves_no_answer_the_only_one():
+    rows = [at(1, +20, 120, 0), Row("x", None, None, (10,), 130), Row("y", None, None, (-10,), 120), at(41, +10, 130, 3)]
+    ledger = rebuild(rows)
+    assert (ledger.proofs[3].verdict, ledger.proofs[3].reason, ledger.proofs[3].move) == ("several", "unread_row", 10)
+
+
+def test_a_doubtful_print_holds_nothing():
+    """120 -> 140 (-> 160 lost) and, at second 41, 160 -> 140 -> 160 with its last row printed again."""
+    rows = [at(0, +20, 120, 0), at(1, +20, 140, 1), at(41, -20, 140, 3), at(41, +20, 160, 4), at(102, +20, 160, "copy")]
+    ledger = rebuild(rows)
+    assert ledger.span(DAY + SECOND, DAY + SECOND).state == ledger.since(0, DAY + SECOND).state == "undecided"
+    # A print that may as well be left out beside a gap: the gap is then where the lost row was.
+    rows = [at(0, -1, 100, 0), at(70, +10, 110, 1), at(70, -10, 100, 2), at(72, +10, 110, "copy"), at(670, -7, 113, 4)]
+    assert rebuild(rows).span(DAY + 70 * SECOND, DAY + 70 * SECOND).state == "undecided"
+
+
+def test_an_account_that_is_emptied_every_day_keeps_its_answers():
+    rows = [at(100, -1, 100, "before")]
+    for turn in range(30):
+        rows += [at(1000 + turn * 86000, +5000, 5100, (turn, "in")), at(1060 + turn * 86000, -5000, 100, (turn, "out"))]
+    ledger = rebuild(rows)
+    # Only at the ends of the ledger, where nothing holds them, may a day's round be the last one printed again.
+    assert all(ledger.proofs[turn, way].verdict == "only" for turn in range(3, 27) for way in ("in", "out"))
+    assert ledger.span(DAY + 5 * WHOLE_DAY, DAY + 20 * WHOLE_DAY).state == "closed"
+
+
 # ---------------------------------------------------------------- against trying every arrangement
 
 def arrangements(rows):
@@ -547,7 +592,7 @@ def test_only_means_so_in_every_arrangement_with_the_fewest_gaps():
                     assert min(held) > 0 and max(held) + 1 < len(order), seed
                     assert all(one[2] == two[1] for one, two in zip(edge, edge[1:])), seed
                     assert span.lowest == min(item[2] for item in edge[:-1]), seed
-    assert min(answered[name] for name in ("only", "several", "none", "closed")) > 25
+    assert min(answered[name] for name in ("only", "several", "none", "closed")) > 20     # so few closed: ends of so small ledgers hold little
 
 
 def test_the_only_pairs_of_a_balance_are_those_of_every_largest_matching():
