@@ -381,21 +381,23 @@ def booked_days(case_id, region, factors):
 
 # A line that sums up or carries over, or a page's own line, is no posting, dated or not.
 _NO_POSTING = re.compile(r"合计|小计|总计|累计|共计|期初|期末|上期|承前|过次|本页|结转余额")
-# The upper level of a two-row heading, never a table's title.
-_GROUP_LABEL = re.compile(r"(?:本方|我方|对方|对手方?|对端|交易对手方?|交易对方|双方|交易双方|付款[方人]?|收款[方人]?|账户|帐户|账号|交易|资金|"
-                          r"金额|发生额|余额|时间|日期|其他|其它|基本|机构|渠道)+(?:信息|资料|要素|情况|栏|项)?")
+# A side of a posting, named in a cell above the heading: that cell may be the upper level of the heading.
+_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方|第三方|关联|收方|付方|收款|付款|汇款|转入|转出|汇入|汇出|受益|商户|户主|单位")
+# The other side alone: a note may name the own side (本方账号：…) or a unit (单位：元), never this one.
+_OTHER_SIDE_WORD = re.compile("|".join(word for word in _SIDE_WORD.pattern.split("|")
+                                       if word not in ("本方", "我方", "本端", "单位")) + "|往来|他行")
+# A note listing column names (账号、户名) heads those columns.
+_LISTED_COLUMNS = re.compile(r"[:：].*(?:[账帐卡]号|[账帐]户|户名|姓名|名称)\s*(?:$|[、,，/和及])")
+_TITLE = re.compile(r"(?=\S*(?:交易|流水|收支|往来明细|对[账帐]|报表))\S*(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?")
+_NOTE = re.compile(r"[^:：]+[:：]\s*\S.*|\S*说明")
 
 
-# What names one side of a posting, and what a title ends in.
-_SIDE_WORD = re.compile(r"对方|对手|对端|本方|我方|本端|双方")
-_PARTY_WORD = re.compile(r"往来|收款|付款|汇款|(?:单位|客户|账户|帐户|机构|交易)信息$")
-_TITLE_END = re.compile(r"(?:明细|流水|清单|对[账帐]单|报表)(?:表|单)?(?:[(（].*[)）])?$")
-
-
-def _upper_level(text):
-    """Whether a cell above a heading may be its upper level, which says whose the columns below it are."""
-    text = unicodedata.normalize("NFKC", text).strip(" :：")
-    return bool(_GROUP_LABEL.fullmatch(text) or _SIDE_WORD.search(text) or _PARTY_WORD.search(text) and not _TITLE_END.search(text))
+def _title_or_note(text):
+    """Whether a cell above a heading can only be the table's title or a note. Any other words may be the
+    heading's upper level, which says whose the columns below it are, so they are never taken for a title."""
+    text = unicodedata.normalize("NFKC", text).strip()
+    return bool(_NOTE.fullmatch(text) and not _OTHER_SIDE_WORD.search(text) and not _LISTED_COLUMNS.search(text)
+                or _TITLE.fullmatch(text) and not _SIDE_WORD.search(text))
 
 
 def _named(headings, profile):
@@ -486,7 +488,7 @@ def header_row(rows, profile):
     - every row below states a posting under that reading, down to the last one, so a
       repeated heading, a total or a second table leaves the member open;
     - above it stand only titles and notes of one cell in the first column, none of them
-      an upper level of the heading (对方信息);
+      an upper level of the heading (对方信息): only what is plainly a title or a note passes;
     - where the table writes balances, every step closes from the first row to the last.
 
     Two rows or two columns that could both be meant leave it open. This gives no
@@ -509,7 +511,7 @@ def header_row(rows, profile):
         times = {n for n, field in uses.items() if field == "trade_time"}
         if bool(money) == bool(times) or len(set(uses.values())) < 4 or any(
                 len(cells) > 1 or 1 not in cells
-                or _upper_level(cells[1])
+                or not _title_or_note(cells[1])
                 for above, cells in written.items() if above < number):
             continue
         body = [cells for below, cells in written.items() if below > number]
