@@ -749,7 +749,10 @@ def known_numbers(case_id, accounts):
         union select account,card from (select unnest(accounts) account,card from card_account_conflicts where case_id=?)
             where account in (select * from wanted)
         union select entity_id,unnest([endpoint_account,endpoint_card]) from resolved_endpoints
-            where case_id=? and entity_id in (select * from wanted)""", [accounts, case_id, case_id, case_id, case_id]):
+            where case_id=? and entity_id in (select * from wanted)
+        union select f.self_account,c.own_card from flow_source_cards c join effective_flows f on f.case_id=c.case_id and f.id=c.flow_id
+            where c.case_id=? and c.own_account=f.raw_self_account and f.self_account in (select * from wanted)""",
+                        [accounts, *[case_id] * 5]):
         if row["raw"]:
             known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
     return known

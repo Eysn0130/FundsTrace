@@ -1158,7 +1158,7 @@ def _waiting_changed(case_id, batch_id, ties=()):
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
         return 0
-    brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
+    brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id) if any(step["kept"] for step in steps) else []
     if not brought and not ties:
         return 0
     reached, tied, others = [], set(), None
