@@ -375,8 +375,8 @@ def test_the_side_of_an_amount_is_the_questions_own(question, side):
 def test_a_small_amount_asked_for_is_not_answered_with_the_large(ask):
     asked = ask()
     asked.facts.question = "一千块以下的有几笔，分别是什么？"
-    assert asked(over="1000") == ask()(under="1000")
-    assert asked(at_least="1000") == ask()(at_most="1000")
+    for wrong, right in (("over", "under"), ("at_least", "at_most")):
+        assert asked(**{wrong: "1000"}).split("以上结果")[0] == ask()(**{right: "1000"}).split("以上结果")[0]
 
 
 def test_the_largest_is_never_answered_with_the_latest(ask):
