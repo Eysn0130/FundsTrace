@@ -47,6 +47,13 @@ def needs_for(*groups):
 
 
 class ShardTests(unittest.TestCase):
+    def setUp(self):
+        # On CI this file runs inside a worker process; each case names the worker it plays.
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("PYTEST_XDIST_WORKER", None)
+
     def deal(self, items, shard, report=None, name=None, directory=None):
         retained, deselected = list(items), []
         options = {"--ci-shard": shard, "--ci-shard-report": report, "--ci-pass": name,
