@@ -76,6 +76,7 @@ Input, one ``Row`` per posting
     ``span(start, end)``  whether the interval is closed, from the nearest row before it to the nearest after it.
         Rows whose written times overlap are taken together, so ``keys`` may reach past the interval and
         ``lowest`` be lower than the interval's own, never higher.
+        Which joinings are left where it is undecided: ``app.ledger_joinings``.
     ``since(key, end)``   the same from a row on, with the lowest balance any order allows after that row.
 """
 from __future__ import annotations
@@ -183,6 +184,7 @@ class _Moment:
     crossed: bool = False        # a row given but not readable may lie between it and the row before
     adrift: bool = False         # ends where it began with nothing on one side to say where that is
     unheld: bool = False         # nothing before it says where it began, and it passes a balance twice
+    turned: bool = False         # its stretch closes as well with every direction reversed
     stretch: int | None = None
 
 
@@ -414,6 +416,8 @@ class Ledger:
         self._aside, self._unread, self._undated, self._doubtful = [], [], False, []
         self._shared = self._blank = False
         self._unplaced = []
+        self._unsettled, self._events, self._known, self._unsure = frozenset(), {}, {}, frozenset()
+        self._loose = None
 
     # ------------------------------------------------------------ questions
 
@@ -524,7 +528,7 @@ class Ledger:
 def rebuild(rows, *, liability=False, shared=False, folds=None, unsettled=()):
     """Rebuild one ledger; see the module description."""
     ledger, sign, folds, unsettled = Ledger(), -1 if liability else 1, folds or {}, set(unsettled)
-    ledger._shared = shared
+    ledger._shared, ledger._unsettled = shared, frozenset(unsettled)
     classes, seen = {}, set()
     for row in rows:
         if row.key in seen:
@@ -955,7 +959,7 @@ def _doubt_turned(ledger):
         right = {step[0] for moment in moments[numbers[-1] + 1:numbers[-1] + 2] for step in turned(moment)}
         if left & (passed if ends[0] is None else {ends[0]}) or right & (passed if ends[1] is None else {ends[1]}):
             for number in numbers:
-                moments[number].settled = False
+                moments[number].settled, moments[number].turned = False, True
 
 
 def _joins(moment):
@@ -1217,6 +1221,7 @@ def _tell_apart(ledger, classes, unsettled):
             sides = {step[0] for step in item.steps if step[0] in arrived and arrived[step[0]] <= item.end}
             unsure.update(sides if len(sides) > 1 else ())
             unsure.update({step[1] for step in item.steps} if len({step[1] for step in item.steps}) > 1 else ())
+    ledger._events, ledger._known, ledger._unsure = events, known, frozenset(unsure)
     after, series, place = {}, [], {}
     for key, (number, item) in sorted(known.items(), key=lambda pair: pair[1][0]):
         possible = [step for step in item.steps if step[0] in arrived and arrived[step[0]] <= item.end]
