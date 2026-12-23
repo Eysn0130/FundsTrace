@@ -915,6 +915,65 @@ def _amount_scope_risk(answer, pairs):
     return False
 
 
+# Whether a record still stands. Words that only name a term, a date or a document are not such a statement.
+_STATE = re.compile(
+    r"(?P<deny>(?:尚未|并未|从未|未曾|未被|没有被?|不再|并非|不是|未|不|非)(?:正式|实际|全部|完全|继续|具有|具备|已经?)?)?(?:"
+    r"(?P<void>作废|失效|无效|废止|撤销|撤回|解除|终止|(?<=被)(?:取代|替代)|(?<=由)[^，,。；;\n]{1,40}?(?:取代|替代))(?!日|时间|条款|条件|协议书|通知|权)"
+    r"|(?P<valid>有效(?!期|票|证|凭|联系|身份|签|日|时|文件|的)|(?:继续|正常|照常)(?:履行|执行|使用))"
+    r"|(?P<effect>生效(?!日|时间|条件|判决|法律|的))"
+    r"|(?P<done>(?:履行|执行)(?:完毕|完成|完了?)|(?<=已)(?:经)?(?:全部|全面|完全)?履行(?!了?[^，,。；;\n]{0,8}义务)))")
+# A right, a duty, a condition or a doubt says nothing about what has happened.
+_UNSETTLED = re.compile(
+    r"如果?|若|倘|一旦|除非|的话|有权|可以|可(?=解除|终止|撤|继续)|应当?|须|不得|不能|无法|是否|能否|未(?:载明|提及|明确|说明|记载|写明|找到|发现|见)|"
+    r"没有(?:载明|提及|明确|说明|记载|写明|找到|发现|提供)|不(?:确定|清楚|明确)|难以|自[^，,。；;\n]{0,30}(?:起|后)|[时后](?=[，,]?[^，,。；;\n]{0,12}(?:解除|终止|失效|生效|作废))|[？?]|吗")
+
+
+_LISTED = re.compile(r"\s*(?:、|和|及|与|以及)\s*(?:协议|合同)?(?:书)?(?:编?号)?\s*[:：]?\s*")
+
+
+def _subjects_before(sentence, end):
+    """The record a statement is about: the last number before it, with those listed beside that number."""
+    found = [m for m in CODE.finditer(sentence) if m.start() < end]
+    owners = found[-1:]
+    for before, after in zip(found[-2::-1], found[:0:-1], strict=True):
+        if not _LISTED.fullmatch(sentence[before.end():after.start()]):
+            break
+        owners.append(before)
+    return {m[0].casefold() for m in owners}
+
+
+def _states(text):
+    """Each statement that a record stands, fell, took effect or was performed, with the records it is about."""
+    for sentence in re.split(r"[。；;！!\n]", text):
+        for part in re.finditer(r"(?:[^，,]|[，,](?=\d{3}))+", sentence):
+            clause = part[0]
+            if _UNSETTLED.search(clause):
+                continue
+            for match in _STATE.finditer(clause):
+                denied = bool(match["deny"])
+                kind = next(k for k in ("void", "valid", "effect", "done") if match[k])
+                if kind in ("void", "valid"):
+                    # "不再有效" says the same as "作废".
+                    kind, denied = ("valid" if (kind == "valid") != denied else "void"), False
+                yield kind, denied, _subjects_before(sentence, part.start() + match.start())
+
+
+def _state_risk(answer, pairs, question):
+    asked = {v.casefold() for v in CODE.findall(question)}
+    known = []
+    for _, chunk in pairs:
+        text = chunk["content"]
+        own = {v.casefold() for v in CODE.findall(text)}
+        # A sentence without a number speaks of its own document's records.
+        known += [(kind, denied, codes or own) for kind, denied, codes in _states(text)]
+    for kind, denied, codes in _states(answer):
+        about = [(k, d) for k, d, owners in known if not (codes or asked) or owners & (codes or asked)]
+        against = {"valid": ("void", False), "void": ("valid", False)}.get(kind, (kind, not denied))
+        if (kind, denied) not in about or against in about:
+            return True
+    return False
+
+
 def verified_answer(folder, documents, proof, question, answer, *, diagnostics=None):
     def hold(reason, message, refs):
         if diagnostics is not None:
@@ -974,6 +1033,8 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
               "file_number_mismatch" if cross_document_heading(answer, pairs, names) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
+    if _state_risk(plain, pairs, question):
+        return hold("state", "原文没有写明，或对是否有效、是否履行写法不一，暂时无法确认。请核对来源。", refs)
     if _amount_scope_risk(plain, pairs):
         return hold("amount_scope", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
     display, _ = names.display(answer, set(refs))

@@ -113,3 +113,18 @@ def test_originals_the_search_missed_or_mixed_with_scans(tmp_path, ask, files, h
     assert [row["id"] for row in listed["rows"]] == [ids[i - 1] for i in rows]
     assert [found for text, found in listed["notes"] if text == excerpts.SCANNED] == ([[ids[i - 1] for i in scans]] if scans else [])
     assert set(ask.provider.verified_ids) >= {ids[i - 1] for i in rows + scans}
+
+
+def test_an_answer_that_mixes_two_records_lists_what_each_original_says_about_the_asked_one(tmp_path, ask):
+    old, notice, new = (
+        "协议编号：QH-ZF-31\n本协议总价为人民币 66000.00 元。",
+        "协议 QH-ZF-31 已于 2026 年 6 月 1 日作废，由协议 QH-ZF-32 取代。",
+        "协议编号：QH-ZF-32\n本协议总价为人民币 71000.00 元。")
+    docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate((old, notice, new), 1)]
+    engine.write(tmp_path / "view.json", {**summary(docs, "整理说明"), "documents": docs})
+    _, stats, _ = ask(docs, "协议 QH-ZF-31 的总价是多少，还有效吗？",
+                      "协议 QH-ZF-32 已于 2026 年 6 月 1 日作废，由协议 QH-ZF-31 取代。")
+    assert stats["guard_reason"] == "identifier_conflict"
+    text = "\n".join(row["text"] for row in ask.provider.excerpts["rows"])
+    # Both sides are shown, and the other agreement's amount is not.
+    assert "66000.00" in text and notice in text and "71000.00" not in text

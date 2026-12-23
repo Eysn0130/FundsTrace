@@ -22,11 +22,13 @@ MISSED = "本次检索漏掉了写有 {} 的文件，没有采用模型的回答
 RELATED = "以下文件也写有所问编号或相近编号，没有列入，请打开原件核对："
 
 MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
-# The verification failures after which the original may speak for itself. A conflicting number or an unmatched
-# file keeps its plain notice: the sentences could be another record's.
+# The verification failures after which the original may speak for itself. The sentences are chosen by the asked number
+# alone, so an answer that mixed up two records does not matter. An unmatched file keeps its plain notice: the
+# sentences could be another file's.
 UNSEARCHED = "identifier_not_in_retrieved_chunks"
 REASONS = {"amount_from_other_source", "amount_scope", "result", "payment_not_proven", "unverified_identifier",
-           "scan_requires_original", UNSEARCHED}
+           "scan_requires_original", "identifier_conflict", "state",
+           UNSEARCHED}
 # Words that can withdraw or replace what another sentence of the same document says. No list is complete, so a
 # listed amount without a number of its own always comes with PARTIAL.
 CHANGES = re.compile(
