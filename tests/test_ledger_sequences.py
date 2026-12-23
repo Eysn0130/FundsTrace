@@ -134,7 +134,8 @@ def test_both_balances_must_agree_with_the_amount():
     ledger = rebuild([Row("a", DAY, DAY, (10,), 110, 100), Row("b", DAY + SECOND, DAY + SECOND, (10,), 120, 105),
                       Row("c", DAY + 2 * SECOND, DAY + 2 * SECOND, (10, -10), 100, 110)])
     assert ledger.proofs["b"].reason == "balances_disagree"
-    assert (ledger.proofs["c"].prior, ledger.proofs["c"].move) == ("a", -10)
+    # b was there, between a and c, whatever it did to the balance; c's own two balances still say -10.
+    assert (ledger.proofs["c"].reason, ledger.proofs["c"].prior, ledger.proofs["c"].move) == ("unread_row", None, -10)
     assert "unread_row" in ledger.span(DAY + SECOND, DAY + SECOND).reasons
 
 
@@ -225,7 +226,7 @@ def test_a_gap_beside_a_loop_may_as_well_lie_inside_it():
     """In and out again at one second, then a gap: whether the loop ran from 100 or from 110 is not known."""
     ledger = rebuild([at(60, -1, 100, "before"), at(100, +10, 110, "in"), at(100, -10, 100, "out"), at(120, +1, 111, "after")])
     assert {ledger.proofs[key].verdict for key in ("in", "out", "after")} == {"several"}
-    assert ledger.order("in", "out") == "either" and inside(ledger).reasons == ("gap_nearby", "gap")
+    assert ledger.order("in", "out") == "either" and {"gap_nearby", "gap"} <= set(inside(ledger).reasons)
 
 
 def test_the_lowest_balance_after_a_row_counts_every_row_that_may_have_followed():
@@ -285,15 +286,47 @@ def test_two_equal_payments_in_one_second_with_the_refund_missing_are_not_called
     assert ledger.span(DAY + 50 * SECOND, DAY + 70 * SECOND).state == "undecided"
 
 
-def test_a_round_that_comes_again_at_a_constant_distance_may_be_a_second_export():
+def test_a_round_that_comes_again_within_minutes_may_be_a_second_export():
     """100 -> 90 -> 100 and all of it two seconds later: no gap shows it."""
     rows = [at(0, -1, 100, "before"), at(60, -10, 90, 1), at(61, +10, 100, 2), at(62, -10, 90, 3), at(63, +10, 100, 4), at(90, -5, 95, "after")]
     ledger = rebuild(rows)
     assert ledger.gaps == () and [ledger.proofs[key].verdict for key in (1, 2, 3, 4)] == ["only", "only", "several", "several"]
     assert ledger.span(DAY + 50 * SECOND, DAY + 80 * SECOND).state == "undecided"
-    # Not at one distance: two rounds.
-    rows[4] = at(70, +10, 100, 4)
-    assert rebuild(rows).span(DAY + 50 * SECOND, DAY + 80 * SECOND).state == "closed"
+    assert ledger.proofs["after"].verdict == "several"
+    # An hour later: two rounds.
+    rows[3:] = [at(3660, -10, 90, 3), at(3661, +10, 100, 4), at(3700, -5, 95, "after")]
+    ledger = rebuild(rows)
+    assert ledger.proofs["after"].prior == 4 and ledger.span(DAY + 50 * SECOND, DAY + 3680 * SECOND).state == "closed"
+
+
+@pytest.mark.parametrize("copies", [
+    [at(67, -10, 80, "p2"), at(67, +10, 90, "q2")],                                  # both in one second
+    [at(75, -10, 80, "p2"), at(81, +10, 90, "q2")],                                  # clocks that drift
+    [at(60, -10, 80, "p2", until=119), at(60, +10, 90, "q2", until=119)],            # only the minute written
+    [at(75, -10, 80, "p2")],                                                         # the copy leaves its gap behind it
+])
+def test_no_shape_of_a_second_print_closes_the_interval_or_carries_the_next_row(copies):
+    rows = [at(0, -10, 90, "a"), at(65, -10, 80, "p"), at(70, +10, 90, "q"), *copies, at(300, -5, 85, "z")]
+    ledger = rebuild(rows)
+    assert {ledger.proofs[row.key].verdict for row in (*copies, rows[-1])} == {"several"}
+    assert ledger.span(DAY + 60 * SECOND, DAY + 120 * SECOND).state == "undecided"
+
+
+def test_a_second_print_beside_the_interval_leaves_the_interval_undecided():
+    """The way back was lost a minute after, or before, the second with two equal rows."""
+    rows = [at(0, -1, 100, "before"), at(1, -10, 90, 1), at(1, +10, 100, 2), at(1, -10, 90, 3), at(600, -7, 93, "after")]
+    ledger = rebuild(rows)
+    assert ledger.span(DAY + 71 * SECOND, DAY + 71 * SECOND).state == "undecided"
+    assert ledger.proofs["after"].verdict == "several"
+    rows = [at(0, -1, 100, "before"), at(140, +10, 100, 1), at(140, -10, 90, 2), at(140, +10, 100, 3), at(740, -7, 93, "after")]
+    ledger = rebuild(rows)
+    assert ledger.span(DAY + 70 * SECOND, DAY + 70 * SECOND).state == "undecided"
+    assert ledger.since("before", DAY + 70 * SECOND).state == "undecided" and ledger.proofs[2].verdict == "several"
+
+
+def test_the_print_that_was_left_out_may_be_the_one_that_stands():
+    rows = [at(1, -20, 80, 0), at(1, +10, 90, 1), at(1, -10, 80, 2), at(1, +10, 90, 3), at(2, +10, 90, "copy"), at(2, +20, 110, 4)]
+    assert rebuild(rows).proofs[4].verdict == "several"
 
 
 def test_two_equal_rows_with_the_way_back_between_them_may_be_two():
@@ -334,6 +367,12 @@ def test_copies_decided_elsewhere_are_left_out_and_undecided_ones_leave_the_inte
     ledger = rebuild([*rows, copy], folds={"copy": 2})
     assert (ledger.proofs["copy"].reason, ledger.proofs["copy"].same_as, ledger.proofs[3].prior) == ("copy", 2, 2)
     assert day(ledger).state == "closed"
+    with pytest.raises(ValueError):
+        rebuild(rows, folds={2: "nowhere"})
+    with pytest.raises(ValueError):
+        rebuild(rows, folds={2: 3, 3: 2})
+    with pytest.raises(ValueError):
+        rebuild([Row("x", DAY + SECOND, DAY, (1,), 1)])
     ledger = rebuild(rows, unsettled={2})
     assert day(ledger).reasons == ("unsettled_copy",)
     assert ledger.proofs[2].reason == "unsettled_copy" and ledger.proofs[3].verdict == "several"
@@ -379,6 +418,47 @@ def test_rows_booked_in_another_order_than_their_times_are_a_lead_not_an_answer(
     ledger = rebuild(rows)
     assert {gap.kind for gap in ledger.gaps} == {"clock"} and len(ledger.series) == 1
     assert day(ledger).state != "closed"
+
+
+def test_shared_answers_are_leads_and_keep_every_protection():
+    rows = [at(0, -10, 90, "a"), at(60, +25, 115, "b"), at(120, +5, 120, "c")]
+    ledger = rebuild(rows, shared=True)
+    assert {(ledger.proofs[key].verdict, ledger.proofs[key].reason) for key in "bc"} == {("several", "one_continuation")}
+    ledger = rebuild(rows, shared=True, unsettled={"b"})
+    assert ledger.proofs["b"].prior is ledger.proofs["c"].prior is None
+    rows[1] = at(60, (25, -25), 115, "b")
+    assert rebuild(rows, shared=True).proofs["b"].move is None
+
+
+# ---------------------------------------------------------------- rows given but not read, ends nothing holds
+
+@pytest.mark.parametrize("unread", [
+    Row("x", DAY + 60 * SECOND, DAY + 60 * SECOND, (20,)), Row("x", DAY + 60 * SECOND, DAY + 60 * SECOND, (), 90),
+    Row("x", DAY + 60 * SECOND, DAY + 60 * SECOND, (10,), 200, 50), Row("x", None, None, (20,))])
+def test_a_row_that_cannot_be_read_still_stood_between_two_others(unread):
+    """90 -> 110 -> 100 with the balance of the first missing: the open row went out, not in."""
+    rows = [at(0, -10, 90, "a"), unread, at(120, (10, -10), 100, "b"), at(180, +5, 105, "c")]
+    ledger = rebuild(rows)
+    assert (ledger.proofs["b"].verdict, ledger.proofs["b"].move) == ("several", None)
+    assert ledger.span(DAY + 100 * SECOND, DAY + 130 * SECOND).state == "undecided"
+
+
+def test_a_round_at_either_end_of_the_ledger_may_begin_elsewhere():
+    ledger = rebuild([at(40, -10, 90, "out"), at(40, +10, 100, "in"), at(150, -20, 70, "after")])
+    assert ledger.span(DAY + 80 * SECOND, DAY + 80 * SECOND).reasons == ("loose_edge",)
+    assert ledger.since("out", DAY + 80 * SECOND).state == "undecided"
+    ledger = rebuild([at(1, -10, 90, "before"), at(71, +10, 90, "in"), at(71, -10, 80, "out")])
+    assert ledger.span(DAY + 30 * SECOND, DAY + 30 * SECOND).reasons == ("loose_edge",)
+    # And so may the round beside it, where it passes the same balances.
+    ledger = rebuild([at(0, -20, 80, 0), at(6, -10, 80, 2), at(6, +20, 100, 3), at(6, -10, 90, 4), at(11, -10, 80, 5), at(11, +10, 90, 6)])
+    assert ledger.span(DAY + SECOND, DAY + SECOND).state == "undecided"
+
+
+def test_a_row_that_finds_no_place_leaves_its_neighbours_open():
+    rows = [Row(3, DAY, DAY, (10, -10), None, 20), at(0, -10, 0, 4, until=59), at(60, +10, 40, 0, until=119),
+            at(62, +10, 60, 2), at(92, +20, 80, 1)]
+    ledger = rebuild(rows)
+    assert ledger.proofs[4].verdict == "several" and ledger.order(3, 4) == "either"
 
 
 # ---------------------------------------------------------------- against trying every arrangement
@@ -467,7 +547,7 @@ def test_only_means_so_in_every_arrangement_with_the_fewest_gaps():
                     assert min(held) > 0 and max(held) + 1 < len(order), seed
                     assert all(one[2] == two[1] for one, two in zip(edge, edge[1:])), seed
                     assert span.lowest == min(item[2] for item in edge[:-1]), seed
-    assert min(answered[name] for name in ("only", "several", "none", "closed")) > 80
+    assert min(answered[name] for name in ("only", "several", "none", "closed")) > 25
 
 
 def test_the_only_pairs_of_a_balance_are_those_of_every_largest_matching():
@@ -521,10 +601,15 @@ def test_one_lost_row_never_leaves_the_interval_closed_while_directions_are_know
             move = rng.choice((10, -10, 20, -20))
             balance += move
             rows.append(at(60 + second, move, balance, key))
-        rows = [at(0, -1, 100, "before"), *rows, at(120, -5, balance - 5, "after")]
-        whole = (DAY + 30 * SECOND, DAY + 90 * SECOND)
+        if seed % 2:            # half of them with nothing before or after to hold the ends
+            rows = [at(0, -1, 100, "before"), *rows, at(120, -5, balance - 5, "after")]
         lost = rng.randrange(1, len(rows) - 1)
-        assert rebuild(shuffled(rows[:lost] + rows[lost + 1:], seed)).span(*whole).state != "closed", seed
+        ledger, when = rebuild(shuffled(rows[:lost] + rows[lost + 1:], seed)), rows[lost].start
+        times = sorted({row.start for row in rows})
+        for start, end in product(times, times):
+            assert not start <= when <= end or ledger.span(start, end).state != "closed", (seed, start, end)
+        for row in rows[:lost]:
+            assert ledger.since(row.key, when).state != "closed", (seed, row.key)
 
 
 def test_a_lost_row_of_twice_the_amount_hides_behind_an_open_direction():
