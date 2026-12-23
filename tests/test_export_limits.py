@@ -44,7 +44,7 @@ def test_a_full_account_is_named_and_nothing_else_changes(client, make_case):
                      "last_time": "2026-01-05 08:00:00", "listed": "forward"}
     assert result["ok"] == 20 and result["table_summary"]["unresolved"] == 0
     [open_end] = export_limits.open_ends(case)
-    assert open_end == {**found, "source_id": result["source_id"], "missing": "after"}
+    assert open_end == {**found, "source_id": result["source_id"], "missing": "after", "balance_meets": False}
 
 
 @pytest.mark.parametrize("n", [10, 19, 21])
@@ -60,6 +60,9 @@ def test_a_list_from_late_to_early_misses_what_came_before(client, make_case):
     [found] = export_limits.open_ends(case)
     assert (found["listed"], found["missing"], found["last_time"]) == ("reverse", "before", "2026-01-04 12:00:00")
     _book(client, case, *reversed(_ledger(15)), name="更早.csv")
+    [found] = export_limits.open_ends(case)
+    assert found["balance_meets"]
+    _book(client, case, *reversed(_ledger(16)), name="更早重叠一行.csv")
     assert export_limits.open_ends(case) == []
 
 
@@ -96,3 +99,45 @@ def test_a_held_row_counts_and_a_total_does_not(client, make_case):
     assert result["ok"] < 20
     [found] = result["table_summary"]["export_limit_suspects"]
     assert (found["scope"], found["rows"], found["last_row"]) == ("account", 20, 21)
+
+
+def _flat(n, moves, start=0, account="SYN-A1", balance=100000, day=1, clock=False):
+    """Rows moving by ``moves`` in turn, written with a day only (all rows of ten share one)."""
+    rows = []
+    for i in range(n):
+        amount = moves[i % len(moves)]
+        balance += amount
+        rows.append(f"2026-01-{day + (start + i) // 10:02d},{account},SYN-B{start + i},{'收入' if amount > 0 else '支出'},"
+                    f"{abs(amount)}.00,{balance}.00,合成")
+    return rows
+
+
+@pytest.mark.parametrize("copy", [lambda rows: rows, lambda rows: rows[5:], lambda rows: rows[:15], lambda rows: rows[10:19]])
+@pytest.mark.parametrize("order", [lambda rows: rows, lambda rows: rows[::-1]])
+def test_the_same_rows_again_close_nothing(client, make_case, copy, order):
+    case = make_case("合成重复")
+    rows = _flat(20, (5000, -5000))
+    first = _book(client, case, *order(rows))["source_id"]
+    _book(client, case, *order(copy(rows)), name="再导一次.csv")
+    # A whole second copy is cut where the first is.
+    assert first in {found["source_id"] for found in export_limits.open_ends(case)}
+
+
+def test_missing_rows_that_net_to_zero_stay_missing(client, make_case):
+    case = make_case("合成净零")
+    rows = _flat(20, (700, -200))
+    last = 100000 + 10 * 500
+    _book(client, case, *rows)
+    # Three rows (+5000, -3000, -2000) are left out before these.
+    _book(client, case, *_flat(6, (40, 30), start=40, balance=last), name="后一段.csv")
+    [found] = export_limits.open_ends(case)
+    assert (found["missing"], found["balance_meets"]) == ("after", True)
+
+
+def test_an_account_split_elsewhere_is_another_one(client, make_case):
+    case = make_case("合成分隔")
+    whole = _flat(27, (700, -200), account="62220001-12")
+    _book(client, case, *whole[:20])
+    _book(client, case, *[row.replace("62220001-12", "6222000-112") for row in whole[19:]], name="另一账号.csv")
+    [found] = export_limits.open_ends(case)
+    assert not found["balance_meets"]

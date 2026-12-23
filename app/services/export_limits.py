@@ -16,7 +16,7 @@ the rest of a table, or withdrawing it, changes the answer at once.
 """
 import json
 
-from app import db, table_structure_reading as structure, table_tiered_headers
+from app import account_keys, db, table_structure_reading as structure, table_tiered_headers
 
 STEP, LEAST = 1000, 2000
 # Of the times that change from row to row, how many may run against the order of the list.
@@ -109,41 +109,94 @@ _MOVED = """case when f.self_account=f.payee_account and f.self_account is disti
                  when f.self_account=f.payer_account and f.self_account is distinct from f.payee_account then -f.amount end"""
 
 
-def _goes_on(case_id, entry, flow, sources):
-    """Whether another member or source holds the posting next to the last row, its balance closing with it.
+def _one_account(left, right):
+    """One number written alike, or split into groups on one side only; split elsewhere it is another."""
+    places, other = account_keys._splits(left), account_keys._splits(right)
+    return places == other or not places or not other
 
-    Standing next in time proves nothing: only the two balances show that no row between them is missing."""
+
+def _last(case_id, entry, flow):
     if flow is None or entry["listed"] is None or entry["scope"] != "account":
-        return False
+        return None
     [last] = db.q_raw(f"select f.trade_time, f.balance, f.currency, {_MOVED} as moved from flows f where f.case_id=? and f.id=?",
                       [int(case_id), flow])
-    if last["trade_time"] is None or last["balance"] is None or last["moved"] is None:
-        return False
+    return None if last["trade_time"] is None or last["balance"] is None or last["moved"] is None else last
+
+
+def _closes(row, last, after):
+    return row["balance"] is not None and row["moved"] is not None and (
+        row["balance"] - row["moved"] == last["balance"] if after
+        else row["balance"] == last["balance"] - last["moved"])
+
+
+def _goes_on(case_id, entry, flow, last, sources):
+    """Whether another member holds the last row itself and, standing next to it, the posting that follows.
+
+    The cut member's own rows prove nothing, wherever else they are listed: a
+    second copy, or a shorter earlier export, ends where this one does or before."""
+    after = entry["listed"] == "forward"
+    holders = db.q_raw("""select distinct r.source_id, r.member_path, r.source_row from flow_sources s
+            join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.flow_id=? and s.source_id in (select unnest(?::varchar[]))
+              and (s.source_id<>? or r.member_path<>?)""",
+        [int(case_id), flow, sources, entry["source_id"], entry["member_path"]])
+    for held in holders:
+        for side, nearest in ((">", "min"), ("<", "max")):
+            # The nearest ledger row of this account, or of none it states, on each side of the last row.
+            beside = db.q_raw(f"""with {_ROWS}, near as (
+                    select * from ledger_rows where member_path=? and source_row {side} ?
+                      and (account is null or {_SPELLED.format("account")}={_SPELLED.format("?::varchar")}))
+                select f.trade_time, f.balance, f.currency, f.self_account, {_MOVED} as moved,
+                       exists (select 1 from flow_sources s join import_records r on r.case_id=s.case_id
+                               and r.source_id=s.source_id and r.record_no=s.source_row
+                               where s.case_id=f.case_id and s.flow_id=f.id and s.source_id=? and r.member_path=?) as known
+                from near left join flows f on f.case_id=? and f.id=near.flow_id
+                where near.source_row=(select {nearest}(source_row) from near)""",
+                [int(case_id), [held["source_id"]], list(_NOT_LEDGER), int(case_id), held["member_path"], held["source_row"],
+                 entry["self_account"], entry["source_id"], entry["member_path"], int(case_id)])
+            if len(beside) == 1 and not beside[0]["known"] and beside[0]["trade_time"] is not None:
+                [row] = beside
+                if (row["currency"] == last["currency"] and _one_account(row["self_account"], entry["self_account"])
+                        and (row["trade_time"] >= last["trade_time"] if after else row["trade_time"] <= last["trade_time"])
+                        and _closes(row, last, after)):
+                    return True
+    return False
+
+
+def _balance_meets(case_id, entry, flow, last, sources):
+    """Whether the nearest posting elsewhere has a balance that meets the last row's.
+
+    It shows that whatever is missing between them nets to zero, not that nothing is."""
     after = entry["listed"] == "forward"
     side, nearest = (">", "min") if after else ("<", "max")
-    elsewhere = db.q_raw(f"""with other as (
-            select distinct f.id, f.trade_time, f.balance, {_MOVED} as moved
-            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
+    elsewhere = db.q_raw(f"""with own as (
+            select s.flow_id from flow_sources s
             join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.record_no=s.source_row
+            where s.case_id=? and s.source_id=? and r.member_path=?
+        ), other as (
+            select distinct f.id, f.trade_time, f.balance, f.self_account, {_MOVED} as moved
+            from flows f join flow_sources s on s.case_id=f.case_id and s.flow_id=f.id
             where f.case_id=? and s.source_id in (select unnest(?::varchar[]))
-              and (s.source_id<>? or r.member_path<>?) and f.id<>?
+              and f.id not in (select flow_id from own where flow_id is not null)
               and {_SPELLED.format("f.self_account")}={_SPELLED.format("?::varchar")}
               and f.currency is not distinct from ? and f.trade_time {side}= ?)
-        select balance, moved from other where trade_time=? or trade_time=(
+        select balance, moved, self_account from other where trade_time=? or trade_time=(
             select {nearest}(trade_time) from other where trade_time {side} ?)""",
-        [int(case_id), sources, entry["source_id"], entry["member_path"], flow, entry["self_account"], last["currency"],
-         *[last["trade_time"]] * 3])
-    return any(row["balance"] is not None and row["moved"] is not None and (
-        row["balance"] - row["moved"] == last["balance"] if after
-        else row["balance"] == last["balance"] - last["moved"]) for row in elsewhere)
+        [int(case_id), entry["source_id"], entry["member_path"], int(case_id), sources, entry["self_account"],
+         last["currency"], *[last["trade_time"]] * 3])
+    return any(_closes(row, last, after) and _one_account(row["self_account"], entry["self_account"]) for row in elsewhere)
 
 
 def open_ends(case_id):
     """The suspected cuts of the case's sources in force that nothing else in the case goes on from.
 
     Each is a receipt entry with its ``source_id`` and ``missing``: "after" or
-    "before" the last row's time, or "either". A member's own cut says nothing
-    about which of its accounts lost rows, so it is never taken as continued.
+    "before" the last row's time, or "either". Only a member that lists the
+    last row and the posting next to it closes a cut. A table beginning after
+    the last row leaves it open, with ``balance_meets`` true where the two
+    balances meet: rows that net to zero may still be missing between them. A
+    member's own cut says nothing about which of its accounts lost rows, so
+    it is never taken as continued.
     """
     sources = [row["source_id"] for row in db.q_raw("""select s.source_id from import_sources s where s.case_id=?
             and not exists (select 1 from import_source_operations o
@@ -161,5 +214,11 @@ def open_ends(case_id):
         for entry, _flow in found:
             headers = documents.get((entry["source_id"], entry["member_path"]), ())
             entry["header_row"] = max((at for at in headers if at < entry["first_row"]), default=None)
-    return [{**entry, "missing": {"forward": "after", "reverse": "before"}.get(entry["listed"], "either")}
-            for entry, flow in found if not _goes_on(case_id, entry, flow, sources)]
+    opened = []
+    for entry, flow in found:
+        last = _last(case_id, entry, flow)
+        if last is not None and _goes_on(case_id, entry, flow, last, sources):
+            continue
+        opened.append({**entry, "missing": {"forward": "after", "reverse": "before"}.get(entry["listed"], "either"),
+                       "balance_meets": last is not None and _balance_meets(case_id, entry, flow, last, sources)})
+    return opened
