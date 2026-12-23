@@ -137,7 +137,7 @@ def test_competing_postings_keep_source_values_in_graph_profiles_details_and_exc
     assert [dict(zip(values[0], row))["交易金额"] for row in values[1:]] == ["37.41"]
     values = list(book["资金统计"].values)
     stat, = [dict(zip(values[0], row)) for row in values[1:]]
-    assert (stat["交易笔数"], stat["交易金额"], stat["所选原分录数"], stat["同笔待认定组数"]) == (1, "37.41", 2, 0)
+    assert (stat["交易笔数"], stat["交易金额"], stat["所选原分录数"], stat["待认定组数"]) == (1, "37.41", 2, 0)
     assert "原始账簿观察" in book.sheetnames
 
 

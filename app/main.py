@@ -2994,9 +2994,11 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
         # Inside the same lock as the rows it describes.
         from . import same_side_pairs
-        two_sided, same_side = mirror_pairs.undecided_count(case_id, canvas_id), same_side_pairs.undecided_count(case_id, canvas_id)
-        mirror_note = mirror_pairs.least_count_note(two_sided)
-        same_side_note = same_side_pairs.note(same_side,
+        two_sided = mirror_pairs.pending_on_canvas(case_id, canvas_id)
+        same_side = same_side_pairs.pending_on_canvas(case_id, canvas_id)
+        undecided = _undecided_by_currency(case_id, two_sided, same_side)
+        mirror_note = mirror_pairs.least_count_note(len(two_sided))
+        same_side_note = same_side_pairs.note(len(same_side),
                                               same_side_pairs.outside_count(case_id, canvas_id))
         registry = {}
         if resolution:
@@ -3010,9 +3012,21 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows,
-                "transactions": transactions, "undecided": two_sided + same_side}
+                "transactions": transactions, "undecided": undecided}
     return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
                              same_side_note=same_side_note)
+
+
+def _undecided_by_currency(case_id, two_sided, same_side):
+    """How many of the canvas's undecided groups hold records of each currency ("" where none is stated)."""
+    counts = {}
+    for table, groups in (("mirror_group_members", two_sided), ("same_side_group_members", same_side)):
+        for row in db.q_raw(f"""select coalesce(f.currency,'') currency,count(distinct m.group_key) n
+                from {table} m join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+                where m.case_id=? and m.group_key in (select unnest(?::varchar[])) group by 1""",
+                            [case_id, [group["group_key"] for group in groups]]):
+            counts[row["currency"]] = counts.get(row["currency"], 0) + row["n"]
+    return counts
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -3056,7 +3070,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         cols.update(event_id="已关联事件ID", event_state="事件证据状态", observation_count="所选原分录数")
     if any(row.get("fact_pair_pending") for row in rows):
         rows = [{**row,
-                 "pending_note": "来源记录金额；经济事件结论见资金统计" if row.get("fact_pair_pending") else ""}
+                 "pending_note": "来源记录金额；经济事件结论见分析修订的统一资金投影" if row.get("fact_pair_pending") else ""}
                 for row in rows]
         cols["pending_note"] = "资金关联说明"
     if current_resolution:
@@ -3094,10 +3108,10 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
         df.to_excel(w, index=False, sheet_name="追踪流水")
         if snapshot and "funds" in snapshot:
             pd.DataFrame([{"币种": item["currency"] or "币种待定", "交易笔数": item["count"], "交易金额": item["amount"],
-                           "所选原分录数": item["observations"], "同笔待认定组数": snapshot["undecided"],
+                           "所选原分录数": item["observations"], "待认定组数": snapshot["undecided"].get(item["currency"], 0),
                            "修订": snapshot["analysis_revision"]}
                           for item in snapshot["transactions"]],
-                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "同笔待认定组数", "修订"],
+                         columns=["币种", "交易笔数", "交易金额", "所选原分录数", "待认定组数", "修订"],
                          ).to_excel(w, index=False, sheet_name="资金统计")
             originals = snapshot["observations"]
             if any(row.get("trade_time_utc") is not None for row in originals):
@@ -3242,7 +3256,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "交易总额": money_string(money_decimal(n["out_amt"]) + money_decimal(n["in_amt"])),
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
-            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见资金统计；收支合计不代表本金。",
+            "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见分析修订的统一资金投影；收支合计不代表本金。",
         })
     for account, seen in sorted(located.items()):
         if account in noted:

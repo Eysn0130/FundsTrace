@@ -38,14 +38,14 @@ def test_the_sheet_follows_the_canvas_through_a_decision(client, make_case):
     count, totals, pending = _canvas(client, cid)
     assert (count, totals) == (2, {"CNY": ["74.82"]}) and pending == 1
     assert "已确认下界" not in line
-    assert (line["交易笔数"], line["交易金额"], line["所选原分录数"], line["同笔待认定组数"]) == (2, "74.82", 2, pending)
+    assert (line["交易笔数"], line["交易金额"], line["所选原分录数"], line["待认定组数"]) == (2, "74.82", 2, pending)
     assert listed == line["交易笔数"]
 
     confirm_local_pair(client, cid, [row["id"] for row in observed])
     (line,), listed = _sheet(client, cid)
     count, totals, pending = _canvas(client, cid)
     assert (count, totals, pending) == (1, {"CNY": ["37.41"]}, 0)
-    assert (line["交易笔数"], line["交易金额"], line["所选原分录数"], line["同笔待认定组数"]) == (1, "37.41", 2, 0)
+    assert (line["交易笔数"], line["交易金额"], line["所选原分录数"], line["待认定组数"]) == (1, "37.41", 2, 0)
     assert listed == 1
 
 
@@ -63,3 +63,18 @@ def test_each_currency_has_its_own_line(amounts, expected):
         seen.add(currency)
     assert [(line["currency"], line["count"], line["amount"], line["observations"])
             for line in currency_transactions(rows)] == expected
+
+
+def test_only_the_currency_of_an_undecided_group_says_so(client, make_case):
+    cid = make_case("SYN funds sheet currencies")
+    rows = entries()
+    rows[0]["交易余额"] = "1000.01"
+    foreign = {**rows[0], "交易币种": "USD", "交易流水号": "SYN-USD-1", "交易金额": "7.00"}
+    add_source(client, cid, encoded([*rows, foreign]))
+    tracked = client.get("/api/flows", params={"case_id": cid}).json()["rows"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in tracked]}).status_code == 200
+    lines, listed = _sheet(client, cid)
+    count, totals, pending = _canvas(client, cid)
+    assert {line["币种"]: (line["交易笔数"], line["待认定组数"]) for line in lines} == {
+        "CNY": (count - 1, pending), "USD": (1, 0)}
+    assert pending == 1 and listed == count == sum(line["交易笔数"] for line in lines)
