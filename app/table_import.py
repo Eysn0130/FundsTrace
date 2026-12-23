@@ -7491,6 +7491,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["reason"] = reason + "。" + table_amount_sign.STATUS_NOTE
     if blank_incomplete and issues and issues[0] == "unknown_status":
         notes.setdefault("reason", table_status.BLANK_REASON)
+    if (amount is not None and amount == 0 and issues and not set(issues) - {"unknown_status", "missing_direction", "missing_identity"}
+            and set(issues) != {"missing_identity"}
+            and table_structure_reading.active() and table_structure_reading.party_accounts()):
+        # Whatever its status or direction, a zero moves no money: nothing is left to decide (v11).
+        notes.pop(table_amount_sign.QUESTION, None)
+        notes.pop("reason", None)
+        return None, "non_monetary", "zero_amount", {**notes, "financial_effect": "no_movement"}
     if issues:
         return None, "unresolved", issues[0], {**notes, "validation_issues": ",".join(issues), "financial_effect": "undetermined"}
     if amount == 0:
