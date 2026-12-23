@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.knowledge import agent, engine, review
+from app.services.knowledge import agent, engine, excerpts, review
 from knowledge_fixtures import document
 from test_knowledge_projection import _reply
 from test_knowledge_reference_scope import summary
@@ -20,8 +20,9 @@ def ask(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "endpoint", lambda _: dict(mcp="synthetic", bearer="synthetic"))
     monkeypatch.setattr(agent, "profile_text", lambda *args: "synthetic")
 
-    def run(doc, question, answer):
+    def run(retrieved, question, answer):
         pages = []
+        retrieved = retrieved if isinstance(retrieved, list) else [retrieved]
 
         def respond(*args, **kwargs):
             provider.calls.append(dict(role="dsh", tools=["read_wiki"], tool_replies=1))
@@ -32,7 +33,9 @@ def ask(tmp_path, monkeypatch):
             return 0
 
         provider = SimpleNamespace(model="synthetic", dsh_key="synthetic", port=9, calls=[], start_question=begin,
-                                   tool_evidence=[_reply(doc, doc["chunks"][-1])])
+                                   excerpts=None,
+                                   tool_evidence=[_reply(doc, doc["chunks"][-1]) for doc in retrieved])
+        run.provider = provider
         monkeypatch.setattr(agent, "subprocess", SimpleNamespace(run=respond))
         response, stats = agent.ask(store, provider, question, harness={"node": "synthetic", "profile": profile},
                                     cli="synthetic", scratch=tmp_path / "scratch")
@@ -76,10 +79,37 @@ def test_unpublished_page_cannot_be_offered_to_the_agent_even_as_a_title(tmp_pat
     assert [item["slug"] for item in json.loads(messages[1]["content"])["pages"]] == [page["slug"]]
 
 
-@pytest.mark.parametrize(("number", "found"), [("QH-HT-93", True), ("QH-ZZ-99", False)])
-def test_an_original_the_search_missed_is_listed_instead_of_reported_absent(tmp_path, ask, number, found):
-    doc = document(tmp_path, 1, "合同.txt", ("合同 QH-HT-93 价款为 90.00 元。\n" + "合成占位。\n" * 800 + "尾页。").encode())
-    engine.write(tmp_path / "view.json", summary([doc], "整理说明"))
-    response, stats, _ = ask(doc, f"合同 {number} 的价款是多少？", "没有找到。")
-    assert stats["source_guard"] and stats["guard_reason"] == "identifier_not_in_retrieved_chunks"
-    assert ("没有检索到" in response) == found and stats.get("excerpts") == (1 if found else None)
+HT93, HT94 = "合同 QH-HT-93 价款为 90.00 元。", "合同 QH-HT-94 价款为 80.00 元。"
+ASK93 = "合同 QH-HT-93 的价款是多少？"
+
+
+@pytest.mark.parametrize(("files", "hit", "question", "said", "rows", "scans"), [
+    # The search missed the file: the original is listed, and a retrieved scan that misread the number is named.
+    ([(HT93, 0), ("无关。", 0)], [1], ASK93, "漏掉了写有 QH-HT-93 的", [1], []),
+    ([(HT93, 0), ("合同 QH-HT-98 价款为 9.00 元。", 1)], [1], ASK93, "漏掉了写有 QH-HT-93 的", [1], [2]),
+    ([(HT93, 0), ("合同 QH-HT-98 价款为 9.00 元。", 1)], [0, 1], ASK93, "图像识别稿", [1], [2]),
+    ([(HT93, 1), ("无关。", 0)], [1], ASK93, "漏掉了写有 QH-HT-93 的", [], [1]),
+    # Only the number that was really missed is named.
+    ([(HT93, 0), (HT94, 0)], [0], "合同 QH-HT-93 和合同 QH-HT-94 各多少钱？", "漏掉了写有 QH-HT-94 的", [1, 2], []),
+    # A number the originals lack, and one they spell in two ways, keep the plain notice.
+    ([(HT93, 0), ("无关。", 0)], [1], "合同 QH-ZZ-99 的价款是多少？", "未找到完整编号 QH-ZZ-99", None, None),
+    ([(HT93, 0), (HT94.replace("QH-HT-94", "Qh-HT-93"), 0), ("无关。", 0)], [2], ASK93, "未找到完整编号", None, None),
+    ([(HT93, 0), (HT94.replace("QH-HT-94", "Qh-HT-93"), 0), ("无关。", 1)], [0, 1, 2], ASK93, "图像识别稿", None, None),
+    ([("价款 90 元。", 0), ("价款 9 元。", 1)], [0, 1], "价款是多少？", "图像识别稿", None, None),
+])
+def test_originals_the_search_missed_or_mixed_with_scans(tmp_path, ask, files, hit, question, said, rows, scans):
+    docs = [document(tmp_path, i, f"合成{i}.md", text.encode()) for i, (text, _) in enumerate(files, 1)]
+    for doc, (_, scan) in zip(docs, files):
+        if scan:
+            doc["scans"] = {"1": "合成"}
+    engine.write(tmp_path / "view.json", {**summary(docs, "整理说明"), "documents": docs})
+    response, stats, _ = ask([docs[i] for i in hit], question, "没有找到。")
+    listed = ask.provider.excerpts
+    assert stats["source_guard"] and said in response and "missing" not in stats
+    if rows is None:
+        assert listed is None
+        return
+    ids = [doc["id"] for doc in docs]
+    assert [row["id"] for row in listed["rows"]] == [ids[i - 1] for i in rows]
+    assert [found for text, found in listed["notes"] if text == excerpts.SCANNED] == ([[ids[i - 1] for i in scans]] if scans else [])
+    assert set(ask.provider.verified_ids) >= {ids[i - 1] for i in rows + scans}

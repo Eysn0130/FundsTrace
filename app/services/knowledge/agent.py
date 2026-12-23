@@ -20,7 +20,6 @@ from .. import model_runtime, official_review_runtime
 from . import excerpts
 from ..desktop_model_trial import ProviderError
 from .engine import LOOP, clean_env, endpoint, read
-from .amount_binding import subjects
 from .evidence import SourceNames, verified_answer, matched_chunks, source_positions
 from .review import ungrounded_claim, project
 
@@ -190,6 +189,7 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
     stats["model_uncertainty_phrase"] = bool(re.search("不能|无法|不足以|不确定|未能|尚不|未有", answer))
     answer, refs, guard = verified_answer(store.root, documents, provider.tool_evidence, question, answer,
                                           diagnostics=stats)
+    missing = stats.pop("missing", ())   # names an asked number, so it stays out of the recorded statistics
     matched = matched_chunks(visible["documents"], provider.tool_evidence)
     # Only after the original and its selected part have passed the source
     # check may a registered filename be omitted from the language check.
@@ -201,10 +201,10 @@ def ask(store, provider, question, *, harness, cli, scratch, concise=False, scop
         stats["guard_reason"] = "unsupported_qualification"
     if guard and stats.get("guard_reason") in excerpts.REASONS:
         # The model's words stay out. The original's sentences about the asked number are listed instead.
-        if listed := excerpts.collect(store.root, documents, question, refs):
+        if listed := excerpts.collect(store.root, documents, question, [doc["id"] for doc, _ in matched]):
             if stats["guard_reason"] == excerpts.UNSEARCHED:
                 # The notice says the originals lack the number. They do not: the search missed them.
-                answer = excerpts.MISSED.format("、".join(sorted({o.number for o in subjects(question)})))
+                answer = excerpts.MISSED.format("、".join(missing))
             provider.excerpts = {"lead": excerpts.LEAD, **listed}
             refs = list(dict.fromkeys([*refs, *(row["id"] for row in listed["rows"]),
                                        *(i for _, ids in listed["notes"] for i in ids)]))

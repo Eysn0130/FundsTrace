@@ -18,7 +18,7 @@ ELSEWHERE = "以下文件也写有所问编号，但原文不便逐句摘出，�
 UNNUMBERED = "以下文件另有没写编号的金额，无法确认属于哪一份，请打开原件："
 PARTIAL = "没写编号的句子是否属于所问编号、其他条款有无变更，请打开原件核对："
 SCANNED = "以下是图像识别稿，识别文字没有列入，请打开原件逐页核对："
-MISSED = "模型这次没有检索到写有 {} 的原文，没有采用它的回答。"
+MISSED = "本次检索漏掉了写有 {} 的文件，没有采用模型的回答。以下由程序从当前版本查出。"
 RELATED = "以下文件也写有所问编号或相近编号，没有列入，请打开原件核对："
 
 MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
@@ -359,6 +359,10 @@ def collect(folder, documents, question, retrieved=()):
     scope = names.select(question, {part["id"] for doc in documents for part in doc.get("parts") or [doc]})
     owners = amount_binding.subjects(names.pattern.sub(" ", question))
     if scope is None or not owners or any(not owner.number for owner in owners):
+        return None
+    # Two spellings may be two records, and nothing here can tell which one was asked.
+    codes = {value.casefold() for value in evidence.CODE.findall(names.pattern.sub(" ", question))}
+    if any(len(spellings) > 1 for spellings in evidence.identifier_spellings(documents, codes).values()):
         return None
     asked = Asked(owners)
     found, related = {}, []

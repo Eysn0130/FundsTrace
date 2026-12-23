@@ -921,6 +921,8 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
     missing = [value for value in sorted(set(CODE.findall(question))) if value.casefold() not in available]
     refs = list(dict.fromkeys(d["id"] for d, c in pairs))
     if missing:
+        if diagnostics is not None:
+            diagnostics["missing"] = missing
         return hold("identifier_not_in_retrieved_chunks", "本次检索到的原文中未找到完整编号 " + "、".join(missing)
                     + "。现有材料无法确认对应事实，请核对编号或补充原文。", [])
     if not pairs:
