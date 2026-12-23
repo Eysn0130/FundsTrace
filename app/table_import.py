@@ -8338,7 +8338,8 @@ class _RegionReadings:
 
 # What a heading may write in the place of its unit and still leave it open. Any other wording may name
 # a scale or a currency this reader does not know, and is never answered away.
-_NEUTRAL_UNIT_WORDS = frozenset({"账面", "帐面", "金额", "数额"})
+# "交易金额(单位)" announces a unit and names none: its word is empty.
+_NEUTRAL_UNIT_WORDS = frozenset({"账面", "帐面", "金额", "数额", "单位", ""})
 # A whole note that gives every amount of its table one unit: scope, measure, unit and nothing else.
 _ONE_UNIT_NOTE = re.compile(
     r"(?:本表区|本表|全表|整表)?(?:的?(?:交易|发生|账户)?(?:金额|数额|发生额|余额|数字|数值))?(?:的?单位)?"
@@ -8354,19 +8355,40 @@ _UNIT_SPEECH = re.compile(
     r"\b(?:yuan|cents?|thousands?|millions?|billions?|unit|units|usd|hkd|eur|jpy|gbp|sgd|aud|cad|mop|twd)\b", re.I)
 
 
+# A cell that opens by naming its unit, also inside a row that otherwise looks like a record.
+_UNIT_STATEMENT = re.compile(r"(?:^|[(,;。\s]|金额|数额|余额|计量|计价|货币|以上|本表|全表|表)单位\s*(?:[:=]|为|是|均|以|按)")
+
+
+def _names_currency(value):
+    """Whether a cell of the currency column is a standard currency code or name and nothing more: 元, 分
+    or 万元 there is a unit, and 人民币元 may be one."""
+    text = _text(value)
+    return not text.endswith(("币元", "幣元")) and _source_currency(text) in _ISO_CURRENCIES
+
+
+def _currency_columns(candidates):
+    return frozenset(item["index"] for item in candidates.get("currency", ()) if "index" in item)
+
+
 def _unit_places(candidates):
-    """The columns that show a record (its money and time), and those that give each row its unit."""
+    """The columns that show a record (its money and its time), those that give each row its unit, and
+    those that give its currency."""
     fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
-    return (frozenset(item["index"] for field in (*fields, "trade_time") for item in candidates.get(field, ()) if "index" in item),
-            frozenset(item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item))
+    return (*(frozenset(item["index"] for field in shown for item in candidates.get(field, ()) if "index" in item)
+              for shown in (fields, ("trade_time",))),
+            frozenset(item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item),
+            _currency_columns(candidates))
 
 
 def _unit_speech(rows, header_rows, places, headers, first):
     """The factors a member writes for its amounts: in text outside the records, in the unit columns
     and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
-    text that may name a scale and is not read whole. Read once for all regions of one layout."""
+    text that may name a scale and is not read whole. A row with a value in its money or its time column
+    only may be a note that happens to stand there: its text counts too, and in a whole record what opens
+    by stating the unit or stands as one in the currency column. Read once for all regions of one layout."""
     from .table_movement_units import _record_row
-    records, columns = places
+    money, times, columns, currencies = places
+    records = money | times
     headers, found = [_text(header) for header in headers], set()
     for number, row in enumerate(rows, 1):
         if not row or number in header_rows or _text(row[0]) == headers[0] and [_text(cell) for cell in row] == headers:
@@ -8376,10 +8398,15 @@ def _unit_speech(rows, header_rows, places, headers, first):
         if number > first and _record_row(row, records):
             if any(re.search("[元圆円]", _text(row[column])) for column in records if column < len(row)):
                 found.add(Decimal(1))
-            continue
-        for cell in row:
+            whole = not times or _record_row(row, money) and _record_row(row, times)
+        else:
+            whole = False
+        for index, cell in enumerate(row):
             text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
-            if _UNIT_SPEECH.search(text):
+            if number > first and (index in columns or index in records and re.match(r"[-+(¥]?\d", text)
+                                   or index in currencies and _names_currency(cell)):
+                continue  # a unit read above, a figure, or a currency
+            if (_UNIT_STATEMENT if whole and index not in currencies else _UNIT_SPEECH).search(text):
                 found.add(_noted_factor(text))
     return found
 
@@ -8392,7 +8419,9 @@ def _unit_contradicted(row, candidates, speech):
     if not answered:
         return False
     factors = {item["factor"] for item in answered}
-    noted = {_noted_factor(_raw(cell)) for cell in row if isinstance(_raw(cell), str)} - {None}
+    currencies = _currency_columns(candidates)
+    noted = {_noted_factor(_raw(cell)) for index, cell in enumerate(row) if isinstance(_raw(cell), str)
+             and not (index in currencies and _names_currency(cell))} - {None}
     return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
 
 
