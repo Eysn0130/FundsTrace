@@ -25,7 +25,7 @@ no rule joins it, and the records that state one leg more than once.
 """
 from bisect import bisect_left
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
 from itertools import combinations, product
@@ -726,6 +726,17 @@ def _query(sql, params=None):
         return db.q_raw(sql, params)
 
 
+def _run(sql, params=None):
+    """``_query`` for a statement that returns no rows."""
+    from . import db
+    with nullcontext() if getattr(db._transaction_state, "depth", 0) else db.import_transaction(single_thread=True):
+        db.x(sql, params)
+
+
+# Source rows whose original cells ``_references`` reads in one statement.
+REFERENCE_STRETCH = 32768
+
+
 def _coinciding(case_id):
     """``{(left, right): records}``: the pairs of ledger keys that state a leg alike.
 
@@ -770,37 +781,49 @@ def _references(case_id, keys):
     The mapped trade_no also carries vouchers, order numbers and legacy fallbacks.
     Use the physical row, including its reference role, never the file-wide mapping.
     """
-    from . import db, same_side_pairs
+    from . import same_side_pairs
     from .services import import_posting_overlap
     issued, references, numbered, issuers = set(), {}, set(), {}
     has_numbers = bool(_query("select 1 from source_number_cells where case_id=? and kind='issued' limit 1",
                               [case_id]))
-    with db.raw_rows(f"""with wanted as (
-            select id,k,serial from ({_OWN}) where k in (select unnest(?::varchar[]))
-        ), links as materialized (
-            select f.source_id,f.source_row,w.id,w.k,w.serial from flow_sources f
-            join wanted w on w.id=f.flow_id
-            join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
-            where f.case_id=?
-        )
-        select l.id,l.k,l.serial,json_extract_string(r.details_json,'$.source_field_evidence') cells,
-               json_extract_string(r.details_json,'$.source_field_evidence_limited') limited,
-               json_extract_string(r.details_json,'$.occurrence_scope') as scope,
-               json_extract_string(r.details_json,'$.trade_no_basis') basis
-        from import_records r join links l on l.source_id=r.source_id and l.source_row=r.record_no
-        where r.case_id=? and r.disposition in ('imported','duplicate')""",
-                     [case_id, keys, case_id, case_id]) as rows:
-        for row in rows:
-            if import_posting_overlap._declared(row["scope"]):
-                issuers.setdefault(row["k"], set()).add(balance_chain._issuer(row["scope"]))
-            if has_numbers:
-                numbered.add(row["id"])
-            cells = json.loads(row["cells"] or "[]")
-            if extra := _vouchers(cells):
-                references.setdefault(row["id"], set()).update((None, reading) for reading in extra)
-            if (not row["limited"] and not import_posting_overlap.is_placeholder(row["serial"])
-                    and row["basis"] in (None, "source_transaction_id") and _transaction_serial(cells, row["serial"])):
-                issued.add(row["id"])
+    # The records of these keys by their source row, kept once: the journal is then read a stretch of a
+    # source at a time. One join of the two builds a hash table over the JSON of a large case.
+    _run(f"""create or replace temp table ledger_identity_rows as
+        select fs.source_id,fs.source_row,o.id,o.k,o.serial from flow_sources fs
+        join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+        join (select id,k,serial from ({_OWN}) where k in (select unnest(?::varchar[]))) o on o.id=fs.flow_id
+        where fs.case_id=? order by fs.source_id,fs.source_row""", [case_id, keys, case_id])
+    try:
+        for source in _query("""select source_id,min(source_row) low,max(source_row) high
+                from ledger_identity_rows group by 1 order by 1"""):
+            for low in range(int(source["low"]), int(source["high"]) + 1, REFERENCE_STRETCH):
+                _step()
+                stretch = [source["source_id"], low, low + REFERENCE_STRETCH - 1]
+                for row in _query("""select l.id,l.k,l.serial,
+                        json_extract_string(r.details_json,'$.source_field_evidence') cells,
+                        json_extract_string(r.details_json,'$.source_field_evidence_limited') limited,
+                        json_extract_string(r.details_json,'$.occurrence_scope') as scope,
+                        json_extract_string(r.details_json,'$.trade_no_basis') basis
+                    from import_records r
+                    join (select * from ledger_identity_rows where source_id=? and source_row between ? and ?) l
+                        on l.source_row=r.record_no
+                    where r.case_id=? and r.source_id=? and r.record_no between ? and ?
+                        and r.disposition in ('imported','duplicate')""", [*stretch, case_id, *stretch]):
+                    if import_posting_overlap._declared(row["scope"]):
+                        issuers.setdefault(row["k"], set()).add(balance_chain._issuer(row["scope"]))
+                    if has_numbers:
+                        numbered.add(row["id"])
+                    cells = json.loads(row["cells"] or "[]")
+                    if extra := _vouchers(cells):
+                        references.setdefault(row["id"], set()).update((None, reading) for reading in extra)
+                    if (not row["limited"] and not import_posting_overlap.is_placeholder(row["serial"])
+                            and row["basis"] in (None, "source_transaction_id")
+                            and _transaction_serial(cells, row["serial"])):
+                        issued.add(row["id"])
+    finally:
+        # A failed drop must not hide why the reading failed; the next reading replaces the table.
+        with suppress(Exception):
+            _run("drop table if exists ledger_identity_rows")
     # Same role and member-byte fallback as the final same-side check. The
     # registered columns are independent of the mapped transaction serial.
     ids = sorted(numbered)
