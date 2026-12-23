@@ -1100,6 +1100,7 @@ def test_a_small_normal_book_with_a_shared_moment_is_not_reversed():
 @pytest.mark.parametrize("first, later, same", [
     ("账号：SYN-A1 第1页,,,,", "账号：SYN-A1 第2页,,,,", True), ("账号：SYN-A1 户名：甲,,,,", "户名：甲 打印日期：2026-01-03,,,,", True),
     ("账号：SYN-A1,户名：甲第1页,,,", "账号,SYN-A1,户名,甲第2页,", True), ("户名：甲,,,,", "账号：SYN-A1 户名：甲,,,,", True),
+    ("账号：SYN-A1234,,,,", "账号：SYN-**34,,,,", True), ("账号：SYN-**34,,,,", "账号：SYN-A1299,,,,", False),
     ("账号：SYN-A1,,,,", "对方账号：SYN-B9,,,,", True), ("账号：SYN-A1 第1页,,,,", "账号：SYN-A2 第2页,,,,", False),
     ("账号：SYN-A1 户名：甲,,,,", "户名：乙,,,,", False)])
 def test_pages_of_one_account_are_one_book(first, later, same):
@@ -1134,3 +1135,14 @@ def test_a_reversed_book_with_missing_rows_is_at_least_listed():
     rows = day_by_day(("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", ""), ("进", "50.00", "850.00", ""), ("进", "7.00", "500.00", ""),
                       ("进", "9.00", "300.00", ""))
     assert not books_of(*rows) and report_of(table(PLAIN + ",摘要", *rows)).review["balance_break"]
+
+
+def test_a_minus_row_in_a_debt_book_is_settled_by_the_debt():
+    rows = day_by_day(*CARD, ("进", "-15.00", "5.00", "还款"), ("出", "-2.00", "7.00", "消费"))
+    [region] = tool.regions(tables("a.csv", table("信用卡对账单", PLAIN + ",摘要", *rows))[0])
+    region._settle()
+    assert [region.read(number).direction for number in region.numbers()] == ["out", "out", "in", "out", "in", "out"]
+    assert region.read(7).settled == region.read(8).settled == "balance"
+    few = day_by_day(CARD[0], CARD[1], ("进", "-150.00", "0.00", "还款"))
+    [region] = tool.regions(tables("a.csv", table("信用卡对账单", PLAIN + ",摘要", *few))[0])
+    assert (region.read(5).direction, region.read(5).settled) == ("in", "balance")

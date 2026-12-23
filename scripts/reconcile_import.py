@@ -833,10 +833,10 @@ class Region:
         for area in self.siblings:
             area._settled = settled
             named = area.named_account()
-            if named and (not block or any(block.get(label, value) != value for label, value in named.items())):
+            if named and (not block or any(not _same_name(block.get(label, value), value) for label, value in named.items())):
                 block, part = named, part + 1     # 同一标签写了另一个账号或户名；页脚、小计、页码和少写的标签不算
             else:
-                block = block | named
+                block = named | block
             for number in area.numbers():
                 if is_total(self.table.rows[number]):
                     continue
@@ -1076,6 +1076,13 @@ class Region:
             out.moment = Moment(out.moment.day, None, out.moment.offset)
 
 
+def _same_name(first, second):
+    """两处写的账号或户名是否说得通是同一个；遮掩的位数不作比较。"""
+    if first == second or "*" not in first + second:
+        return first == second
+    return any(re.fullmatch(re.sub(r"(?:\\\*)+", ".+", re.escape(mask)), whole) for mask, whole in ((first, second), (second, first)))
+
+
 @dataclass(frozen=True)
 class _Entry:
     number: int
@@ -1133,13 +1140,17 @@ def _read_book(book, owner):
     if leans == {-1}:
         alone = not any(item[4] for item in best)
         # 没有一处相同时，十处相反且占一半即可：其余多是同一时刻的几笔排不出先后
-        if top >= 2 and top * 5 >= len(best[0][3]) * 4 or alone and top >= 10 and top * 2 >= len(best[0][3]):
+        flagged = sum(row.direction in known for row, _moved in best[0][3].values())     # 负数行的标志不算数
+        named = alone and _named_kinds(owner) == {"liability"}      # 标题写明是欠款账的，一处就够
+        if top * 5 >= flagged * 4 and (top >= 2 or named) or alone and top >= 10 and top * 2 >= flagged:
             first = min(row.number for row in book)
             kind = "mixed" if not alone else _kind_of_book(found, owner)
             owner[first].reversed_books.append((first, len(book), kind))
             if kind != "mixed":
                 for row in book:
                     owner[row.number].turned[row.number] = kind, found[row.number][0] if row.number in found else None
+            if kind == "liability":     # 欠款减少是收入
+                return {number: "out" if side == "in" else "in" for number, (side, row) in found.items() if row.minus}
         return {}
     for number, (side, row) in found.items():
         if row.direction in known and row.direction != side:
@@ -1147,15 +1158,21 @@ def _read_book(book, owner):
     return {number: side for number, (side, row) in found.items() if row.minus}
 
 
-def _kind_of_book(moves, owner):
-    """余额是存款还是欠款。先看账单标题、工作表名和账户类型，再看摘要；证据不足或互相矛盾的归 unclear。
-    取款、消费、手续费使存款减少、使欠款增加，至少要两行，反证不到十分之一。代发、工资、存款既可能是收入也
-    可能是付出，不作证。结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
-    votes, interest, said = Counter(), {}, set()
+def _named_kinds(owner):
+    """账单标题、工作表名和账户类型写明的账类。"""
+    said = set()
     for area in {id(area): area for area in owner.values()}.values():
         for text in area.titles():
             said |= {"liability"} if re.search(r"信用卡|贷记卡|贷款|账单日|应还|还款日", text) else set()
             said |= {"asset"} if re.search(r"借记卡|储蓄|活期|存款", text) else set()
+    return said
+
+
+def _kind_of_book(moves, owner):
+    """余额是存款还是欠款。先看账单标题、工作表名和账户类型，再看摘要；证据不足或互相矛盾的归 unclear。
+    取款、消费、手续费使存款减少、使欠款增加，至少要两行，反证不到十分之一。代发、工资、存款既可能是收入也
+    可能是付出，不作证。结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
+    votes, interest, said = Counter(), {}, _named_kinds(owner)
     if len(said) > 1:
         return "unclear"
     for number, (side, entry) in sorted(moves.items(), key=lambda item: item[1][1].clock() if item[1][1].moment else ()):
