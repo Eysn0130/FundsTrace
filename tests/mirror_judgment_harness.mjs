@@ -616,3 +616,39 @@ for (const side of ['mirror', 'same-side']) for (const succeeds of [false, true]
     assert.deepEqual(refreshed, ['graph', 'rows', 'modal']);
   });
 }
+
+// workflow-ui.js replaces state.ctx with a copy each time the modal reloads, so the
+// submit lock is carried onto the new object. The real wrapper is run here.
+const workflow = readFileSync(new URL('../static/workflow-ui.js', import.meta.url), 'utf8');
+const wrapperStart = workflow.indexOf('const originalContext = loadContext;');
+const reloadWrapper = workflow.slice(wrapperStart, workflow.indexOf("const status = $('#ctxTrackStatus');", wrapperStart));
+for (const side of ['mirror', 'same-side']) {
+  test(`${side}: the reloaded modal accepts the next answer after one is committed`, async () => {
+    const calls = [], locked = [], table = { scrollTop: 40 };
+    const groups = [group('g1', '10', '13')];
+    const lastGraph = { analysis_revision: 'r1', nodes: [], edges: [], tracked_ids: [] };
+    const state = { caseId: 1, canvasGeneration: 1, search: {}, lastGraph,
+      ctx: { phase: 'ready', context: { caseId: 1, canvasGeneration: 1 }, data: { analysis_revision: 'r1', mirror_groups: groups, same_side_groups: groups } } };
+    const context = vm.createContext({
+      state, mirrorJudgment: { decided: new Set() }, jsonOpts: body => ({ body }), $: () => table, $$: () => [],
+      caseContext: () => ({ caseId: 1, canvasGeneration: 1 }), isCurrentCase: () => true,
+      contextIsCurrent: item => !!item && state.ctx === item && !item.closed, toast: message => assert.fail(message),
+      syncContextSelection: () => locked.push(!!state.ctx.mirrorSubmitting),
+      loadGraph: async () => {}, refreshStats: async () => {}, doSearch: async () => {},
+      loadContext: async () => { table.scrollTop = 0; Object.assign(state.ctx, { phase: 'ready' }); },
+      api: async (url, options) => { calls.push(options.body.verdict); return { group_key: 'g1' }; },
+    });
+    vm.runInContext(app.slice(app.indexOf('async function submitSameSideDecision('), app.indexOf('function closeContext(')), context);
+    vm.runInContext(reloadWrapper, context);
+    const submit = verdict => side === 'mirror' ? context.submitMirrorDecision(state.ctx, 'g1', verdict)
+      : context.submitSameSideDecision(state.ctx, 'g1', verdict, ['10', '13']);
+    const opened = state.ctx;
+    await submit('same');
+    assert.notEqual(state.ctx, opened, 'the reload replaces the modal state');
+    assert.ok(!state.ctx.mirrorSubmitting);
+    assert.equal(locked.at(-1), false, 'the controls are rendered unlocked');
+    assert.equal(table.scrollTop, 40);
+    await submit('separate');
+    assert.deepEqual(calls, ['same', 'separate']);
+  });
+}

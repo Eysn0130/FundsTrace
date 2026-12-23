@@ -10,13 +10,14 @@ a closed window, in the ledger's own time order, and counts the other
 arrivals in between (they mix with the traced money). A row with only a date
 on the arrival's day cannot be placed before or after it and is marked so.
 
-Two tools look at one record of the question: `record` is 0 for the arrival
+Three tools look at records of the question: `record` is 0 for the arrival
 and n for the n-th candidate outflow, the order of the question's options
 (R1…Rk, `binding["record_ids"]`). `counterpart_cells` rereads the original
 cells the record writes about its other end and counts the rows the other
 end's own ledger books for it; `same_amount_rivals` lists the case's rows of
 the same currency and amount around the record's day, whichever ledger books
-them, and says which of them the question already shows.
+them, and says which of them the question already shows; `compare_cells`
+puts the original cells of two records side by side.
 """
 from collections import Counter
 from datetime import timedelta
@@ -28,7 +29,8 @@ from .evidence_pair import (MAX_ITEMS, ArgumentError, _ENDS, _fit, _line, _recor
                             _tied, _valid_id, _when, _written, ordered)
 
 # v5: rows of one ledger at one instant listed in the order their sources state (or marked of unknown order).
-VERSION = "evidence-trace-v12"
+# v13: two records' original cells side by side; the other end's and same-amount lookups name the range they searched.
+VERSION = "evidence-trace-v13"
 # How far from a record's written day the other end's own ledger is searched for its mirror row (calendar days
 # either way). The tool shows, and the program's check of a written counterparty must use, this one horizon, so the
 # model never reads "none found" where the check would find one (v4: was one day).
@@ -262,6 +264,28 @@ def mirrors(case_id, record, days=COUNTER_HORIZON):
     return int(count["n"]), tuple(rows)
 
 
+def _searched(own, days):
+    """The range a lookup really read: finding nothing there says nothing about rows outside it."""
+    from ...mirror_pairs import _clamped
+
+    span = ""
+    if days is not None:
+        first, last = (_clamped(own.wall, timedelta(days=sign * days)).date() for sign in (-1, 1))
+        span = f"，{first}至{last}"
+    return (f"查询范围：本案已入账记录{span}。未入账、待核或未导入的记录不在内，"
+            "未查到不等于没有")
+
+
+def compare_cells(question, record, other):
+    """Two records' original cells side by side, by registered use."""
+    from . import evidence_dossier
+
+    for number in (record, other):
+        _pick(question, number)
+    return evidence_dossier.compare_records(question.case_id, question.records, (record, other),
+                                            lambda number: f"R{number}")
+
+
 def counterpart_cells(question, record):
     """What the record's original writes about its other end, and the rows that end's own ledger books for it."""
     return counterpart(question.case_id, _pick(question, record), "到账" if record == 0 else f"R{record}")
@@ -285,7 +309,10 @@ def counterpart(case_id, own, name):
     else:
         tail = (f"。对方{_show(_other_number(own))}自己的账本有{ledger}笔记录，前后{COUNTER_HORIZON}天内同币种同金额反向{len(mirrors_found)}笔"
                 + "".join(f"；{_line(item)}{_tied(item)}" for item in mirrors_found[:MAX_ITEMS]))
-    text, cut = render(head + "".join(parts) + tail + "。", LIST)
+    # Without a known other end nothing was searched, so no range is named.
+    note = "。" + (_searched(own, COUNTER_HORIZON if ledger else None) if ledger is not None else "未查询对方账本") + "。"
+    text, cut = render(head + "".join(parts) + tail, LIST - len(note))
+    text += note
     numbers = {"counter_columns": len(cells), "blank_cells": sum(value in (None, "") for _c, _h, value in cells),
                "mirror_rows": len(mirrors_found)}
     if ledger is not None:
@@ -335,7 +362,10 @@ def same_amount(case_id, own, name, shown, window):
              + f" {_line(item)}{_tied(item)}"
              + (f" 对方{_show(_other_number(item))}" if item.counterpart else "")
              for item in rows]
-    text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""), LIST)
+    note = _searched(own, days) + "。"
+    text, cut, listed = _fit(head, parts, lambda dropped: "。" + (f"（另{dropped}笔未列）" if dropped else ""),
+                             LIST - len(note))
+    text += note
     numbers = {"rows": len(rows), "own_ledger": counts["own"], "counter_ledger": counts["counter"],
                "other_ledgers": counts["other"], "in_question": inside, "listed": listed}
     cited = tuple(item.source for item in (own, *rows[:listed]) if item.source)
@@ -361,10 +391,7 @@ def competition(window):
     outflow other than the one answered, and a balance held before the arrival. The question window ends before
     the next arrival of the currency, so no other arrival mixes in. The dossier lists exactly these and the
     program's check enumerates exactly these: both call this function."""
-    count = len(window.material["全部候选出账"])
-    rivals = {f"row:R{index}": f"R{index}的出账才是本笔的去向" for index in range(1, count + 1)}
-    rivals["opening:balance"] = "出账由入账前已有的余额支付，不来自本笔"
-    return rivals
+    return _destination_rivals(len(window.material["全部候选出账"]))
 
 
 def dossier(window, options):
@@ -382,6 +409,57 @@ def dossier(window, options):
             "全部候选出账": [f"R{index}" for index in range(1, len(rows))]}
     return evidence.dossier(DOSSIER, head, records, rivals, options)
 
+
+
+DESTINATION_DOSSIER = "trace-dossier-v2"
+DESTINATION_PROCEDURE = "trace-destination"
+
+
+def _destination_rivals(count):
+    rivals = {f"row:R{index}": f"R{index}的出账才是本笔的去向" for index in range(1, count + 1)}
+    rivals["opening:balance"] = "出账由入账前已有的余额支付，不来自本笔"
+    return rivals
+
+
+def destination_dossier(question, options):
+    """(the dossier, its rows) of a destination question: R0 the arrival, Rn the n-th candidate outflow, with
+    each column's registered use. The competition is `competition`'s."""
+    from . import evidence_dossier
+
+    codes = [f"R{number}" for number in range(len(question.records))]
+    found = evidence_dossier.rows(question.case_id, question.records, codes, ["到账", *["候选出账"] * (len(codes) - 1)])
+    return (evidence_dossier.build(DESTINATION_DOSSIER, {"本笔入账": "R0", "全部候选出账": codes[1:]}, found,
+                                   _destination_rivals(len(codes) - 1), options), found)
+
+
+def destination_inquiry(found, options, abstain):
+    """The destination question's structured final answer. "Rn" stands on the arrival and that outflow, against
+    every rival but itself; "ALL" on every row, against the earlier balance only (the outflows are the answer);
+    an interval and an abstention exclude nothing."""
+    from . import evidence_dossier
+    from .investigate import VerdictSpec
+
+    outflows = tuple(rival.removeprefix("row:") for rival in found.rivals if rival.startswith("row:"))
+    requires, against = {}, {}
+    for code in options:
+        if code in outflows:
+            requires[code] = ("R0", code)
+            against[code] = tuple(rival for rival in found.rivals if rival != f"row:{code}")
+        elif code == "ALL":
+            requires[code], against[code] = ("R0", *outflows), ("opening:balance",)
+        elif code == "RANGE":
+            # The interval speaks for every candidate.
+            requires[code], against[code] = ("R0", *outflows), ()
+        elif code == abstain:
+            against[code] = ()
+        else:
+            raise ValueError("a destination option names an outflow, all of them, an interval or the abstention")
+    spec = VerdictSpec(tuple(found.refs), found.rivals, requires, abstain=("R0",), against=against,
+                       procedure=DESTINATION_PROCEDURE)
+    # `route_bounds` rereads every original of the window; one that could not compute the interval cites them too,
+    # and then the program's own check of the answer, the same proof, holds nothing either. The other two show
+    # the cells of the rows they name.
+    return evidence_dossier.Inquiry(found, spec, ("route_bounds", "compare_cells", "counterpart_cells"))
 
 
 # --- the counterparty question (path ①: is the one external number written on this row its other end?) -------
@@ -782,8 +860,9 @@ def _read(binding):
 # --- the two exits -----------------------------------------------------------
 
 _TARGETS = {"window_outflows": ("window",), "balance_recount": ("window",), "counterpart_cells": ("record",),
-            "same_amount_rivals": ("record", "window")}
-DESCRIPTIONS = {"balance_recount": "按本账同币种记录逐笔复算到账后的余额变化，说明相符、不符和无法确定的步骤，不分配本金。",
+            "same_amount_rivals": ("record", "window"), "compare_cells": ("record", "other")}
+DESCRIPTIONS = {"compare_cells": "回读两条记录（0为到账，n为选项Rn）的原件，按用途逐格比对：原样相同、同值异写、不同、不能比、仅一方有。",
+                "balance_recount": "按本账同币种记录逐笔复算到账后的余额变化，说明相符、不符和无法确定的步骤，不分配本金。",
                 "window_outflows": "列出收入到账后，本账本在所选时间窗（当天、3天内、7天内）里的各笔流出，"
                                    "并数出其间另有几笔收入；不计算金额。",
                 "counterpart_cells": "回读一笔记录（0为到账，n为选项Rn）原件里写对方的各格原值，"
@@ -797,9 +876,11 @@ def schema(name, records=None):
     if name not in _TARGETS:
         return None
     properties = {}
-    if "record" in _TARGETS[name]:
-        properties["record"] = ({"type": "integer", "minimum": 0} if records is None
-                                else {"type": "integer", "enum": list(range(records))})
+    for field in ("record", "other"):
+        if field not in _TARGETS[name]:
+            continue
+        properties[field] = ({"type": "integer", "minimum": 0} if records is None
+                             else {"type": "integer", "enum": list(range(records))})
     if "window" in _TARGETS[name]:
         properties["window"] = {"type": "string", "enum": list(_SPANS if name in _ON_QUESTION else WINDOWS)}
     return {"type": "object", "additionalProperties": False, "required": list(_TARGETS[name]),
@@ -815,8 +896,9 @@ def check(name, target):
     windows = _SPANS if name in _ON_QUESTION else WINDOWS
     if "window" in fields and (not isinstance(target["window"], str) or target["window"] not in windows):
         raise ArgumentError(f"window 须是 {'、'.join(windows)} 之一。")
-    if "record" in fields and (type(target["record"]) is not int or target["record"] < 0):
-        raise ArgumentError("record 须是 0（到账）或选项 R 后的数字。")
+    for field in ("record", "other"):
+        if field in fields and (type(target[field]) is not int or target[field] < 0):
+            raise ArgumentError(f"{field} 须是 0（到账）或选项 R 后的数字。")
     return dict(target)
 
 
@@ -836,7 +918,8 @@ def _question(binding):
     return Question(binding["case_id"], (ledger.arrival, *outflows))
 
 
-_ON_QUESTION = {"counterpart_cells": counterpart_cells, "same_amount_rivals": same_amount_rivals}
+_ON_QUESTION = {"counterpart_cells": counterpart_cells, "same_amount_rivals": same_amount_rivals,
+                "compare_cells": compare_cells}
 
 
 def _run(name):

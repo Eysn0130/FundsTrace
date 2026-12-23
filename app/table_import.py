@@ -6100,7 +6100,7 @@ def _day_month_order(proof):
     return "dmy" if first and not second else "mdy" if second and not first else "undecided"
 
 
-def _day_month_candidates(candidates, row, member, headers, orders, proofs):
+def _day_month_candidates(candidates, row, member, headers, orders, proofs, stated=None):
     """This row's time candidates carrying the day/month order their column of the region proves.
 
     A proof belongs to the member (sheet), the exact header text of the region
@@ -6110,6 +6110,8 @@ def _day_month_candidates(candidates, row, member, headers, orders, proofs):
     d/m/yyyy dates to ``proofs``; ``orders`` holds what a first pass of the
     whole source proved (None in that first pass, where every such date is
     undecided), so the order never depends on where the proving date stands.
+    ``stated`` holds the region's frozen orders (region_readings): each decides
+    a column the source leaves open, and a date proving the other one refuses it.
     """
     fields = ("trade_time", "time_part")
     shaped = {}
@@ -6124,10 +6126,53 @@ def _day_month_candidates(candidates, row, member, headers, orders, proofs):
         proof = proofs.setdefault((*region, column), [False, False])
         proof[0] |= first > 12 >= second
         proof[1] |= second > 12 >= first
-    known = orders or {}
+        if (order := (stated or {}).get((*region, column))) and (
+                proof[order == "dmy"] or (orders or {}).get((*region, column), order) not in (order, "undecided")):
+            raise ModelColumnError("所选日期顺序与原件日期不符")
+    known = {**(stated or {}), **(orders or {})}
     return {field: [{**item, "day_month": known.get((*region, item["index"]), "undecided")}
                     if field in fields and item["index"] in shaped else item for item in items]
             for field, items in candidates.items()}
+
+
+# What a held row leaves open, by the fields whose columns could settle it. For the background
+# reading only: it says where to look, never what the answer is.
+COLUMN_QUESTIONS = "open_columns"
+_MAX_COLUMN_QUESTIONS = 512
+_MONEY_QUESTION = ("amount", "income_amt", "expense_amt")
+_QUESTION_FIELDS = {
+    **dict.fromkeys(("unknown_unit", "conflicting_unit", "amount_precision", "missing_amount", "invalid_amount",
+                     "conflicting_amount", "conflicting_income_expense"), _MONEY_QUESTION),
+    "currency_unit_conflict": (*_MONEY_QUESTION, "currency"), "invalid_currency": ("currency",),
+    **dict.fromkeys(("missing_time", "invalid_time", "conflicting_time", "day_month_undecided"), ("trade_time", "time_part")),
+    **dict.fromkeys(("missing_direction", "invalid_direction", "conflicting_direction"), ("direction",)),
+    "unknown_table": (),
+}
+
+
+def _ask_columns(asked, document, reason, candidates):
+    """Count a held row in ``asked`` under each column its question is about; without one, under the region."""
+    if reason not in _QUESTION_FIELDS:
+        return
+    column = _undecided_day_month(candidates) if reason == "invalid_time" else None
+    if column:
+        places = {(field, column) for field in ("trade_time", "time_part") for item in candidates.get(field, ())
+                  if item.get("index") == column - 1}
+        reason = "day_month_undecided"
+    else:
+        fields = _QUESTION_FIELDS[reason]
+        places = {(field, item["index"] + 1) for field in fields for item in candidates.get(field, ())
+                  if item.get("index") is not None} or {(fields[0] if fields else None, None)}
+    header = document["header_rows"][-1] if document.get("header_rows") else None
+    for field, column in sorted(places, key=str):
+        place = (header, column, field, reason)
+        asked[place] = asked.get(place, 0) + 1
+
+
+def _open_columns(asked):
+    """The first questions of a member, in the order of its rows; a table of many regions names no more."""
+    return [{"header_row": header, "column_index": column, "field": field, "reason_code": reason, "rows": rows}
+            for (header, column, field, reason), rows in list(asked.items())[:_MAX_COLUMN_QUESTIONS]]
 
 
 def _undecided_day_month(row_candidates):
@@ -8235,6 +8280,9 @@ MODEL_COLUMN_FIELDS = frozenset({"direction", "self_account", "self_name", "coun
 # The write entry issues this only for a complete summary proof. A basis
 # string on its own cannot lift the ordinary confirmation requirement.
 AGREED_SUMMARY = object()
+# Likewise for any other use proved over its whole column: regions() of the frozen decisions
+# issues it only after that proof. The evidence still reads MODEL_COLUMN_BASIS.
+ADMITTED_COLUMN = object()
 _MODEL_COLUMNS = contextvars.ContextVar("model_columns", default=None)
 
 
@@ -8252,9 +8300,237 @@ def model_columns(regions):
         _MODEL_COLUMNS.reset(token)
 
 
+_MEMBER_SCOPE = contextvars.ContextVar("member_scope", default=None)
+
+
+@contextlib.contextmanager
+def member_scope(path):
+    """Parse one member of an archive, which reads its table under a path of its own (table.csv)."""
+    token = _MEMBER_SCOPE.set(path)
+    try:
+        yield
+    finally:
+        _MEMBER_SCOPE.reset(token)
+
+
+def _member_path(path):
+    """The path the merged plan, and so every frozen reading, names this table by."""
+    prefix = _MEMBER_SCOPE.get()
+    return path if prefix is None else prefix if path in {"table.csv", prefix} else f"{prefix}/{path}"
+
+
+class _RegionReadings:
+    """The frozen readings of one parse besides its column uses, and which of them met their region."""
+
+    def __init__(self, units, day_orders, header_rows):
+        self.units = {region: dict(columns) for region, columns in (units or {}).items() if columns}
+        self.day_orders = {region: dict(columns) for region, columns in (day_orders or {}).items() if columns}
+        self.header_rows = {path: tuple(sorted(rows)) for path, rows in (header_rows or {}).items() if rows}
+        if any(word not in _UNIT for columns in self.units.values() for word in columns.values()):
+            raise ModelColumnError("所选计量单位无法换算")
+        if any(order not in ("dmy", "mdy") for columns in self.day_orders.values() for order in columns.values()):
+            raise ModelColumnError("所选日期顺序无效")
+        self.wanted = ({("unit", region) for region in self.units} | {("day", region) for region in self.day_orders}
+                       | {("header", (path, row)) for path, rows in self.header_rows.items() for row in rows})
+        self.met = set()
+        self.unit_heads = {}  # (member, headings): the units answered for them, {} where none are
+
+
+# What a heading may write in the place of its unit and still leave it open. Any other wording may name
+# a scale or a currency this reader does not know, and is never answered away.
+_NEUTRAL_UNIT_WORDS = frozenset({"账面", "帐面", "金额", "数额"})
+# A whole note that gives every amount of its table one unit: scope, measure, unit and nothing else.
+_ONE_UNIT_NOTE = re.compile(
+    r"(?:本表区|本表|全表|整表)?(?:的?(?:交易|发生|账户)?(?:金额|数额|发生额|余额|数字|数值))?(?:的?单位)?"
+    r"(?:均|统一|全部|一律)?(?:以|按|为|是)?(?:(?:人民币|rmb|cny)(?=[:=(]))?[:=]?[(\[]?(?P<unit>" + "|".join(sorted(_UNIT, key=len, reverse=True))
+    + r")[)\]]?(?:计|为单位|列示|表示|记载|计量|计价)?")
+
+
+# Text that may speak of a scale: outside the records, a cell with any of it is read whole as a note or
+# holds the answer. Deliberately wide: a miss would let an answer pass over what the source writes.
+_UNIT_SPEECH = re.compile(
+    r"[元圆円$€£¥]|(?<!开户)(?<!工作)单位(?!名称|账|帐|地址|代码|编号)|计量|计价|省略|扩大|放大|乘|除以|'000|[x×*/]\s*1?0{2,}|"
+    r"(?:^|[以按为是:=(\[\s])(?:十|百|千|仟|万|十万|百万|千万|亿|角|分|厘|毫|毛|w|k|m|fen|jiao)(?:计|[)\].,;。]|\s|$)|"
+    r"\b(?:yuan|cents?|thousands?|millions?|billions?|unit|units|usd|hkd|eur|jpy|gbp|sgd|aud|cad|mop|twd)\b", re.I)
+
+
+def _unit_places(candidates):
+    """The columns that show a record (its money and time), and those that give each row its unit."""
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    return (frozenset(item["index"] for field in (*fields, "trade_time") for item in candidates.get(field, ()) if "index" in item),
+            frozenset(item["index"] for field in fields for item in candidates.get(field + "_unit", ()) if "index" in item))
+
+
+def _unit_speech(rows, header_rows, places, headers, first):
+    """The factors a member writes for its amounts: in text outside the records, in the unit columns
+    and, where a figure itself says yuan, in the money columns (``_unit_places``); None among them for
+    text that may name a scale and is not read whole. Read once for all regions of one layout."""
+    from .table_movement_units import _record_row
+    records, columns = places
+    headers, found = [_text(header) for header in headers], set()
+    for number, row in enumerate(rows, 1):
+        if not row or number in header_rows or _text(row[0]) == headers[0] and [_text(cell) for cell in row] == headers:
+            continue
+        if number > first:
+            found.update(_UNIT.get(_unit_token(row[column])) for column in columns if column < len(row) and _text(row[column]))
+        if number > first and _record_row(row, records):
+            if any(re.search("[元圆円]", _text(row[column])) for column in records if column < len(row)):
+                found.add(Decimal(1))
+            continue
+        for cell in row:
+            text = unicodedata.normalize("NFKC", _raw(cell)).strip() if isinstance(_raw(cell), str) else ""
+            if _UNIT_SPEECH.search(text):
+                found.add(_noted_factor(text))
+    return found
+
+
+def _unit_contradicted(row, candidates, speech):
+    """Whether the source writes, for the answered money cells of this row, another scale than the
+    answer or one that is not read: in the member (``speech()``) or in a note of the row."""
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    answered = [item for field in fields & candidates.keys() for item in candidates[field] if item.get("unit_stated")]
+    if not answered:
+        return False
+    factors = {item["factor"] for item in answered}
+    noted = {_noted_factor(_raw(cell)) for cell in row if isinstance(_raw(cell), str)} - {None}
+    return any(found - factors or len(factors) > 1 for found in (noted, speech()) if found)
+
+
+def _noted_factor(text):
+    """The factor a note on units gives the whole table, or None where any of its words is not read."""
+    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    match = _ONE_UNIT_NOTE.fullmatch(value[1:-1] if value.startswith("(") and value.endswith(")") else value)
+    return _UNIT[match["unit"]] if match else None
+
+
+_REGION_READINGS = contextvars.ContextVar("region_readings", default=None)
+
+
+@contextlib.contextmanager
+def region_readings(units=None, day_orders=None, header_rows=None):
+    """Read with frozen answers to what the source leaves open in one region; rows and columns from 1.
+
+    ``units``: {(member_path, header_row): {column: a word of _UNIT}}, for a money column whose heading
+    names no unit or one that cannot be read. ``day_orders``: the same key, {column: "dmy" or "mdy"}, for
+    a column whose dates do not prove their order. ``header_rows``: {member_path: [row]}, for a member
+    in which no header was recognised; what each column means is still the rules' and model_columns'.
+    What the source states is never overridden. A heading that writes another unit or currency, dates that
+    prove the other order, or an answer whose region the source does not have raise ModelColumnError; a
+    row under a note on units stays held unless the note writes exactly the units answered.
+    """
+    readings = _RegionReadings(units, day_orders, header_rows)
+    token = _REGION_READINGS.set(readings if readings.wanted else None)
+    try:
+        yield
+    finally:
+        _REGION_READINGS.reset(token)
+    if readings.wanted - readings.met:
+        raise ModelColumnError("所选表区与原件不符")
+
+
+def _stated_header_rows(path, found, rows):
+    """The frozen header rows of a member the rules found no header in, else ()."""
+    readings = _REGION_READINGS.get()
+    path = _member_path(path)
+    stated = readings.header_rows.get(path, ()) if readings else ()
+    if not stated:
+        return ()
+    if found is not None:
+        raise ModelColumnError("原表表头已由规则认出")
+    if any(type(row) is not int or not 1 <= row <= len(rows) or not any(_cell_present(cell) for cell in rows[row - 1] or ())
+           for row in stated):
+        raise ModelColumnError("所选表头行没有内容")
+    if any(_written_value(cell) for row in stated for cell in rows[row - 1]):
+        raise ModelColumnError("所选表头行写有数据")
+    readings.met.update(("header", (path, row)) for row in stated)
+    return stated
+
+
+def _written_value(cell):
+    """Whether a cell writes a value (a number, a date, an account, a serial), as no heading does."""
+    value = _raw(cell)
+    if not isinstance(value, str):
+        return value is not None
+    text = unicodedata.normalize("NFKC", value).strip()
+    return bool(text) and (text[0].isdigit() or sum(char.isdigit() for char in text) > 2)
+
+
+def _units_stated(path):
+    """Whether any region of this member has a frozen unit."""
+    readings = _REGION_READINGS.get()
+    return bool(readings and any(member == _member_path(path) for member, _ in readings.units))
+
+
+def _stated_units(candidates, path, header_row, headers):
+    """``candidates`` with the frozen units of this region's money columns."""
+    readings = _REGION_READINGS.get()
+    if not readings or not readings.units:
+        return candidates
+    path = _member_path(path)
+    stated = readings.units.get((path, header_row), {})
+    if readings.unit_heads.setdefault((path, tuple(_text(header) for header in headers)), stated) != stated:
+        # The same headings again in one member: one table, on one scale.
+        raise ModelColumnError("相同表头的表区计量单位不一致")
+    if not stated:
+        return candidates
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    candidates, placed, silent = dict(candidates), set(), False
+    for field in fields & candidates.keys():
+        items = []
+        for item in candidates[field]:
+            unwritten = item["unit"] == "元/默认基础单位"
+            if word := stated.get(item.get("index", -1) + 1):
+                placed.add(item["index"] + 1)
+                if (item["factor"] != _UNIT[word] if item["factor"] is not None and not unwritten
+                        else not unwritten and item["unit"] not in _NEUTRAL_UNIT_WORDS):
+                    raise ModelColumnError("所选计量单位与原表头写明的单位不同")
+                if item["factor"] is None or unwritten:
+                    item = {**item, "factor": _UNIT[word], "unit": word, "unit_stated": True,
+                            "unit_currency": "CNY" if word in {"人民币元", "cny"} else item.get("unit_currency", "")}
+            elif unwritten and "index" in item:
+                silent = True
+            items.append(item)
+        candidates[field] = items
+    if placed != stated.keys():
+        raise ModelColumnError("所选计量单位不在金额或余额列")
+    if silent and any(_UNIT[word] != 1 for word in stated.values()):
+        # Beside a column on another scale, one whose heading names none is not read as yuan.
+        raise ModelColumnError("同一表区还有未写明单位的金额列")
+    readings.met.add(("unit", (path, header_row)))
+    return candidates
+
+
+def _units_answered(row, candidates, notes):
+    """Whether this row's money cells are all on the one answered scale, and every note (``notes()``) gives just that."""
+    fields = {*table_financial.MONEY_FIELDS, *table_contracts.MONEY_FIELDS}
+    written = [item for field in fields & candidates.keys() for item in candidates[field] if "index" in item]
+    if not any(item.get("unit_stated") for item in written):
+        return False
+    written = [item for item in written if _text(_value(row, item))]
+    factors = {item["factor"] if item["unit"] != "元/默认基础单位" else None for item in written}
+    if len(factors) != 1 or None in factors:
+        return False
+    texts = notes()
+    return bool(texts) and all(text and _noted_factor(text) in factors for text in texts)
+
+
+def _stated_day_orders(path, header_row, headers, candidates):
+    """This region's frozen day/month orders, keyed as the orders the source proves are."""
+    readings = _REGION_READINGS.get()
+    stated = readings.day_orders.get((_member_path(path), header_row)) if readings else None
+    if not stated:
+        return {}
+    dated = {item["index"] for field in ("trade_time", "time_part") for item in candidates.get(field, ()) if "index" in item}
+    if any(type(column) is not int or column - 1 not in dated for column in stated):
+        raise ModelColumnError("所选列不是本表区的日期列")
+    readings.met.add(("day", (_member_path(path), header_row)))
+    region = (path, tuple(_text(header) for header in headers))
+    return {(*region, column - 1): order for column, order in stated.items()}
+
+
 def _model_region(path, header_row):
     regions = _MODEL_COLUMNS.get()
-    return regions.get((path, header_row)) if regions and header_row is not None else None
+    return regions.get((_member_path(path), header_row)) if regions and header_row is not None else None
 
 
 # A field is not the model's to fill where a rule column covers it in any form
@@ -8293,9 +8569,9 @@ _MODEL_CONFIRM_HEADINGS = {
 }
 
 
-def _model_confirm_headings(heading, profile):
+def _model_confirm_headings(heading, profile, profiles=STRUCTURE_PROFILES):
     """Only roles compatible with the raw heading and its exact declared scale."""
-    if profile not in STRUCTURE_PROFILES or table_source_roles.query_condition(heading):
+    if profile not in profiles or table_source_roles.query_condition(heading):
         return ()
     base, factor, unit = _header_parts(heading, profile)
     if unit != "元/默认基础单位":
@@ -8348,10 +8624,12 @@ def _inject_model_columns(candidates, headers, labels, chosen, profile, query_ow
             elif (field not in ("amount", "income_amt", "expense_amt", "balance")
                     or _header_parts(headers[index], profile)[2] != "元/默认基础单位"):
                 raise ModelColumnError("余额链认定只用于本方金额、余额与方向列")
+        elif basis is ADMITTED_COLUMN:
+            basis = MODEL_COLUMN_BASIS
         elif field in _MODEL_CONFIRM_HEADINGS and basis != "manual_override":
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if field in _MODEL_CONFIRM_HEADINGS and basis != RULE_COLUMN_BASIS and (
-                field not in _model_confirm_headings(_text(headers[index]), profile)
+                field not in _model_confirm_headings(_text(headers[index]), profile, READING_PROFILES)
                 or field == "trade_no" and query_owner):
             raise ModelColumnError("请在原表区核对列用途及计量单位")
         if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
@@ -10437,6 +10715,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     """
     arguments = dict(locals())
     day_month_proofs = {}
+    stated_days = {}  # the frozen orders met, checked against every proof once the source is read
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -10908,6 +11187,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)
             if upper_row:
                 header_no = upper_row
+        stated_headers = _stated_header_rows(sheet["path"], header_no, raw_rows)
+        if stated_headers:
+            header_no = stated_headers[0] - 1
         if structure and header_no is not None:
             # Read before the loop: container profiles release rows as they go.
             last_entry["row"] = _last_entry_row(raw_rows, header_no)
@@ -10944,6 +11226,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
             model_columns=_model_region(sheet["path"], header_no + 1 if header_no is not None else None),
             region_rows=(raw_rows, header_no + 1) if structure and header_no is not None else None)
+        if header_no is not None:
+            candidates = _stated_units(candidates, sheet["path"], header_no + 1, headers)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         identity_fallback = None
@@ -10998,8 +11282,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         header_names, feedback_header_names = _region_row_headers(headers, profile)
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
+        # What the source writes on units is looked for in every row, also those the reading lets go of.
+        unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
-            raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
+            raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
+            sheet.get("included_positions"),
             single_sheet=len(sheets) == 1, signed_contract=sign_contracts.get(sheet["path"]),
             endpoint_notes=direct_endpoint_notes, tiers=tiers))
         if prove_previous_money and (movement_units or any(
@@ -11027,6 +11314,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             plan.update(mode=actual_mode or "B", mapping=current_mapping, columns=labels)
             selected = True
         plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], header_no + 1 if header_no is not None else None))
+        asked_columns = {}
         document = {"member_path": sheet["path"], "sheet": sheet["name"], "header_row": header_no + 1 if header_no is not None else None, "header_rows": [], "columns": labels, "mapping": current_mapping, "mode": actual_mode or "", "source_rows": len(raw_rows), "row_count": len(raw_rows) - (1 if header_no is not None else 0)}
         if use_tiers:
             document["tier_parent_rows"] = []
@@ -11183,6 +11471,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
                     details.update(financial_effect="undetermined", validation_issues=reason)
+                elif stated_headers:
+                    # Open before the header row was named, and named no better by it.
+                    disposition, reason = "unresolved", "unknown_table"
                 else:
                     disposition, reason = "auxiliary", "preamble"
             elif header_no is None:
@@ -11211,13 +11502,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
                     # Only recorded: a stated total never changes a row.
                     structure_notes["total_check"] = differences
-            elif index not in sections and _overlapping_header(row, candidates, profile):
+            elif index not in sections and index not in stated_headers and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
                 _remember_layout(ambiguous_layouts, _candidates(row, profile))
                 declarations, tier_binding = (), None
                 disposition, reason = "unresolved", "ambiguous_region_header"
                 details.update(financial_effect="undetermined", validation_issues=reason)
-            elif (index in sections or (ambiguous_layouts and _unmistakable_header(row, profile, ambiguous_layouts))
+            elif (index in sections or index in stated_headers or (ambiguous_layouts and _unmistakable_header(row, profile, ambiguous_layouts))
                   or not ambiguous_layouts and _carried(carry["later"], (sheet["path"], index),
                                                         lambda: _later_header(row, candidates, profile))):
                 if index in sections and len(row) == len(headers):
@@ -11241,6 +11532,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives,
                     model_columns=_model_region(sheet["path"], index),
                     region_rows=(raw_rows, index) if structure else None)
+                candidates = _stated_units(candidates, sheet["path"], index, headers)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
                 fixed_layout = _registered_feedback_layout(headers, profile)
@@ -11329,8 +11621,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
+                elif money_problem == "unknown_unit" and _units_answered(
+                        row, row_money_candidates, lambda: table_movement_units.notes(
+                            movement_units, document["header_rows"][-1], index)):
+                    money_problem, unit_origin = None, ""
+                if money_problem is None and unit_rows and _unit_contradicted(
+                        row, row_money_candidates, lambda: _carried(
+                            unit_speech, places := _unit_places(candidates), lambda: _unit_speech(
+                                unit_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
+                                places, headers, header_no + 1))):
+                    money_problem, unit_origin = "unknown_unit", "原件另写有与所选计量单位不同或读不出的单位"
+                region_days = _stated_day_orders(sheet["path"], document["header_rows"][-1], headers, row_money_candidates)
+                stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
-                                                             day_month_orders, day_month_proofs)
+                                                             day_month_orders, day_month_proofs, region_days)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
@@ -11783,6 +12087,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if disposition == "accepted" and identity_complement.CONFLICT_FIELD in details:
                 counted = plan.setdefault(identity_complement.QUESTION_COUNTS, {})
                 counted[identity_complement.CONFLICT_FIELD] = counted.get(identity_complement.CONFLICT_FIELD, 0) + 1
+            if disposition == "unresolved" and (interpreted or reason == "unknown_table"):
+                _ask_columns(asked_columns, document, reason, row_candidates if interpreted else {})
             record = {"record_no": number, "member_path": sheet["path"], "source_row": index, "record_key": key, "disposition": disposition, "reason_code": reason,
                       "details": details_pool.pack(details) if details_pool is not None else details}
             if posting_evidence is not None:
@@ -11868,6 +12174,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             for pending in document.get(table_structure_reading.PENDING_FIELD, ()):
                 if pending.get("reason_code") == "query_name_unverified":
                     pending["manual_choice"] = False
+        if asked_columns:
+            document[COLUMN_QUESTIONS] = _open_columns(asked_columns)
+            if len(asked_columns) > _MAX_COLUMN_QUESTIONS:
+                document[COLUMN_QUESTIONS + "_omitted"] = len(asked_columns) - _MAX_COLUMN_QUESTIONS
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
@@ -11921,6 +12231,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
         return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "own_fills": fills})
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
+    if any(day_month_proofs.get(key, (False, False))[order == "dmy"] for key, order in stated_days.items()):
+        # Also where the source proves both orders: then no answer holds for the column.
+        raise ModelColumnError("所选日期顺序与原件日期不符")
     proven = {key: order for key, proof in day_month_proofs.items() if (order := _day_month_order(proof)) != "undecided"}
     if day_month_orders is None and proven:
         # A region column proved its day/month order: read the source again
