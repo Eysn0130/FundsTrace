@@ -167,7 +167,7 @@ def registered(data, name="a.csv", **changes):
             records.append(dict.fromkeys(records[0]) | {"record_no": number, "member_path": item.member, "source_row": number,
                                                         "disposition": "ignored", "reason_code": "total_line"})
             continue
-        own, peer = out.own[0].text, out.peer[0].text
+        own, peer = out.own[0].text, (out.peer or out.own)[0].text
         stored = dt.datetime.combine(out.moment.day, dt.time(*(part or 0 for part in out.moment.clock or (0, 0, 0, 0))))
         records.append({
             "record_no": number, "member_path": item.member, "source_row": number, "disposition": "imported",
@@ -459,10 +459,32 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
     (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial"}),
     (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set()),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},{BACK},冲正,1234", set()),                           # 写明冲正，余额也退回
-    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial_next_day"})])
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial_next_day"}),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", set()),          # 自己的流水号不同
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,SYN-A1,SYN-B2,{BACK},,1234", {"pair_without_evidence"}),       # 对方不同
+    (f"02 23:59:45,{OWN},{OUT},,1", f"03 00:00:15,{OWN},{BACK},,2", set())])
 def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
     before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
     assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
+
+
+def test_parties_are_compared_by_name_or_by_the_two_ends():
+    def found(head, *rows):
+        return pairs_reported(head + ",交易流水号", *(f"2026-01-02 10:00:{second},{row}" for second, row in zip(("00", "30"), rows)))
+    named = "交易时间,本方账号,对方户名,收付标志,交易金额,账户余额"
+    assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,甲公司,进,10.00,100.00,2") == 0
+    assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,乙公司,进,10.00,100.00,1") == 2
+    ends = "交易时间,本方账号,付款账号,收款账号,交易金额,账户余额"
+    assert found(ends, "SYN-A1,SYN-A1,SYN-B1,10.00,90.00,1", "SYN-A1,SYN-B1,SYN-A1,10.00,100.00,2") == 0
+
+
+def test_two_pairs_of_one_amount_are_told_apart():
+    def rows(last):
+        return [f"2026-01-{day} 10:0{clock},SYN-A1,SYN-B1,{flag},10.00,{left},{serial}" for day, clock, flag, left, serial in
+                (("02", "0:00", "出", "90.00", 1), ("02", "0:30", "进", "100.00", 2), ("03", "0:00", "出", "90.00", 3), ("03", last, "进", "100.00", 4))]
+    assert pairs_reported(PLAIN + ",交易流水号", *rows("0:30")) == 0
+    assert pairs_reported(PLAIN + ",交易流水号", *rows("9:00")) == 2
 
 
 def test_a_pair_at_one_moment_with_no_neighbour_is_listed():

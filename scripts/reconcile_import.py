@@ -33,7 +33,8 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 负号只是方向。依据同为 2026-12-23 的口径裁定。
 
 两行都没有字样时，先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日）或对方相同、两分钟以内的，也是冲正；
-先收入后付出是到账后转出，不是冲正。同一时刻分不出先后的列为待看 ``pair_order_unclear``。八位以内的流水号会循环重复，隔日成对报 ``pair_by_short_serial``。
+先收入后付出是到账后转出，不是冲正。同一时刻分不出先后的列为待看 ``pair_order_unclear``。八位以内的流水号会循环重复，隔日成对报 ``pair_by_short_serial``；写明冲正、只隔一天的
+列为待看。对方先比账号，没写全的比户名，写了且不同的不算冲正。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
 （正数、负数都算，中间夹有别的行时须同一对方）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
@@ -595,6 +596,7 @@ class Region:
     reversed_books: list = field(default_factory=list)   # 整本账余额与标志相反：[(首行, 行数, asset/liability/unclear/mixed)]
     turned: dict = field(default_factory=dict)           # 其中除 mixed 外的各行：{行号: (类别, 余额证明的方向或 None)}
     signs: dict = field(default_factory=dict)            # _signs 的缓存
+    beside: dict = field(default_factory=dict)           # 各行的上一行、下一行，用到时才建
     rebounds: dict = field(default_factory=dict)         # 冲回行：{行号: 被冲的行}，见 _given_back
     returned: dict = field(default_factory=dict)         # 冲回行与被冲行：{行号: rebound 或 rebound_unproven}
     opposed: set = field(default_factory=set)    # 标志和金额正常、余额却证明方向相反的行
@@ -1319,16 +1321,14 @@ def _given_back(order, found, owner):
         if _only_shuffled(order, place, wrote):
             continue
         if first.amount == row.amount and wrote(first) == flag:
-            parties = [{account_text(cell.text) for cell in owner[each.number]._read_row(each.number).peer} for each in (first, row)]
             if found.get(first.number, ("",))[0] == flag:
-                back[row.number] = first.number, "rebound_unproven" if all(parties) and not parties[0] & parties[1] else "rebound"
+                back[row.number] = first.number, "rebound_unproven" if _same_party((first.number, owner[first.number]), (row.number, owner[row.number])) is False else "rebound"
             elif first.number not in found:
                 back[row.number] = first.number, "rebound_unproven"
             continue
-        peers = {account_text(cell.text) for cell in owner[row.number]._read_row(row.number).peer}
         for first in order[max(place - 50, 0):place][::-1]:
             if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
-                    and peers & {account_text(cell.text) for cell in owner[first.number]._read_row(first.number).peer}:
+                    and _same_party((first.number, owner[first.number]), (row.number, owner[row.number])):
                 back[row.number] = first.number, "rebound"
                 break
     return back
@@ -1759,7 +1759,13 @@ def reconcile(tables, unread, source, kept=None):
         for rows in pairs.values():     # 流水号恰好相同的两行自成一对，其余按金额成组
             serials = Counter(row[2] for row in rows if row[2])
             groups += [[row for row in rows if row[2] == serial] for serial, count in serials.items() if count == 2]
-            groups.append([row for row in rows if serials[row[2]] != 2])
+            rest = [row for row in rows if serials[row[2]] != 2]
+            for one in rest[:]:     # 同额的不止一对时，先把凭余额认得出的两行配成一对
+                if len(rest) > 2 and one in rest and not one[1] and \
+                        (two := next((two for two in rest if two is not one and not two[1] and _paid_and_returned(one, two)), None)):
+                    groups.append([one, two])
+                    rest = [row for row in rest if row is not one and row is not two]
+            groups.append(rest)
         for rows in groups:     # 一对里至少一行要写明冲正、退汇，或写成冲销的负数；流水号相同不算依据
             unproved = [row[0] for row in rows if not row[1]]
             two = len(rows) == 2 and [row[3] for row in rows]
@@ -1770,7 +1776,8 @@ def reconcile(tables, unread, source, kept=None):
                     report.info["pairs_by_balance"] += 1
                 continue
             days = abs((two[0].moment.day - two[1].moment.day).days) if two and all(out.moment for out in two) else 0
-            if days and len(rows[0][2]) in range(1, 9) and (len(unproved) == 2 or not _balance_back(*two)):    # 短流水号会循环重复
+            if days and rows[0][2] == rows[1][2] and len(rows[0][2]) in range(1, 9) and (len(unproved) == 2 or not _balance_back(*two)) \
+                    and (days > 1 or len(unproved) < 2):    # 短流水号会循环重复；没有字样的隔日一对就是没有依据
                 report.add(*("wrong", "pair_by_short_serial") if days > 1 else ("review", "pair_by_short_serial_next_day"), member, rows[0][0])
                 continue
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
@@ -1826,36 +1833,57 @@ def reconcile(tables, unread, source, kept=None):
     return report
 
 
+def _side(out):
+    """标志给出的方向；两端式的表看本方在付款还是收款一栏。"""
+    own, payer, payee = ({account_text(cell.text) for cell in cells} for cells in (out.own, out.payer, out.payee))
+    return out.direction or ("out" if own & payer and not own & payee else "in" if own & payee and not own & payer else None)
+
+
 def _balance_back(one, two):
     """一进一出的两行，收入那行的余额正好是付出那行变动之前的余额。先后不论。"""
-    out, into = sorted((one, two), key=lambda row: row.direction != "out")
-    return (out.direction, into.direction) == ("out", "in") and None not in (out.balance, into.balance) and into.balance == out.balance + into.amount
+    out, into = sorted((one, two), key=lambda row: _side(row) != "out")
+    return (_side(out), _side(into)) == ("out", "in") and None not in (out.balance, into.balance) and into.balance == out.balance + into.amount
+
+
+def _same_party(one, two):
+    """两行的对方是否相同：先比账号，账号没有写全的比户名；没有可比的为 None。"""
+    accounts, names = [], []
+    for number, area in (one, two):
+        out = area._read_row(number)
+        row, own = area.table.rows[number], {account_text(cell.text) for cell in out.own}
+        accounts.append({account_text(cell.text) for cell in out.peer or (*out.payer, *out.payee)} - own)
+        names.append({squash(row[index].text) for index, name in enumerate(area.names) if index < len(row)
+                      and re.search(r"(对方|对手|交易对手).*(户名|姓名|名称)", squash(name))} - {""})
+    return next((bool(first & second) for first, second in (accounts, names) if first and second), None)
 
 
 def _paid_and_returned(one, two):
     """两行都没有字样时，能否凭余额认作冲正：先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日），或对方相同、
     相隔不超过两分钟。先收入后付出是到账后转出，两笔都是真的。活期、定期各有余额，互转的两行对不上。先后分不出时返回 None。"""
-    paid, back = sorted((one, two), key=lambda row: row[3].direction != "out")
+    paid, back = sorted((one, two), key=lambda row: _side(row[3]) != "out")
     out, into = paid[3], back[3]
-    if not _balance_back(out, into):
+    party = _same_party((paid[0], paid[4]), (back[0], back[4]))
+    if party is False or not _balance_back(out, into):     # 对方不同的，流水号相同也不是冲正
         return False
     if not out.moment or not into.moment:
         return None
     apart = abs((into.moment.day - out.moment.day).days)
     clocks = [sum(int(part) * unit for part, unit in zip(row.moment.clock, (3600, 60, 1)) if part is not None) if row.moment.clock else None for row in (out, into)]
-    peers = [{account_text(cell.text) for cell in row.peer} for row in (out, into)]
     same_serial = paid[2] and paid[2] == back[2] and (len(paid[2]) > 8 or not apart)
     close = None not in clocks and abs((into.moment.day - out.moment.day).days * 86400 + clocks[1] - clocks[0]) <= 120
-    if not same_serial and not (peers[0] & peers[1] and close):
+    if not same_serial and party and not apart and None in clocks:
+        return None     # 只写日期，看不出相隔多久
+    if not same_serial and not (party and close):
         return False
     if apart or None not in clocks and clocks[0] != clocks[1]:
         return (out.moment.day, clocks[0] or 0) < (into.moment.day, clocks[1] or 0)
     # 同一时刻：看紧邻的行从哪一个余额接上
     ends = set()
     for number, area in ((paid[0], paid[4]), (back[0], back[4])):
-        numbers = area.numbers()
-        place = numbers.index(number)
-        for near in numbers[max(place - 1, 0):place] + numbers[place + 1:place + 2]:
+        if not area.beside:
+            numbers = area.numbers()
+            area.beside.update({here: [near for near in pair if near] for here, *pair in zip(numbers, [0, *numbers], [*numbers[1:], 0])})
+        for near in area.beside[number]:
             row = area._read_row(near)
             if near in (paid[0], back[0]) or row.balance is None or not row.amount or row.direction not in {"in", "out"} \
                     or [account_text(cell.text) for cell in row.own] != [account_text(cell.text) for cell in out.own]:
