@@ -47,6 +47,14 @@ def stated(*rows, version=True):
     (f"{CARD} 20240101 - 20240331", CARD), (f"{CARD} 202401-202403", CARD), (f"{CARD} 12月", CARD), (f"{CARD} 1类户", CARD),
     (f"{SPACED}-张三", SPACED), (f"{CARD} 张**", CARD), (f"{CARD} *三", CARD), (f"{CARD} 合成市第2支行", CARD), (CARD + "①", CARD),
     ("①" + CARD, CARD), (CARD + "²", CARD),
+    # The days, pages and balances a statement prints beside it.
+    *((f"{CARD} {beside}", CARD) for beside in (
+        "2024年01月01日-2024年12月31日", "2024年01月01日—2024年12月31日", "2024年1月~2024年12月", "2024年1月-12月", "2024年1-3月",
+        "查询期间 2024年01月01日-2024年12月31日", "第 1 页 共 10 页", "第 2 页", "共 10 笔", "共 1234 笔", "余额 1234.56",
+        "期初余额 0.00 期末余额 100.00", "上期余额 1,234.56", "人民币 1,234.56", "买买提·艾力", "买买提•艾力", "2024.01-2024.12",
+        "2024-01至2024-12", "身份证 110101********0011", "客服 95588", "页码 1", "页码：1/10", "页码:1 / 10", "页数：1-10", "笔数：1,234", "交易笔数：1,234 笔", "1/10页", "第 1/10 页",
+        "共 1,234 笔", "合成战略咨询有限公司")),
+    (f"{SPACED} 2024年01月01日-2024年12月31日 第 1 页 共 10 页", SPACED), (f"【{CARD}】", CARD), (f"“{CARD}”", CARD),
     # Letters and hyphens written into the number stay in it; a number that looks like days is one.
     (CARD + "-A1", CARD + "-A1"), (CARD + "-001A", CARD + "-001A"), ("1234-5678-90AB", "1234-5678-90AB"),
     ("6222-0000-0000-001X", "6222-0000-0000-001X"), ("SYN-0001-A", "SYN-0001-A"), ("ABC-DE-12345678", "ABC-DE-12345678"),
@@ -76,6 +84,8 @@ def test_the_number_is_read_whole(written, value):
     "622200000000####", "622200000000????", "XXXX 0000 0000 0018", "●●●●000000000018", "张三●●●●000000000018",
     "6222 0000 0000 OO18", "6222-0000-0000-XXXX", "622200-XXXXXX-0018", "62220000xx000018",
     "6222 0000 0000 张三 0018", "622200000000(后四位略)", "622200000000 尾号 0018",
+    "6222 0000 0000 OOOO", "6222 0000 0000----", "622200000000（已脱敏）", "尾数00000018", "后八位00000018", "20240101120000",
+    f"{SPACED[:14]} 0018.00",
     # A letter suffix the groups cannot keep; a name written onto the digits.
     f"{SPACED}-A", f"{SPACED} -A", f"{CARD} -A", "6222-0000-0000-0018ZHANG SAN", "Zhang San6222-0000-0000-0018",
     "12345678ZHANG SAN", f"ZHANG SAN-{CARD}", f"{CARD}-ZHANG SAN",
@@ -106,7 +116,9 @@ def test_a_remark_beside_the_whole_number_holds_nothing():
 
 def test_a_number_written_over_two_cells_is_not_taken():
     assert stated(["账号：62220000", "00000018"]) == "pending" and stated(["账号", "6222 0000 0000", "0018"]) == "pending"
-    assert stated(["账号：" + CARD, "20240101"]) == CARD
+    assert stated(["账号：62220000", "●●●●0018"]) == "pending" and stated(["账号：" + SPACED, "001"]) == "pending"
+    for after in ("20240101", "2024-01-01", "2024-01-01 - 2024-03-31", "2024", "156", SPACED):
+        assert stated(["账号：" + CARD, after]) == CARD, after
 
 
 def test_whatever_is_registered_stands_whole_in_the_source():
@@ -187,7 +199,9 @@ def test_a_foreign_suffix_never_becomes_a_cny_default(client, make_case):
     ("{}:USD", True), ("{}USD户", True), ("张三美元{}", True), ("张三USD {}", True), ("{}/歐元", True), ("{}/美元現匯", True),
     ("{}US$", True), ("{}$", True), ("{}（美元一般户）", True), ("{}/美元基本户", True), ("{}（美元资本金账户）", True), ("{}/港币往来户", True),
     ("{}（外币一本通）", True), ("{}(多币种)", True), ("{}(本外币一本通)", True), ("{}-USD-1", True), ("{}USD户名：张三", True),
-    ("{}/USD开户行:合成行", True), ("{}美元账号名称：张三", True), ("{} 人民币一般户", False), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
+    ("{}/USD开户行:合成行", True), ("{}美元账号名称：张三", True), ("{} 人民币一般户", False),
+    ("美元一般户 {}", True), ("美元基本户（{}）", True), ("{}（对公美元一般户）", True), ("{} 某某公司美元一般户", True), ("{} 外汇资本金账户", True),
+    ("{} 美金一般户", True), ("{}（工行美元卡）", True), ("{} 双币卡", True), ("{} 罗美金", False), ("{}港币", True), ("USD {}", True), ("USD{}", True), ("usd-{}", True), ("{}/CNY", False), ("{} 张福林", False), ("{} 不办理美元业务", False),
     ("{} 人民币户", False), ("{} 户名：美元张", False),
 ])
 def test_a_foreign_currency_written_beside_the_number(beside, foreign):
@@ -203,6 +217,24 @@ def test_a_reprint_grouped_otherwise_is_the_same_account():
         assert table_structure_reading.same_own_number(SPACED, CARD) and not table_structure_reading.same_own_number(CARD, OTHER)
     with table_structure_reading.reading(8):
         assert not table_structure_reading.same_own_number(SPACED, CARD)
+
+
+def test_an_account_and_a_card_written_onto_each_other():
+    for written in (f"卡号：{OTHER}（账号：{CARD}）", f"卡号：{OTHER}/账号：{CARD}", f"卡号：{OTHER}账号：{CARD}", f"卡号：{OTHER}、账号：{CARD}"):
+        assert stated([written]) == CARD, written
+    for written in (f"账号：{CARD}、账号：{OTHER}", f"账号：{CARD}/账号：{OTHER}", f"账号：{CARD}账号：{OTHER}",
+                    f"账号：{CARD}（人民币）、账号：{OTHER}（美元）", f"账号：{CARD}(人民币)/账号：{OTHER}(美元)",
+                    f"账号：{CARD}（张三）、账号：{OTHER}（李四）", f"卡号：{CARD}（主卡）、卡号：{OTHER}（附属卡）"):
+        assert stated([written]) == "pending", written
+    assert stated([f"对方户名：李四（账号：{OTHER}）"]) is None and stated([f"账号：{CARD}（对方账号：{OTHER}）"]) == CARD
+
+
+@pytest.mark.parametrize("page", ["第 1 页 共 10 页", "页码：1/10"])
+def test_a_page_heading_repeated_in_the_table_keeps_every_row(client, make_case, page):
+    head = [f"账号：{CARD} {page}"], OWN_HEAD
+    later = [[row[0].replace("2024-01", "2024-02"), *row[1:]] for row in OWN_ROWS]
+    view = preview(client, make_case(), lines(*head, *OWN_ROWS, [head[0][0].replace("第 1", "第 2").replace("：1/", "：2/")], OWN_HEAD, *later))
+    assert view["table_summary"]["accepted"] == 4
 
 
 def test_an_upgrade_rereads_a_cut_account_and_reverts(client, database, make_case, monkeypatch):

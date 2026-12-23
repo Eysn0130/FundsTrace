@@ -289,31 +289,41 @@ _CODE_NEXT = re.compile(rf"(?:{_CODES})(?![0-9A-Za-z])", re.IGNORECASE)
 # A day, month, time or range written as such, and a number of pages, entries or yuan, are no part of a number.
 _DAY = r"(?:19|20)[0-9]{2}(?:-[0-9]{1,2}-|/[0-9]{1,2}/|\.[0-9]{1,2}\.)[0-9]{1,2}"
 _CLOCK = r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?"
+_TO = r"\s{0,5}[-~至到]{1,2}\s{0,5}"
+_MONTH_DAY = r"[0-9]{1,2}\s?月(?:份|\s?[0-9]{1,2}\s?日)?"
+_YEAR = rf"(?:19|20)?[0-9]{{2}}\s?年(?:度|\s?{_MONTH_DAY}|\s?[0-9]{{1,2}}{_TO}{_MONTH_DAY})?"
+_YEAR_MONTH = r"(?:19|20)[0-9]{2}[-./](?:0?[1-9]|1[0-2])"
+_COUNT = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,6}(?:\s?[/-]\s?[0-9]{1,6})?)"
 _WRITTEN_TIME = re.compile(
-    rf"(?<![0-9*\-]){_DAY}(?:\s{{0,5}}{_CLOCK})?(?:\s{{0,5}}[-~至到]\s{{0,5}}{_DAY}(?:\s{{0,5}}{_CLOCK})?)?(?!\s{{0,5}}-|[0-9*])"
-    r"|(?<![0-9*\-])(?:19|20)?[0-9]{2}\s?年(?:度|\s?[0-9]{1,2}\s?月(?:\s?[0-9]{1,2}\s?日)?)?"
+    rf"(?<![0-9*\-]){_DAY}(?:\s{{0,5}}{_CLOCK})?(?:{_TO}{_DAY}(?:\s{{0,5}}{_CLOCK})?)?(?!\s{{0,5}}-|[0-9*])"
+    rf"|(?<![0-9*\-]){_YEAR}(?:{_TO}(?:{_YEAR}|{_MONTH_DAY}|[0-9]{{1,2}}\s?日))?"
+    rf"|(?<![0-9*\-]){_YEAR_MONTH}{_TO}{_YEAR_MONTH}(?![0-9*\-])"
     rf"|(?<![0-9*:]){_CLOCK}(?![0-9*:])"
-    r"|(?<![0-9*\-])(?:[0-9]{1,2}[笔页月]|[1-3]类)"
+    rf"|[第共]\s?{_COUNT}\s?[页笔条张]|(?:页码|页数|笔数)[\s:]{{0,3}}{_COUNT}(?![0-9,/])"
+    r"|(?<![0-9*\-/])[0-9]{1,4}\s?/\s?[0-9]{1,4}\s?页"
+    r"|(?<![0-9*\-])(?:[0-9]{1,2}[笔页月](?!码)|[1-3]类)"
+    r"|(?<![0-9*.,\-])-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\.[0-9]{2}(?![0-9.*])元?"
     # Of three digits or more it may be the last group before it.
-    r"|(?<![0-9*\-])(?<![0-9*]\s)(?:[0-9]{3,6}[笔页]|[0-9]{1,9}(?:\.[0-9]{2})?元)")
+    r"|(?<![0-9*\-])(?<![0-9*]\s)(?:[0-9]{3,6}[笔页](?!码)|[0-9]{1,9}元)")
 _SPAN_DAY, _SPAN_MONTH = r"(?:19|20)[0-9]{6}", r"(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])"
 _SPAN = rf"({_SPAN_DAY})(?:\s{{0,5}}(?:-{{1,2}}|[~至到])?\s{{0,5}}({_SPAN_DAY}))?|{_SPAN_MONTH}(?:\s?[-~至到]\s?{_SPAN_MONTH})?"
 _COMPACT_SPAN = re.compile(_SPAN)
 _ENDING_SPAN = re.compile(rf"\s(?:{_SPAN})$")
 _LONE_SPAN = re.compile(rf"(?<![0-9*])(?<![0-9*][\s\-])(?:{_SPAN}|(?P<stamp>(?:19|20)[0-9]{{12}}))(?!\s{{0,5}}-?[0-9*])")
 # Hidden digits however written, except in a holder's name (张**).
-_MASK = re.compile(r"(?<![A-Za-z])[xX]{2,}(?![A-Za-z])|(?:[×✕●○•■□▇█▓#?_]|\.(?=\.)|(?<=\.)\.)+")
+_MASK = re.compile(r"(?<![A-Za-z])[xX]{2,}(?![A-Za-z])|(?<![A-Za-z])[oO]{3,}(?![A-Za-z])|(?:[×✕●○•■□▇█▓#?_]|\.(?=\.)|(?<=\.)\.)+")
 _NAME_MASK = re.compile(r"(?<=[\u4e00-\u9fff])\*+(?![*\s]*[0-9])|(?<=\s)\*(?=[\u4e00-\u9fff])")
+_NAME_POINT = re.compile(r"(?<=[\u4e00-\u9fff])[·•・‧](?=[\u4e00-\u9fff])")
 # Digits set as marks (①, ²), which normalization would write onto the number.
 _NUMBER_MARK = re.compile("[\u00b2\u00b3\u00b9\u2070-\u2079\u2080-\u2089\u2460-\u24ff\u2776-\u2793]")
 _WORD = re.compile(r"[0-9A-Za-z*]+(?:[-_][0-9A-Za-z*]+)*")
 _WRITTEN_NUMBER = re.compile(r"[0-9*]+(?:(?:\s{0,5}-{1,2}\s{0,5}|\s{1,5})[0-9*]+)*")
 # A number right after one of these words is another kind of number.
-_OTHER_NUMBER = re.compile(r"(?:(?:对方|对手|对端)[^0-9*]{0,12}|(?:证件|身份证|电话|手机|热线|传真)(?:号码?)?"
-                           r"|(?:客户|行|流水|凭证|合同|机构|网点|柜员|订单)(?:号码?|编号|代码)|编号|单号|序号|代码|余额|金额)[\s:.()]*$")
+_OTHER_NUMBER = re.compile(r"(?:(?:对方|对手|对端)[^0-9*]{0,12}|(?:证件|身份证|护照|营业执照|电话|手机|热线|客服|传真)(?:号码?)?[A-Za-z]?"
+                           r"|(?:客户|行|流水|凭证|合同|机构|网点|柜员|订单)(?:号码?|编号|代码)|编号|单号|序号|代码|税号|地区号|余额|金额)[\s:.()]*$")
 # What may stand beside the number: words without digits, and a short count inside a Chinese word (第2支行).
-_PLAIN_WORDS = re.compile(r"(?:[^\W0-9_]|[\s；;,、。:/|()\[\]{}<>《》\"'=$€£¥&.-]|(?<=[\u4e00-\u9fff])[0-9]{1,4}(?![0-9*]))*")
-_PART_WORDS = re.compile(r"子账|子帐|子户|分户|分账|分帐|序号|册号|笔号|尾号|后[四4]位|末[四4]位")
+_PLAIN_WORDS = re.compile(r"(?:[^\W0-9_]|[\s；;,、。:/|()\[\]{}<>《》【】「」\"'“”‘’!=$€£¥&.-]|(?<=[\u4e00-\u9fff])[0-9]{1,4}(?![0-9*]))*")
+_PART_WORDS = re.compile(r"子账|子帐|子户|分户|分账|分帐|序号|册号|笔号|尾号|尾数|[后末][0-9一二三四五六七八九十]{1,2}位|(?<![\u4e00-\u9fff])略|[位号]略|[省从]略|脱敏|隐藏")
 _LETTER_SUFFIX = re.compile(rf"\s{{0,5}}[-_]\s{{0,5}}(?!(?:{_CODES})(?![A-Za-z]))[A-Za-z]{{1,3}}(?![A-Za-z])", re.IGNORECASE)
 # Letters a bank writes before an account number.
 _ACCOUNT_PREFIX = re.compile(r"(?:NRA|OSA|FT[A-Z])[0-9]")
@@ -326,6 +336,10 @@ def _digits(value):
 
 def _days(match):
     return all(_calendar(part * 2) for part in match.groups()[:2] if part)
+
+
+def _hidden(value):
+    return _MASK.sub(lambda found: "*" * len(found[0]), value)
 
 
 def _lettered(word):
@@ -401,7 +415,7 @@ def _whole_number(written):
     cut = len(written) >= _STATED_LENGTH
     written = _INVISIBLE.sub("", _DASHES.sub("-", written))
     said = _MONEY_SIGN.sub(lambda found: _MONEY_SIGNS[found[0].upper()], written)
-    said = _NAME_MASK.sub("", _MASK.sub(lambda found: "*" * len(found[0]), said))
+    said = _NAME_MASK.sub("", _hidden(_NAME_POINT.sub("", said)))
     said = _WRITTEN_TIME.sub(lambda found: "；" + "\n" * found[0].count("\n"), said)
     said = _LONE_SPAN.sub(lambda found: "；" if (_calendar(found["stamp"]) if found["stamp"] else _days(found)) else found[0], said)
     label = ""
@@ -409,10 +423,11 @@ def _whole_number(written):
         said, label, cut = said[:following.start()], following[0], False
     glued = label if said[-1:].isalnum() else ""
     said = said.strip()
-    if _digits(said) < 4:
-        return None
     if following := _NEXT_LABEL.search(written):
         written = written[:following.start()]
+    if _digits(said) < 4:
+        # Digits alone that read as days or a time are still what the label states.
+        return (written.strip(), False, "#") if re.fullmatch(r"[0-9]{12,}", written.strip()) else None
     first = re.search(r"[0-9*]", said).start()
     word = next(found for found in _WORD.finditer(said) if found.end() > first)
     held = (re.sub(r"\s+", " ", written).strip()[:64], False, f"{said[:first]}#{said[first:]} {label}")
@@ -431,14 +446,14 @@ def _whole_number(written):
         if re.match("[A-Za-z_笔页元年月]", said[end:] + glued) and not _CODE_NEXT.match(said, end):
             value = None
     rest = said[end:]
-    if (value is None or cut and end == len(said) or _OTHER_NUMBER.search(before) or _LETTER_SUFFIX.match(rest)
+    if (value is None or cut and end == len(said) or re.match(r"\s*--", rest) or _OTHER_NUMBER.search(before) or _LETTER_SUFFIX.match(rest)
             or _PART_WORDS.search(before + rest) or not _PLAIN_WORDS.fullmatch(before)
             or before.strip() and (_MOBILE.fullmatch(value) or len(value) == 18 and _calendar(value[6:14] * 2))):
         return held
     # Any other digits must say what they are; else they may be the number's rest or another number.
-    beside = _WRITTEN_NUMBER.sub(lambda found: "" if found.start() and "*" not in found[0] and (
+    beside = _WRITTEN_NUMBER.sub(lambda found: "" if found.start() and (
         _OTHER_NUMBER.search(rest[:found.start()])
-        or (span := _COMPACT_SPAN.fullmatch(found[0])) and _days(span)) else found[0], rest)
+        or "*" not in found[0] and (span := _COMPACT_SPAN.fullmatch(found[0])) and _days(span)) else found[0], rest)
     if not _PLAIN_WORDS.fullmatch(beside):
         return held
     return value, True, f"{before}#{rest} {re.sub('[^A-Za-z]+', ' ', text)} {label}"
@@ -450,15 +465,24 @@ def _stated_numbers(rows, text, kind):
     for number, row in enumerate(rows, 1):
         cells = [unicodedata.normalize("NFKC", _NUMBER_MARK.sub("；", text(cell))).strip() for cell in row or ()]
         for column, cell in enumerate(cells, 1):
-            places = [(column, cell[match.end():match.end() + _STATED_LENGTH], match[1]) for match in _LABEL_START[kind].finditer(cell)
-                      if match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"]
+            places, own = [], None
+            for match in _LABEL_START[kind].finditer(cell):
+                # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
+                if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
+                        or own is not None and cell[match.start() - 1] in "0123456789、。/()[]【】"
+                        and not re.search("对方|对手|对端", cell[own:match.start()])):
+                    own = match.end()
+                    places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
             label = cell.rstrip(":").strip()
             if label in _BARE[kind]:
                 places = [(index, value, label) for index, value in enumerate(cells[column:], column + 1) if value][:1]
             for index, written, label in places:
                 if read := _whole_number(written):
                     after = next((value for value in cells[index:] if value), "")
-                    if re.fullmatch(r"[0-9*][0-9* \-]{2,}", after) and not _COMPACT_SPAN.fullmatch(after):
+                    if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
+                            and _number_key(after) != _number_key(read[0])
+                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}|(?:19|20)[0-9]{{2}}|156", after)
+                            and _WRITTEN_TIME.sub("", after).strip()):
                         # The next cell may hold the number's rest.
                         read = (f"{read[0]} {after}"[:64], False, f"{read[2]} {after}")
                     found.append({"row": number, "column": index, "value": read[0], "label": label, "whole": read[1], "note": read[2]})

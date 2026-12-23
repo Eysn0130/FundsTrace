@@ -878,7 +878,10 @@ def _own_number_currency_row(rows):
         plain = _longest_first(_foreign_currency_names() - _NAME_LIKE_CURRENCIES)
         use = "(?:现[汇钞]?|" + "|".join(_CURRENCY_ACCOUNT_WORDS) + ")*(?![\u4e00-\u9fff])"
         if (re.search(rf"\$|多币种|本外币|(?:{plain}){use}|{_foreign_currency_code()}", note)
-                or re.search(rf"[#(\[/,、；:\-]\s*{plain}", note)  # whatever follows it (美元一般户)
+                or re.search(rf"[#(\[/,、；:\-]\s*{plain}", note)
+                # Whatever stands before a kind of account (对公美元一般户, 外汇资本金账户).
+                or re.search(rf"{_longest_first(_foreign_currency_names())}[\u4e00-\u9fff]{{0,6}}(?:户|卡|通|资本金|保证金|存款)"
+                             r"|外汇[\u4e00-\u9fff]{0,6}户|[双全]币", note)
                 or re.search(rf"(?<![\u4e00-\u9fffA-Z]){_foreign_currency_alternatives()}{use}", note)):
             return number
     return None
