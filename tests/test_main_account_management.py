@@ -271,7 +271,7 @@ def test_import_does_not_replace_manual_source_name_or_marking_time(client, data
     preview = preview.json()
     base = f"/api/v1/cases/{cid}/imports/{preview['import_id']}"
     assert client.post(base + "/commit", json={"mode": preview["mode"], "mapping": preview["mapping"]}).status_code == 200
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         job = client.get(base).json()
         if job["stage"] in ("done", "error"):

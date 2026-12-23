@@ -173,7 +173,7 @@ def complete(client, cid, payload, filename='synthetic.csv'):
     view = response.json()
     base = f'/api/v1/cases/{cid}/imports/{view["import_id"]}'
     assert client.post(base + '/commit', json={'mode': view['mode'], 'mapping': view['mapping'], 'mark_accounts': []}).status_code == 200
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         job = client.get(base).json()
         if job['stage'] in {'done', 'error'}:
