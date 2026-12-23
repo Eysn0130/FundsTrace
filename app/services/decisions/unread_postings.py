@@ -1,0 +1,310 @@
+"""The rows a case holds but could not enter, as possible postings of one amount.
+
+A ledger that chains by its balances shows that what is missing from it nets to nothing, not that nothing is
+missing: a payment and its return, both unread, leave no trace. And a row that was not entered can be the very
+counterpart sought. So such a row stays possible, with two exceptions only: the import read its time and that
+lies outside the window, or its amount is positively read and is another in every unit. Whose account it
+belongs to, where it stands and what it was taken for exclude nothing.
+
+A line whose cells answer to no column (a note above the headings or below the table, a row never split or split
+too often, a file without headings) has no amount that could be said to be read. One that writes a date, a clock
+or an account number under no label is a posting, and stays possible unless every date in it is whole and outside
+the window; any other is possible when the amount is written anywhere in it. So is a row of a list of another
+kind (freezes, holders).
+
+Not asked about: repeated headings and blank rows, a line opening with 合计 or a total the import proved, and
+rows the import did read: a payment with its own reversal, a cancellation, a zero amount, a changed limit or a
+copy of an entered record.
+"""
+from bisect import bisect_right
+from collections import OrderedDict, defaultdict
+from contextlib import closing
+import csv
+from decimal import ROUND_HALF_UP, Decimal
+import json
+import re
+from time import monotonic
+from typing import NamedTuple
+import unicodedata
+import zipfile
+
+from ... import db, import_originals, mirror_pairs, table_import, table_structure_reading, table_time_formats
+from .. import imports, trace_review
+from ..cases import ServiceError
+
+# Each member is read once while its unread rows stay the same. Beyond these the question stays unfinished.
+MAX_MEMBERS = 2048
+MAX_BYTES = 1024 * 1024 * 1024
+MAX_ROWS = 200_000
+# A member that could not be read is tried again after this many seconds.
+RETRY = 300
+_TIMELESS = {"missing_time", "invalid_time", "conflicting_time", "formula_value", "invalid_cell_type",
+             "column_count_mismatch", "unknown_table"}
+_KNOWN = ("repeated_header", "header_upper_row", "blank_record")
+_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}[-/.年](?:0?[1-9]|1[0-2])[-/.月](?:3[01]|[12]\d|0?[1-9])日?(?!\d)")
+_CLOCK = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?!\d)")
+# What marks a note as a line of a ledger, when no label (打印时间：, 账号) says what it is.
+_LEDGER_LINE = re.compile(rf"{_DATE.pattern}|{_CLOCK.pattern}|(?<!\d)(?:19|20)\d{{6}}|\d{{12}}")
+_LABELLED = re.compile(r"(?:[一-鿿()]{2,}\s*:|(?:账号|账户|卡号|户名|日期|时间|期间|范围|号码|编号|流水号|客户号)\s*;?)[\s;]*"
+                       r"[\dA-Za-z年月日:./*T -]+(?:(?:至|到|~|—|–|;)[\s;]*[\d年月日:./T -]+)*")
+# 第 2 页, 共 43 笔.
+_COUNTED = re.compile(r"(?:第|共|共计)\s*\d+\s*(?:页|笔|条|张|户|行)")
+# What may be a date in another order, cut short, in words or a workbook's day number: which day is not known.
+_LOOSE_DATE = re.compile(r"\d{1,4}\s*[-/年]\s*\d{1,2}|\d{1,4}\.\d{1,2}\.\d{1,4}|[年月日]|\d\s*-?\s*[A-Za-z]{3}"
+                         r"|(?<!\d)(?:19|20)\d{2}\s+\d{1,2}\s+\d|(?<![\d.,])(?:\d{6}|\d{8}|\d{14})(?![\d,]|\.\d)"
+                         r"|(?<![\d.,])[3-6]\d{4}(?:\.\d+)?(?![\d,])")
+_WHOLE_DATE = re.compile(rf"{_DATE.pattern}|(?<!\d)(?:19|20)\d{{6}}(?:\d{{6}})?(?!\d)")
+# A whole date with its time. A time on its own leaves its day unknown.
+_STAMPED = re.compile(rf"(?:{_WHOLE_DATE.pattern})(?:[T\s]*{_CLOCK.pattern})?")
+# A figure that was not written out.
+_HIDDEN = re.compile(r"##|(?:^|;)\s*[*?]+\s*(?:;|$)")
+_PIECE = re.compile(r"\d+(?:\.\d+)?(?:[eE][+-]?\d{1,2})?")
+_CAPITALS = re.compile("[零壹贰叁肆伍陆柒捌玖拾佰仟][零壹贰叁肆伍陆柒捌玖拾佰仟万亿]*[拾佰仟万亿元圆角分]")
+_WORDS = re.compile("[一-鿿]")
+# A unit of money, not a word that holds one of its characters (分局, 工作单位).
+_UNIT = re.compile(r"[百千万亿][一-鿿]{0,3}元|\d\s*(?:[百千万亿]|分(?![一-鿿]))|单位\s*(?:为|[:(])(?!\s*(?:人民币)?元)"
+                   r"|单位\s*[百千万亿角分]|金额单位(?!\s*(?:为|[:(])\s*(?:人民币)?元)|\([百千万亿角分]元?\)|^[百千万亿角分]$"
+                   r"|(?:以|按|均|都|皆)为?(?:[百千万亿]+元?|[角分])(?:为单位|计|$|[^一-鿿])")
+_OTHER_KIND = re.compile("冻结|查封|扣划|止付|措施|证件|开户|销户")
+# What a figure may be multiplied by: 分 and 角 up to 亿.
+_SCALES = tuple(Decimal(10) ** power for power in range(-2, 9))
+_CENT = Decimal("0.01")
+_CASES, _MEMBERS = OrderedDict(), OrderedDict()
+
+
+class Unread(Exception):
+    """The rows could not all be read: nothing can be excluded."""
+
+
+class Reading(NamedTuple):
+    """What one row's original says of its own amount and date."""
+    # Every number written anywhere in it.
+    numbers: frozenset
+    # Whether its amount was positively read; False leaves the row possible.
+    legible: bool
+    # The figures of its amount columns. Their unit may be declared outside the row, so every unit is tried.
+    amounts: frozenset = frozenset()
+    # Whether a unit is written with the row or its headings, or is unknown.
+    scaled: bool = False
+    dates: tuple = ()
+
+
+def _plain(text):
+    return unicodedata.normalize("NFKC", str(text if text is not None else "")).strip()
+
+
+def _numbers(texts):
+    """Every amount the texts can be read as writing, each comma, space and cell border both ways."""
+    text = _CLOCK.sub(" ; ", _DATE.sub(" ; ", _COUNTED.sub(" ; ", ",".join(texts))))
+    found = set()
+    for run in re.split(r"[^\d.,\seE+-]", text):
+        pieces = [_PIECE.findall(piece) for piece in re.split(r"[,\s]+", run)]
+        found.update(number for piece in pieces for number in piece)
+        for start, first in enumerate(pieces):
+            # 1,043.00 split anywhere, also in groups of four, and 43,00 with a decimal comma.
+            joined = first[-1] if first and first[-1].isdigit() and len(first[-1]) <= 4 else None
+            for following in pieces[start + 1:]:
+                if not joined or not following or not (whole := re.fullmatch(r"(\d{1,4})(\.\d+)?", following[0])):
+                    break
+                if len(whole[1]) <= 2:
+                    found.update(() if whole[2] else (f"{joined}.{whole[1]}",))
+                    break
+                found.add(joined + following[0])
+                joined = None if whole[2] else joined + whole[1]
+    numbers = [Decimal(item) for item in found if len(item) <= 40]
+    return frozenset(value for number in numbers if number.adjusted() < 24 for value in (number, number.quantize(_CENT)))
+
+
+def _another_kind(heading, profile):
+    """Whether these headings, all written, are of a list of another kind: no time, amount or balance of a posting."""
+    names = [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
+    columns = table_import._candidates(names, profile)
+    return (len(names) > 1 and all(names) and any(map(_OTHER_KIND.search, names)) and not any(
+        columns.get(role) for role in ("trade_time", "amount", "income_amt", "expense_amt", "balance")))
+
+
+def _line(texts, reading):
+    """The reading of a line whose cells answer to no column."""
+    rest = _LABELLED.sub(" ; ", _COUNTED.sub(" ; ", " ; ".join(texts)))
+    if any(map(table_structure_reading.footer_word, texts)):
+        return reading
+    if not _LEDGER_LINE.search(rest):
+        return reading._replace(legible=not _HIDDEN.search(" ; ".join(texts)))
+    stamps = [table_import._time(item) for item in _WHOLE_DATE.findall(rest)]
+    left = _STAMPED.sub(" ; ", rest)
+    whole = stamps and all(stamps) and not (_LOOSE_DATE.search(left) or _CLOCK.search(left))
+    return reading._replace(legible=False, dates=tuple(stamp.date() for stamp in stamps) if whole else ())
+
+
+def _read(cells, heading, profile, issues, *, note=False, listed=False):
+    """The `Reading` of one row. The default is an amount not read.
+
+    note: a line kept as a note. listed: a row of a file the import took for a list of another kind."""
+    width, names = max(cells, default=0), [_plain(heading.get(n, ("", ""))[1]) for n in range(1, max(heading, default=0) + 1)]
+    texts = [_plain(cells.get(n, ("", ""))[1]) for n in range(1, width + 1)]
+    written = [text for text in texts if text]
+    numbers = _numbers(texts)
+    unread = Reading(numbers, False)
+    if any(kind in {"formula", "error"} for kind, _ in cells.values()) or any(map(_CAPITALS.search, written)):
+        return unread
+    searched = Reading(numbers, True, scaled=any(map(_UNIT.search, (*names, *written))))
+    if not written:
+        return Reading(frozenset(), True)
+    if "auxiliary_table" in issues or listed and _another_kind(heading, profile):
+        return searched._replace(legible=not _HIDDEN.search(" ; ".join(written)))
+    if note:
+        return searched if "feedback_only" in issues else _line(written, searched)
+    if len(written) == 1:
+        # Words, or a line never split into cells. Anything else alone is a row whose amount is lost.
+        return _line(written, searched) if texts[0] and (_WORDS.search(texts[0]) or "," in texts[0]) else unread
+    if "column_count_mismatch" in issues:
+        return _line(written, searched) if width > len(names) else unread
+    columns = table_import._candidates(names, profile)
+    mapped = [item for role in ("amount", "income_amt", "expense_amt") for item in columns.get(role, ())]
+    if not mapped or any(item["index"] >= width for item in mapped):
+        return unread
+    scaled = (any(issue.endswith("_unit") or "unit_conflict" in issue for issue in issues)
+              or any(role.endswith("_unit") for role in columns) or any(item["factor"] != 1 for item in mapped))
+    values = []
+    for item in mapped:
+        if text := texts[item["index"]]:
+            value, error = table_import._money(text, {**item, "factor": Decimal(1)})
+            if error == "amount_precision" and re.fullmatch(r"\d+\.\d+", text):
+                # Finer than a cent is a figure of a larger unit.
+                value, error, scaled = Decimal(text), None, True
+            if error or value is None:
+                return unread
+            values.append(value.copy_abs())
+    # 0.00 beside an empty amount column leaves the movement unread.
+    return Reading(numbers, any(values) or bool(values) and len(values) == len(mapped), frozenset(values), scaled)
+
+
+def _same(amount, number, cents):
+    """Whether the number states the amount in some unit, rounded to its own last place (or the cent)."""
+    last = min(cents, number.as_tuple().exponent)
+    return bool(number) and any(
+        (amount / scale).quantize(Decimal(1).scaleb(last), ROUND_HALF_UP) == number for scale in _SCALES)
+
+
+def _possible(reading, amount, low, high):
+    if reading.dates and not any(low <= day <= high for day in reading.dates):
+        return False
+    figures, cents = reading.amounts or (reading.numbers if reading.scaled else ()), 0 if reading.scaled else -2
+    return not reading.legible or amount in reading.numbers or any(_same(amount, figure, cents) for figure in figures)
+
+
+def _written(record):
+    """The (column, text) cells the import read the row's dates from, or None when it could not."""
+    issues = {record["reason_code"], *filter(None, (record["issues"] or "").split(","))}
+    if issues & _TIMELESS or record["limited"] or not table_time_formats.validate_source_time_evidence(record["times"]):
+        return None
+    return tuple((item["column_index"], item["raw"]) for item in json.loads(record["times"])["values"]) or None
+
+
+def _days(cells, written):
+    """The dates of those cells, only while the original still writes them there."""
+    stamps = [table_import._time(raw) if str(cells.get(column, ("text", ""))[1] or "").strip() == raw.strip() else None
+              for column, raw in written or ()]
+    return tuple(stamp.date() for stamp in stamps) if stamps and all(stamps) else ()
+
+
+def _members(case_id):
+    """{(source, member): ((row, issues, date cells, whether a note), ...)} of every active unread row."""
+    key = case_id, mirror_pairs._model_revision(case_id)
+    if key not in _CASES:
+        members = defaultdict(list)
+        with db.raw_rows("""select r.source_id,r.member_path,r.source_row,r.reason_code,r.disposition,
+                json_extract_string(r.details_json,'$.validation_issues') issues,
+                json_extract_string(r.details_json,'$.source_time_evidence') times,
+                json_extract_string(r.details_json,'$.source_time_evidence_limited') limited
+            from import_records r left join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? and o.active is distinct from false and (r.disposition in ('unresolved','review')
+                or r.disposition='non_transaction' and r.reason_code in ('footer_note','feedback_only')
+                or r.disposition='auxiliary' and r.reason_code not in (select unnest(?::varchar[])))
+            order by r.source_id,r.member_path,r.source_row""", [case_id, list(_KNOWN)]) as records:
+            for record in records:
+                issues = frozenset({record["reason_code"], *filter(None, (record["issues"] or "").split(","))})
+                members[record["source_id"], record["member_path"]].append(
+                    (int(record["source_row"]), issues, _written(record),
+                     record["disposition"] in ("auxiliary", "non_transaction")))
+        _CASES[key] = {member: tuple(rows) for member, rows in members.items()}
+    _CASES.move_to_end(key)
+    while len(_CASES) > 2:
+        _CASES.popitem(last=False)
+    return _CASES[key]
+
+
+def _member(case_id, source_id, member_path, rows):
+    """The `Reading` of each row, from the original."""
+    found = db.q_raw("""select m.member_path,m.encoding,m.role,m.sha256 member_sha256,m.size_bytes,s.parser_version,t.suffix
+        from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        left join import_sessions t on t.case_id=m.case_id and t.import_id=m.source_id and t.stage='done'
+        where m.case_id=? and m.source_id=? and m.member_path=?""", [case_id, source_id, member_path])
+    if len(found) != 1 or not found[0]["suffix"]:
+        raise Unread
+    [member] = found
+    key = case_id, source_id, member_path, member["member_sha256"], member["parser_version"], hash(rows)
+    held, failed = _MEMBERS.get(key, (None, float("-inf")))
+    if held is None and monotonic() - failed > RETRY:
+        # A failure is kept a while: the check under the lock must not read a large file again to fail again.
+        held = _reread(case_id, source_id, member, rows)
+        _MEMBERS[key] = held, monotonic()
+        while len(_MEMBERS) > 2 * MAX_MEMBERS:
+            _MEMBERS.popitem(last=False)
+    _MEMBERS.move_to_end(key)
+    if held is None:
+        raise Unread
+    return held
+
+
+def _reread(case_id, source_id, member, rows):
+    """The readings, or None when the original cannot be read as registered."""
+    document, _ = trace_review._original_layout(case_id, {**member, "source_id": source_id})
+    headers = sorted({n for n in (document.get("header_row"), *document.get("header_rows", ()))
+                      if type(n) is int and n > 0})
+    wanted, heads, result = {row: rest for row, *rest in rows}, {}, []
+    declared = bool(_UNIT.search(_plain(member["member_path"])))
+    if len(wanted) != len(rows) or not wanted.keys().isdisjoint(headers):
+        return None
+    try:
+        stream, _ = imports.get_source_file(case_id, source_id)
+        with stream, closing(import_originals.iter_region_rows(
+                stream, member["suffix"], member, document, member["parser_version"], 1,
+                max(wanted))) as physical:
+            for number, cells in physical:
+                if number in headers:
+                    heads[number] = cells
+                elif number in wanted:
+                    place, (issues, written, note) = bisect_right(headers, number), wanted[number]
+                    heading = heads.get(headers[place - 1], {}) if place else {}
+                    reading = _read(cells, heading, member["parser_version"], issues, note=note,
+                                    listed=member["role"] == "auxiliary")
+                    result.append(reading._replace(dates=_days(cells, written) or reading.dates))
+                    # A unit declared on any line of the file bears on every figure searched in it.
+                    declared |= "auxiliary_table" not in issues and reading.scaled
+    except ServiceError as error:
+        if error.status in (404, 409):
+            return None
+        raise
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
+            zipfile.BadZipFile, import_originals.ET.ParseError):
+        return None
+    if len(result) != len(rows):
+        return None
+    return [reading._replace(scaled=True) for reading in result] if declared else result
+
+
+def open_rows(case_id, amount, low, high):
+    """How many unread rows could be a posting of `amount` dated in [low, high]. Raises Unread.
+
+    A first call for a case reads the originals: make it outside db._lock."""
+    members = _members(case_id)
+    if not members:
+        return 0
+    [size] = db.q_raw("""select coalesce(sum(m.size_bytes),0) n from import_members m
+        join (select unnest(?::varchar[]) s,unnest(?::varchar[]) p) w on m.source_id=w.s and m.member_path=w.p
+        where m.case_id=?""", [[source for source, _ in members], [path for _, path in members], case_id])
+    if len(members) > MAX_MEMBERS or size["n"] > MAX_BYTES or sum(map(len, members.values())) > MAX_ROWS:
+        raise Unread
+    return sum(_possible(reading, amount, low, high)
+               for member, rows in members.items() for reading in _member(case_id, *member, rows))

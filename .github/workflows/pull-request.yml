@@ -123,6 +123,11 @@ jobs:
   affected:
     needs: plan
     if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false'
+    # Changes to widely tested modules select over half an hour of tests on one machine.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -144,6 +149,7 @@ jobs:
           uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
           uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements-ci.lock
       - name: Check generated API and pinned G6
+        if: matrix.part == 1
         run: |
           .venv/bin/python scripts/export_api_contract.py --check
           .venv/bin/python scripts/patch_g6_validation.py --check
@@ -151,13 +157,18 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           python scripts/ci.py affected --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/tests"
           cat "$RUNNER_TEMP/tests"
           mapfile -t tests < <(grep . "$RUNNER_TEMP/tests" || true)
           if [ "${#tests[@]}" -gt 0 ]; then
+            code=0
             .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed \
-              --durations=20 --ci-workers 3 "${tests[@]}"
+              --durations=20 --ci-workers 3 --ci-shard "$PART" --ci-shards "$PARTS" "${tests[@]}" || code=$?
+            # 5: fewer tests than machines left this one none. The first machine always has one.
+            if [ "$code" -ne 0 ] && { [ "$code" -ne 5 ] || [ "$PART" -eq 1 ]; }; then exit "$code"; fi
           else
             echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
           fi
