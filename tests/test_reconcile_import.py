@@ -1154,6 +1154,8 @@ def day_by_day(*rows):
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "甲"), ("进", "50.00", "850.00", "乙")], ("活期账户明细",), "asset"),
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费")], (), "unclear"),
     ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "零售交易"), ("进", "100.00", "1000.00", "还款")], (), "liability"),
+    ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "零售交易"), ("进", "100.00", "1000.00", "转账")], (), "unclear"),   # 也可能是商户的存款账写反了
+    ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "消费 往返机票"), ("出", "50.00", "1150.00", "消费 冲印店")], (), "liability"),
     ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "零售交易入账"), ("出", "50.00", "1150.00", "消费贷款收回")], (), "unclear"),
     ([("出", "1.00", "1000.00", ""), ("出", "100.00", "1100.00", "消费贷到账"), ("出", "50.00", "1150.00", "消费贷到账")], (), "unclear"),
     ([("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "取款"), ("出", "60.00", "910.00", "消费退货")],
@@ -1169,6 +1171,16 @@ def test_one_chance_agreement_does_not_hide_a_reversed_book():
         rows.append(("出", f"{step}.00", f"{left}.00", "消费" if step % 5 else "取款"))
     lines = [f"2026-01-02 {10 + place // 60}:{place % 60:02}:00,SYN-A1,SYN-B1,{','.join(row)}" for place, row in enumerate(rows)]
     assert books_of(*lines, before=("信用卡对账单",)) == [(61, "liability")]
+
+
+def test_words_of_two_columns_are_not_read_as_one():
+    head = "交易时间,本方账号,对方账号,金额,余额,摘要,"
+    rows = [("1.00", "1000.00", "", "贷"), ("100.00", "900.00", "消费", "贷"), ("50.00", "850.00", "消费", "贷")]
+    for name, last in (("交易类型", None), ("备注", "已入账")):
+        lines = [f"2026-01-{day:02d} 10:00:00,SYN-A1,SYN-B1,{'' if last is None else '贷,'}{amount},{left},{note},{last or flag}" for day, (amount, left, note, flag) in enumerate(rows, 1)]
+        [region] = tool.regions(tables("a.csv", table((head if last is None else head.replace("金额", "借贷标志,金额")) + name, *lines))[0])
+        region._settle()
+        assert [kind for _number, _rows, kind in region.reversed_books] == ["asset"], name
 
 
 def test_a_failed_purchase_does_not_make_a_card_book_unclear():

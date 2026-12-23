@@ -1361,16 +1361,19 @@ def _named_kinds(owner):
 def _votes(moves, owner):
     """摘要的票数。取款、消费、手续费使存款减少、使欠款增加。代发、工资、存款既可能是收入也可能是付出，不作证。
     结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
-    votes, interest = Counter(), {}
+    votes, interest, retail, repaid = Counter(), {}, False, False
     for number, (side, entry) in sorted(moves.items(), key=lambda item: item[1][1].clock() if item[1][1].moment else ()):
         area = owner[number]
         row = area.table.rows[number]
-        text = "".join(squash(row[index].text) for index, name in enumerate(area.names)
+        text = "|".join(squash(row[index].text) for index, name in enumerate(area.names)
                        if index < len(row) and (area.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言|交易(类型|种类)", name)))
         if "结息" in text and side == "in" and entry.moment and entry.balance > 0:
             interest[entry.moment.day] = entry.amount / entry.balance
-        elif re.search(r"取款|取现|消费(?!贷)|零售交易|手续费|年费", text) and not re.search(r"退|冲|撤销|还款|贷款|放款|收回|归还|偿还|入账|返|减免|抵扣", text):
-            votes["asset" if side == "out" else "liability"] += 2 if "零售交易" in text and side == "in" else 1    # 零售交易是信用卡账单的分类
+        elif re.search(r"取款|取现|消费(?!贷)|零售交易|手续费|年费", text) and not re.search(r"退|冲(正|销|账|回|抵|减|还)|撤销|还款|贷款|放款|收回|归还|偿还|返(还|现|利|回|款)|减免|抵扣|(消费|零售交易)(款|资金)?(入账|结算|清算|收款|收入)", text):
+            votes["asset" if side == "out" else "liability"] += 1
+            retail = retail or "零售交易" in text and side == "in"
+        repaid = repaid or "还款" in text and side == "out"
+    votes["liability"] += retail and repaid     # 零售交易使欠款增加、还款使欠款减少，两样都有的多算一票
     days = sorted(interest)
     low = [interest[later] * 365 < Decimal("0.01") * (later - earlier).days for earlier, later in zip(days, days[1:])]
     if low.count(True) >= 2 and low.count(True) > 10 * low.count(False):
