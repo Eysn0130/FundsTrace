@@ -498,11 +498,12 @@ _SCALING = re.compile(
     rf"|{_SCALE_WORD}+(?:位|制|币|计|記|记|为单|账单|帐单)|[以按用]{_SCALE_WORD}(?!享|贝|果)|{_SCALE_WORD}为(?:主|准|单)"
     rf"|均{_SCALE_WORD}|代表{_SCALE_WORD}|(?:账单|帐单|报表|报告|明细|数据|数额|数值|数字|流水|金额|余额){_SCALE_WORD}"
     rf"|[十百千万]进|以.{{1,3}}[计計]|数以|到{_SCALE_WORD}(?:$|为?止|位)|位[省去舍]?略|{_SCALE_WORD}(?:列|显|展|记|入)"
+    rf"|{_NUMERAL}*个?零[被未没]|{_NUMERAL}+个零|{_NUMERAL}+位(?!客|学|员|老|同|朋|先|女|业|用|旅|嘉|师)"
+    rf"|(?:接口|字段|程序|数据库|后台|系统|软件|默认|返回|存|传){_SCALE_WORD}+$|(?:外国|当地|本国|本位)(?:货币|币)|近似|并非元"
     rf"|单位|換算|换算|折[合算]|比例|比率|口径|统一")
 _SCALE_ALONE = re.compile(rf"(?:[数共均全各皆])?{_SCALE_WORD}+|[美港英日欧加澳坡韩][元纸鈔钞磅镑币圆圜刀]|[英美]?[磅镑]|便士|先令|欧罗|.?圜")
 _NAMED_CODES = re.compile(r"[A-Za-z_]+=[A-Za-z0-9]*[0-9]{4,}[A-Za-z0-9]*(?:@[A-Za-z_]+=[A-Za-z0-9]{4,})+")
 _COINED = re.compile(r"([A-Z]{3})([0-9]{4,6})[一-鿿0-9]{0,6}")  # USD20481, no round figure
-_OWN_REMARKS = 200  # counted by their Chinese words alone
 
 
 def _scaling(tail):
@@ -510,7 +511,8 @@ def _scaling(tail):
     text = re.sub(r"\s+", "", tail)
     if _OF_THE_TABLE.search(text) or _SCALING.search(text) or _SCALE_ALONE.fullmatch(text):
         return True
-    if any(_MEASURE_WORD.search(token) or re.fullmatch(r"[0-9]+(?:[kwmbt]|mn|bn|mm)|x?1?0+[kwmbt]|x10+", token, re.I)
+    code = r"(?![0-9]{8,}[a-z]$)" if _names_a_matter(tail) else ""  # 20481993w合成往来: eight digits and a letter number something
+    if any(_MEASURE_WORD.search(token) or re.fullmatch(code + r"(?:[0-9]+(?:[kwmbt]|mn|bn|mm)|x?1?0+[kwmbt]|x10+)", token, re.I)
            for token in re.findall("[A-Za-z0-9]+", text) if not _NAMED_CODES.fullmatch(text)):
         return True
     coined = _COINED.fullmatch(text)
@@ -525,6 +527,10 @@ _SCALE_VOCABULARY = frozenset(
     "写寫记記计計录登填报印打换換转轉变變成当當作做算核结为為是以按用取整约近似精确保留入列显示展标代表折合兑乘比等于均共全各每都皆"
     "已未没沒无無有不只仅须需应另实實际原本此该其之的了过后後前上下左右中内外里末尾首头头低高大小长倍番扩擴缩縮增放翻对抵级級量基起始终止"
     "到至从自由把被将使将让给再又也则即而且和与及或位数數字符号值额額金余制式币幣口径例率统一账帐表册栏欄行格页项笔条")
+_SCALE_CHARACTER = re.compile("[万萬千仟亿億兆百佰拾十毫厘釐角分元圆圓零〇位币幣]|(?<![0-9.])10{2,}(?![0-9.])")
+# An amount, no factor: 3万, 2.5万元. A 十 between two figures is a plus sign.
+_AN_AMOUNT = re.compile(r"(?<![0-9.])(?!10*(?![0-9.]))[0-9]+(?:[.][0-9]+)?[万千](?:元|圆|块)?|(?<=[0-9万元])十(?=[0-9])")
+_SHOP = re.compile("百货|商行|车行|银行|分行|支行|琴行|洋行")
 _SCALE_TERMS = re.compile("数据|明细|流水|报表|报告|账单|帐单|交易|发生|结果|大约|简写|单元|单位|外币|原币|核算|登记|尾零")
 _DATE = re.compile(r"(?<![0-9])(?:19|20)[0-9]{2}([./-])[0-9]{1,2}(?:\1[0-9]{1,2})?(?![0-9])|(?<![0-9])(?:19|20)[0-9]{2}年[0-9]{1,2}月")
 _SCALE_NAMED = re.compile(r"百货|[万百千](?P<rest>[一-鿿])")
@@ -537,8 +543,17 @@ def _names_a_matter(tail):
     """
     text = _SCALE_TERMS.sub("", re.sub(r"\s+", "", tail))
     named = _SCALE_NAMED.fullmatch(text)
-    return (sum(char not in _SCALE_VOCABULARY for char in re.findall("[一-鿿]", text)) + bool(_DATE.search(text)) >= 2
-            or bool(named and (not named["rest"] or named["rest"] not in _SCALE_VOCABULARY)))
+    return (sum(char not in _SCALE_VOCABULARY for char in re.findall("[一-鿿]", text)) + bool(_DATE.search(text))
+            + bool(_SHOP.search(text)) >= 2 or bool(named and (not named["rest"] or named["rest"] not in _SCALE_VOCABULARY)))
+
+
+def _tells_no_scale(tail, figure):
+    """Whether a remark of figures and small words (余额9, 3万+20481) names no scale: no word or round factor of one is
+    left beside its amounts, it itemises two figures no factor looks like, or it writes this row's own amount in yuan."""
+    text = re.sub(r"(?<=[0-9]),(?=[0-9]{3}(?![0-9]))", "", unicodedata.normalize("NFKC", re.sub(r"\s+", "", tail)))
+    items = [item for item in re.findall(r"(?<![0-9.])[0-9]+(?:[.][0-9]+)?(?![0-9.])", text)
+             if len(Decimal(item).normalize().as_tuple().digits) >= 2]
+    return bool(not _SCALE_CHARACTER.search(_AN_AMOUNT.sub("", text)) or len(items) >= 2 or _against([text], figure)[1])
 
 
 _TIMES = {"百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10 ** 4, "萬": 10 ** 4, "百万": 10 ** 6, "千万": 10 ** 7,
@@ -546,7 +561,7 @@ _TIMES = {"百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10 ** 4, "萬
 _STATED = re.compile(r"(?<![0-9.])([0-9]+(?:[.][0-9]+)?)\s*(百万|千万|[亿億万萬千仟百佰])?"
                      r"(?:([0-9]+)\s*([千仟百佰]))?\s*(元|圆|圓|块|塊)?(?![0-9A-Za-z.])")
 _WORDED = re.compile("([一二两三四五六七八九])([十百千万亿]+)")
-_NOT_THE_AMOUNT = re.compile(r"(?:单价|均价|每.{0,2}|手续费|费率|满)$")
+_NOT_THE_AMOUNT = re.compile(r"(?:[单均定售标特原]价|每.{0,2}|手续费|费率|满)$")
 
 
 def _stated(text):
@@ -557,16 +572,16 @@ def _stated(text):
         if re.search("[A-Za-z]$", before) and not re.search(r"(?:^|[^A-Za-z])(?:RMB|CNY)$", before, re.I):
             continue
         value = Decimal(match[1]) * _TIMES.get(match[2], 1) + (Decimal(match[3]) * _TIMES[match[4]] if match[3] else 0)
-        yield value, bool(match[2] or match[5]), not _NOT_THE_AMOUNT.search(before) and not re.match(r"\s*[/×x*每一]", text[match.end():])
+        yield value, bool(match[2] or match[5]), not _NOT_THE_AMOUNT.search(before) and not re.match(r"\s*(?:[/×x*每一起]|的)", text[match.end():])
     for match in _WORDED.finditer(text):
         value = Decimal("一二三四五六七八九".index(match[1].replace("两", "二")) + 1)
         for unit in match[2]:
             value *= {"十": 10}.get(unit) or _TIMES[unit]
-        yield value, True, False
+        yield value, True, True
 
 
 def _against(texts, figure):
-    """(the powers of ten between the row's figure and what its remarks write with a unit, whether they write that very
+    """(the powers of ten between the row's figure and an amount its remarks write with a unit, whether they write that very
     figure in yuan, whether a number without a unit is that figure in another scale)."""
     figure = abs(figure or 0)
     if not figure:
@@ -576,8 +591,8 @@ def _against(texts, figure):
         if value == figure:
             same, equal = same or unit and whole, True
         elif value and value.normalize().as_tuple().digits == figure.normalize().as_tuple().digits:
-            ratios |= {(value / figure).normalize()} if unit else set()
-            bare = bare or not unit
+            ratios |= {(value / figure).normalize()} if unit and whole else set()
+            bare = bare or not unit or not whole
     return ratios, same, bare and not equal
 
 
@@ -586,43 +601,14 @@ def _own_ledger(row, candidates):
                  for own in candidates.get(field, ()))
 
 
-class _Remarks:
-    """What the remarks of one region show of its figures. Read once."""
-
-    def __init__(self, body, candidates, columns):
-        self.different, self.same, self.off, self.switched, last = defaultdict(set), defaultdict(set), defaultdict(set), set(), {}
-        movement = [item for field in _MOVEMENT for item in candidates.get(field, ())]
-        balance = candidates.get("balance", ())
-        for _, row in body:
-            texts = {col: source._text(row[col - 1]) for col in columns if col <= len(row)}
-            for col, text in texts.items():
-                if notice := _notice(text):
-                    self.different[col, notice[0]].add(re.sub("[^一-鿿]", "", notice[1]))
-            place, figure = _own_ledger(row, candidates), _figures(row, movement)
-            ratios, same, _ = _against(texts.values(), figure)
+def _contradicted(body, candidates, columns):
+    """Whether one account writes two different amounts, with a unit, in the same other scale (2.00 beside 2万元)."""
+    movement, off = [item for field in _MOVEMENT for item in candidates.get(field, ())], defaultdict(set)
+    for _, row in body:
+        if ratios := _against([source._text(row[col - 1]) for col in columns if col <= len(row)], figure := _figures(row, movement))[0]:
             for ratio in ratios:
-                self.off[ratio].add(abs(figure))
-            if same:
-                self.same[place].add(abs(figure))
-            # From one row to the next the same balance in another scale: the ledger is not written in one.
-            after = _figures(row, balance)
-            moved = source._movement(row, candidates)[0]
-            if after is not None:
-                before = last.get(place)
-                if before and moved and abs(before) >= 1000 and after - moved != before and any(
-                        abs((after - moved) * 10 ** power - before) <= Decimal("0.01") * 10 ** power
-                        or abs(before * 10 ** power - (after - moved)) <= Decimal("0.01") * 10 ** power for power in range(1, 5)):
-                    self.switched.add(place)
-                last[place] = after
-
-    def contradict(self):
-        """Whether two different amounts are written with a unit in the same other scale, not outweighed three to one."""
-        agreed = len(set().union(*self.same.values()))
-        return any(len(amounts) >= 2 and len(amounts) * 3 > agreed for amounts in self.off.values())
-
-    def in_yuan(self, place):
-        """Whether this very account's remarks write three of its amounts out in yuan, and its figures keep one scale."""
-        return len(self.same[place]) >= 3 and place not in self.switched
+                off[_own_ledger(row, candidates), ratio].add(abs(figure))
+    return any(len(amounts) >= 2 for amounts in off.values())
 
 
 def _moved(body, candidates):
@@ -816,16 +802,15 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
                         chains[region] = (_steps([row for _, row in body], layouts[region]), silent, labels * 100 <= len(body),
                                           _printed_currencies([row for _, row in body], layouts[region]),
                                           _moved(body, layouts[region]), said_so, len(body),
-                                          _Remarks(body, layouts[region], notes_at))
-                    steps, silent, rare, currencies, moved, said_so, size, remarks = chains[region]
+                                          _contradicted(body, layouts[region], notes_at))
+                    steps, silent, rare, currencies, moved, said_so, size, contradicted = chains[region]
                     if in_passing and not exchange and not aside:
-                        # Hundreds of different remarks behind one notice are what the payers wrote, not the bank on
-                        # its table. One of figures alone could still tell a scale, unless its own account's are shown
-                        # to be yuan. Amounts written in one other scale, or a remark printed over and over, settle it.
-                        if (silent and _scale_proved(steps) and said_so[tail] <= max(3, size // 100)
-                                and len(remarks.different[col, _notice(value)[0]]) >= _OWN_REMARKS and not remarks.contradict()
+                        # The slot behind the notice is known for descriptions (_business_note), and this one tells no
+                        # scale: it is its row's. Amounts written in one other scale, or a remark printed over and
+                        # over, speak against that.
+                        if (silent and _scale_proved(steps) and said_so[tail] <= max(3, size // 100) and not contradicted
                                 and (_names_a_matter(tail) or not re.search("[一-鿿]{2}", re.sub(r"\s+", "", tail))
-                                     or remarks.in_yuan(_own_ledger(rows[pos - 1], layouts[region])))):
+                                     or _tells_no_scale(tail, _figures(rows[pos - 1], own)))):
                             ratios, _, bare_off = _against([source._text(rows[pos - 1][n - 1]) for n in notes_at
                                                             if n <= len(rows[pos - 1])], _figures(rows[pos - 1], own))
                             if pos in moved and not ratios and not bare_off:
