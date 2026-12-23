@@ -14,10 +14,12 @@ export const BODY_ID = '@fundstrace/canvas/board';
 const POSITION = {top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left};
 
 // ---- Cards -------------------------------------------------------------------
+// Each side's dot is two connection points on one spot. A line starts only at the source one and ends at the target one,
+// so its arrow points the way it was dragged: begun at the target, React Flow would make the far card the line's start.
 function Sides() {
   return SIDES.flatMap(side => [
-    <Handle key={side + '-s'} id={side + '-s'} type="source" position={POSITION[side]} className="ftc-handle" />,
-    <Handle key={side + '-t'} id={side + '-t'} type="target" position={POSITION[side]} className="ftc-handle" />,
+    <Handle key={side + '-t'} id={side + '-t'} type="target" position={POSITION[side]} className="ftc-handle" isConnectableStart={false} />,
+    <Handle key={side + '-s'} id={side + '-s'} type="source" position={POSITION[side]} className="ftc-handle" isConnectableEnd={false} />,
   ]);
 }
 function Frame({data, selected, className, children}) {
@@ -95,6 +97,18 @@ function AskText({title, value, onClose}) {
 }
 // Undo keeps this many steps; each is the whole board as text.
 const HISTORY_LIMIT = 100;
+// Undo steps by file, kept outside the board: upstream reloads a document tab's content after every save and may
+// build the tab's body anew, and a board that started over each time would have nothing to undo.
+const HISTORIES = new Map(), HISTORIES_KEPT = 12;
+function historyOf(path, compact) {
+  let h = path ? HISTORIES.get(path) : null;
+  if (!h) h = {past: [], future: [], last: compact};
+  // The file is not as this history left it (changed while closed): that state becomes one more step, as when it changes while open.
+  else if (h.last !== compact) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; h.last = compact; }
+  h.restoring = false; h.unsaved = false;
+  if (path) { HISTORIES.delete(path); HISTORIES.set(path, h); if (HISTORIES.size > HISTORIES_KEPT) HISTORIES.delete(HISTORIES.keys().next().value); }
+  return h;
+}
 function Board({initial, resourceAddress, host}) {
   const parsed = useMemo(() => fromCanvas(initial.doc), [initial]);
   const [nodes, setNodes] = useState(parsed.nodes);
@@ -104,12 +118,13 @@ function Board({initial, resourceAddress, host}) {
   const flow = useReactFlow();
   // The JSON Canvas document last read or written: unknown fields carry over from it.
   const doc = useRef(initial.doc);
-  const history = useRef({past: [], future: [], last: JSON.stringify(toCanvas(parsed.nodes, parsed.edges, initial.doc))});
   const timer = useRef(0);
   // The text waiting to be written, whether a write is under way, and the hash of the file as last read or written.
   const pending = useRef(null), saving = useRef(false), base = useRef(null);
   const board = useRef(null), active = useRef(false);
   const path = filePathOf(resourceAddress);
+  const history = useRef(null);
+  if (!history.current) history.current = historyOf(resourceAddress, JSON.stringify(toCanvas(parsed.nodes, parsed.edges, initial.doc)));
 
   // A newer file (the Agent drew on it, another window saved) replaces what is shown; it becomes an undo step.
   const adopt = useCallback(latest => {
@@ -145,14 +160,15 @@ function Board({initial, resourceAddress, host}) {
   useEffect(() => {
     const text = JSON.stringify(toCanvas(nodes, edges, doc.current), null, '\t') + '\n';
     const compact = JSON.stringify(toCanvas(nodes, edges, doc.current));
-    if (compact === history.current.last) return;
+    // An undone or redone board is already the history's current step, and still has to reach the file.
+    if (compact === history.current.last && !history.current.unsaved) return;
     pending.current = text;
     clearTimeout(timer.current);
     setState('正在保存…');
     timer.current = setTimeout(() => {
       const h = history.current;
-      if (!h.restoring) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; }
-      h.restoring = false;
+      if (!h.restoring && compact !== h.last) { h.past.push(h.last); if (h.past.length > HISTORY_LIMIT) h.past.shift(); h.future = []; }
+      h.restoring = false; h.unsaved = false;
       h.last = compact;
       flush();
     }, 500);
@@ -184,7 +200,7 @@ function Board({initial, resourceAddress, host}) {
 
   const restore = useCallback(serialized => {
     const next = fromCanvas(JSON.parse(serialized));
-    history.current.restoring = true;
+    history.current.restoring = true; history.current.unsaved = true;
     setNodes(next.nodes); setEdges(next.edges);
   }, []);
   const undo = useCallback(() => {
@@ -297,13 +313,19 @@ export function makeBody(host) {
   return function CanvasBody({content, resourceAddress}) {
     ensureStyles();
     const ready = content?.kind === 'text' && content.eof;
-    const initial = useMemo(() => {
-      if (!ready) return null;
-      try { return {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { return {error: true}; }
-    }, [ready, resourceAddress]);
+    // The board opens from the first complete read of a file and then follows the file itself. Upstream's later reads
+    // (it re-reads after every save, with the content away meanwhile) must not put an empty board in its place.
+    const opened = useRef(null);
+    if (opened.current?.address !== resourceAddress) opened.current = null;
+    if (ready && !opened.current?.initial.doc) {
+      let initial;
+      try { initial = {text: content.text, doc: content.text.trim() ? JSON.parse(content.text) : {nodes: [], edges: []}}; } catch { initial = {error: true}; }
+      opened.current = {address: resourceAddress, initial};
+    }
+    const initial = opened.current?.initial;
     if (!initial) return <div className="ftc-board" />;
     if (initial.error) return <div className="ftc-failed">这个白板文件不是有效的 JSON Canvas，未作改动。</div>;
-    return <ReactFlowProvider><Board initial={initial} resourceAddress={resourceAddress} host={host} /></ReactFlowProvider>;
+    return <ReactFlowProvider key={resourceAddress}><Board initial={initial} resourceAddress={resourceAddress} host={host} /></ReactFlowProvider>;
   };
 }
 
