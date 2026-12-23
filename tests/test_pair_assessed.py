@@ -346,6 +346,30 @@ def test_an_unread_row_of_somebody_elses_ledger_is_no_rival(client, make_case, l
     assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
 
 
+@pytest.mark.parametrize("theirs,received,reason", [
+    # Each ledger pays and is paid back. Neither row says so, and all four lie within two minutes.
+    ("10:00:40", "10:01:30", "pair_return_open"),
+    # In one second with the receipt it may stand on either side.
+    ("10:00:40", "10:00:40", "pair_return_open"),
+    # A second transfer, back, after the first: the same order in both ledgers.
+    ("10:01:12", "10:00:05", None),
+])
+def test_two_payments_each_sent_back_at_once_are_no_pair(client, make_case, local, monkeypatch, theirs, received, reason):
+    cid = make_case("Synthetic crossing")
+    ours = register(client, cid, book("debit.csv", [
+        row("2041-02-20 09:00:00", A, Z, "借", 1, 1000), row("10:00:00", A, B, "借", 43, 957, "SN-P008"),
+        row("10:01:15", A, B, "贷", 43, 1000, "SN-P010"), row("2041-03-20 11:00:00", A, Z, "贷", 1, 1001)]))
+    first, second = sorted([(theirs, "借", "SN-R001"), (received, "贷", "SN-R009")])
+    left = 500 + (43 if first[1] == "贷" else -43)
+    register(client, cid, book("credit.csv", [
+        row("2041-02-20 09:00:00", B, Z, "借", 1, 500), row(first[0], B, A, first[1], 43, left, first[2]),
+        # Its ledger does not close, or the rule would settle the pair first.
+        row(second[0], B, A, second[1], 43, 500, second[2]), row("2041-03-20 11:00:00", B, Z, "贷", 1, 601)]))
+    _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH)
+    review(client, cid, int(ours["rows"][3]["flow_id"]))
+    assert _settled(client, cid, "pair")["reason"] == reason and bool(_decisions(cid)) is (reason is None)
+
+
 def test_a_receipt_that_may_be_its_own_payment_sent_back_is_left_open(client, make_case, local, monkeypatch):
     """Both ledgers whole: the payee paid the same amount before, the payer received it back long after."""
     cid, anchor, _ = _books(client, make_case, received=[row("08:00:00", B, A, "借", 43, 500, "SN-R001")])

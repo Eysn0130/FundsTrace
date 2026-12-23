@@ -259,11 +259,19 @@ def _booked_elsewhere(case_id, ledgers, pair, rows, numbers):
     return all(_naming_others(case_id, asked))
 
 
-def _unanswered(case_id, ledgers, row, low, high):
+def _unanswered(case_id, ledgers, pair, row, low, high):
     """Whether another ledger books this amount going back, between these times, and `row`'s own does not: with
     its first way missing too, the balances would still close. The two clocks may stand TOLERANCE apart, and such
     a row often leaves its other end blank, or its time, which answers to nothing. A third ledger must name this
-    account."""
+    account.
+
+    One transfer back stands on the same side of the pair in both ledgers. Booked before the receipt in one and
+    after the payment in the other, it is two: each ledger's own payment, sent back to it. In one second with the pair it can be either."""
+    [far] = [entry for entry in pair if entry["id"] != row["id"]]
+
+    def side(item, beside):
+        return (item["trade_time"] > beside["trade_time"]) - (item["trade_time"] < beside["trade_time"])
+
     paying, reach = _paying(row), mirror_pairs.TOLERANCE
     other = "payee" if paying else "payer"
 
@@ -282,7 +290,8 @@ def _unanswered(case_id, ledgers, row, low, high):
         if elsewhere:
             continue
         answer = item["trade_time"] and next((mine for mine in here if abs(mine["trade_time"] - item["trade_time"]) <= reach
-                       and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)), None)
+                       and (mine["trade_time_utc"] is None) == (item["trade_time_utc"] is None)
+                       and (item["self_account"] != far["self_account"] or side(mine, row) == side(item, far) != 0)), None)
         if not answer:
             return True
         here.remove(answer)
@@ -441,14 +450,14 @@ def _check(case_id, group, target, records, originals):
     # A return this ledger does not book is another payment's, sent back: this receipt may be it, or this payment
     # may have come back. Looked for as far as a counterpart is; where both ledgers lack one, each of the two may
     # be its own transfer sent back, and that is looked for as far as a pending group reaches.
-    if (any(_unanswered(case_id, ledgers, row, *_days(row)) for row in pair)
-            or all(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS))
+    if (any(_unanswered(case_id, ledgers, pair, row, *_days(row)) for row in pair)
+            or all(_unanswered(case_id, ledgers, pair, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS))
                    for row in pair)):
         raise Refused("pair_return_open")
     spans = _span(pair, group.dated)
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.
     spanned = _to_neighbours([*spans, *_reach(pair, spans)], ledgers)
-    held = [chained and not _unanswered(case_id, ledgers, row, *span[2:]) for chained, span, row in
+    held = [chained and not _unanswered(case_id, ledgers, pair, row, *span[2:]) for chained, span, row in
             zip(balance_chain.closed_by_time(case_id, spanned), spanned, (*pair, *pair))]
     closed = [side for side, near in zip(("payer", "payee"), held[:2]) if near]
     reach = [side for side, far in zip(("payer", "payee"), held[2:]) if far and side in closed]
