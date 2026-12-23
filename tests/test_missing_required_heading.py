@@ -148,3 +148,21 @@ def test_a_group_name_above_the_heading_keeps_it_closed(client, make_case, model
     case = make_case()
     view = upload(client, case, book(sheet({"交易日期": "起息日"}, before=[[above]])))
     assert view["table_summary"]["accepted"] == 0 and not view["table_summary"]["documents"][0]["header_rows"]
+
+
+@pytest.mark.parametrize("known,name,column,field", (CASES[0], CASES[-1]))
+@pytest.mark.parametrize("noted", [False, True], ids=["same bytes", "note added"])
+def test_a_file_whose_missing_column_the_user_named_is_booked_once(client, database, make_case, models, noted, known, name, column, field):
+    from test_same_file_twice import twice
+    models[1]["answer"] = lambda _role, _text: ("NONE", 0.99)
+
+    def named(client, case, payload, filename):
+        view = preview(client, case, payload, filename=filename)
+        import_queue.settle(client.app, 30)
+        if view["table_summary"]["accepted"] or view["mapping"].get(field):
+            return view
+        return repreview(client, case, view, mapping={**view["mapping"], field: name}).raise_for_status().json()
+    lines = sheet({known: name})
+    first, second = book(lines), book([*lines, ["以下空白", *[None] * (len(HEAD) - 1)]])
+    once, again = twice(client, database, make_case(), first, second if noted else first, "合成.xlsx", take=named)
+    assert once == again == (ROWS, sum(100 + i * 7 for i in range(ROWS)))

@@ -6,6 +6,7 @@ table's money twice; an account under 对方信息 is never the own account.
 import csv
 from decimal import Decimal
 import io
+import json
 
 from openpyxl import Workbook
 import pytest
@@ -185,3 +186,142 @@ def test_every_carrier_books_both_parties_and_no_total(client, make_case, filena
         assert (booked, unresolved) == (24, 0)
         assert (reasons["transaction_valid"], reasons["total_line"], reasons["header_upper_row"]) == (24, 1, 1)
         assert {key: Decimal(value) for key, value in totals.items()} == {"CNY": spent}
+
+
+# Review of f83f867f -----------------------------------------------------
+
+def newest_first():
+    """One receipt of 10000, then payments only, printed newest first."""
+    rows, left = [["2025-01-01 08:00:00", "SYN-A1", "收入", "10000", "10000", "合成往来", "SYN-B0", "合成乙", "SYN-N0"]], 10000
+    for number in range(2, 20):
+        left -= number
+        rows.append([f"2025-01-{number:02d} 10:00:00", "SYN-A1", "支出", str(number), str(left), "合成往来",
+                     f"SYN-B{number}", "合成乙", f"SYN-N{number}"])
+    return rows[::-1], left
+
+
+@pytest.mark.parametrize("word", ["合计", "支出合计", "累计"])
+def test_a_closing_balance_below_a_table_printed_newest_first_moves_nothing(word):
+    rows, left = newest_first()
+    spent = str(10000 - left)
+    closing = total(word, spent, str(left), side="支出", time="2025-01-19 23:59:59")
+    assert (len((plan := read([HEAD, *rows, closing]))["rows"]), last(plan)) == (19, ("non_transaction", "total_line"))
+    # Two rows show no order at all: held, never counted.
+    short = [rows[-2], rows[-1]]
+    moved = total(word, "2", "9998", side="支出", time="2025-01-02 23:59:59")
+    assert (len((plan := read([HEAD, short[1], moved]))["rows"]), last(plan)) == (1, ("unresolved", "total_line_pending"))
+
+
+def test_a_payment_between_two_named_ends_is_no_total():
+    head = ["交易时间", "付款方账号", "付款方户名", "收款方账号", "收款方户名", "收支标志", "交易金额", "摘要"]
+    rows = [[f"2025-01-{n:02d} 10:00:00", "SYN-A1", "合成甲", f"SYN-B{n}", "合成乙", "支出", "10.00", "合成往来"]
+            for n in range(1, 12)]
+    for above in (rows, rows[:1]):
+        paid = ["2025-01-12 09:30:00", "SYN-A1", "合成甲", "SYN-B9", "合成丙", "支出", f"{10 * len(above)}.00", "付款合计"]
+        assert [read([head, *above, paid], version=version)["records"][-1]["reason_code"] for version in (9, True)] == [
+            read([head, *above, [*paid[:-1], "合成往来"]])["records"][-1]["reason_code"]] * 2
+
+
+@pytest.mark.parametrize("time, reason", [("2025-13-45", "invalid_time"), (None, "missing_time")])
+@pytest.mark.parametrize("word", ["收款合计", "交易合计"])
+def test_a_total_word_on_a_row_without_a_readable_time_that_moves_its_balance_stays_held(time, reason, word):
+    plan = read([HEAD, *ROWS, total(word, "500", str(Decimal(LAST) + 500), time=time)])
+    assert last(plan) == ("unresolved", reason)
+
+
+def test_a_blank_balance_is_no_movement_wherever_the_last_one_stands():
+    blank = [*ROWS[-1][:4], None, *ROWS[-1][5:]]
+    plan = read([HEAD, *ROWS[:-1], blank, total("合计")])
+    assert last(plan) == ("unresolved", "total_line_pending")
+
+
+def test_one_row_of_the_same_amount_makes_no_total():
+    head, drop = [name for name in HEAD if name != "余额"], lambda row: row[:4] + row[5:]
+    row = drop(ROWS[0])
+    plan = read([head, row, drop(total("收款合计", row[3], time="2025-01-02 16:20:11"))])
+    assert last(plan) == ("unresolved", "total_line_pending")
+    assert "只与一行流水同额" in str(plan["records"][-1]["details"])
+
+
+BANKS = ["交易时间", "账号", "户名", "开户行", "账号", "户名", "开户行", "收支标志", "交易金额", "余额", "摘要"]
+THREES = [[*row[:3], "合成银行", *row[3:5], "合成银行", *row[5:]] for row in BOTH]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("rows", [
+    [[None, None, "本方信息", None, "对方信息", None, None, None, None], PAIR, *BOTH],
+    [[None, None, "本方信息", None, None, "对方信息", None, None, None, None, None], BANKS, *THREES],
+    [[None, None, None, "本方信息", None, None, "对方信息", None, None, None, None], BANKS, *THREES]])
+def test_labels_centred_over_their_columns_settle_no_account(rows, suffix):
+    plan = read(rows, suffix=suffix)
+    assert not plan["rows"]
+    assert not [name for name in names(plan) if name.startswith(("本方账号", "对方账号"))]
+
+
+@pytest.mark.parametrize("upper", ["对方客户信息", "对方单位", "对方单位信息", "对方当事人", "交易对方（收/付款方）", "收付款方"])
+@pytest.mark.parametrize("merges, suffix", [(("B1:D1",), ".xlsx"), ((), ".csv")])
+def test_another_wording_of_the_other_party_is_never_the_own_one(upper, merges, suffix):
+    plan = read([[None, upper, None, None, None, None, None, None], PLAIN, *UNDER], merges, suffix)
+    assert not plan["rows"]
+
+
+def test_a_title_over_the_whole_table_groups_nothing():
+    title = ["对方往来明细", *[None] * 7]
+    assert len(read([title, PLAIN, *UNDER], ("A1:H1",))["rows"]) == len(read([PLAIN, *UNDER])["rows"])
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_party_labels_far_down_are_read_alike(suffix):
+    notes = [["合成说明", *[None] * 7]] * 33
+    plan = read([*notes, [None, "对方信息", *[None] * 6], PLAIN, *UNDER], suffix=suffix)
+    assert names(plan)[1:3] == ["对方账号", "对方户名"]
+
+
+def test_unreadable_merges_settle_no_account(monkeypatch):
+    from app import table_tiered_headers
+
+    def refuse(*_):
+        raise ValueError("synthetic")
+    monkeypatch.setattr(table_tiered_headers, "xlsx_merge_ranges", refuse)
+    assert not read([[None, "对方信息", *[None] * 6], PLAIN, *UNDER], ("B1:D1",))["rows"]
+
+
+@pytest.mark.parametrize("version", [3, 5, 8, 9])
+def test_an_earlier_version_words_a_held_total_as_it_did(version):
+    failed = [*ROWS[-1][:3], "坏", *ROWS[-1][4:]]
+    plan = read([HEAD, *ROWS[:-1], failed, total("合计")], version=version)
+    assert table_structure_reading.TOTAL_UNMOVED_TEXT not in str(plan["records"][-1])
+    split = read([["交易时间", "本方账号", "发生额", None, "摘要", "对方账号"], [None, None, "收入", "支出", None, None],
+                  ["2025-01-01 10:00:00", "SYN-A1", "5", None, "合成往来", "SYN-B1"]], ("C1:D1",), version=version)
+    [noted] = [json.loads(record["details"]["table_structure_basis"]) for record in split["records"]
+               if record["reason_code"] == "header_upper_row"]
+    assert noted["upper_header"]["labels"] == ["发生额·收入", "发生额·支出"]
+
+
+FLAT = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", *PAIR[5:]]
+
+
+@pytest.mark.parametrize("first, second, merges", [
+    ([OVER, PAIR, *BOTH], [OVER, PAIR, *BOTH], ()), ([OVER, PAIR, *BOTH], [OVER, PAIR, *BOTH], ("B1:C1", "D1:E1")),
+    ([FLAT, *BOTH], [OVER, PAIR, *BOTH], ()), ([OVER, PAIR, *BOTH], [FLAT, *BOTH], ()),
+    ([OVER, PAIR, *BOTH[:12]], [OVER, PAIR, *BOTH], ()),
+    ([OVER, PAIR, *BOTH], [OVER, PAIR, *BOTH[:12], OVER, PAIR, *BOTH[12:]], ())],
+    ids=["same", "merged", "flat first", "flat second", "half first", "printed again"])
+def test_the_same_postings_under_party_labels_are_booked_once(client, database, make_case, first, second, merges):
+    from test_automatic_table_import import preview
+    from test_folder_evidence import complete
+
+    def payload(rows):
+        book, out = Workbook(), io.BytesIO()
+        for row in rows:
+            book.active.append(row)
+        for span in merges:
+            book.active.merge_cells(span)
+        book.save(out)
+        return out.getvalue()
+    case = make_case("合成两层表头重复案")
+    for number, rows in enumerate((first, [*second, ["以下空白", *[None] * 8]])):
+        view = preview(client, case, payload(rows), filename=f"parties{number}.xlsx")
+        complete(client, case, view, ready=bool(view.get("ready_evidence")), timeout=120)
+    booked = database.q_raw("select count(*) n, sum(amount) s from flows where case_id=?", [case])[0]
+    assert (booked["n"], booked["s"]) == (24, sum(Decimal(row[3]) for row in ROWS))

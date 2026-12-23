@@ -2316,7 +2316,7 @@ def _candidates(headers, profile=IDENTITY_PROFILE, *, region_rows=None):
     return found
 
 
-_MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额")
+_MONEY_WORD = re.compile(r"金额|数额|发生额|本金|价款|款额|总额|总价|总计|合计|实付|应付|实收|应收")
 _LATE_TAKEN = {"trade_time": ("trade_time",), "amount": ("amount", "income_amt", "expense_amt"),
                "counter_name": ("counter_name", "payer_name", "payee_name")}
 
@@ -2686,7 +2686,8 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums, previous=
     if found is None or found == ("total", True) and timed:
         # A total word in any text column, the first included, is judged
         # alike (X23 ruling).
-        return _summary_total(row, candidates, sums, timed, previous, lambda: _closes_page(rows, index, candidates))
+        return _summary_total(row, candidates, sums, timed, previous, lambda: _closes_page(rows, index, candidates),
+                              bound.get("order"))
     kind, worded = found
     if worded and kind == "total":
         return kind
@@ -2861,7 +2862,17 @@ def _total_candidate(row, candidates, says=table_structure_reading.total_cell):
     """Whether a row states a total in a text column and names no counterparty or number."""
     return (_total_word_cell(row, candidates, says) is not None
             and not any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
-                        for item in candidates.get(field, ())))
+                        for item in candidates.get(field, ()))
+            and not (table_structure_reading.stated_totals_and_parties() and _names_two_ends(row, candidates)))
+
+
+def _names_two_ends(row, candidates):
+    """Whether a row of a payer and payee table names another party than its own account, or both ends (F82)."""
+    own = {_text(_value(row, item)) for field in ("self_account", "self_card", "self_name")
+           for item in candidates.get(field, ())} - {""}
+    ends = [{_text(_value(row, item)) for field in fields for item in candidates.get(field, ())} - {""}
+            for fields in (("payer_account", "payer_card", "payer_name"), ("payee_account", "payee_card", "payee_name"))]
+    return all(ends) or bool(own) and any(end and not end & own for end in ends)
 
 
 def _total_row_amounts(row, candidates, sums):
@@ -2924,12 +2935,56 @@ def _total_match(stated):
     return None
 
 
-def _total_moves(row, candidates, previous):
-    """Whether a dated total's balance moves by its own amount: True, False, or None when it cannot be told (F82).
+def _movement(row, candidates):
+    """(amount signed by its direction, the directions) a row states."""
+    moved, sides = Decimal(0), set()
+    for field in _FOOTER_MONEY_FIELDS:
+        for item in candidates.get(field, ()):
+            if value := _money(_value(row, item), item)[0]:
+                side = _sum_category(row, candidates, field)
+                sides.add(side)
+                moved += -abs(value) if side == "out" else abs(value)
+    return moved, sides
+
+
+def _moves_by(change, movement):
+    moved, sides = movement
+    return bool(moved) and (change == moved or sides == {""} and abs(change) == abs(moved))
+
+
+def _watch_balances(order, row, candidates, previous):
+    """Note which way the balances of two transaction rows run: oldest first (forward) or newest first (reverse)."""
+    items = candidates.get("balance", ())
+    if len(items) != 1 or order.get("steps", 0) >= 64:
+        return
+    after = _money(_value(row, items[0]), items[0])[0]
+    if after is None:
+        return
+    order["written"] = True
+    if previous is None or (before := _money(_value(previous, items[0]), items[0])[0]) is None:
+        return
+    if any(_text(_value(row, item)) != _text(_value(previous, item))
+           for field in ("self_account", "self_card", "currency") for item in candidates.get(field, ())):
+        return
+    forward = _moves_by(after - before, _movement(row, candidates))
+    if forward != _moves_by(before - after, _movement(previous, candidates)):
+        way = "forward" if forward else "reverse"
+        order[way], order["steps"] = order.get(way, 0) + 1, order.get("steps", 0) + 1
+
+
+UNORDERED = "unordered"
+
+
+def _total_moves(row, candidates, previous, order=None):
+    """Whether a total's balance moves by its own amount: True, False, UNORDERED, or None when it cannot be told (F82).
 
     ``previous`` is the last transaction row above it. Blank beside a written
-    balance, or the same balance again, is no movement.
+    balance, or the same balance again, is no movement. ``order`` is what the
+    rows above show (_watch_balances): only oldest first is a movement proof.
+    Newest first, the closing balance of a total differs from the oldest row's
+    by the sum of the others: no proof. Where neither is shown, UNORDERED.
     """
+    order = order or {}
     items = candidates.get("balance", ())
     if len(items) != 1 or previous is None:
         return None
@@ -2940,23 +2995,19 @@ def _total_moves(row, candidates, previous):
             if here and there and here != there:
                 return None
     if before is None:
-        return None
+        return False if order.get("written") and not _text(_value(row, items[0])) else None
     if not _text(_value(row, items[0])):
         return False
     after = _money(_value(row, items[0]), items[0])[0]
-    moved, sides = Decimal(0), set()
-    for field in _FOOTER_MONEY_FIELDS:
-        for item in candidates.get(field, ()):
-            if value := _money(_value(row, item), item)[0]:
-                side = _sum_category(row, candidates, field)
-                sides.add(side)
-                moved += -abs(value) if side == "out" else abs(value)
+    moved, sides = movement = _movement(row, candidates)
     if after is None or not sides:
         return None
     if after == before:
         return False if moved else None
-    if after - before == moved or sides == {""} and abs(after - before) == abs(moved):
-        return True
+    if order.get("reverse") and not order.get("forward"):
+        return False
+    if _moves_by(after - before, movement):
+        return True if order.get("forward") and not order.get("reverse") else UNORDERED
     return None
 
 
@@ -2987,7 +3038,7 @@ def _closes_page(rows, index, candidates):
     return True
 
 
-def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lambda: False):
+def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lambda: False, order=None):
     """The total kind of a row that states a total in a text column, else None.
 
     A text cell (摘要, 交易类型 ...) says only 合计, 小计 or 本页合计, and the row
@@ -3002,23 +3053,38 @@ def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lamb
     Since F82 the balance is asked first: a row it moves by its own amount is
     a payment; one it does not move is never counted, a plain 累计 or 总计
     included; a row no balance tells, closing its page or table with no clock
-    of its own, is held.
+    of its own, is held. So is one whose balance would move, while the rows
+    above do not show which way they run. A row without a readable time that
+    moves its balance, or writes a time that cannot be read beside a word new
+    with F82, keeps that question of its own.
     """
-    judged = timed and table_structure_reading.stated_totals_and_parties()
+    current = table_structure_reading.stated_totals_and_parties()
+    judged = timed and current
     running = False
     if not _total_candidate(row, candidates):
         running = judged and _total_candidate(row, candidates, table_structure_reading.running_total_cell)
         if not running:
             return None
     if not timed:
+        if current and (_total_moves(row, candidates, previous, order) in (True, UNORDERED)
+                        or _total_word_cell(row, candidates, table_structure_reading.plain_total_cell) is None
+                        and any(_text(_value(row, item)) for item in candidates.get("trade_time", ()))):
+            return None
         return "total"
     stated = _total_row_amounts(row, candidates, sums)
     if not stated:
         return None
-    moves = _total_moves(row, candidates, previous) if judged else None
+    moves = _total_moves(row, candidates, previous, order) if judged else None
+    if moves == UNORDERED:
+        return "total_pending"
     if moves or running and moves is None:
         return None
     if _total_match(stated):
+        if (judged and moves is None and _own_clock(row, candidates, previous)
+                and _total_word_cell(row, candidates, table_structure_reading.plain_total_cell) is None
+                and all(sums.get(item["key"], {}).get("rows", 0) <= 1 for item in stated)):
+            # One row of the same amount is no sum: a payment 收款合计 of its own time may follow it.
+            return "total_pending"
         return "total_row"
     # A total of no tellable currency or direction, or beside a detail row not
     # counted, is held: it is counted only when its page is wholly known.
@@ -3029,7 +3095,7 @@ def _summary_total(row, candidates, sums, timed=True, previous=None, closes=lamb
     return None
 
 
-def _total_row_note(row, candidates, sums, headers, previous=None):
+def _total_row_note(row, candidates, sums, headers, previous=None, order=None, pending=False):
     """The basis and the reason text of a total row that is not counted, or held (X23, F75).
 
     The text names the column whose cell states the total word, and the rows
@@ -3058,9 +3124,14 @@ def _total_row_note(row, candidates, sums, headers, previous=None):
     if match and kind == "listed":
         note["uncounted_rows"] = uncounted
     amounts = "、".join(item["stated"] for item in columns)
-    if match is None:
+    moves = (_total_moves(row, candidates, previous, order)
+             if table_structure_reading.stated_totals_and_parties() else None)
+    held = match is None or moves == UNORDERED or moves is None and pending
+    if held:
         why = ("币种或收付方向判不出，没有可比的小计" if any(item["counted"] is None for item in stated)
-               else table_structure_reading.TOTAL_UNMOVED_TEXT if _total_moves(row, candidates, previous) is False
+               else table_structure_reading.TOTAL_UNMOVED_TEXT if moves is False
+               else table_structure_reading.TOTAL_UNORDERED_TEXT if moves == UNORDERED
+               else table_structure_reading.TOTAL_ONE_ROW_TEXT if match
                else "与本页计入行和列示行之和都对不上")
         rows = f"，本页有未计入的第 {'、'.join(map(str, uncounted))} 行" if uncounted else ""
         text = table_structure_reading.TOTAL_PENDING_TEXT.format(heading=heading or f"第 {index + 1} 列", word=word,
@@ -3169,10 +3240,10 @@ def _party_two_row_header(raw, position, rows, profile, located):
     ``raw`` is a workbook read for its merges, or None where the file has none to read.
     """
     text = lambda cell: _text(_literal_tier_cell(cell))
-    uppers = {number for number, row in enumerate(rows[:table_structure_reading.MAX_UPPER_ROW], 1)
-              if number < len(rows) and table_structure_reading.party_upper_row(row, text)}
-    if located is not None:
-        uppers &= {located, located + 1}
+    # Beside a located header only the row above it or itself, however far down the table begins.
+    numbers = (range(1, table_structure_reading.MAX_UPPER_ROW + 1) if located is None else (located, located + 1))
+    uppers = {number for number in numbers
+              if 0 < number < len(rows) and table_structure_reading.party_upper_row(rows[number - 1], rows[number], text)}
     if not uppers:
         return None, None
     merges = {}
@@ -3180,7 +3251,8 @@ def _party_two_row_header(raw, position, rows, profile, located):
         try:
             merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: uppers})[position]
         except ValueError:
-            return None, None
+            # Which columns the labels cover cannot be told: their accounts are nobody's.
+            merges = dict.fromkeys(uppers)
     for upper in sorted(uppers):
         labels = table_structure_reading.party_header(rows[upper - 1] or (), rows[upper] or (), upper,
                                                       merges.get(upper, ()), text)
@@ -11749,9 +11821,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
                 structure_notes["upper_header"] = {"row": index, "labels": [
                     label for column, label in enumerate(headers)
-                    if "·" in label or column >= len(first_tiers[1]) or label != first_tiers[1][column]]}
+                    if "·" in label or table_structure_reading.stated_totals_and_parties()
+                    and (column >= len(first_tiers[1]) or label != first_tiers[1][column])]}
             elif (header_no is not None and index > header_no + 1 and index < len(raw_rows)
-                  and table_structure_reading.party_upper_row(row, _text)
+                  and table_structure_reading.party_upper_row(row, raw_rows[index], _text)
                   and (reprinted := party_labels(row, raw_rows[index])) is not None
                   and _later_header(reprinted, candidates, profile)):
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
@@ -11781,14 +11854,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # beside rows read but not counted, is held (F75).
                     disposition, reason = "unresolved", table_structure_reading.TOTAL_PENDING_REASON
                     structure_notes["total_row"], details["reason"] = _total_row_note(
-                        row, candidates, page_sums, headers, previous_entry)
+                        row, candidates, page_sums, headers, previous_entry, last_entry.get("order"),
+                        pending=footer == "total_pending")
                     details.update(financial_effect="undetermined", validation_issues=reason)
                 elif footer == "total_row":
                     # A total written like a transaction stays visible: its
                     # record says why it is not counted (X23 ruling).
                     structure_notes["footer"] = "total"
                     structure_notes["total_row"], details["reason"] = _total_row_note(
-                        row, candidates, page_sums, headers, previous_entry)
+                        row, candidates, page_sums, headers, previous_entry, last_entry.get("order"),
+                        pending=footer == "total_pending")
                 else:
                     structure_notes["footer"] = footer
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
@@ -11812,8 +11887,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if outcome[0] is not None:
                         raise TableImportError("实际流水原行不能作为下一表区表头")
                 ambiguous_layouts.clear()
-                headers = party_labels(above, row) or row
+                former, headers = headers, party_labels(above, row) or row
                 previous_entry = None
+                if [_text(cell) for cell in former] != [_text(cell) for cell in headers]:
+                    last_entry.pop("order", None)
                 if (not archive_member and suffix in {".csv", ".tsv", ".txt", ".xlsx"} and profile != PAYMENT_SOURCE_PROFILE
                         and _payer_role_columns(headers)):
                     raise TableImportError(f"原表第 {index} 行同时登记付款账号和卡号，当前版式尚未核准双列职责，请用原件重新预览")
@@ -12399,6 +12476,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 since_header.append((record, [_text(cell) for cell in row or ()], interpreted))
             if structure and header_no is not None and index > header_no + 1:
                 if record["disposition"] in ("accepted", "unresolved") and record["reason_code"] not in _TOTAL_REASONS:
+                    if table_structure_reading.stated_totals_and_parties():
+                        _watch_balances(last_entry.setdefault("order", {}), row, candidates, previous_entry)
                     previous_entry = row
                 # Rows are summed once their disposition is final: a row
                 # downgraded for its currency, unit or direction is not counted,
