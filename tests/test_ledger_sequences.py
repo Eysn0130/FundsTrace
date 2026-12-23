@@ -499,6 +499,17 @@ def test_a_long_ledger_is_read_once_and_quickly():
     assert ledger.span(DAY + 100 * SECOND, DAY + 6000 * SECOND).state == "closed"
 
 
+# ---------------------------------------------------------------- directions given the wrong way round
+
+def test_equal_amounts_of_a_debt_read_as_a_deposit_do_not_prove_one_another():
+    """A card: five purchases of 10, two of them in one second. As a deposit only those two seem to join."""
+    rows = [at(second, -10, 110 + 10 * place, place) for place, second in enumerate((0, 60, 120, 120, 180))]
+    ledger = rebuild(rows)
+    assert not any(proof.verdict == "only" for proof in ledger.proofs.values())
+    assert ledger.span(DAY + 120 * SECOND, DAY + 120 * SECOND).state != "closed"
+    assert sum(proof.move is not None for proof in rebuild(rows, liability=True).proofs.values()) == 4
+
+
 # ---------------------------------------------------------------- what a lost row leaves behind
 
 def test_one_lost_row_never_leaves_the_interval_closed_while_directions_are_known():

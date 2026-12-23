@@ -42,6 +42,8 @@ Input, one ``Row`` per posting
     ``liability``  the balance is a debt (credit card, loan): it falls with a receipt. The module cannot tell a
                  debt from a ledger whose flags are inverted: ``closings`` counts how well each reading closes,
                  the caller decides from the account's kind.
+                 Read the wrong way round, such a ledger falls apart; the few rows that close by accident are
+                 answered ``SEVERAL``, "direction".
     ``folds``    {key of a copy: key of the row it repeats}, as decided elsewhere (two exports of one ledger).
     ``unsettled``  keys whose repetition is undecided: they take part, and no interval holding one is closed.
     ``shared``   the key is known to hold several sub-accounts' balances. The rows are then told apart by balance
@@ -161,7 +163,7 @@ class _Moment:
     chosen: list = field(default_factory=list)   # (class, before, after, move) of the reading taken
     linked: bool = False         # its entry is the previous moment's exit
     counted: bool = True         # the number of real rows among repeated prints is settled
-    settled: bool = True         # directions are the same in every reading that closes
+    settled: bool = True         # directions are the same in every reading that closes, and not all reversed
     shifting: bool = False       # an arrangement as good puts the neighbouring gap inside the moment
     copied: bool = False         # after a gap it only says again what rows shortly before it said
     stretch: int | None = None
@@ -537,6 +539,7 @@ def rebuild(rows, *, liability=False, shared=False, folds=None, unsettled=()):
     _join(ledger, ordered)
     _shift(ledger)
     _suspect(ledger)
+    _doubt_turned(ledger)
     _prove(ledger, unsettled)
     _explain(ledger)
     return ledger
@@ -675,6 +678,31 @@ def _suspect(ledger):
                 two.copied = True
 
 
+def _doubt_turned(ledger):
+    """Where the directions given are the wrong way round (a debt read as a deposit, inverted flags), nearly every
+    row stands alone, yet equal amounts of one moment can still close by accident. A stretch that with every
+    direction reversed closes too, and then joins a neighbour it does not join as given, proves nothing."""
+    moments, groups = ledger._moments, defaultdict(list)
+    for number, moment in enumerate(moments):
+        if moment.stretch is not None:
+            groups[moment.stretch].append(number)
+
+    def turned(moment):
+        return [(after + after - before, after) for item in moment.classes for before, after, *_ in item.steps]
+
+    for numbers in groups.values():
+        steps = [(after + after - before, after) for number in numbers for before, after, *_ in moments[number].chosen]
+        ends = _walk(steps, None) if len(steps) > 1 and any(before != after for before, after in steps) else None
+        if ends is None:
+            continue
+        passed = {balance for step in steps for balance in step}
+        left = {step[1] for moment in moments[max(numbers[0] - 1, 0):numbers[0]] for step in turned(moment)}
+        right = {step[0] for moment in moments[numbers[-1] + 1:numbers[-1] + 2] for step in turned(moment)}
+        if left & (passed if ends[0] is None else {ends[0]}) or right & (passed if ends[1] is None else {ends[1]}):
+            for number in numbers:
+                moments[number].settled = False
+
+
 def _joins(moment):
     """For each step of a joined moment, the steps (or -1: the row before the moment) it may directly follow in
     some walk, and the steps that may end the moment; None when that is not told apart."""
@@ -746,6 +774,8 @@ def _prove(ledger, unsettled):
                 proof = Proof(SEVERAL, "gap_nearby", stretch=moment.stretch)
             elif not joined:
                 proof = Proof(unmet, opened, stretch=moment.stretch)
+            elif not moment.settled:
+                proof = Proof(SEVERAL, "direction", stretch=moment.stretch)
             elif final is None:
                 proof = Proof(SEVERAL, "order", None, move, before, stretch=moment.stretch)
             else:
