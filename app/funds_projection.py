@@ -84,6 +84,65 @@ def undecided_by_currency(case_id, two_sided, same_side):
     return counts
 
 
+def undecided_among(case_id, selections):
+    """For each selection of facts, how many undecided groups it holds both records of.
+
+    A selection lists its facts, each as the IDs of the records it counts
+    once. A group counts where two records of an open pair stand on two
+    selected facts: the selection's amount may then count one payment twice.
+    A pair with one record outside the selection does not touch its amount
+    (the canvas's own reading, ``mirror_pairs.pending_on_canvas``).
+    """
+    from . import mirror_pairs, same_side_pairs
+
+    selections = [[tuple(map(int, fact)) for fact in selection] for selection in selections]
+    wanted = sorted({flow_id for selection in selections for fact in selection for flow_id in fact})
+    if not wanted:
+        return [0] * len(selections)
+    groups = {}
+    for row in db.q_raw("""select m.group_key,m.side,f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+                f.trade_time,f.trade_time_utc,case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+            from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where g.case_id=? and g.verdict is null and m.flow_id in (select unnest(?::bigint[]))
+            order by m.group_key,m.flow_id""", [case_id, wanted]):
+        groups.setdefault(row["group_key"], {"payer": [], "payee": []})[row["side"]].append(row)
+    groups = [group for group in groups.values() if group["payer"] and group["payee"]]
+    # Each group as its open pairs, a pair as the records either end may be.
+    undecided = []
+    if groups:
+        standing, _ = mirror_pairs._standing_facts(case_id)
+        apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+        dated = mirror_pairs._precision(case_id, [row for group in groups for side in group.values() for row in side])
+        for group in groups:
+            found = mirror_pairs._open_pairs(group["payer"], group["payee"], apart, dated)
+            # Past the limit the pairs are not listed: any payer with any payee, as the canvas marks it.
+            undecided.append([((payer,), (payee,)) for payer, payee in found] if len(found) <= mirror_pairs.OPEN_PAIR_LIMIT
+                             else [tuple([row["id"] for row in group[side]] for side in ("payer", "payee"))])
+    for group in same_side_pairs.undecided_groups(case_id, wanted):
+        members = [int(value) for value in group["member_ids"]]
+        undecided.append([(members, members)] if group["open_pairs"] is None
+                         else [((int(left),), (int(right),)) for left, right in group["open_pairs"]])
+    holding = {}
+    for number, found in enumerate(undecided):
+        for flow_id in {flow_id for pair in found for end in pair for flow_id in end}:
+            holding.setdefault(flow_id, set()).add(number)
+
+    def holds_both(found, fact_of):
+        for pair in found:
+            left, right = ({fact_of[flow_id] for flow_id in end if flow_id in fact_of} for end in pair)
+            if left and right and len(left | right) > 1:
+                return True
+        return False
+
+    counts = []
+    for selection in selections:
+        fact_of = {flow_id: number for number, fact in enumerate(selection) for flow_id in fact}
+        near = {number for flow_id in fact_of for number in holding.get(flow_id, ())}
+        counts.append(sum(holds_both(undecided[number], fact_of) for number in near))
+    return counts
+
+
 def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *,
                           source_cache=None, cross_source_only=False):
     """Fold proved mirrors in the canvas display, outside economic projections."""

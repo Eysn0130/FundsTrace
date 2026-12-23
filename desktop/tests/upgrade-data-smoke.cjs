@@ -600,11 +600,12 @@ async function analysis(ready, imported) {
   assert.equal(paths.paths.length, 2);
   function assertObservationPath(item, edges, currency, amounts, total) {
     assert.equal(item.currency, currency); assert.equal(item.continuous, true);
-    assert.equal(item.total, null); assert.equal(item.metric_basis, 'observation_clue');
+    assert.equal(item.total, total); assert.equal(item.undecided_groups, 0); assert.equal(item.metric_basis, 'observation_clue');
     assert.deepEqual(item.funds.count, { lower: 0, upper: amounts.length });
     assert.deepEqual(item.funds.totals, [{ currency, amount: null, lower: '0.00', upper: total }]);
     assert.deepEqual(edges.map(edge => edge.observation_amount), amounts);
-    assert.ok(edges.every(edge => edge.amount === null && edge.currency === currency));
+    assert.deepEqual(edges.map(edge => edge.amount), amounts);
+    assert.ok(edges.every(edge => edge.currency === currency));
   }
   assertObservationPath(paths.paths[0], paths.paths[0].path, 'CNY', MONEY.slice(0, 2), '10000000000000000.00');
   assertObservationPath(paths.paths[1], paths.paths[1].path, 'USD', MONEY.slice(3), '50.30');

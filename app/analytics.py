@@ -22,7 +22,7 @@ MONEY_CONTRACT = {
     "version": "funds-money.v1",
     "amounts": "exact decimal strings with two fractional digits",
     "currency": "independent groups; no implicit conversion or cross-currency pairing",
-    "totals": "evidence-bounded sum of distinct transaction events; unresolved observations are ranges, not conserved principal",
+    "totals": "sum of distinct transactions as currently decided; undecided_groups counts the possible same payments still counted apart; funds keeps the range confirmed events establish; not conserved principal",
     "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; consecutive legs compare the shared account's own credit and debit entries, or a fact's single record with its ledger named in time_source; equal instants and a date-only entry within its day require a shared own-ledger posting order; date-only entries otherwise order only against other days; rule candidates, not real-world attribution",
     "avg_amount": "decimal mean rounded to cents using ROUND_HALF_EVEN",
     "approximate_metrics": ["z", "sigma", "span_days", "span_days_min", "span_days_max", "max_delay_min", "tolerance",
@@ -326,17 +326,28 @@ def load_flows(case_id):
 
 
 def _project_results(rows, result_key, group):
-    """Expose evidence ranges without turning observed rule candidates into facts."""
+    """State each finding's count and money as currently decided (``transaction_fields``), as the case page does.
+
+    ``funds`` beside them keeps what confirmed events alone establish; it is evidence, not the amount shown.
+    """
     if rows and any("fact_status" not in row for row in rows):
         return
     by_id = {str(row["id"]): row for row in rows}
+    counted = []
 
-    def project(selected):
-        return funds_projection.summarize_rows(selected)
+    def project(item, selected, prefix=""):
+        item[prefix + "funds"] = funds_projection.summarize_rows(selected)
+        item[prefix + "transactions"] = funds_projection.transaction_fields(selected)
 
-    def scalar(funds):
-        value = funds_projection.public_fields(funds)["total"]
+    def total(fields):
+        # One currency per group; a blank one still has its own sum.
+        value = fields["amount_totals"][0]["amount"] if fields["amount_totals"] else "0.00"
         return money_decimal(value) if value is not None else None
+
+    def finding(item, selected):
+        project(item, selected)
+        item["metric_basis"] = "confirmed_events" if item["funds"]["status"] == "exact" else "observation_clue"
+        counted.append((item, selected))
 
     def leg(value, account=None):
         selected = by_id.get(str(value.get("id")))
@@ -344,21 +355,19 @@ def _project_results(rows, result_key, group):
             return
         clock = (selected.get("_ledger_entries") or {}).get(account) or selected
         value.update({key: value for key, value in transaction_time.public(clock).items() if key != "trade_time"})
-        value["funds"] = project([selected])
+        value["funds"] = funds_projection.summarize_rows([selected])
         value["granularity"] = "confirmed_event" if selected["fact_status"] == "confirmed" else "unresolved_observation"
         value["observation_count"] = selected["observation_count"]
         value["observation_amount"] = selected.get("observation_amount", selected["amount"])
-        value["amount"] = scalar(value["funds"])
+        value["amount"] = selected["amount"]
 
-    group["funds"] = project(rows)
-    group["statistics_policy"] = funds_projection.POLICY
+    project(group, rows)
+    group["statistics_policy"] = funds_projection.SELECTION_POLICY
     for item in group[result_key] + group.get(_SET_APART.get(result_key), []):
         if result_key in {"paths", "cycles"}:
             legs = item["path" if result_key == "paths" else "edges"]
-            selected = [by_id[key] for key in dict.fromkeys(str(value["id"]) for value in legs)]
-            item["funds"] = project(selected)
-            item["total"] = scalar(item["funds"])
-            item["metric_basis"] = "confirmed_events" if item["funds"]["status"] == "exact" else "observation_clue"
+            finding(item, [by_id[key] for key in dict.fromkeys(str(value["id"]) for value in legs)])
+            item["total"] = total(item["transactions"])
             for value in legs:
                 leg(value)
             if result_key == "cycles":
@@ -366,23 +375,27 @@ def _project_results(rows, result_key, group):
                 item["last_inflow"] = legs[-1]["amount"]
         elif result_key == "pairs":
             incoming, outgoing = item["in_flow"], item["out_flows"]
-            item["in_funds"] = project([by_id[str(incoming["id"])]])
-            item["out_funds"] = project([by_id[str(value["id"])] for value in outgoing])
-            item["funds"] = project([by_id[str(value["id"])] for value in [incoming, *outgoing]])
-            item["out_total"] = scalar(item["out_funds"])
-            item["metric_basis"] = "confirmed_events" if item["funds"]["status"] == "exact" else "observation_clue"
+            project(item, [by_id[str(incoming["id"])]], "in_")
+            project(item, [by_id[str(value["id"])] for value in outgoing], "out_")
+            finding(item, [by_id[str(value["id"])] for value in [incoming, *outgoing]])
+            item["out_total"] = total(item["out_transactions"])
             leg(incoming, item["account"])
             for value in outgoing:
                 leg(value, item["account"])
-            if item["metric_basis"] != "confirmed_events":
-                item["diff"] = None
         elif result_key == "outliers":
-            selected = [row for row in rows if item["account"] in (row["payer_account"], row["payee_account"])]
-            item["funds"] = project(selected)
-            item["metric_basis"] = "confirmed_events" if item["funds"]["status"] == "exact" else "observation_clue"
-            if item["metric_basis"] == "observation_clue":
-                item["observation_value"] = item["value"]
-                item["value"] = None
+            finding(item, [row for row in rows if item["account"] in (row["payer_account"], row["payee_account"])])
+            if item["dim"] == "total":
+                item["value"] = total(item["transactions"])
+            elif item["dim"] == "cnt":
+                item["value"] = item["transactions"]["cnt"]
+    for (item, _), undecided in zip(counted, _undecided([selected for _, selected in counted])):
+        item["undecided_groups"] = undecided
+
+
+def _undecided(selections):
+    case_id = next((row["case_id"] for selected in selections for row in selected), None)
+    return [0] * len(selections) if case_id is None else funds_projection.undecided_among(case_id, [
+        [[row["id"], *(entry["id"] for entry in row.get("_entries", ()))] for row in selected] for selected in selections])
 
 
 # Results listed apart from the counted ones: cycles that only possibly fit the window.
@@ -1079,12 +1092,12 @@ def run_all(case_id, params=None):
         undecided = undecided_groups(case_id)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     funds = funds_projection.summarize_rows(flows)
-    # The case page's own count and money; the bounded range stays in ``funds``.
+    # The case page's own count and money; what confirmed events establish stays in ``funds``.
     fields = funds_projection.transaction_fields(flows)
-    out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
+    out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.SELECTION_POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
            "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
-               "undecided_groups": undecided, "statistics_policy": funds_projection.POLICY}}
+               "undecided_groups": undecided, "statistics_policy": funds_projection.SELECTION_POLICY}}
     if "cycles" in algorithms:
         out["cycles"] = find_cycles(case_id, max_len=p.get("cycle_max_len", 4), max_cycles=p.get("cycle_max", 30),
                                     window_days=p.get("cycle_window_days", 7), min_total=p.get("cycle_min_total", 0),
