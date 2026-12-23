@@ -772,7 +772,7 @@ def closed_by_time(case_id, spans, *, account_claims=None, named_pairs=None, sam
     some orders open, but a chain must close in an order possible for every written interval: each
     balance is the previous one moved by the amount. Not closed: no record on a side,
     a record with no balance, two records alike in time, amount, direction and balance (a repeated row,
-    left to the same-side rule), more than TIE_ORDERS records of one undecided time, or a gap, including
+    left to the same-side rule), more than TIE_ORDERS records whose times overlap without a moment common to all, or a gap, including
     one another ledger exposes despite the balances closing."""
     from bisect import bisect_left, bisect_right
     by_ledger = {(account, currency) for account, currency, _, _ in spans}
@@ -969,6 +969,43 @@ def _missing_movements(key, start, end, rows, intervals, reserved):
     return False
 
 
+def _walk_ends(steps, start):
+    """The balances at which some order of ``steps`` ((balance before, balance after) of each record) ends,
+    every record taken once and each beginning where the one before it ended: from ``start``, or from any
+    balance when it is None.
+
+    Such an order exists exactly when the steps hang together and every balance is entered as often as it is
+    left, but for the start and the end (Euler). All orders from one start end at the same balance, so whether
+    the ledger closes does not depend on the order; which record stood before which does, and is not answered
+    here. One missing record whose amount is not nothing leaves one balance entered and another left once too
+    often in every order. Several that cancel out (an amount in and the same out again) leave no trace in any
+    order: that a ledger closes never says by itself that nothing else moved, and a caller concluding that
+    asks the rows its imports kept waiting as well. A loop no other record touches, such as an amount in and
+    out again beside a chain that never stood at its balance, does not hang together."""
+    surplus, group = defaultdict(int), {}
+
+    def root(balance):
+        while group.setdefault(balance, balance) != balance:
+            group[balance] = group[group[balance]]
+            balance = group[balance]
+        return balance
+
+    for before, after in steps:
+        surplus[before] += 1
+        surplus[after] -= 1
+        group[root(before)] = root(after)
+    if len({root(before) for before, _ in steps}) != 1:
+        return set()
+    odd = {balance: count for balance, count in surplus.items() if count}
+    if not odd:                                      # a closed loop: it ends where it begins
+        starts = set(surplus)
+        return starts if start is None else starts & {Decimal(start)}
+    if sorted(odd.values()) != [-1, 1]:
+        return set()
+    first, last = sorted(odd, key=odd.get, reverse=True)
+    return {last} if start is None or Decimal(start) == first else set()
+
+
 def _chains_by_time(rows, reach, limit):
     if any(row["balance"] is None for row in rows):
         return False
@@ -989,14 +1026,19 @@ def _chains_by_time(rows, reach, limit):
         else:
             groups.append([(row, low, high)])
             latest = high
-    if any(len(group) > limit for group in groups):
+    # Records that may all stand at one moment may stand in any order (_walk_ends); others are tried one by one.
+    together = [max(low for _, low, _ in group) <= min(high for _, _, high in group) for group in groups]
+    if any(len(group) > limit and not free for group, free in zip(groups, together)):
         return False
     signed = lambda row: -Decimal(row["amount"]) if paying(row) else Decimal(row["amount"])  # noqa: E731
     # The balances the chain may stand at after each group (None: before the first record).
     states = {None}
-    for group in groups:
+    for group, free in zip(groups, together):
         reached = set()
-        for order in permutations(group):
+        if free:
+            steps = [(Decimal(row["balance"]) - signed(row), Decimal(row["balance"])) for row, _, _ in group]
+            reached = {end for state in states for end in _walk_ends(steps, state)}
+        for order in () if free else permutations(group):
             for state in states:
                 balance, earliest = state, order[0][1]
                 for row, low, high in order:
