@@ -4,6 +4,13 @@ import { createHttpFundsSession } from '../adapters/http';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('HTTP failure status', () => {
+  it('lists flows with only the conditions that were set, amounts kept as written', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }); vi.stubGlobal('fetch', fetcher);
+    await api.flows('1', { account: '', kw: '', page: 2 });
+    expect(fetcher.mock.calls[0][0]).toBe('/api/v1/cases/1/flows?account=&kw=&page=2&page_size=50&granularity=events');
+    await api.flows('1', { account: 'A', kw: '', page: 1, time_from: '2026-01-01', max_amount: '9007199254740993.01', currency: '__none__', sort: 'amount_asc', min_amount: '' });
+    expect(fetcher.mock.calls[1][0]).toBe('/api/v1/cases/1/flows?account=A&kw=&time_from=2026-01-01&max_amount=9007199254740993.01&currency=__none__&sort=amount_asc&page=1&page_size=50&granularity=events');
+  });
   it('preserves an empty currency filter and independent report table pages', async () => {
     const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }); vi.stubGlobal('fetch', fetcher);
     await api.importFundsReport('1', 'synthetic', { memberPath: 'table.csv', currency: '', accountsPage: 1, relationsPage: 2, peerAccount: '000SYN-9007199254740993', timelineGrain: 'month', timelinePage: 3, expectedRevision: 'current' });

@@ -7,7 +7,8 @@ export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
 export type FundsCaseContextV1 = Readonly<{ caseId: string; name: string }>;
 export type FundsScopeBindingV1 = Readonly<{ caseId: string; scopeKey: string; generation: number }>;
-export type FundsFlowFiltersV1 = Readonly<{ account: string; kw: string; page: number }>;
+/** The range, currency and order are optional: a host that does not know them lists as before and answers without `cnt`. */
+export type FundsFlowFiltersV1 = Readonly<{ account: string; kw: string; page: number; time_from?: string; time_to?: string; min_amount?: string; max_amount?: string; currency?: string; sort?: 'time_desc' | 'time_asc' | 'amount_desc' | 'amount_asc' }>;
 export type FundsTrendSelectionV1 = Readonly<{ timelineSearch?: string; timelineScope?: 'all' | 'selected' | 'except'; timelineAccounts?: readonly string[] }>;
 export type FundsReportQueryV1 = FundsTrendSelectionV1 & Readonly<{ memberPath: string; currency?: string; account?: string; peerAccount?: string; timelineGrain?: 'auto' | 'day' | 'month' | 'year'; timelinePage?: number; page?: number; accountsPage?: number; relationsPage?: number; expectedRevision?: string }>;
 export type FundsReportRecordsQueryV1 = FundsReportQueryV1 & Readonly<{ expectedRevision: string; counterparty?: string; direction?: 'in' | 'out'; timeStart?: string; timeEnd?: string; timeBasis?: 'utc' | 'unqualified' }>;

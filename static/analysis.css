@@ -128,7 +128,10 @@ body.analysis-workspace { height: 100dvh; background: var(--surface-raised); }
 .analysis-table-action .btn { min-height: var(--control-height-compact); padding: 3px 8px; }
 .analysis-table-action .btn + .btn { margin-left: 6px; }
 .analysis-table .analysis-timing { white-space: nowrap; }
-.analysis-results > .analysis-table-shell > .analysis-table-scroll > .analysis-table > tbody > tr > td { height: 36px; padding-block: 3px; }
+/* A table cell grows past this height; the narrow layout turns cells into blocks, which would be cut by it. */
+@container findings (width >= 960px) {
+  .analysis-results > .analysis-table-shell > .analysis-table-scroll > .analysis-table > tbody > tr > td { height: 36px; padding-block: 3px; }
+}
 .analysis-timing span, .analysis-delay { white-space: nowrap; }
 .analysis-table .analysis-pair .hint { display: block; word-break: normal; overflow-wrap: anywhere; text-wrap: pretty; }
 .analysis-table .analysis-pair .amt > div + div { margin-top: var(--space-8); }
