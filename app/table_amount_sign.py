@@ -298,7 +298,7 @@ def action(text):
 def spending(text):
     """Whether the wording names a posting that takes money out: "spend", "interest" or None."""
     text = text or ""
-    if reversal(text) or "退" in text:
+    if reversal(text) or "退" in text or _NOT_SPENT.search(text):
         return None
     return "spend" if _SPENDING.search(text) else "interest" if _INTEREST.search(text) else None
 
@@ -356,13 +356,15 @@ BOOK_REASON = "收付标志与本账户余额变动相反，原表不足以认�
 # raises both, but only a deposit pays under one percent a year. Wages say
 # nothing (an employer pays them), nor does 服务费 (a shop receives it).
 _SPENDING = re.compile("消费|零售交易|取现|取款|手续费|年费|工本费|短信费")
+# 消费贷款收回, 取现还款, 零售交易入账, 年费减免: money coming back, or the kind of loan.
+_NOT_SPENT = re.compile("贷|还款|归还|偿还|还本|收回|入账|返|减免|抵扣|冲|消费(?:金融|分期)")
 _INTEREST = re.compile("(?<![贷借]款)结息|存款利息")
 # Interest an account is paid, never one it pays: no tax, charge, loan or overdraft.
 _EARNED = re.compile("结息|入息|收息|利息收入|存款利息")
 _NOT_EARNED = re.compile("扣|税|付|支出|转出|划出|代缴|贷|借|透支|还|欠|罚|退|冲|未|不")
 _HELD_TABLE = re.compile("储蓄|活期|借记卡")
 _OWED_TABLE = re.compile("(?<!存)贷款|(?<=[一-龥])(?<![借存])贷账?户|贷记卡|信用卡")
-_DEBT = re.compile("贷款|贷记|贷账?户|透支|信用|授信|融资|借款|欠款|垫款|按揭")
+_DEBT = re.compile("贷款|贷记|贷账?户|透支|信用(?!代码)|授信|融资|借款|欠款|垫款|按揭")
 _BANK_NAME = re.compile("储蓄(?:银行|所|网点|支行|分行)|信用(?:合作)?(?:联合)?(?:联)?社")
 _NOT_HERE = re.compile("(?:不含|不包括|不包含|除外|非)[^，,。；;、)）]*")
 # The headings of a bank's own classification of a posting: read before its free summary.
@@ -1087,8 +1089,10 @@ def _balance_meaning(ledger, moved):
     proved = [fact for fact in ledger if fact["sign"] == "+" and len(moved.get(fact["row"], ())) == 1]
     repaid = [fact for fact in proved if fact.get("repaid") and fact["flag"] == "in" and moved[fact["row"]] == {"out"}]
     if (not shown and spent["in"] and not spent["out"] and repaid
-            and all(fact in repaid or "spend" in (fact.get("kind_wording"), fact.get("wording")) for fact in proved)):
-        shown = "owed"  # Nothing but purchases that raise it and repayments received that lower it.
+            and all(fact in repaid or fact.get("retail") for fact in proved)):
+        # Nothing but what the bank classes as retail purchases, which raise it, and repayments received, which
+        # lower it. 消费 alone may be a shop's sale.
+        shown = "owed"
     if heading and shown and heading != shown:
         return "conflict", True
     if not shown and not spent["in"] and heading != "owed" and _deposit_interest(ledger, moved):
@@ -1261,6 +1265,8 @@ def flag_outcomes(books, proven, paired):
                 direction = next(iter(allowed)) if len(allowed) == 1 else None
                 if direction == "in" and chain != "in":
                     direction = None
+                if len(allowed) > 1 and chain in allowed and (fact.get("reversal") or fact["refund"]):
+                    direction = chain  # One date leaves the order open; the written order settles a worded row.
                 if verdict == "owing" and direction:
                     direction = _turned(direction)
                 elif verdict == "unshown":
