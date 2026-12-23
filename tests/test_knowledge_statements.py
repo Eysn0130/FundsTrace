@@ -475,7 +475,9 @@ def test_what_stands_above_a_ledger_counts_too(tmp_path, kind, title, name, allo
 
 @pytest.mark.parametrize("name,cell,allowed", [
     ("交易状态", "交易失败", False), ("状态", "待审批", False), ("状态", "已挂起", False), ("退款金额", "500.00 元", False),
-    ("退款金额", "0.00", True), ("状态", "成功", True),
+    ("是否付款", "否", False), ("付款情况", "待付", False), ("付款进度", "未完成", False), ("未付金额", "500.00 元", False),
+    ("实付金额", "0.00 元", False),
+    ("退款金额", "0.00", True), ("状态", "成功", True), ("交易状态", "支付成功", True), ("是否付款", "是", True), ("是否退款", "否", True),
 ])
 def test_a_ledger_can_contradict_a_payment(tmp_path, name, cell, allowed):
     docs = [document(tmp_path, 1, "说明.txt", "合同 QH-AF-16 货款已支付。".encode()),
@@ -483,6 +485,26 @@ def test_a_ledger_can_contradict_a_payment(tmp_path, name, cell, allowed):
     held = evidence.verified_answer(tmp_path, docs, [_reply(doc, chunk) for doc in docs for chunk in doc["chunks"]],
                                     "合同 QH-AF-16 货款支付了吗？", "合同 QH-AF-16 货款已支付。")[2]
     assert held != allowed
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
+@pytest.mark.parametrize("name,cell,allowed", [
+    ("交易状态", "交易失败", False), ("状态", "已冲正", False), ("备注", "已退回", False), ("附言", "该笔已退票", False),
+    ("付款情况", "待付", False), ("交易状态", "交易成功", True),
+])
+@pytest.mark.parametrize("first", [0, 1, None])
+def test_a_slip_with_its_names_on_the_left_is_one_row(tmp_path, kind, name, cell, allowed, first):
+    rows = [["合同编号", "QH-AF-17"], ["付款人", "张测试"], ["金额", "500.00 元"], ["交易日期", "2026-06-01"], [name, cell]]
+    if first is None:
+        rows = rows[1:]
+    else:
+        rows[0], rows[first] = rows[first], rows[0]
+    docs = [document(tmp_path, 1, "说明.txt", "合同 QH-AF-17 货款已支付。".encode()),
+            document(tmp_path, 2, f"回单.{kind}", _ledger(kind, rows, title="合同 QH-AF-17 付款回单" if first is None else ""))]
+    held = evidence.verified_answer(tmp_path, docs, [_reply(doc, chunk) for doc in docs for chunk in doc["chunks"]],
+                                    "合同 QH-AF-17 货款支付了吗？", "合同 QH-AF-17 货款已支付。")[2]
+    # Under a title alone the slip names no number of its own: the original is listed either way.
+    assert held != (allowed and first is not None)
 
 
 @pytest.mark.parametrize("column,cell", [("付款日期", "尚未付款"), ("付款时间", "待付"), ("付款人", "张测试（已撤回）")])
