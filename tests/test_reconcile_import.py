@@ -1082,3 +1082,55 @@ def test_ten_opposed_moves_count_only_when_they_are_half_of_the_book():
         return books_of(*day_by_day(*rows[:28]))
 
     assert book(9) == [(20, "unclear")] and book(12) == []
+
+
+def test_a_shared_moment_does_not_hide_a_reversed_book_of_equal_amounts():
+    rows = [f"2026-{month:02}-01 10:00:00,SYN-A1,SYN-B1,进,1000.00,{21000 - 1000 * month}.00,取款" for month in range(1, 13)]
+    assert books_of(*rows) == [(12, "asset")]
+    rows[5] = rows[5].replace("2026-06", "2026-05")
+    assert books_of(*rows) == books_of(*rows[::-1]) == [(12, "asset")]
+
+
+def test_a_small_normal_book_with_a_shared_moment_is_not_reversed():
+    """倒过来读会多出一处符合，仍是正常账。"""
+    assert books_of("2026-01-01 08:00:30,SYN-A1,SYN-B1,出,5.00,995.00,", "2026-01-01 08:00:30,SYN-A1,SYN-B1,出,5.00,990.00,",
+                    "2026-01-01 08:01:30,SYN-A1,SYN-B1,进,-5.00,985.00,") == []
+
+
+@pytest.mark.parametrize("first, later, same", [
+    ("账号：SYN-A1 第1页,,,,", "账号：SYN-A1 第2页,,,,", True), ("账号：SYN-A1 户名：甲,,,,", "户名：甲 打印日期：2026-01-03,,,,", True),
+    ("账号：SYN-A1,户名：甲第1页,,,", "账号,SYN-A1,户名,甲第2页,", True), ("户名：甲,,,,", "账号：SYN-A1 户名：甲,,,,", True),
+    ("账号：SYN-A1,,,,", "对方账号：SYN-B9,,,,", True), ("账号：SYN-A1 第1页,,,,", "账号：SYN-A2 第2页,,,,", False),
+    ("账号：SYN-A1 户名：甲,,,,", "户名：乙,,,,", False)])
+def test_pages_of_one_account_are_one_book(first, later, same):
+    head = "交易时间,对方账号,收付标志,交易金额,账户余额"
+    data = table(first, head, "2026-01-02 09:00:00,SYN-B1,出,10.00,90.00", "2026-01-02 10:00:00,SYN-B1,出,20.00,70.00",
+                 later, head, "2026-01-02 11:00:00,SYN-B1,出,-5.00,75.00")
+    out = tool.regions(tables("a.csv", data)[0])[-1].read(7)
+    assert (out.direction, out.settled) == (("in", "balance") if same else (None, ""))
+
+
+CARD = [("出", "100.00", "100.00", "消费"), ("出", "50.00", "150.00", "消费"), ("进", "150.00", "0.00", "还款"), ("出", "20.00", "20.00", "消费")]
+SAVINGS = [("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", "取款"), ("进", "50.00", "850.00", "消费")]
+SILENT = [row[:3] + ("甲",) for row in SAVINGS]
+
+
+@pytest.mark.parametrize("rows, before, head, kind", [
+    (CARD, ("自动扣款来源：活期账户",), "摘要", "liability"), (SAVINGS, ("办理信用卡请拨打客服",), "摘要", "asset"),
+    (SAVINGS, (), "摘要,贷款账号", "asset"), (SAVINGS, ("信用卡对账单",), "摘要", "unclear"), (CARD, ("活期账户明细",), "摘要", "unclear"),
+    (SILENT, ("账户类型：活期",), "摘要", "asset"), (SILENT, ("账户类型,信用卡",), "摘要", "liability"), (SILENT, ("账单日：5日",), "摘要", "liability"),
+    (SILENT, ("办理信用卡请拨打客服",), "摘要", "unclear"), (SILENT, ("活期账户明细", "账户类型：贷款"), "摘要", "unclear")])
+def test_only_titles_and_account_types_name_the_kind(rows, before, head, kind):
+    assert books_of(*day_by_day(*rows), before=before, head=f"{PLAIN},{head}") == [(len(rows), kind)]
+
+
+def test_one_low_interest_is_not_enough():
+    lines = [f"2026-{3 * index:02}-21 10:00:00,SYN-A1,SYN-B1,出,1.0{index},{1000 + index}.{index * (index + 1) // 2:02},结息" for index in (1, 2, 3, 4)]
+    assert books_of(*lines) == [(4, "asset")]
+    assert books_of(*lines[:2], "2026-07-01 10:00:00,SYN-A1,SYN-B1,出,7.00,1009.03,甲") == [(3, "unclear")]
+
+
+def test_a_reversed_book_with_missing_rows_is_at_least_listed():
+    rows = day_by_day(("出", "1.00", "1000.00", ""), ("进", "100.00", "900.00", ""), ("进", "50.00", "850.00", ""), ("进", "7.00", "500.00", ""),
+                      ("进", "9.00", "300.00", ""))
+    assert not books_of(*rows) and report_of(table(PLAIN + ",摘要", *rows)).review["balance_break"]

@@ -29,9 +29,12 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 docs/automatic-import.md 之前，与其中「方向与余额链不符时方向不变」一条不一致，以裁定为准。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
-``book_reversed``，并按类核对：``asset`` 是表前写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
+``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
 登记仍照标志的每行报 ``book_direction``；``liability`` 是余额为欠款的信用卡、贷款，照标志；``unclear`` 凭摘要
 分不清，计入的每行报 ``hold:book_unclear``；``mixed`` 另有与标志相同的变动，照标志。
+
+余额只在次序说得通时作证。原件时间写错、同额多笔又含负数的小账，仍可能定错负数行的方向，遇到时先核原件时间；
+原件缺行时 ``balance_opposes_flag`` 会偏多，整本相反的账也可能只剩 ``balance_break``。
 
 退出码：0 没有不符且每份都导入并核对过；1 有不符；3 没有不符，但有文件读不了、被拒收或没有文件可核。
 ``files_fully_checked`` 只计既无不符也无未核的文件。
@@ -622,14 +625,34 @@ class Region:
         return self._notes
 
     def named_account(self):
-        """表前说明里写在账号、卡号、户名标签后面的内容。"""
-        found = []
+        """表前说明里写明的账号和户名：{"账号": …, "户名": …}，不含页码、日期等尾巴。"""
+        found = {}
         for row in self.notes():
             texts = [squash(text) for text in row]
             for index, text in enumerate(texts):
-                if match := re.match(r"(?:本方|客户|查询)?(?:账号|卡号|账户|户名|账户名称|客户姓名)(?::|$)(.*)", text):
-                    found.append(match.group(1) or next((later for later in texts[index + 1:] if later), ""))
-        return tuple(text for text in found if text)
+                labels = r"(?<!对方)(?<!对手)(账户名称|账号|卡号|账户|户名|客户姓名)(?::|$)"
+                for match in re.finditer(labels + f"(.*?)(?={labels}|$)", text):
+                    value = match.group(2) or next((later for later in texts[index + 1:] if later), "")
+                    if match.group(1) in {"账号", "卡号", "账户"}:
+                        if number := re.match(r"[0-9A-Z*-]{4,}", value.upper()):
+                            found.setdefault("账号", number.group())
+                    elif name := re.split(r"第?\d|共\d|打印|币种|账号|卡号|账户|开户|日期|[,;|]", value)[0]:
+                        found.setdefault("户名", name)
+        return found
+
+    def titles(self):
+        """说得出账户种类的文字：工作表名、表前的账单标题、账户类型一类标签的值，以及账单日一类标签本身。
+        普通列名和整句说明不算。"""
+        yield squash(self.table.sheet)
+        for row in self.notes():
+            texts = [squash(text) for text in row]
+            for index, text in enumerate(texts):
+                if match := re.match(r"(?:账户类型|账户种类|账户性质|卡种|卡类型|产品|产品名称|产品类型|业务种类)(?::|$)(.*)", text):
+                    yield match.group(1) or next((later for later in texts[index + 1:] if later), "")
+                elif match := re.match(r"(?:账单日|(?:本期|最低)?应还(?:款额|金额|款)?|(?:到期)?还款日)(?=:|$)", text):
+                    yield match.group()
+                elif re.fullmatch(r"[^:,。;!]{0,20}(?:账单|明细|流水|清单|记录|详单)(?:查询)?(?:表|单)?(?:\(.*\))?", text):
+                    yield text
 
     def states_account(self, account):
         """本方账号整号写在表前说明、文件名或工作表名里。"""
@@ -806,16 +829,19 @@ class Region:
         范围是整张表，每页重印表头不另起一本账；没有本方账号栏的，表前写了另一个账号或户名才分开。"""
         if self._settled is not None:
             return self._settled
-        settled, books, minus, owner, block = {}, defaultdict(list), {}, {}, ()
+        settled, books, minus, owner, block, part = {}, defaultdict(list), {}, {}, {}, 0
         for area in self.siblings:
             area._settled = settled
-            if (named := area.named_account()) and named != block:   # 页脚、小计和空行不另起一本账
-                block = named
+            named = area.named_account()
+            if named and (not block or any(block.get(label, value) != value for label, value in named.items())):
+                block, part = named, part + 1     # 同一标签写了另一个账号或户名；页脚、小计、页码和少写的标签不算
+            else:
+                block = block | named
             for number in area.numbers():
                 if is_total(self.table.rows[number]):
                     continue
                 out = area._read_row(number)
-                own = tuple(account_text(cell.text) for cell in out.own) or block
+                own = tuple(account_text(cell.text) for cell in out.own) or (part,)
                 usable = out.amount and out.balance is not None and not out.hold and "status" not in out.unknown and not out.limit
                 books[own, out.currency].append(_Entry(number, out.amount, out.balance, out.direction, out.minus, usable, out.moment))
                 owner[number] = area
@@ -1079,10 +1105,13 @@ def _read_book(book, owner):
                          for sign in (1, -1))
         tried.append((max(same, against), same - against, index > 1, moves, same))
     plausible, clocks = [], [row.clock() for row in book if row.moment]
-    if len(set(clocks)) == len(clocks) and not any(row.usable and not row.moment for row in book) \
+    dated = not any(row.usable and not row.moment for row in book)
+    if dated and len(set(clocks)) > 1 and clocks in (sorted(clocks), sorted(clocks)[::-1]):
+        tried = [tried[clocks != sorted(clocks)], *tried[2:]]     # 时间已写明顺排或倒排，不再试相反的次序
+    if dated and len(set(clocks)) == len(clocks) \
             and (clocks in (sorted(clocks), sorted(clocks)[::-1])
-                 or max(item[4] for item in tried[:2]) <= max(item[4] for item in tried[2:])):
-        tried = tried[2:]      # 时间互不相同，先后就是确定的；原件次序与时间对不上、又更说得通时才另看原件次序
+                 or max(item[4] for item in tried[:-2]) <= max(item[4] for item in tried[-2:])):
+        tried = tried[-2:]      # 时间互不相同，先后就是确定的；原件次序与时间对不上、又更说得通时才另看原件次序
     elif (same := max(item[4] for item in tried)) and same >= max(item[0] for item in tried) - 1:
         # 同额的几笔倒过来读，每行都正好与标志相反，还会多出一处符合；有一种排法说得通就是正常账
         plausible, tried = tried, [item for item in tried if item[1] > 0] or tried
@@ -1119,16 +1148,16 @@ def _read_book(book, owner):
 
 
 def _kind_of_book(moves, owner):
-    """余额是存款还是欠款。先看表头、表前说明和工作表名，再看摘要；证据不足或互相矛盾的归 unclear。
+    """余额是存款还是欠款。先看账单标题、工作表名和账户类型，再看摘要；证据不足或互相矛盾的归 unclear。
     取款、消费、手续费使存款减少、使欠款增加，至少要两行，反证不到十分之一。代发、工资、存款既可能是收入也
     可能是付出，不作证。结息使余额增加、折合年息不到百分之一的是存款，贷款没有这样低的利率。"""
     votes, interest, said = Counter(), {}, set()
     for area in {id(area): area for area in owner.values()}.values():
-        text = squash("".join([area.table.sheet, *area.names, *(cell for row in area.notes() for cell in row)]))
-        said |= {"liability"} if re.search(r"信用卡|贷记卡|账单日|应还|还款日|贷款", text) else set()
-        said |= {"asset"} if re.search(r"借记卡|储蓄|活期|存款", text) else set()
-    if len(said) == 1:
-        return said.pop()
+        for text in area.titles():
+            said |= {"liability"} if re.search(r"信用卡|贷记卡|贷款|账单日|应还|还款日", text) else set()
+            said |= {"asset"} if re.search(r"借记卡|储蓄|活期|存款", text) else set()
+    if len(said) > 1:
+        return "unclear"
     for number, (side, entry) in sorted(moves.items(), key=lambda item: item[1][1].clock() if item[1][1].moment else ()):
         area = owner[number]
         row = area.table.rows[number]
@@ -1142,7 +1171,11 @@ def _kind_of_book(moves, owner):
     low = [interest[later] * 365 < Decimal("0.01") * (later - earlier).days for earlier, later in zip(days, days[1:])]
     if low.count(True) >= 2 and low.count(True) > 10 * low.count(False):
         votes["asset"] += low.count(True)
-    (kind, most), (_other, least) = (votes + Counter()).most_common(2) + [("unclear", 0)] * (2 - len(votes)) if votes else [("unclear", 0)] * 2
+    if said:
+        kind = said.pop()
+        return kind if votes[kind] >= votes["asset" if kind == "liability" else "liability"] else "unclear"
+    kind = max(("asset", "liability"), key=lambda name: votes[name])
+    most, least = votes[kind], min(votes["asset"], votes["liability"])
     return kind if most >= 2 and most > 10 * least else "unclear"
 
 
