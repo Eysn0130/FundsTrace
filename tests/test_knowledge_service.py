@@ -695,6 +695,28 @@ def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(
     if ending != "ready":
         assert not begun
     assert not kb.service.waiting and checks == [1]
+    if ending == "cancelled":
+        # A later question checks again instead of taking what a withdrawn one left behind.
+        ticket = home_ticket(kb, "e" * 36)
+        assert home("start", model="9b", question="SYN question", skipped=0) == {"busy": True}
+        assert checks == [1, 1] and len(begun) == 1
+
+
+def test_a_waiting_question_is_dropped_when_it_is_refused(kb, monkeypatch):
+    opened(kb)
+    release = threading.Event()
+    kb.service.harness = lambda: release.wait(8) and None
+    monkeypatch.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+    ticket = home_ticket(kb, "f" * 36)
+    try:
+        assert kb.service.home({**ticket, "op": "start", "model": "9b", "question": "SYN question",
+                                "skipped": 0}) == {"busy": True}
+        kb.service.task = {"busy": True, "event": None}
+        assert "正在处理" in kb.service.home({**ticket, "op": "status"})["text"]
+        assert not kb.service.waiting
+    finally:
+        release.set()
+        kb.service.task = {"busy": False, "event": None}
 
 
 def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatch):

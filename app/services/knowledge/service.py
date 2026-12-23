@@ -238,11 +238,12 @@ class KnowledgeService:
         except OSError:
             self.journal_failed = True
 
-    def prepared_harness(self):
+    def prepared_harness(self, wait):
         """The Harness locations or None, or False while they are still being checked.
 
         Unpacking and checking the tree takes seconds after an installation. The page's status probe and the
-        Agent's request both have time limits, so it never runs on a request or under the library lock."""
+        Agent's request both have time limits, so the check runs on its own thread; a caller waits for at
+        most `wait` seconds."""
         if not callable(self.harness):
             return self.harness
         check = self.harness_check
@@ -257,7 +258,7 @@ class KnowledgeService:
 
             check["thread"] = threading.Thread(target=run, name="knowledge-harness", daemon=True)
             check["thread"].start()
-        check["thread"].join(0.5)
+        check["thread"].join(wait)
         if check["thread"].is_alive():
             return False
         self.harness_check = None
@@ -1126,15 +1127,17 @@ class KnowledgeService:
             if op == "catalog":
                 return {"enabled": True, "case_key": case_key, "nine": self.nine(),
                         "binding": binding}
+            waiting = self.waiting.pop(key, None)
             if body.get("binding") != binding:
                 raise HTTPException(409, STALE_QUESTION)
             task = self.task
-            if key in self.waiting:
-                if op == "cancel":
-                    del self.waiting[key]
-                    return {"busy": False}
-                if op == "status":
-                    body, op = self.waiting[key], "start"
+            if waiting and op == "cancel":
+                return {"busy": False}
+            if waiting and op == "status":
+                body, op = waiting, "start"
+            elif op == "start" and self.harness_check and not self.harness_check["thread"].is_alive():
+                # Its question was withdrawn; what it found then may no longer hold.
+                self.harness_check = None
             if op == "start":
                 q = body.get("question")
                 if not isinstance(q, str) or not 1 <= len(q.strip()) <= 600:
@@ -1147,8 +1150,7 @@ class KnowledgeService:
                 skipped = body.get("skipped")
                 if type(skipped) is not int or not 0 <= skipped <= 10000:
                     raise HTTPException(400, "无效会话。")
-                self.waiting.pop(key, None)
-                harness = self.prepared_harness()
+                harness = self.prepared_harness(0 if waiting else 0.5)
                 if harness is False:
                     self.waiting[key] = body
                     return {"busy": True}
