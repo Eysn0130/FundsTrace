@@ -138,6 +138,8 @@ from .cases import ServiceError
 #      a two-row header whose upper cell names a party (对方信息, 本方信息) gives
 #      the plain 账号, 户名 and 开户行 below it to that party.
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
+#      F84: freeze, feedback and rights material whose lines have another number of
+#      cells than their header is auxiliary, no longer a row that may be a posting.
 REREAD_GENERATION = 29
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

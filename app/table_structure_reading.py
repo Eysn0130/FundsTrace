@@ -707,8 +707,20 @@ _FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻
 _QUERY_FIELDS = frozenset(("查询账号", "查询帐号", "查询卡号", "查询对象", "查询内容", "查询开始日期", "查询结束日期",
                            "查询起始日期", "查询截止日期", "通知书编号", "文书编号", "报文类型", "查询类型", "查询类型说明",
                            "明细查询操作的传入参数"))
+# 权利优先权反馈（F84）：谁对账户内多少钱主张权利，不是交易。
+_PRIORITY_FIELDS = frozenset(("银行名称", "账户人姓名", "账号", "证件类型代码", "账户人证件号", "权利类型", "权利金额", "权利序号",
+                              "权利人", "权利人姓名", "权利人联系方式", "权利人通讯地址", "证件号码", "备注", "任务流水号", "查控主体类别"))
 _SUMMARY_NAME = SUMMARY_SHEET
-AUXILIARY_ROLES = frozenset(("freeze", "query_notice", "summary"))
+AUXILIARY_ROLES = frozenset(("freeze", "priority", "query_notice", "summary"))
+# Material of measures and feedback: none of its rows is a posting, however many cells it has (F84).
+MATERIAL_ROLES = frozenset(("freeze", "manifest", "priority"))
+UNEVEN_MATERIAL_TEXT = "辅助来源资料，不生成资金流水；本行列数与表头不同，各格按原样保留，不逐列对应"
+
+
+def priority_material(headings):
+    """Whether a header names claims on an account (权利类型 beside 权利金额) and nothing else (F84)."""
+    names = [plain(heading) for heading in headings]
+    return {"权利类型", "权利金额"} <= set(names) <= _PRIORITY_FIELDS | {""} and len(set(names) - {""}) == sum(map(bool, names))
 
 
 def auxiliary_role(headings, sheet_name, workbook):
@@ -721,6 +733,8 @@ def auxiliary_role(headings, sheet_name, workbook):
     names = {plain(heading) for heading in headings} - {""}
     if names and "冻结金额" in names and names <= _FREEZE_FIELDS:
         return "freeze"
+    if stated_totals_and_parties() and priority_material(headings):
+        return "priority"
     if len(names) >= 2 and names <= _QUERY_FIELDS and any(name.startswith("查询") for name in names):
         return "query_notice"
     if workbook and _SUMMARY_NAME.search(sheet_name or ""):
