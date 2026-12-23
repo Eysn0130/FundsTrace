@@ -375,6 +375,24 @@ class ImportMemberFailure(ContractModel):
     rows: int = 1
 
 
+class ExportLimitSuspect(ContractModel):
+    """An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.
+
+    A clue only. The export stops at last_row: what may be missing is later than last_time where the rows are
+    listed forward, earlier where they are listed in reverse, and either where the order cannot be told.
+    """
+    scope: Literal["account", "member"]
+    member_path: str
+    header_row: int | None
+    self_account: str | None
+    rows: int
+    first_row: int
+    last_row: int
+    first_time: str | None
+    last_time: str | None
+    listed: Literal["forward", "reverse"] | None
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -404,6 +422,7 @@ class TableSummary(ContractModel):
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
+    export_limit_suspects: list[ExportLimitSuspect] = Field(default_factory=list, exclude_if=lambda found: not found)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]

@@ -1803,6 +1803,109 @@
         "title": "EventSummary",
         "type": "object"
       },
+      "ExportLimitSuspect": {
+        "additionalProperties": false,
+        "description": "An account of a member, or a whole member, whose ledger rows number exactly what an export may stop at.\n\nA clue only. The export stops at last_row: what may be missing is later than last_time where the rows are\nlisted forward, earlier where they are listed in reverse, and either where the order cannot be told.",
+        "properties": {
+          "first_row": {
+            "title": "First Row",
+            "type": "integer"
+          },
+          "first_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Time"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
+          "last_row": {
+            "title": "Last Row",
+            "type": "integer"
+          },
+          "last_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Time"
+          },
+          "listed": {
+            "anyOf": [
+              {
+                "enum": [
+                  "forward",
+                  "reverse"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Listed"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "account",
+              "member"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "self_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Self Account"
+          }
+        },
+        "required": [
+          "scope",
+          "member_path",
+          "header_row",
+          "self_account",
+          "rows",
+          "first_row",
+          "last_row",
+          "first_time",
+          "last_time",
+          "listed"
+        ],
+        "title": "ExportLimitSuspect",
+        "type": "object"
+      },
       "FeedbackExample": {
         "additionalProperties": false,
         "properties": {
@@ -12125,6 +12228,13 @@
             "default": 0,
             "title": "Excluded Flows",
             "type": "integer"
+          },
+          "export_limit_suspects": {
+            "items": {
+              "$ref": "#/components/schemas/ExportLimitSuspect"
+            },
+            "title": "Export Limit Suspects",
+            "type": "array"
           },
           "mapping_evidence": {
             "items": {
