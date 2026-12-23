@@ -683,7 +683,8 @@ class _Waiting(NamedTuple):
     """What a source row still waiting outside the ledger states of itself; None where it does not say."""
     currency: str | None
     clock: datetime | None
-    ends: frozenset | None
+    ends: frozenset         # the numbers it writes
+    whole: bool             # both ends are written, so that it is of no other account
     units: int | None       # None: it may write any amount, both ways
 
 
@@ -729,7 +730,7 @@ def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
         except (TypeError, ValueError, InvalidOperation):
             units = None
         found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency"), stamp,
-                              frozenset(account_keys.spelling_key(end) or end for end in ends) if named else None, units))
+                              frozenset(account_keys.spelling_key(end) or end for end in ends if end), named, units))
     return found
 
 
@@ -766,7 +767,7 @@ def own_numbers(case_id, account):
 def may_concern(row, currency, numbers):
     """Whether a waiting row may be of the account known by ``numbers`` in this currency. A written foreign
     currency is the row's own; CNY may be what the import supplied for a blank one."""
-    return (not row.currency or row.currency in (currency, "CNY")) and (row.ends is None or bool(row.ends & numbers))
+    return (not row.currency or row.currency in (currency, "CNY")) and (not row.whole or bool(row.ends & numbers))
 
 
 def unposted_may_cancel(case_id, account, currency, low, high):

@@ -238,15 +238,19 @@ def test_a_card_stated_by_records_the_case_already_has_or_by_two_accounts(client
     shows("retained_until")
 
 
-def test_a_proven_destination_follows_the_card_its_rival_is_written_under(client, make_case, monkeypatch):
+@pytest.mark.parametrize("own,peer,together", [(CARD, E, False), (CARD, "", False), (CARD, E, True), (A, E, True), (A, "", True)])
+def test_a_proven_destination_follows_an_untimed_rival_and_the_card_it_is_written_under(client, make_case, monkeypatch, own, peer, together):
     monkeypatch.setitem(NAMES, CARD, NAMES[A])
+    monkeypatch.setitem(NAMES, "", "")
     base = ("2025-01-02 09:00:00", E, "出", "9.00")
-    cid = make_case("SYN proven and a card")
+    cid = make_case("SYN proven and a rival")
     imported(client, cid, statement(A, base, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
     ids = rows_by(client, cid)
     anchor, paid = ids[B, A, "100.00"], ids[A, D, "100.00"]
-    imported(client, cid, statement(D, base) + statement(CARD, ("", E, "出", "100.00")).split(b"\n", 1)[1], "untimed.csv")
+    rival, carded = statement(own, ("", peer, "出", "100.00")).split(b"\n", 1)[1], _carded(statement(A, base))
+    if not together:
+        imported(client, cid, statement(D, base) + rival, "untimed.csv")
     trace(client, cid, anchor)
 
     def shows(status):
@@ -255,7 +259,7 @@ def test_a_proven_destination_follows_the_card_its_rival_is_written_under(client
         assert (int(paid) in value["tracked_ids"], bool(value["trace_pending"])) == (status == "proven", status == "pending")
 
     shows("proven")
-    batch = imported(client, cid, _carded(statement(A, base)), "carded.csv")
+    batch = imported(client, cid, carded + rival.rstrip(b"\n") + b"," + CARD.encode() + b"\n" if together else carded, "carded.csv")
     shows("pending")
     client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
     shows("proven")

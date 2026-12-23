@@ -1147,10 +1147,10 @@ def _waiting_changed(case_id, batch_id, ties=()):
     """Decide again the steps that waiting rows can answer otherwise since a batch came or went, returning
     how many automatic steps it took off.
 
-    Its own waiting rows reach the empty destination windows. An account whose numbers it ties together
-    (``number_ties``) may have gained or lost one: there the waiting rows of every batch reach every step.
-    Past the import's limit the whole case waits for the background refresh, so that no import holds the
-    writers' lock for every step."""
+    Its own waiting rows reach the empty destination windows, and one with no time every step of an account
+    it writes. An account whose numbers the batch ties together (``number_ties``) may have gained or lost
+    one: there the waiting rows of every batch reach every step. Past the import's limit the whole case
+    waits for the background refresh, so that no import holds the writers' lock for every step."""
     if batch_id is None or not (steps := db.q("""select t.canvas_id,t.anchor_id,t.direction,
                 case when t.direction='target' then f.payee_account else f.payer_account end account,
                 t.direction='target' and t.origin='user' and t.drawn_ids='[]' and (p.reason is null or p.reason='window_empty') kept
@@ -1158,25 +1158,26 @@ def _waiting_changed(case_id, batch_id, ties=()):
             left join trace_pending p on p.case_id=t.case_id and p.canvas_id=t.canvas_id
                  and p.anchor_id=t.anchor_id and p.direction=t.direction where t.case_id=?""", [case_id])):
         return 0
-    brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id) if any(step["kept"] for step in steps) else []
+    brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
     if not brought and not ties:
         return 0
-    reached, tied, others = [], set(), None
+    reached, every, others = [], set(), None
     for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps if step["account"]}).items():
         rows = brought
         if named := [tie for tie in ties if tie & numbers]:
-            tied.add(account)
+            every.add(account)
             numbers = numbers.union(*named)
             others = ledger_navigation.waiting_rows(case_id) if others is None else others
-            # A row that does not name its ends counted before and counts now.
-            rows = [*brought, *(row for row in others if row.ends is not None)]
-        for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0)
-                      for row in rows if row.ends is None or row.ends & numbers}:
+            rows = [*brought, *others]
+        rows = [row for row in rows if not row.whole or row.ends & numbers]
+        if any(row.clock is None and row.ends & numbers for row in rows):
+            every.add(account)
+        for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0) for row in rows}:
             reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
     return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached, limit=BATCH_STEP_LIMIT,
                     only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps
-                          if step["kept"] or step["account"] in tied})
+                          if step["kept"] or step["account"] in every})
 
 
 def after_import(case_id, batch_id):
