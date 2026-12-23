@@ -812,3 +812,44 @@ def test_v3_books_and_rereads_a_bank_table_and_returns(client, database, make_ca
     rows = client.get(f"/api/v1/cases/{cid}/flows?granularity=observations&page_size=200").json()["items"]
     assert sorted(Decimal(row["amount"]) for row in rows) == sorted(
         Decimal(row[5]) for n, row in enumerate(bank_rows([])) if n != 3)
+
+
+def cn_table(currencies, *, notes=(), n=60, second=None):
+    """One account whose balance runs on across rows whose currency cell differs."""
+    rows = [row[:6] + [currencies[i] if i < len(currencies) else "CN"] + row[7:] for i, row in enumerate(bank_rows(notes, n=n))]
+    more = [BANK_HEADER, *([*row[:6], "CN", *row[7:10], f"SYN-B-{i}"] for i, row in enumerate(bank_rows([], n=10)))] if second else []
+    return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *rows, *more]) + "\n").encode()
+
+
+def currency_held(raw, reading=None):
+    plan = table_import.parse(raw, suffix=".csv", _unit_statement=reading)
+    return ([row["currency"] for row in plan["rows"]],
+            [r["source_row"] for r in plan["records"] if r["reason_code"] == "invalid_currency"])
+
+
+def test_v3_cn_beside_cny_in_one_column_is_cny():
+    raw = cn_table(["CNY"] * 20)
+    assert currency_held(raw) == (["CNY"] * 60, [])
+    assert currency_held(raw, 2) == (["CNY"] * 20, list(range(22, 62)))
+    # The same account's balance runs on from the CNY rows into the CN rows.
+    rows = table_import.parse(raw, suffix=".csv")["rows"]
+    balances, amounts = [Decimal(str(r["balance"])) for r in rows], [Decimal(str(r["amount"])) for r in rows]
+    assert abs(balances[20] - balances[19]) == amounts[20]
+    assert currency_held(cn_table(["人民币", "", "rmb"]))[1] == []
+
+
+@pytest.mark.parametrize("currencies", [
+    [], ["", ""], ["CNY", "USD"], ["CNY", "港币"], ["CNY", "美金"], ["CNY", "HKD"], ["CNY", "韩元"], ["CNY", "XYZ"], ["CNY", "币种待核"]])
+def test_v3_cn_alone_or_beside_another_currency_stays_open(currencies):
+    booked, waiting = currency_held(cn_table(currencies))
+    assert len(waiting) >= 60 - len(currencies) and all(currency != "CN" for currency in booked)
+    assert set(range(2 + len(currencies), 62)) <= set(waiting)
+
+
+def test_v3_cn_is_not_read_by_a_foreign_currency_on_a_held_row_or_by_another_region():
+    raw = cn_table(["CNY"] * 5).decode().splitlines()
+    cells = raw[40].split(",")
+    cells[5], cells[6] = "", "USD"  # a row without an amount
+    assert len(currency_held(("\n".join([*raw[:40], ",".join(cells), *raw[41:]]) + "\n").encode())[1]) >= 54
+    booked, waiting = currency_held(cn_table(["CNY"] * 5, second=True))
+    assert waiting == list(range(63, 73)) and len(booked) == 60

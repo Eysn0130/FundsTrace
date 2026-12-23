@@ -125,6 +125,8 @@ from .cases import ServiceError
 #      descriptions separates the notice from what follows it. Only closed
 #      forms of a description are let go; one not recognised that names no
 #      measure holds its own row where the balance chain proves the scale.
+#      A currency cell written CN is CNY where its column writes CNY too and
+#      nothing else.
 REREAD_GENERATION = 26
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS

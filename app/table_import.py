@@ -6100,6 +6100,39 @@ def _day_month_order(proof):
     return "dmy" if first and not second else "mdy" if second and not first else "undecided"
 
 
+def _cn_candidates(candidates, row, rows, headings, header, proofs):
+    """This row's candidates, a currency cell written CN marked where its column proves it is CNY (unit reading v3).
+
+    CN is a country, not a currency. It is read as CNY only when the column
+    writes CNY in the same region (below ``header``, up to the next of
+    ``headings``) and nothing in the whole sheet's column but CN, a CNY
+    spelling or a blank: one foreign currency, or a word not read, in a held
+    row or a note too, keeps it open. ``proofs`` carries each answer.
+    """
+    if unit_statement_reading.version() < 3 or not any(
+            "index" in item and not item.get("coded_bank_csv") and _text(_value(row, item)).upper() == "CN"
+            for item in candidates.get("currency", ())):
+        return candidates
+
+    def proved(column):
+        end = min((number for number in headings if number > header), default=len(rows) + 1)
+        stated = False
+        for number, cells in enumerate(rows, 1):
+            text = _text(cells[column]) if cells and column < len(cells) else ""
+            if not text or number in headings or number == header or text.upper() == "CN" or (
+                    text == _text(rows[header - 1][column]) and cells == rows[header - 1]):  # the header printed again
+                continue
+            if _source_currency(text) != "CNY":
+                return False
+            stated = stated or header < number < end
+        return stated
+
+    return {**candidates, "currency": [
+        {**item, "country_code": True} if "index" in item and _carried(
+            proofs, (header, item["index"]), lambda: proved(item["index"])) else item
+        for item in candidates["currency"]]}
+
+
 def _day_month_candidates(candidates, row, member, headers, orders, proofs, stated=None):
     """This row's time candidates carrying the day/month order their column of the region proves.
 
@@ -6923,8 +6956,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             continue
         has_reported_currency = True
         signs_only = signs_only and value in _CNY_SYMBOLS
-        aliased = aliased or (value if _aliased_cny(value) else None)
-        currency = _source_currency(value)
+        country = candidate.get("country_code") and value.upper() == "CN"
+        aliased = aliased or (value if country or _aliased_cny(value) else None)
+        currency = "CNY" if country else _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
         else:
@@ -11312,6 +11346,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         # What the source writes on units is looked for in every row, also those the reading lets go of.
+        cn_columns = {}
         unit_speech, unit_rows = {}, list(raw_rows) if _units_stated(sheet["path"]) else ()
         movement_units = _carried(carry["units"], (sheet["path"], header_no, profile), lambda: table_movement_units.collect(
             raw_rows, header_no, candidates, profile, {*sections, *stated_headers} if stated_headers else sections,
@@ -11664,6 +11699,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 stated_days.update(region_days)
                 row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs, region_days)
+                row_money_candidates = _cn_candidates(
+                    row_money_candidates, row, raw_rows, {header_no + 1, *sections, *stated_headers, *document["header_rows"]},
+                    document["header_rows"][-1], cn_columns)
                 interpreted = True
                 if own_account:
                     # The own account stated above the header (F3), cited per row.

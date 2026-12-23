@@ -22,8 +22,8 @@ SESSION_KEY = "_unit_statement_reading"
 RECEIPT_KEY = "unit_statement"
 VERSION = 3
 REPREVIEW = "unit_statement_repreview"
-REPREVIEW_MESSAGE = "表内备注等格子里计量说明的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
-LABEL = "表内计量说明的读法"
+REPREVIEW_MESSAGE = "表内计量说明和币种写法的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
+LABEL = "表内计量说明和币种写法的读法"
 # Set on a parsed plan: whether the parse read by this reading (its receipt).
 PLAN_FLAG = "_unit_statement_read"
 
