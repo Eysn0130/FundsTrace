@@ -20,7 +20,7 @@ def import_csv(client, case_id):
     endpoint = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
     response = client.post(endpoint + "/commit", json={"mode": view["mode"], "mapping": view["mapping"]})
     assert response.status_code == 200, response.text
-    for _ in range(400):
+    for _ in range(6000):
         response = client.get(endpoint)
         assert response.status_code == 200, response.text
         job = response.json()

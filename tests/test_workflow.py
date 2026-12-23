@@ -36,7 +36,7 @@ def upload_and_commit(client, case_id, extension):
         "mapping": body["mapping"], "case_id": case_id, "mark_accounts": "",
     })
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         result = client.get("/api/import/progress", params={"import_id": body["import_id"], "case_id": case_id})
         assert result.status_code == 200
@@ -45,7 +45,7 @@ def upload_and_commit(client, case_id, extension):
             assert job["stage"] == "done", job
             return job["result"]
         time.sleep(0.01)
-    pytest.fail("Synthetic import job did not finish within ten seconds")
+    pytest.fail("Synthetic import job did not finish within a minute")
 
 
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])

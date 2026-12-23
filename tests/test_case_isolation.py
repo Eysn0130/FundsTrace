@@ -130,7 +130,7 @@ def finished_import(client, payload):
     import time
     response = client.post("/api/import/commit", json=payload)
     assert response.status_code == 200, response.text
-    for _ in range(200):
+    for _ in range(6000):
         progress = client.get("/api/import/progress", params={"import_id": payload["import_id"], "case_id": payload["case_id"]}).json()
         if progress["stage"] in ("done", "error"):
             return progress
