@@ -21,7 +21,7 @@ class _Task:
         canvas = int(owner["canvasId"])
         self.case_id, self.case_key = cid, case_key
         self.sources = set()
-        self.described = False
+        self.described = self.retried = False
         self.canvas = canvas
         self.expiry = monotonic() + 1800
         self.closed = Event()
@@ -77,6 +77,10 @@ class _Task:
                 said = params["arguments"].get("text")
                 if set(params["arguments"]) != {"text"} or type(said) is not str:
                     raise HTTPException(400)
+                if not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
+                    # Asked back once. The host keeps the first answer from the person and lets the model go on.
+                    self.retried = True
+                    return {"content": [{"type": "text", "text": ""}], "again": again}
                 if self.described and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     self.tools["case_db_summary"].run({})

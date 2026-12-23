@@ -251,7 +251,16 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
     // invalidation until the item is actually removed or the driver exits.
     for (const id of stale) if (agent.inbox.remove(id)) stale.delete(id);
   }
-  ctx.on('agent/turn-stopping', ({agent}) => settleInbox(agent));
+  ctx.on('agent/turn-stopping', ({agent, turn}) => {
+    const task = sessions.get(agent.session.id);
+    if (typeof task?.nudged === 'string' && task.agent === agent && task.turn === turn) {
+      const text = task.nudged;
+      task.nudged = true;
+      agent.steer({role:'user', id:randomUUID(), content:[{type:'text', text}],
+        source:{kind:'fundstrace-recheck', form:'notice', summary:'正在重新核对'}});
+    }
+    settleInbox(agent);
+  });
   ctx.on('agent/status', ({agent, status}) => {
     const {session} = agent;
     if (status !== 'idle') { interrupted.delete(session); return; }
@@ -374,6 +383,12 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           const checked = await exchange(task, 'ftdb.call',
             {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n')}}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
+          // One more step when nothing was read, nothing was said, or all of it disagreed.
+          if (checked.again && !task.nudged) {
+            task.nudged = checked.again;
+            yield chunk;
+            continue;
+          }
           const text = checked.content[0].text;
           yield {type:'block-start', index:at, blockType:'text'};
           yield {type:'text-delta', index:at, text};

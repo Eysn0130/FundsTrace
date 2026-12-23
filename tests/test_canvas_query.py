@@ -77,6 +77,8 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     assert "SYN-Q1" in call(desktop, grant, "query", sql=RIVALS)
     assert "[[R1]]" in call(desktop, grant, "summary", payer="本方")
     # The answer goes through the same grant, and what was read for one question vouches for no other.
+    assert send(desktop, {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_db_answer", "arguments": {"text": "一共 123,456.00 元。"}}})["again"]
     shown = call(desktop, grant, "answer", text="一共 123,456.00 元。")
     assert "| 付款方 | 收款方 | 币种 |" in shown and "123,456" not in shown
     call(desktop, grant, "answer", 400, text=1)
@@ -153,6 +155,8 @@ def test_dsh_local_canvas(books, client, database):
 def test_a_question_that_read_nothing_is_answered_with_the_whole_case(books, desktop, client):
     grant = register(desktop, binding(client, books[0]))
     call(desktop, grant, "schema")
+    # Handed back once, then answered by the program.
+    assert call(desktop, grant, "answer", text="您指的是哪个账户？") == ""
     shown = call(desktop, grant, "answer", text="您指的是哪个账户？")
     assert "**本案全部往来**" in shown and "| SYN-A | SYN-B | CNY |" in shown
 

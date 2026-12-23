@@ -88,6 +88,8 @@ class Facts:
     used: bool = False
     own: set = field(default_factory=set)
     currencies: set = field(default_factory=set)
+    # The other sides met most often, to tell a name from a word of the question.
+    parties: list = field(default_factory=list)
     # What was read for the last question of the same session that read anything.
     earlier: object = None
 
@@ -123,9 +125,13 @@ def _arguments(target):
         if side is None:
             raise Refused("money 只能从所列两种里选。")
         other = "payee" if side == "payer" else "payer"
-        if given.get(side, OWN) not in OWN_WORDS or given.get(other) in OWN_WORDS:
-            raise Refused(f"money 选的是本方{'付出' if side == 'payer' else '收入'}，与 payer、payee 填的人不符。")
-        given[side] = OWN
+        if given.get(side, OWN) in OWN_WORDS and given.get(other) not in OWN_WORDS:
+            given[side] = OWN
+        else:
+            # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
+            named = [given.pop(name) for name in ("payer", "payee") if name in given]
+            if (named := [name for name in named if name not in OWN_WORDS]) and "party" not in given:
+                given["party"] = named[0]
     for name in _TEXTS:
         if len(given.get(name, "")) > 60:
             raise Refused(f"{name} 太长。")
@@ -141,6 +147,8 @@ def _arguments(target):
                 raise Refused(f"{name} 请只写数字，如 10000。") from None
             if not given[name].is_finite():
                 raise Refused(f"{name} 请只写数字，如 10000。")
+    if given.get("at_least") == 0:
+        del given["at_least"]
     if given.get("by", "不分组") not in SCHEMA["properties"]["by"]["enum"] or given.get("order", "不列明细") not in ORDERS:
         raise Refused("by 或 order 不在可选范围内。")
     if re.fullmatch(r"(?:支出|付出|转出|付款|出账|收入|收款|转入|进账|入账|流入|流出|往来|来往)", given.get("summary", "")):
@@ -196,7 +204,7 @@ def _where(given):
         value = given["party"]
         add("(contains(lower(coalesce(payer_name,'')),lower(?)) or contains(lower(coalesce(payee_name,'')),lower(?))"
             " or contains(lower(coalesce(peer_name,'')),lower(?)) or payer_account=? or payee_account=? or peer_account=?)",
-            [value] * 6, f"来往对方：{value}")
+            [value] * 6, f"往来涉及：{value}")
     if "currency" in given:
         add("upper(trim(currency))=upper(?)", [given["currency"]], f"币种：{given['currency']}")
     if "summary" in given:
@@ -252,7 +260,8 @@ class Flows:
         note = ("\n\n以上结论会原样显示给用户，答复时不要再抄金额或列表，只用一两句话回答问题本身。"
                 f"结果编号 [[R{len(self.facts.blocks)}]]，答复用到哪几个结果就写上哪几个编号。"
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
-                + ("先看条件是否填错，填错就改条件再查。" if empty else ""))
+                + ("先看条件是否填错，填错就改条件再查。" + (
+                    f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else "") if empty else ""))
         return block + note
 
     def _block(self, db, given):
@@ -501,6 +510,8 @@ def scope(db, facts):
     if not facts.own:
         facts.own = {row[0] for row in db.execute(
             "select distinct unnest([own_name,own_account]) from ledger_rows").fetchall() if row[0]}
+        facts.parties = [database._cell(row[0], 20) for row in db.execute(
+            _BASE + "select peer_label from base where peer_label<>'未写对方' group by 1 order by count(*) desc,1 limit 20").fetchall()]
         facts.currencies = {row[0] or "未写" for row in db.execute("select distinct currency from ledger_rows").fetchall()}
 
 

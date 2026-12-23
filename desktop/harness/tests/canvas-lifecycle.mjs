@@ -39,7 +39,7 @@ const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
 const management='mcp__fundstrace__open_management_tools';
 const observed=[], issues=[], grants=new Map(), requests=[];
-let rejectQuery, blocked, pause, beforeSend, summary, tail, valid=true;
+let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
 ctx.on('agent/pre-step',async ({step},next)=>{
   if (step>1 && beforeSend) { const hook=beforeSend; beforeSend=null; await hook(); }
@@ -76,7 +76,7 @@ class Receiver extends LlmAdapter {
       yield {type:'finish',reason:{kind:'tool-calls'}};
       return;
     }
-    const answer=opts.purpose==='compaction'?summary:tail;
+    const answer=opts.purpose==='compaction'?summary:opts.messages.at(-1).source?.kind==='fundstrace-recheck'?recheck:tail;
     yield {type:'block-start',index:0,blockType:'text'};
     yield {type:'text-delta',index:0,text:answer};
     yield {type:'block-end',index:0,block:{type:'text',text:answer}};
@@ -98,7 +98,8 @@ const api=http.createServer(async (req,res)=>{
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}
     if(!valid||!grants.has(b.grant))return res.writeHead(409).end('{}');
-    if(b.params?.name==='case_db_answer')return json({content:[{type:'text',text:b.params.arguments.text}]});
+    if(b.params?.name==='case_db_answer')return json(b.params.arguments.text==='not read'?{content:[{type:'text',text:''}],again:'look again'}:
+      {content:[{type:'text',text:b.params.arguments.text}]});
     if(b.method==='tools/call')requests.push(grants.get(b.grant).generation);
     if(blocked?.method===b.method){blocked.started.resolve();await blocked.resume.promise;}
     if(b.method==='verify')return json({current:true});
@@ -173,6 +174,17 @@ async function scenario(label,run){
   }
 }
 try{
+  for(const [second,shown] of [['read','read'],['not read','not read']])await scenario('an answer handed back once: '+second,async()=>{
+    tail='not read';recheck=second;
+    await ask('question');await drain();
+    const events=await agent.session.readEvents();
+    const texts=events.filter(e=>e.type==='assistant/message').map(e=>e.data.message.content.filter(b=>b.type==='text').map(b=>b.text).join(''));
+    // The first words never reach the page, and there is no third step whatever the second one says.
+    assert.deepEqual(texts,['',second==='read'?shown:'']);
+    assert.equal(events.filter(e=>e.type==='turn/end').length,1);
+    assert.equal(events.filter(e=>e.type==='user/message'&&e.data.source.kind==='fundstrace-recheck').length,1);
+    recheck='read';
+  });
   await scenario('management tools stay out until asked for, per question',async()=>{
     const keep=['ask_user_question','pwsh','skill'], hidden=['schedule_create','subagent','workflow'];
     const register=name=>ctx.tools.register({name,description:name,

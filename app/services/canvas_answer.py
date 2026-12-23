@@ -213,6 +213,29 @@ def amounts_of(clause):
     return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
 
 
+_ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
+
+
+def again(facts, text, described=False):
+    """What to tell the model when its answer should not be the last word, else None."""
+    text = _CITED.sub("", text).strip()
+    if not text and (facts.used or described):
+        return "还没有答复用户。要查就接着调用 case_db_summary，查够了就用一两句话回答。" + _reminder(facts)
+    if not facts.used:
+        return ("先别问用户。用 case_db_summary 按本案全部本方账户查，再用一两句话回答。"
+                if described and _ASKS.search(text) else None)
+    if _ASKS.search(text) and facts.empties and not facts.totals:
+        return "先别问用户。改条件再查一次，条件写全人名，不确定的条件不填。" + _reminder(facts)
+    if re.search(r"\w", text) and not _Reader(facts).kept(text) and (amounts_of(text) or _RELATION.search(text)):
+        return ("刚才写的金额、付款方或收款方与查到的结果对不上，没有显示给用户。看清结果里谁付给谁，"
+                "方向查反了就换 money 再查，然后用一两句话回答。")
+    return None
+
+
+def _reminder(facts):
+    return f"本案出现过的对方有：{'、'.join(facts.parties)}。" if facts.parties else ""
+
+
 def answer(facts, text):
     """The answer as the person is shown it."""
     cited = [int(number) for number in _CITED.findall(text)]
@@ -228,6 +251,8 @@ def answer(facts, text):
         return text
     blocks = [facts.blocks[number - 1] for number in dict.fromkeys(cited) if 0 < number <= len(facts.blocks)]
     blocks = blocks or list(dict.fromkeys(facts.blocks))[-3:]
+    # The same question asked again with the originals added carries the first result whole.
+    blocks = [one for one in blocks if not any(one != other and one in other for other in blocks)]
     if not blocks and (listed := canvas_flows.listing(facts)):
         blocks = [listed]
     said = _Reader(facts).kept(text)

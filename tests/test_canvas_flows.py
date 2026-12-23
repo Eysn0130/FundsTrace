@@ -188,7 +188,11 @@ def test_the_own_side_in_words(ask):
     text = ask()(money=paid, by="对方")
     assert "收本方钱最多的：合成戊咨询" in text and "反过来看，付给本方钱最多的：合成乙商贸，CNY 71,000.00" in text
     assert "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in ask()(money=received, payer="合成乙商贸")
-    for given in ({"money": paid, "payer": "合成丁"}, {"money": received, "payer": "本方"}, {"money": "出"}, {"summary": "支出"}):
+    # Conditions that contradict each other are not guessed at: both directions are shown.
+    for given in ({"money": received, "payee": "合成乙商贸"}, {"money": paid, "payer": "合成乙商贸"}):
+        text = ask()(**given)
+        assert "| 合成甲 | 合成乙商贸 | CNY | 2 | 16,666.67 |" in text and "| 合成乙商贸 | 合成甲 | CNY | 2 | 71,000.00 |" in text
+    for given in ({"money": "出"}, {"summary": "支出"}):
         assert ask().tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
@@ -204,6 +208,16 @@ def test_a_follow_up_is_held_to_what_was_read_before(full):
 def test_the_cited_results_are_shown_first_and_the_marks_are_not(full):
     shown = full.answer("答案见 [[R3]]。合成乙商贸付给合成甲 71,000.00 元。")
     assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown and shown.index("| 付款方") < shown.index("71,000.00 元")
+
+
+def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):
+    again = canvas_answer.again
+    assert again(full.facts, "") and again(full.facts, "合成丁付给他 3,000.00 USD。")
+    assert not again(full.facts, "合成丁付给他 700.00 USD。") and not again(full.facts, "可以看上面的表。")
+    none = canvas_flows.Facts()
+    assert not again(none, "你好") and not again(none, "") and again(none, "请问是哪个账户？", True) and again(none, "", True)
+    missed = canvas_flows.Facts(used=True, empties=1, parties=["合成丁"])
+    assert "合成丁" in again(missed, "请问您指的是谁？") and not again(missed, "没有查到。")
 
 
 def test_an_answer_without_the_case_is_left_alone(ask):
