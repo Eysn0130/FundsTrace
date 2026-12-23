@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import secrets
 from threading import Event, Lock
 from time import monotonic, time
 
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from .. import analysis_snapshot, db
 from . import case_database_review, official_review_wire
 from .decisions.investigate import ReviewToolFailure
+from .inference_slot import Scope
 
 
 class _Task:
@@ -22,6 +24,9 @@ class _Task:
         self.canvas = canvas
         self.expiry = monotonic() + 1800
         self.closed = Event()
+        self.prefix = Scope()
+        self.ticket = None
+        self.ticket_until = 0
         self.serial = Lock()  # A registration owns mutable schema and drill state.
         with db.read_lock():
             if (not self.same_case()
@@ -85,6 +90,19 @@ class CanvasQueries:
         self.tasks = {}
         self.lock = Lock()
 
+    def consume(self, ticket):
+        """One pending local request per task. No case identifiers on the wire."""
+        if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f]{64}", ticket):
+            return None
+        with self.lock:
+            for task in self.tasks.values():
+                if task.ticket and secrets.compare_digest(task.ticket, ticket):
+                    task.ticket = None
+                    if task.active() and monotonic() < task.ticket_until:
+                        return task
+                    break
+        return None
+
     def dispatch(self, body):
         if not isinstance(body, dict):
             raise HTTPException(400)
@@ -112,7 +130,7 @@ class CanvasQueries:
                 self.tasks[grant] = task
             return {"grant": grant, "tools": [{"name": t.name, "description": t.description,
                                                "inputSchema": t.input_schema} for t in task.tools.values()]}
-        if (method not in ("tools/call", "verify", "revoke") or not isinstance(body.get("grant"), str)
+        if (method not in ("tools/call", "verify", "inference", "revoke") or not isinstance(body.get("grant"), str)
                 or set(body) != ({"method", "grant"} if method != "tools/call" else {"method", "grant", "params"})):
             raise HTTPException(400)
         with self.lock:
@@ -123,9 +141,17 @@ class CanvasQueries:
             task = self.tasks.get(body["grant"])
         if not task:
             raise HTTPException(409)
-        if method == "verify":
+        if method in ("verify", "inference"):
             try:
-                return task.verify()
+                current = task.verify()
+                if method == "verify":
+                    return current
+                with self.lock:
+                    if not task.active() or self.tasks.get(body["grant"]) is not task:
+                        raise HTTPException(409)
+                    task.ticket = secrets.token_hex(32)
+                    task.ticket_until = min(task.expiry, monotonic() + 60)
+                    return {"ticket": task.ticket}
             except Exception:
                 task.closed.set()
                 raise HTTPException(409) from None

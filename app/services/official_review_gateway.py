@@ -13,6 +13,7 @@ from threading import Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire, review_isolation_win as isolation
 from .cases import ServiceError
+from . import inference_slot
 from .loopback_http import LoopbackHTTPServer
 
 
@@ -160,6 +161,11 @@ class _ReviewExchange:
         self.tool_failure = None
         # Set once the host has returned: a request handler still running reads nothing more.
         self.closed = False
+        # The host cannot carry this identity to another exchange. A blind
+        # answer, a separate hand-in and an unbound call always start fresh.
+        self.inference_profile = None
+        self.prefix_scope = (inference_slot.Scope() if provider.decision and binding and self.tools
+                             and provider.protocol == wire.CHAT else None)
         self._socket_guard = Lock()
         self._socket = None
 
@@ -225,6 +231,7 @@ class _ReviewExchange:
     def close(self):
         with self._socket_guard:
             self.closed = True
+            self.prefix_scope = None
             abandoned = self._socket
         if abandoned is not None:
             models._shutdown(abandoned)
@@ -352,6 +359,25 @@ class _ReviewExchange:
         return body
 
     def _ask(self, raw, approved, withdrawn):
+        """Serialize the cache decision with this process's actual model call."""
+        endpoints = self.provider.endpoints
+        if hasattr(endpoints, "inference_slot"):
+            self._check_active()
+            _, port = endpoints[models._RECHECK]
+            slot = endpoints.inference_slot(port)
+            if slot:
+                profile = endpoints.inference_profile()
+                if self.inference_profile and profile != self.inference_profile:
+                    raise models.ProviderError("model lease ended")
+                self.inference_profile = profile
+                scope = self.prefix_scope if not withdrawn else None
+                with slot.turn(scope, self.provider._remaining()) as turn:
+                    body, result = self._ask_model(raw, approved, withdrawn, turn=turn, port=port)
+                    turn.complete = result is not None and not self.closed
+                    return body, result
+        return self._ask_model(raw, approved, withdrawn)
+
+    def _ask_model(self, raw, approved, withdrawn, *, turn=None, port=None):
         """Forward one approved turn. Record the path before a failed reply can lose it."""
         if withdrawn:
             approved = {key: value for key, value in approved.items() if key != "tools"}
@@ -365,10 +391,13 @@ class _ReviewExchange:
         forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
                                                   self.answer_schema if constrain else None,
                                                   thinking_budget=self.thinking_budget, answer_budget=self.answer_budget,
-                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice)
+                                                  reasoning_tokens=reasoning, direction_choice=self.direction_choice,
+                                                  prefix=turn is not None and turn.reuse)
         self._check_active()
         entry = {"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
                  "forwarded_bytes": len(forwarded), "added_fields": added}
+        if turn is not None:
+            entry["cache_prompt"] = turn.reuse
         if withdrawn:
             entry.update(tools_withdrawn=True, withdrawn_because=withdrawn)
         if withdrawn == "early_answer":
@@ -391,7 +420,7 @@ class _ReviewExchange:
                 entry["max_tokens"] = (self.answer_budget or approved["max_tokens"]) + reasoning
         try:
             body = self.provider._forward(self.path, forwarded, thinking=self.thinking, reasoning=reasoning,
-                                          sending=self._sending)
+                                          sending=self._sending, expected_port=port)
         except wire.TerminalFailure as exc:
             self._refuse(exc.stage, "Review HTTP response rejected")
         except (OSError, IncompleteRead) as exc:
@@ -754,6 +783,8 @@ class _ReviewExchange:
                  "native_response_sha256": self.requests[-1]["response_sha256"], "native_turns": self.requests,
                  "native_and_host_proposal_identical": True, "tool_count": len(receipts),
                  "tool_budget": self.tool_budget, "firsts": dict(self.provider.first_transport)}
+        if self.inference_profile:
+            proof["inference"] = self.inference_profile
         # Page reads keep their own fields; the lent tools' calls are listed apart, in call order.
         reads = [item for item in receipts if "target" not in item]
         if reads:
@@ -803,11 +834,15 @@ class _ReviewExchange:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
         fields = deepcopy(wire.FIXED_FIELDS)
+        if any("cache_prompt" in item for item in self.requests):
+            del fields["cache_prompt"]
         if self.direction_choice:
             fields["repeat_penalty"] = wire.DIRECTION_REPEAT_PENALTY
         if self.thinking:
             fields["chat_template_kwargs"] = {"enable_thinking": True}
         forwarding = {"serialization": wire.SERIALIZATION, "fixed_fields": fields, "answer_format": answer}
+        if "cache_prompt" not in fields:
+            forwarding["prefix_policy"] = inference_slot.POLICY
         if self.reasoning is not None:
             # The template switch follows each turn's allowance (`native_turns`), so it is not a fixed field.
             del fields["chat_template_kwargs"]
@@ -1128,12 +1163,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
             raise wire.TerminalFailure("native_response_over_budget")
         return body
 
-    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0):
+    def _forward(self, path, raw, *, sending, thinking=False, reasoning=0, expected_port=None):
         # The SSE envelope repeats the model and chunk metadata for each
         # token. Keep the old limit for short replies and a bounded allowance
         # for the longer private stream.
         limit = (models._CONTEXT + reasoning) * 512 if thinking or reasoning else models._MAX_BYTES
         host, port = self.endpoints[models._RECHECK]
+        if expected_port is not None and port != expected_port:
+            raise models.ProviderError("model lease ended")
         conn = HTTPConnection(host, port, timeout=self._remaining())
         try:
             conn.connect()
@@ -1146,6 +1183,8 @@ class OfficialReviewProvider(models._LoopbackProvider):
             timer.start()
             try:
                 headers = self._native_headers()
+                if expected_port is not None:
+                    headers.update(self.endpoints.inference_slot(port).headers())
                 with sending(conn.sock) as sent:
                     conn.request("POST", path, raw, headers)
                     sent()

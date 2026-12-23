@@ -54,10 +54,11 @@ class _Server(LoopbackHTTPServer):
 
 
 class AgentModel:
-    def __init__(self, runtime, kind="chat", knowledge=False):
+    def __init__(self, runtime, kind="chat", knowledge=False, *, state=None):
         if kind not in KINDS:
             raise ValueError("Unknown tier")
         self._runtime = runtime
+        self._state = state
         self.kind, self.knowledge = kind, knowledge
         self.key = secrets.token_urlsafe(32)
         self._lock = Lock()
@@ -155,10 +156,10 @@ def _disconnected(client):
         return True
 
 
-def _watch_client(client, flight, finished):
+def _watch_client(client, flight, finished, task=None):
     # The relay may be blocked reading response headers or the next chunk for minutes.
     while not finished.wait(0.25):
-        if _disconnected(client):
+        if (task is not None and not task.active()) or _disconnected(client):
             flight.cut = True
             _abort(flight.sock)
             return
@@ -248,7 +249,7 @@ def _handler(gateway):
             flight = gateway._begin(EMBED_MODEL if embedding else MODEL)
             try:
                 with gateway.front(LOAD_WAIT_SECONDS, embedding) as port:
-                    self._forward(port, body, flight, path)
+                    self._dispatch(port, body, flight, path, embedding)
             except model_runtime.FrontBusy:
                 self._error(429, "rate_limit", "The local model is in use by higher-priority work or a large write",
                             BUSY_RETRY_SECONDS)
@@ -259,24 +260,71 @@ def _handler(gateway):
             finally:
                 gateway._end(flight)
 
-        def _forward(self, port, body, flight, path="/v1/chat/completions"):
+        def _dispatch(self, port, body, flight, path, embedding):
+            tickets = self.headers.get_all("X-FundsTrace-Inference", [])
+            task = None
+            if tickets:
+                queries = getattr(gateway._state, "canvas_queries", None)
+                if (len(tickets) != 1 or gateway.knowledge or gateway.kind != "chat" or embedding
+                        or queries is None or (task := queries.consume(tickets[0])) is None):
+                    return self._error(403, "forbidden", "Canvas request no longer available")
+            if embedding:
+                return self._forward(port, body, flight, path)
+            try:
+                payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    raise ValueError
+                # Only the local service controls this sequence. Never pass
+                # through a caller's slot, shifting or prefix settings.
+                for key in ("id_slot", "slot_id", "cache_prompt", "cache_reuse", "n_cache_reuse"):
+                    payload.pop(key, None)
+                body = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+            except (ValueError, RecursionError):
+                return self._error(400, "invalid_request", "Expected a JSON object")
+            lookup = getattr(gateway._runtime, "inference_slot", None)
+            slot = lookup(port) if lookup else None
+            if not slot:
+                return self._forward(port, body, flight, path, task=task)
+            try:
+                with slot.turn(task.prefix if task else None, UPSTREAM_TIMEOUT) as turn:
+                    if lookup(port) is not slot or flight.cut:
+                        raise model_runtime.FrontBusy()
+                    if turn.reuse:
+                        payload["cache_prompt"] = True
+                        body = json.dumps(payload, allow_nan=False, separators=(",", ":")).encode()
+                    ok = self._forward(port, body, flight, path, task=task, internal=slot.headers())
+                    turn.complete = bool(ok and task and task.active())
+            except TimeoutError:
+                self._error(504, "timeout", "The local model was busy")
+
+        def _forward(self, port, body, flight, path, *, task=None, internal=None):
             upstream = HTTPConnection("127.0.0.1", port, timeout=UPSTREAM_TIMEOUT)
             headers = {"Content-Type": self.headers.get("Content-Type", "application/json"),
                        "Accept": self.headers.get("Accept", "*/*")}
+            if internal:
+                headers.update(internal)
             started = False
             watcher = None
             try:
                 upstream.connect()
                 if gateway._attach(flight, upstream.sock):
                     raise ConnectionAbortedError("cut before the request")
-                if self.headers.get("X-FundsTrace-Cancel-On-Disconnect") == "1":
+                if task:
+                    try:
+                        task.verify()
+                    except Exception:
+                        task.closed.set()
+                        return self._error(403, "forbidden", "Canvas request no longer available")
+                if task or self.headers.get("X-FundsTrace-Cancel-On-Disconnect") == "1":
                     if _disconnected(self.connection):  # cancelled during a cold start
                         raise ConnectionAbortedError("client disconnected")
                     finished = Event()
-                    thread = Thread(target=_watch_client, args=(self.connection, flight, finished),
+                    thread = Thread(target=_watch_client, args=(self.connection, flight, finished, task),
                                     daemon=True, name="agent-model-client")
                     thread.start()
                     watcher = thread
+                if task and not task.active():
+                    return self._error(403, "forbidden", "Canvas request no longer available")
                 upstream.request("POST", path, body=body, headers=headers)
                 response = upstream.getresponse()
                 # llama-server answers an empty 200 to a client that went away: after a cut, that is not an answer.
@@ -312,6 +360,7 @@ def _handler(gateway):
                 if flight.cut or response.length:
                     raise ConnectionAbortedError("cut")
                 self.wfile.write(b"0\r\n\r\n")
+                return response.status == 200
             except (OSError, HTTPException):
                 # Cut for the background, or the model went away: end the client's connection with no
                 # normal end of the stream, so the client sees an interrupted response and retries.
@@ -368,7 +417,7 @@ def describe(app):
         if gateway is None:
             if unavailable := _unavailable(runtime):
                 return unavailable
-            gateway = app.state.agent_model = AgentModel(runtime)
+            gateway = app.state.agent_model = AgentModel(runtime, state=app.state)
     return gateway.describe()
 
 
