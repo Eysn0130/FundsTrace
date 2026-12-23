@@ -396,6 +396,37 @@ def test_a_direction_left_open_is_not_read_from_a_balance_beside_a_doubtful_prin
     assert ledger.proofs["copy"].verdict == ledger.proofs[5].verdict == "several" and ledger.proofs[5].move is None
 
 
+@pytest.mark.parametrize("quiet", [5000, 90000, 200000])
+def test_a_direction_left_open_long_after_a_doubtful_print_is_not_read_from_it(quiet):
+    rows = [at(0, +20, 130, 1), at(40, +20, 150, 2), at(7100, +20, 170, 4), at(7200, -20, 150, 5), at(9100, +20, 170, "copy"),
+            at(9100 + quiet, (10, -10), 160, 6), at(9200 + quiet, +5, 165, 7)]
+    ledger = rebuild(rows)
+    assert ledger.proofs[6].move is None and ledger.proofs["copy"].verdict == "several"
+    assert ledger.since(5, DAY + (9100 + quiet) * SECOND).state == "undecided"
+
+
+def test_a_direction_read_from_a_doubtful_row_behind_it_is_open():
+    """Only the balance before it is written: what follows decides, and what follows may be a print of a later row."""
+    rows = [at(0, +10, 20, 0), Row(1, DAY + 100 * SECOND, DAY + 100 * SECOND, (10, -10), None, 20), at(200, +10, 40, "copy"),
+            at(245, +20, 30, 2), at(246, +10, 40, 3), at(300, +5, 45, 4)]
+    assert rebuild(rows).proofs[1].move is None
+    assert rebuild([row for row in rows if row.key != "copy"]).proofs[1].move == -10
+
+
+def test_a_date_reaches_to_the_end_of_its_day_whatever_was_printed_since():
+    rows = [at(0, +20, 30, "p0", until=86399), at(0, -20, 10, "p1", until=86399), at(7060, +20, 30, 0), at(7061, -20, 10, 1),
+            at(97020, +20, 30, 2), at(104061, -20, 10, 3)]
+    ledger = rebuild(rows)
+    assert ledger.proofs[3].verdict == "several" and ledger.since(2, DAY + 97020 * SECOND).state == "undecided"
+
+
+def test_a_print_that_found_no_place_may_still_be_the_one_that_stands():
+    rows = [at(100, +20, -10, 0), at(140, -20, -30, 1), at(180, -10, -40, 2), at(86400, +20, -10, "copy", until=172799),
+            at(90180, +10, -30, 3), at(90220, +20, -10, 4)]
+    ledger = rebuild(rows)
+    assert ledger.proofs["copy"].reason == "unplaced" and ledger.proofs[1].verdict == "several"
+
+
 def test_a_second_export_that_writes_only_minutes_or_dates_is_never_the_only_prior():
     rows = [Row(row.key, row.start + 5 * SECOND, row.end + 5 * SECOND, row.moves, row.balance) for row in chain(-10, +25, -40, +5)]
     for width in (timedelta(seconds=59), WHOLE_DAY):

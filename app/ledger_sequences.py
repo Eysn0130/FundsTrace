@@ -413,6 +413,7 @@ class Ledger:
         self._moments, self._starts, self._ends, self._places = [], [], [], {}
         self._aside, self._unread, self._undated, self._doubtful = [], [], False, []
         self._shared = self._blank = False
+        self._unplaced = []
 
     # ------------------------------------------------------------ questions
 
@@ -599,6 +600,7 @@ def _join(ledger, classes):
             if moment.state != "joined" and max(item.start for item in moment.classes) > min(item.end for item in moment.classes):
                 parts, aside = _split(moment)
                 ledger._aside.extend((item.start, item.end) for item in aside)
+                ledger._unplaced += aside
                 ledger.proofs.update((key, Proof(SEVERAL, "unplaced")) for item in aside for key in item.keys)
                 # Wherever such a row stands it may take the place of a join.
                 for near in (*moments[-1:], *parts, *waiting[-1:]):
@@ -660,8 +662,9 @@ def _shift(ledger):
                     mark(near)
     for number in range(1, len(moments)):
         left, right = moments[number - 1], moments[number]
-        if right.linked and left.state == right.state == "joined" and not (left.spare or right.spare):
-            continue            # a print left out may as well be a row, and a gap then lies here
+        if right.linked and left.state == right.state == "joined" and not (
+                left.spare or right.spare or left.copied or right.copied):
+            continue            # a print left out may as well be a row, and one that joins be none: a gap may lie here
         for near, other, end in ((number - 1, right, 0), (number, left, 1)):
             moment = moments[near]
             if moment.state != "joined" or len(moment.classes) == 1:
@@ -700,17 +703,29 @@ def _suspect(ledger):
             over += _broken(moment.start, ("begin", number), moment, 0)
         for item in moment.classes:
             taken = {step[0] for step in moment.chosen if moment.classes[step[3]] is item} or {step[0] for step in item.steps}
-            bends += [(item.start, one, step[0]) for one in taken for step in item.steps if step[0] != one]
+            # Read the other way round, it joins what ends elsewhere or, where only the balance before it is
+            # written, what begins elsewhere. The first is as old as the moment before.
+            bends += [(before.end if before else item.start, one, step[0]) for one in taken for step in item.steps if step[0] != one]
+            bends += [(item.start, one[1], other[1]) for one in item.steps for other in item.steps if one[1] != other[1]]
             for step in item.steps:
                 if step[2]:
                     seen[step].append((item, number))
     if moments:
         over += _broken(moments[-1].end, ("end", len(moments)), moments[-1], 1)
+    for item in ledger._unplaced:           # it has no place, and may still be the print that stands
+        for step in item.steps:
+            if step in seen:
+                seen[step].append((item, None))
+                seen[step].sort(key=lambda print_: print_[0].start)
     for step, printed in seen.items():
-        since = [None, *(later.start - early.end for (early, _), (later, _) in zip(printed, printed[1:])), None]
+        since, latest = [None], printed[0][0].end       # a wide time may end after later prints have begun
+        for item, _ in printed[1:]:
+            since.append(item.start - latest)
+            latest = max(latest, item.end)
+        since.append(None)
         for place, (item, number) in enumerate(printed):
             apart = min((time for time in since[place:place + 2] if time is not None), default=None)
-            if len(item.keys) > 1 or apart is not None and apart <= REPRINT_REACH:
+            if number is not None and (len(item.keys) > 1 or apart is not None and apart <= REPRINT_REACH):
                 long.append((item.start, *step[:2], number))
                 wide.append((moments[number], long[-1]))
                 if len(item.keys) > 1 or apart <= ECHO_REACH:
@@ -785,7 +800,8 @@ def _bend(ledger):
                 near = number + way
                 while 0 <= near < len(moments):
                     several = len(moments[near].classes) > 1 or len(moments[near].classes[0].keys) > 1
-                    if all(len(item.steps) == 1 for item in moments[near].classes) or way < 0 and not several:
+                    ends = {step[1] for step in moments[near].classes[0].steps}
+                    if all(len(item.steps) == 1 for item in moments[near].classes) or way < 0 and not several and len(ends) == 1:
                         break
                     if not moments[near].settled and moments[near].state == "joined":
                         break
