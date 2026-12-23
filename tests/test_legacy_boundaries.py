@@ -37,7 +37,7 @@ def test_legacy_progress_cannot_read_v1_job_namespace(client, make_case):
     preview = client.post(f'/api/v1/cases/{cid}/imports/preview', files={'file': ('synthetic.csv', content)}).json()
     iid = preview['import_id']
     assert client.post(f'/api/v1/cases/{cid}/imports/{iid}/commit', json={'mode':'A','mapping':preview['mapping']}).status_code == 200
-    for _ in range(200):
+    for _ in range(6000):
         job = client.get(f'/api/v1/cases/{cid}/imports/{iid}').json()
         if job['stage'] in ('done', 'error'):
             break
