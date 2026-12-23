@@ -87,13 +87,13 @@ def test_what_ends_the_ledger_behind_the_pair(client, make_case, tail, paired):
     assert found == ({3, 4} if paired else set())
 
 
-def _signed(client, make_case, rows, start="105.00"):
+def _signed(client, make_case, rows, start="105.00", clocks=("00", "01")):
     """Two rows (flag, amount, balance) under one number after two plain payments; what they came to."""
     case_id = make_case("Minus evidence")
     plain = [["2030-06-01 07:00:00", A, C, "1.00", "出", "109.00", "CNY", "SYN-A", "转账"],
              ["2030-06-01 07:30:00", A, C, "2.00", "出", "107.00", "CNY", "SYN-B", "转账"],
              ["2030-06-01 07:40:00", A, C, "2.00", "出", start, "CNY", "SYN-C", "转账"]]
-    body = [[f"2030-06-01 09:0{n}:00", A, B, amount, flag, balance, "CNY", "SYN-LONG-7", "转账"]
+    body = [[f"2030-06-01 09:{clocks[n]}:00", A, B, amount, flag, balance, "CNY", "SYN-LONG-7", "转账"]
             for n, (flag, amount, balance) in enumerate(rows)]
     view, _ = _import(client, case_id, "book.csv", _csv(HEADERS, [*plain, *body]))
     paired = {row for row, record in _records(client, case_id, view).items() if record["reason_code"] == "reversal_pair"}
@@ -110,6 +110,19 @@ def _signed(client, make_case, rows, start="105.00"):
 def test_a_minus_pairs_only_the_row_it_takes_back(client, make_case, rows, paired, flows):
     found, booked = _signed(client, make_case, rows)
     assert found == ({5, 6} if paired else set()) and booked == flows
+
+
+@pytest.mark.parametrize("rows,clocks,paired", [
+    ([("出", "-20.00", "125.00"), ("出", "20.00", "105.00")], ("00", "01"), False),   # returned, then paid anew
+    ([("出", "-20.00", "125.00"), ("出", "20.00", "105.00")], ("00", "00"), False),   # the balances say the same
+    ([("出", "20.00", "85.00"), ("出", "-20.00", "105.00")], ("00", "00"), True),
+    ([("出", "-20.00", "105.00"), ("出", "20.00", "85.00")], ("00", "00"), True),     # written the other way up
+    ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "00"), False),               # nothing says which came first
+    ([("出", "20.00", ""), ("出", "-20.00", "")], ("00", "01"), True),
+])
+def test_a_minus_takes_back_only_what_was_paid_before_it(client, make_case, rows, clocks, paired):
+    found, _ = _signed(client, make_case, rows, clocks=clocks)
+    assert found == ({5, 6} if paired else set())
 
 
 def test_a_debt_whose_purchase_comes_straight_back(client, make_case):

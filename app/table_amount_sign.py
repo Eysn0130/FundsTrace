@@ -796,7 +796,7 @@ class _Ledger:
         if not _partners(first, second, self.majorities, self.direction):
             return False
         if self.taken_back(first) or self.taken_back(second):
-            return not self.denied(first) and not self.denied(second)
+            return self.follows(first, second) and not self.denied(first) and not self.denied(second)
         return self.returned(first, second)
 
     def change(self, fact):
@@ -806,6 +806,19 @@ class _Ledger:
     def balance(self, fact):
         balance = fact.get("balance") if fact.get("chain_balance", True) else None
         return None if balance is None else Decimal(balance)
+
+    def follows(self, first, second):
+        """Whether the row whose minus takes money back comes after the other: money taken back first and then
+        paid is a new payment (2026-12-23). In one second or on one date the balance before both must say so."""
+        rows = [(self.place.get((fact["path"], fact["row"])), fact) for fact in (first, second)]
+        if any(at is None for at, _ in rows):
+            return False
+        (at, earlier), (then, later) = sorted(rows, key=lambda row: row[0])
+        if at != then:
+            return self.taken_back(later)
+        before = {self.balance(fact) for fact in self.ticks[at - 1]} - {None} if at else set()
+        return any(self.taken_back(back) and self.balance(back) in before and self.balance(other) not in before
+                   for back, other in ((earlier, later), (later, earlier)))
 
     def denied(self, fact):
         """Whether the balances before a row say it moved the other way."""
