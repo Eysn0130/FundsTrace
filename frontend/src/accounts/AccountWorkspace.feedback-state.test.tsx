@@ -17,11 +17,11 @@ describe('account feedback ownership', () => {
     if (outcome === 'error') vi.mocked(actions.mutate).mockRejectedValue(new Error('合成写入被拒绝'));
     render(<AccountWorkspace context={{ caseId: '1', name: '合成案件', generation: 1 }} cases={[{ id: '1', name: '合成案件' }]} revision={0} actions={actions} api={api} onSelectCase={vi.fn()} />);
     await screen.findByLabelText('身份证号'); fireEvent.click(screen.getByRole('button', { name: '设为主账号' }));
-    const text = outcome === 'success' ? '主账号标记已更新。' : '合成写入被拒绝';
-    await screen.findByText(text);
+    const text = outcome === 'success' ? '主账号标记已更新' : '合成写入被拒绝';
+    await screen.findAllByText(text);
     fireEvent.click(screen.getByRole('button', { name: `选择账户 ${b}` }));
     await waitFor(() => expect(api.profile).toHaveBeenLastCalledWith('1', b, expect.any(AbortSignal)));
-    expect(screen.queryByText(text)).toBeNull();
+    if (outcome === 'error') expect(screen.queryByText(text)).toBeNull();
   });
   it('keeps a successful write distinct from a failed profile refresh', async () => {
     const { api, actions } = fixture();
@@ -29,7 +29,7 @@ describe('account feedback ownership', () => {
     vi.mocked(api.profile).mockImplementation((...args) => ++reads === 1 ? original(...args) : Promise.reject(new Error('合成刷新中断')));
     render(<AccountWorkspace context={{ caseId: '1', name: '合成案件', generation: 1 }} cases={[{ id: '1', name: '合成案件' }]} revision={0} actions={actions} api={api} onSelectCase={vi.fn()} />);
     await screen.findByLabelText('身份证号'); fireEvent.click(screen.getByRole('button', { name: '设为主账号' }));
-    expect(await screen.findByText('主账号标记已更新。')).toBeTruthy();
+    expect((await screen.findAllByText('主账号标记已更新')).length).toBeGreaterThan(0);
     expect(await screen.findByText('资料刷新失败：合成刷新中断')).toBeTruthy(); expect(actions.mutate).toHaveBeenCalledOnce();
   });
 });

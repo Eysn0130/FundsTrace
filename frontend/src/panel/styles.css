@@ -464,10 +464,14 @@
   line-height: 1.4
 }
 
-:where(.funds-trace) .flow-table td:nth-child(2),:where(.funds-trace) .flow-table td:nth-child(4) {
-  min-width: 140px;
+:where(.funds-trace) .transactions:not([data-columns="all"]) .flow-table .extra-column {
+  display: none
+}
+
+:where(.funds-trace) .flow-table .party-cell {
   max-width: 220px;
-  overflow-wrap: anywhere
+  overflow: hidden;
+  text-overflow: ellipsis
 }
 
 :where(.funds-trace) .time-cell {
@@ -1315,11 +1319,11 @@ to {
 }
 
 :where(.funds-trace) .case-facts {
-  grid-template-columns: repeat(3,1fr);
+  grid-template-columns: repeat(2,1fr);
   row-gap: 18px
 }
 
-:where(.funds-trace) .case-facts>div:nth-child(3) {
+:where(.funds-trace) .case-facts>div:nth-child(2) {
   border: 0
 }
 

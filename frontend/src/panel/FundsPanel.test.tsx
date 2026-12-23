@@ -41,6 +41,33 @@ function renderedClick(button: HTMLButtonElement) {
 }
 
 describe('FundsPanel host isolation', () => {
+  it('lists the period, pending groups and per-currency counts only when the service gives them, and never turns an unknown amount into zero', async () => {
+    const dense = { ...stats('1'), flows: 3, tmin: '2026-01-01 10:00:00', tmax: '2026-01-28 10:55:00', undecided_group_count: 0,
+      amount_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], currency_counts: [{ currency: 'CNY', count: 2 }, { currency: 'USD', count: 1 }] };
+    const bound = session('1', 'dense', 0, { stats: async () => dense as CaseStats });
+    const view = render(<FundsPanel host={host(bound.value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    const facts = view.container.querySelector('.case-facts')!;
+    expect(within(facts as HTMLElement).getByText('待认定组数').nextElementSibling?.textContent).toBe('0');
+    expect(within(facts as HTMLElement).getByText('交易时间范围').nextElementSibling?.textContent).toBe('2026-01-01 10:00:00 – 2026-01-28 10:55:00');
+    const money = [...facts.querySelectorAll('.currency-total')].map(node => node.textContent!.replace(/\s+/g, ' '));
+    expect(money).toEqual(['9,999,999,999,999,999.99 CNY2 笔', '金额待定 USD1 笔']);
+    view.unmount();
+    const plain = session('1', 'plain', 0);
+    const old = render(<FundsPanel host={host(plain.value)} />);
+    await screen.findByRole('button', { name: '核对流水 HOST-1' });
+    expect(old.container.querySelector('.case-facts')!.textContent).not.toMatch(/待认定组数|交易时间范围|\d 笔\s*$/);
+    expect(old.container.querySelector('.currency-total')!.textContent!.replace(/\s+/g, ' ')).toBe('9,999,999,999,999,999.99 CNY');
+  });
+
+  it('opens the verification dialog from a row click', async () => {
+    const bound = session('1', 'row-click', 0);
+    render(<FundsPanel host={host(bound.value)} />);
+    const row = (await screen.findByRole('button', { name: '核对流水 HOST-1' })).closest('tr')!;
+    fireEvent.click(row.querySelector('td')!);
+    expect(await screen.findByRole('dialog', { name: '流水核对' })).toBeTruthy();
+  });
+
   it('shows unknown direction with the supplied own account and no transfer arrow', async () => {
     const item: Flow = { ...flow('1'), payer_account: '', payer_name: '', payee_account: '', payee_name: '',
       raw_self_account: 'SYN-OWN', amount: '12.34', source_ledger: {
@@ -483,7 +510,7 @@ describe('selected transaction summaries in existing panel', () => {
     expect(screen.queryByRole('button', {name:/本金|来源份额/})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'核对流水 HOST-1'}));
     expect(await screen.findByRole('dialog',{name:'流水核对'})).toBeTruthy();
-    expect(screen.getByText('73.25')).toBeTruthy();
+    expect(within(screen.getByRole('dialog',{name:'流水核对'})).getByText('73.25')).toBeTruthy();
     await waitFor(() => expect(sources).toHaveBeenCalledWith('9007199254740993',1,expect.any(AbortSignal)));
     expect(statistics).toHaveBeenCalledTimes(1); expect(flows).toHaveBeenCalledTimes(1);
   });
