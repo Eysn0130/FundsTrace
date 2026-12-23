@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from fastapi import FastAPI, HTTPException
@@ -643,6 +644,79 @@ def test_panel_question_through_worker(kb, monkeypatch, mode):
         assert result["text"] == "SYN answer" and result["references"][0]["ordinal"] == 0
     journal = kb.service.journal.read_text("utf8")
     assert all(text not in journal for text in ("SYN question", "SYN answer", "SYN.txt", str(folder), doc["sha256"]))
+
+
+@pytest.mark.parametrize("ending", ["ready", "absent", "failed", "cancelled", "reopened"])
+def test_a_question_waits_for_the_first_harness_check_without_blocking_the_page(kb, monkeypatch, ending):
+    _, bound = opened(kb)
+    release, checks, begun = threading.Event(), [], []
+
+    def harness():
+        checks.append(1)
+        assert release.wait(8)
+        if ending == "failed":
+            raise RuntimeError("SYN private path")
+        return None if ending == "absent" else {"node": "syn"}
+
+    kb.service.harness = harness
+    monkeypatch.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+    begin = kb.service.begin
+    monkeypatch.setattr(kb.service, "begin", lambda *a, **k: begun.append(k) if k.get("harness") else begin(*a, **k))
+    ticket = home_ticket(kb, "d" * 36)
+
+    def home(op, **more):
+        return kb.service.home({**ticket, "op": op, **more})
+
+    try:
+        asked = time.monotonic()
+        assert home("start", model="9b", question="SYN question", skipped=0) == {"busy": True}
+        # The page's own probe (8 seconds) and the Agent's request (12 seconds) are answered meanwhile.
+        page = {"case": "7", "session": bound["session"], "seq": 0}
+        assert kb.post(P + "/status", json=page).status_code == 200
+        assert home("status") == {"busy": True}
+        assert time.monotonic() - asked < 5 and not begun
+        if ending == "cancelled":
+            assert home("cancel") == {"busy": False}
+        elif ending == "reopened":
+            kb.service.invalidate()
+    finally:
+        release.set()
+    kb.service.harness_check["thread"].join(20)
+    if ending == "ready":
+        assert home("status") == {"busy": True}
+        assert begun[0]["harness"] == {"node": "syn"} and begun[0]["question"] == "SYN question"
+    elif ending == "absent":
+        assert home("status") == {"text": "查证环境正在准备，请稍后再试。"}
+    elif ending == "failed":
+        with pytest.raises(RuntimeError):
+            home("status")
+    elif ending == "cancelled":
+        assert home("status") == {"text": service_module.STALE_QUESTION}
+    if ending != "ready":
+        assert not begun
+    assert not kb.service.waiting and checks == [1]
+    if ending == "cancelled":
+        # A later question checks again instead of taking what a withdrawn one left behind.
+        ticket = home_ticket(kb, "e" * 36)
+        assert home("start", model="9b", question="SYN question", skipped=0) == {"busy": True}
+        assert checks == [1, 1] and len(begun) == 1
+
+
+def test_a_waiting_question_is_dropped_when_it_is_refused(kb, monkeypatch):
+    opened(kb)
+    release = threading.Event()
+    kb.service.harness = lambda: release.wait(8) and None
+    monkeypatch.setattr(library, "snapshot", lambda *_: {"documents": [{"id": "d"}]})
+    ticket = home_ticket(kb, "f" * 36)
+    try:
+        assert kb.service.home({**ticket, "op": "start", "model": "9b", "question": "SYN question",
+                                "skipped": 0}) == {"busy": True}
+        kb.service.task = {"busy": True, "event": None}
+        assert "正在处理" in kb.service.home({**ticket, "op": "status"})["text"]
+        assert not kb.service.waiting
+    finally:
+        release.set()
+        kb.service.task = {"busy": False, "event": None}
 
 
 def test_panel_refuses_an_unreadable_snapshot_on_the_second_check(kb, monkeypatch):

@@ -21,10 +21,10 @@ EXPANDED_COLUMN_VERSION = "import-column-use-v4"
 PROGRESS_COLUMN_VERSION = "import-column-use-v5"
 IDENTITY_COLUMN_VERSION = "import-column-use-v6"
 QUALIFIED_COLUMN_VERSION = "import-column-use-v7"
-COLUMN_VERSION = "import-column-use-v12"
+COLUMN_VERSION = "import-column-use-v13"
 TIED = "reserved_tie"
 # Same column packet, different question when some regional choices are ruled out.
-SCOPED_QUESTION_VERSION = "import-column-roles-v10"
+SCOPED_QUESTION_VERSION = "import-column-roles-v11"
 # Historical question digests remain checkable without granting a current measurement.
 _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               EXPANDED_COLUMN_VERSION: "import-column-roles-v2",
@@ -34,7 +34,8 @@ _OLD_ROLES = {PREVIOUS_COLUMN_VERSION: "import-column-roles-v1",
               "import-column-use-v8": "import-column-roles-v6",
               "import-column-use-v9": "import-column-roles-v7",
               "import-column-use-v10": "import-column-roles-v8",
-              "import-column-use-v11": "import-column-roles-v9"}
+              "import-column-use-v11": "import-column-roles-v9",
+              "import-column-use-v12": "import-column-roles-v10"}
 PRIOR_COLUMN_VERSIONS = frozenset(_OLD_ROLES)
 NEW_COLUMN = "NEW"
 # Set on one half of the bank bill templates and scored once on the other half
@@ -67,7 +68,7 @@ COLUMN_TARGETS = {
     **_TARGETS,
     "trade_time": "本笔交易的日期或完整交易时间",
     "time_part": "与交易日期分列的本笔交易时分秒",
-    "amount": "原币交易发生金额，不含余额、费用和折算额",
+    "amount": "本笔交易记入本方账户的发生金额，另列交易金额时以入账金额为准，不含余额和费用",
     "income_amt": "分列记账的本方收入金额",
     "expense_amt": "分列记账的本方支出金额",
     "currency": "本笔交易金额的币种",
@@ -76,6 +77,9 @@ COLUMN_TARGETS = {
     "summary": "本笔交易的摘要、用途或附言",
     "channel": "本笔交易的渠道或办理方式",
 }
+
+# Earlier questions keep the wording they asked, so their digests still rebuild.
+_EARLIER_AMOUNT = "原币交易发生金额，不含余额、费用和折算额"
 
 
 class Column(NamedTuple):
@@ -135,6 +139,8 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
     The row numbers are physical positions supplied by the original reader.
     """
     targets = _TARGETS if version == FIVE_FIELD_VERSION else COLUMN_TARGETS
+    if version in _OLD_ROLES:
+        targets = {**targets, "amount": _EARLIER_AMOUNT}
     by_column = {item.column: item for item in columns}
     if (len(by_column) != len(columns) or column not in by_column or type(column) is not int
             or any(type(n) is not int or n <= 0 for n in by_column)
@@ -169,7 +175,7 @@ def column_material(column, columns, fields, *, header_row, sample_rows, version
             role = "记忆待确认"
         line = column_line(item, role, header_row, sample_rows)
         if progress and item.decided in COLUMN_TARGETS:
-            line += " 规则定位=" + COLUMN_TARGETS[item.decided]
+            line += " 规则定位=" + targets[item.decided]
         if len(line) + 1 > remaining:
             if number == column:
                 return OVER_BUDGET

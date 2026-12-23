@@ -80,10 +80,13 @@ def stamp(parsed):
 
 
 def key(session, profile, overrides):
+    # Frozen column uses, units and day orders change what the same original reads as.
+    request = json.loads(session.get("request_json") or "{}")
     return tuple(session.get(field) for field in (
         "import_id", "case_id", "surface", "filename", "suffix", "sha256", "size_bytes",
         "mode", "mapping_json", "columns_json")) + (profile, overrides,
-            json.loads(session.get("request_json") or "{}").get("reference_policy"))
+            request.get("reference_policy"),
+            json.dumps(request.get("_column_decision_v1"), sort_keys=True))
 
 
 def discard(import_id=None):

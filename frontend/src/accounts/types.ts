@@ -5,7 +5,10 @@ export type AccountRow = Readonly<{
   bank?: string; kind?: string; status?: string;
   name: string; id_no: string | null; identity_updated_at: string | null; photo_at: string | null;
   is_main: boolean; main_source: 'auto' | 'manual' | null; main_marked_at: string | null; has_flows: boolean;
-}>;
+  /** Per-account totals in the list; an older service leaves them out. */
+  banks?: string[];
+}> & AccountRowTotals;
+export type AccountRowTotals = Readonly<{ cnt?: number | null; in_cnt?: number | null; out_cnt?: number | null; in_totals?: CurrencyTotal[]; out_totals?: CurrencyTotal[]; tmin?: string | null; tmax?: string | null }>;
 export type CurrencyTotal = Readonly<{ currency: string; amount: string | null }>;
 export type AccountPage = Readonly<{ case_id: string; source: AccountSource; total: number; page: number; page_size: number; items: AccountRow[] }>;
 export type AccountProfile = AccountRow & Readonly<{
@@ -34,6 +37,8 @@ export type AccountWorkspaceActions = Readonly<{
 }>;
 export type AccountRegistryApi = Readonly<{
   list(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean }, signal: AbortSignal): Promise<AccountPage>;
+  /** The same page with each account's counts, totals, period and banks. Absent on a host that does not offer it. */
+  activity?(caseId: string, query: { source: AccountSource; q: string; page: number; pageSize: number; accountExact?: boolean }, signal: AbortSignal): Promise<AccountPage>;
   suggestions?(caseId: string, query: { source: AccountSource; q: string; offset: number; limit: number }, signal: AbortSignal): Promise<AccountSuggestions>;
   profile(caseId: string, account: string, signal: AbortSignal): Promise<AccountProfile>;
   photoUrl(caseId: string, account: string, updatedAt: string, original?: boolean): string;

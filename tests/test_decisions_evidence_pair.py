@@ -130,7 +130,8 @@ def test_a_long_group_is_cut_whole_records_and_marked():
     ("same_time", {"record": 4}, "record 须是 1 到 3 之间的记录号（见组内清单的 #号）。"),
     ("compare_numbers", {"record": 1, "other": True}, "other 须是 1 到 3 之间的记录号（见组内清单的 #号）。"),
     ("group_list", {"record": 1}, "group_list 的参数须正好是：（不带参数）。"),
-    ("unknown", {}, "没有这个工具，可用：group_list、same_time、compare_numbers、interval_closure。"),
+    ("unknown", {}, "没有这个工具，可用：group_list、same_time、compare_numbers、interval_closure、"
+                     "compare_cells、counterpart_cells、same_amount_rivals。"),
 ])
 def test_a_wrong_argument_gets_one_actionable_line(name, target, message):
     with pytest.raises(evidence_pair.ArgumentError) as raised:
