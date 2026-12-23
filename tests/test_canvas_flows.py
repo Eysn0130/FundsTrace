@@ -486,14 +486,29 @@ def test_a_loan_is_never_told_as_unpaid_for_the_word_it_came_back_under(ask):
     assert "同一时间内按同样条件没有查到流水" in ask()(payee="合成丁", summary="借款", when="2026年1月")
 
 
-@pytest.mark.parametrize("question, hinted", [("他一共借出去多少钱，还有谁？", True), ("他还借出去多少钱？", True), ("他借出去的钱还了没有？", False)])
-def test_the_word_for_a_loan_is_asked_for_only_where_no_repayment_is(ask, question, hinted):
+@pytest.mark.parametrize("question", ["他一共借出去多少钱，还有谁？", "他还借出去多少钱？", "他还借钱给别人吗？"])
+def test_the_word_for_a_loan_is_asked_for(ask, question):
     asked = ask()
     asked.facts.question = question
-    assert ("summary 填成“借款”" in asked(money="本方付出，别人收了本方的钱")) is hinted
+    assert "summary 填成“借款”" in asked(money="本方付出，别人收了本方的钱")
 
 
-@pytest.mark.parametrize("words", ["本案全部本方账户", "本案本方账户", "所有本方账户", "本方的账户"])
+@pytest.mark.parametrize("money", list(canvas_flows.MONEY))
+@pytest.mark.parametrize("question", [
+    "他借出去的钱还了没有？", "他借出去的钱，别人有没有还？", "他借出去的钱有没有还的？", "他借出去的钱还上没有？", "他借出去的钱还完了吗？",
+    "他借出去的钱还回来多少？", "这几笔借款还了没有？", "他的借款都还清了吗？"])
+def test_a_question_of_repayment_is_never_held_to_the_loan(ask, question, money):
+    asked = ask()
+    asked.facts.question = question
+    assert "核对条件" not in asked(money=money)
+
+
+def test_part_of_the_own_name_is_the_own_side(ask):
+    assert "反过来看" not in ask()(party="甲", summary="借款")
+    assert "但也在同一时间内" in ask()(by=canvas_flows.RETURNED, summary="借款", when="2026年1月")
+
+
+@pytest.mark.parametrize("words", ["本案全部本方账户", "本案本方账户", "所有本方账户", "本方的账户", "全部账户", "全案本方账户", "本方名下账户", "本方所有银行账户"])
 def test_the_own_side_put_at_length_is_no_name(ask, words):
     assert ask()(party=words, by="对方") == ask()(party="本方", by="对方")
     assert "没有查到" not in ask()(payer=words)
