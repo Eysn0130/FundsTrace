@@ -175,6 +175,10 @@ def _arguments(target):
     if re.fullmatch(r"(?:支出|付出|转出|付款|出账|收入|收款|转入|进账|入账|流入|流出|往来|来往)", given.get("summary", "")):
         raise Refused("summary 只填用户点名的摘要原字。支出、收入用 money 选。")
     given["limit"] = min(max(given.get("limit", 10), 1), LIST_ROWS)
+    for name in ("payer", "payee", "party"):
+        # 本案全部本方账户 is the case's own side put at length, and no name to look for.
+        if re.fullmatch(r"(?:本案|全部|所有|的)*本方(?:的|全部|所有)*(?:账户|账号|户主)?", given.get(name, "")):
+            given[name] = OWN
     if given.get("payer") in OWN_WORDS and given.get("payee") in OWN_WORDS:
         raise Refused("付款方和收款方不能都填本方。只填问到的那一边。")
     return given
@@ -397,6 +401,11 @@ class Flows:
             if len(sides) == 1 and "party" not in given:
                 given["party"] = given.pop(*sides)
         where, params, said = _where(given)
+        word = given.get("summary") if given.get("by") == RETURNED else None
+        if word:
+            # One of a pair has the word, the other has its own: 借款 comes back as 还款.
+            given = {k: v for k, v in given.items() if k != "summary"}
+            where, params, _ = _where(given)
         if given.get("by") == RETURNED and {"payer", "payee"} <= given.keys():
             # Both named: what went out has them one way round, what came back the other.
             back, more, _ = _where({**given, "payer": given["payee"], "payee": given["payer"]})
@@ -424,7 +433,7 @@ class Flows:
             facts.trades.add(given["trade_no"].upper())
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
         if given.get("by") == RETURNED:
-            return "\n\n".join([title, self._returned(db, where, params), *notes]), []
+            return "\n\n".join([title, self._returned(db, where, params, word), *notes]), []
         parts = [title, self._totals(db, given.get("by", "不分组"), where, params, notes)]
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
         named = [given[name] for name in ("payer", "payee", "party") if name in given]
@@ -445,10 +454,12 @@ class Flows:
             sql, values, _ = _where(turned)
             if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
                 parts.append("反过来看，" + "；".join(leaders) + "。")
+        back = self._back(db, given)
         if given.get("party", OWN) not in OWN_WORDS and not {"payer", "payee"} & given.keys():
             ways = {row[0] for row in db.execute(_BASE + f"select distinct way from base where {where}", params).fetchall()}
             if len(ways) == 1 and None not in ways and not given["party"] in facts.own:
-                parts.append(f"按同样条件，没有查到{_text(given['party'])}" + ("付给本方" if ways == {"出"} else "收本方") + "的流水。")
+                one_way = {k: v for k, v in given.items() if k not in ("party", "by")}
+                back = self._back(db, {**one_way, "payee" if ways == {"出"} else "payer": given["party"]})
         places = []
         order = ORDERS[given.get("order", "不列明细")]
         if order is None and found <= FEW and given.get("by", "不分组") == "不分组":
@@ -458,13 +469,13 @@ class Flows:
         if order:
             listed, places = self._listed(db, order, given["limit"], where, params, given.get("original"))
             parts.append(listed)
-        if back := self._back(db, given):
+        if back:
             parts.append(back)
         return "\n\n".join(parts + notes), places
 
     def _back(self, db, given, told=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
-        named = [name for name in ("payer", "payee") if given.get(name, OWN) not in OWN_WORDS]
+        named = [name for name in ("payer", "payee") if given.get(name, OWN) not in OWN_WORDS and given[name] not in self.facts.own]
         if given.get("by", "不分组") != "不分组" or len(named) != 1 or "trade_no" in given:
             return ""
         swapped = {"payer": "payee", "payee": "payer"}
@@ -479,7 +490,7 @@ class Flows:
         back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
                 for t, sides, left in back if t.way]
         if not back:
-            return lead + "按同样条件没有查到流水。" if told else ""
+            return lead + ("同一时间内" if {"when", "clock_from", "clock_to"} & given.keys() else "") + "按同样条件没有查到流水。" if told else ""
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
         return lead + "；".join(back) + "。" + (
             "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
@@ -537,10 +548,12 @@ class Flows:
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
             # 借出去 is asked of what the books call 借款.
             meant = [word for word in words if len(word) > 1 and word in asked] or [
-                word for word in words if "借" in word and "借" in asked and "还" not in word + asked]
+                word for word in words if "借" in word and "借" in asked and "还" not in word
+                and not re.search(r"还[了过给钱款清]|[没归偿未]还|还没", asked)]
             if len(meant) == 1 and "summary" not in facts.objected:
                 facts.objected.add("summary")
-                doubts.append(f"用户问的可能只是摘要写作“{database._cell(meant[0], 20)}”的流水，这次没有填 summary")
+                word = database._cell(meant[0], 20)
+                doubts.append(f"用户问的像是摘要写作“{word}”的流水，是就把 summary 填成“{word}”，其他流水不要列进来")
         if doubts:
             # All at once: told one after another, the model takes the second for a reason to undo the first.
             raise Refused("核对条件：" + "；".join(doubts) + "。填错或漏填的，几处一起改好再查，没填错的保持不变。都没填错就照原条件再查一次。")
@@ -692,23 +705,24 @@ class Flows:
         named = next(name for name, sql in ORDERS.items() if sql == order)
         return table + (f"\n\n以上按{'各币种' if by_amount else ''}{named}列出 {len(rows)} 笔，另有 {left} 笔未列。" if left else ""), places
 
-    def _returned(self, db, where, params):
+    def _returned(self, db, where, params, word=None):
         rows = db.execute(_BASE + f""", chosen as (select * from base where {where})
             select a.flow_no,a."time",a.payer_label,a.payee_label,a.currency,a.amount,
                 b.flow_no,b."time",b.payer_label,b.payee_label,
                 a.fact_key is null or b.fact_key is null or a.pending and b.pending doubtful, count(*) over ()
             from chosen a join chosen b on a.own_account=b.own_account and a.currency=b.currency and a.amount=b.amount
                 and a.way='出' and b.way='入' and (a.fact_key is distinct from b.fact_key or a.fact_key is null)
+                and (contains(coalesce(a.summary,''),?) or contains(coalesce(b.summary,''),?))
             order by (a.peer_label=b.peer_label) desc, a.amount desc, a."time", b."time", a.flow_no, b.flow_no limit ?""",
-                          [*params, LIST_ROWS]).fetchall()
+                          [*params, word or "", word or "", LIST_ROWS]).fetchall()
         if not rows:
             self.facts.empties += 1
-            return "没有同一本方账户一出一入、币种和金额都相同的两笔。"
+            return "没有同一本方账户一出一入、币种和金额都相同的两笔。" + (f"（其中一笔摘要含“{_text(word)}”，另一笔不限摘要）" if word else "")
         lines = []
         for out, out_time, payer, payee, currency, amount, back, back_time, back_payer, back_payee, doubtful, count in rows:
             lines.append([_text(currency), format(amount, ",f"), f"{_text(payer)} 付给 {_text(payee)}", str(out_time or "未写"),
                           f"{_text(back_payer)} 付给 {_text(back_payee)}", str(back_time or "未写"), "待核" if doubtful else ""])
-        return "\n\n".join([f"同一本方账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，要看对方和摘要。",
+        return "\n\n".join([("其中一笔有这个摘要，另一笔不限。" if word else "") + f"同一本方账户付出又收进相同金额的，有 {count} 对。金额相同不等于就是还款，要看对方和摘要。",
                             _table(["币种", "金额", "付出", "付出时间", "收进", "收进时间", "状态"], lines)]
                            + ([f"另有 {count - len(rows)} 对未列。"] if count > len(rows) else []))
 

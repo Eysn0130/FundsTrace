@@ -285,7 +285,7 @@ def test_few_records_are_listed_and_the_other_way_is_named(ask):
     text = ask()(payer="合成戊咨询")
     assert "服务费" in text and "反过来看，合成甲 付给 合成戊咨询 CNY 36,650.25（2 笔）。" in text
     assert "反过来看，按同样条件没有查到流水。" in ask()(payee="合成丙物流")
-    assert "按同样条件，没有查到合成丙物流付给本方的流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
+    assert "反过来看，按同样条件没有查到流水。" in ask()(party="合成丙物流") and "没有查到" not in ask()(party="合成丁")
 
 
 @pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
@@ -479,3 +479,21 @@ def test_a_loan_is_never_told_as_unpaid_for_the_word_it_came_back_under(ask):
     assert "反过来看（不限摘要）" in text and "2026-03-19" in text and "还款" in text
     text = ask()(money=received, payer="合成丁", summary="借款")
     assert "没有查到符合条件的流水" in text and "不限摘要的话，其他条件相同的流水有 2 条" in text
+    for given in ({"party": "合成丁"}, {"party": "丁", "by": canvas_flows.RETURNED}, {"payee": "合成丁", "money": paid, "by": canvas_flows.RETURNED},
+                  {"payer": "合成甲", "payee": "合成丁", "by": canvas_flows.RETURNED}, {"payer": "合成甲", "payee": "合成丁"}):
+        text = ask()(summary="借款", **given)
+        assert "2026-03-19" in text and "没有" not in text, given
+    assert "同一时间内按同样条件没有查到流水" in ask()(payee="合成丁", summary="借款", when="2026年1月")
+
+
+@pytest.mark.parametrize("question, hinted", [("他一共借出去多少钱，还有谁？", True), ("他还借出去多少钱？", True), ("他借出去的钱还了没有？", False)])
+def test_the_word_for_a_loan_is_asked_for_only_where_no_repayment_is(ask, question, hinted):
+    asked = ask()
+    asked.facts.question = question
+    assert ("summary 填成“借款”" in asked(money="本方付出，别人收了本方的钱")) is hinted
+
+
+@pytest.mark.parametrize("words", ["本案全部本方账户", "本案本方账户", "所有本方账户", "本方的账户"])
+def test_the_own_side_put_at_length_is_no_name(ask, words):
+    assert ask()(party=words, by="对方") == ask()(party="本方", by="对方")
+    assert "没有查到" not in ask()(payer=words)
