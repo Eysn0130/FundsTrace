@@ -351,10 +351,14 @@ async function checkWorkspacePages(page, app) {
 async function checkFloatingAgent(page) {
   // The window's minimum size follows the screen; emulate the installed check's 1024px page instead.
   await page.setViewportSize({width: 1024, height: 676});
-  await page.waitForFunction(() => document.getElementById('appShell').hasAttribute('data-agent-overlay')
-    && !document.getElementById('agentPreviewDock').hidden);
   const settled = () => page.waitForFunction(() => !document.getElementById('appShell').hasAttribute('data-agent-sliding')
     && !document.getElementById('editorToolbar').getAnimations({subtree:true}).some(a => a.playState === 'running'));
+  // Narrowed to where it cannot dock, the product folds it behind its edge tab; the user opens it floating.
+  await page.waitForFunction(() => document.getElementById('appShell').hasAttribute('data-agent-overlay')
+    && document.getElementById('agentPreviewDock').hidden);
+  await settled();
+  await page.locator('#agentPreviewReopen').click();
+  await page.waitForFunction(() => !document.getElementById('agentPreviewDock').hidden); await settled();
   const reachable = () => page.evaluate(() => [...document.querySelectorAll('#editorToolbar button')]
     .filter(button => button.offsetWidth).every(button => {
       const r = button.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
@@ -374,5 +378,5 @@ async function checkFloatingAgent(page) {
   await page.locator('#agentPreviewReopen').click();
   await page.waitForFunction(() => !document.getElementById('agentPreviewDock').hidden
     && document.getElementById('appShell').hasAttribute('data-agent-overlay'));
-  console.log('Floating Agent passed: 1024px page, folded with its entry, toolbar reachable in every mode, reopened from its edge tab');
+  console.log('Floating Agent passed: 1024px page, folded by the product and opened floating, folded with its entry, toolbar reachable in every mode, reopened from its edge tab');
 }
