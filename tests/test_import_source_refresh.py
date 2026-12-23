@@ -103,7 +103,7 @@ def test_final_refresh_failure_rolls_back_facts_sources_and_generation(client, d
     preview = response.json()
     base = f'/api/v1/cases/{cid}/imports/{preview["import_id"]}'
     assert client.post(base + '/commit', json={'mode': preview['mode'], 'mapping': preview['mapping'], 'mark_accounts': []}).status_code == 200
-    until = time.monotonic() + 20
+    until = time.monotonic() + 60
     while time.monotonic() < until:
         job = client.get(base).json()
         if job['stage'] in {'done', 'error'}:

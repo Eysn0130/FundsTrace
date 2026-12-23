@@ -224,3 +224,8 @@ html[data-ft-theme="light"] .cases-workspace :is(.modal-heading,.modal-footer,.i
   .cases-workspace .loading-mark { animation: none; }
 }
 .cases-workspace .modal :is(.modal-heading, .modal-footer) { background: var(--modal-surface); color: var(--modal-text); }
+.cases-workspace .filters.ranged { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }
+.cases-workspace .filters.ranged label { min-width: 150px; }
+.cases-workspace .filters.ranged :is(.range-filter input, select) { min-height: var(--workbench-control); }
+.cases-workspace .scope-facts { flex: 1 1 auto; margin-left: var(--space-8); color: var(--muted); }
+.cases-workspace .scope-facts .currency-total { color: var(--text-primary); }

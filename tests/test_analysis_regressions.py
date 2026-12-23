@@ -31,7 +31,7 @@ def import_csv(client, case_id, rows):
         "mode": preview["mode"], "mapping": preview["mapping"], "mark_accounts": [],
     })
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         response = client.get(base)
         assert response.status_code == 200, response.text

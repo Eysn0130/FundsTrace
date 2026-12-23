@@ -1083,3 +1083,22 @@ test('a fast-flow pair without a sender name retains the display account or comp
     assert.equal(cells[5].querySelector('.btn-detail').getAttribute('aria-expanded'),'false');
   }
 });
+
+test('the narrow findings layout never fixes the height of a result cell', () => {
+  // Below 960px a result row's cells are laid out as blocks, where a height cuts the lower
+  // lines (amount, return ratio, period) and squeezes an opened detail instead of growing with it.
+  const css = readFileSync(new URL('../static/analysis.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  let depth = 0, scope = '', start = 0;
+  for (let index = 0; index < css.length; index += 1) {
+    if (css[index] === '{') {
+      const prelude = css.slice(start, index).trim();
+      if (depth === 0 && prelude.startsWith('@')) scope = prelude; else rules.push({ scope: depth ? scope : '', selector: prelude, body: css.slice(index + 1, css.indexOf('}', index)) });
+      depth += 1; start = index + 1;
+    } else if (css[index] === '}') { depth -= 1; if (depth === 0) scope = ''; start = index + 1; }
+  }
+  // The nested detail table keeps real table cells at every width; only the result rows themselves become blocks.
+  const fixed = rules.filter(rule => /\.analysis-table\s*>\s*tbody\s*>\s*tr\s*>\s*td\b/.test(rule.selector) && /(^|;)\s*height:\s*\d/.test(rule.body));
+  assert.ok(fixed.length > 0);
+  for (const rule of fixed) assert.equal(rule.scope, '@container findings (width >= 960px)', rule.selector);
+});

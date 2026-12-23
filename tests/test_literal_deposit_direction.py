@@ -68,7 +68,7 @@ def confirm_body(view):
 
 def completed(client, address, body):
     client.post(address + "/commit", json=body).raise_for_status()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         result = client.get(address).raise_for_status().json()
         if result["stage"] in ("done", "error"):

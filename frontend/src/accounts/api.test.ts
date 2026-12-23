@@ -12,6 +12,8 @@ describe('account registry read adapter', () => {
     const signal = new AbortController().signal;
     await accountRegistryApi.list('9007199254740993', { source: 'identity', q: '合成 & 主体', page: 2, pageSize: 30 }, signal);
     expect(fetch).toHaveBeenLastCalledWith('/api/account-registry?case_id=9007199254740993&source=identity&q=%E5%90%88%E6%88%90+%26+%E4%B8%BB%E4%BD%93&page=2&page_size=30', { signal });
+    await accountRegistryApi.list('9007199254740993', { source: 'identity', q: '', page: 2, pageSize: 30, sort: 'in_amount', order: 'desc', currency: '__none__' }, signal);
+    expect(fetch).toHaveBeenLastCalledWith('/api/account-registry?case_id=9007199254740993&source=identity&q=&page=2&page_size=30&sort=in_amount&order=desc&currency=__none__', { signal });
     const profile = await accountRegistryApi.profile('9007199254740993', '0009007199254740994', signal);
     expect(fetch).toHaveBeenLastCalledWith('/api/account-registry/profile?case_id=9007199254740993&account=0009007199254740994', { signal });
     expect(profile.in_totals[0].amount).toBe('9999999999999999.99');
