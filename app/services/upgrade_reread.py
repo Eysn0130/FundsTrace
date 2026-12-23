@@ -123,13 +123,16 @@ from .cases import ServiceError
 #  26  amount-sign-reading-v4: a negative beside a written flag is read by its
 #      balances and its own ledger's usage, and an own ledger whose flags all
 #      stand against its balances by the balances.
-REREAD_GENERATION = 26
+#  27  amount-sign-reading-v5: two rows with one number and opposite directions
+#      are a reversal only where wording, a minus or the balances say so;
+#      the others count again.
+REREAD_GENERATION = 27
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {26: "d08819699d05c102bf86a8863d07d03a"}
+READINGS_PINNED = {27: "6586cf9cca27be3ecda8f6e9523e4343"}
 
 
 def readings_digest():
