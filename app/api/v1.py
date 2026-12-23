@@ -357,7 +357,8 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
         return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive,
                                                                   preview_id=preview_id), request)
-    return _ask_columns(request, await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    value = await _rules_first(await imports.upload_directory(case_id, files, receive=request.receive, preview_id=preview_id))
+    return _ask_columns(request, value)
 
 
 async def _rules_first(value):

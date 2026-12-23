@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import time
 import logging
 import re
 from decimal import Decimal
@@ -1294,6 +1295,10 @@ def _region_ends(manifest, summary):
 RULE_ROWS = 200_000
 # And how often the upload is read again for them: a few refused tables never hold it for long.
 RULE_ATTEMPTS = 8
+# One repreview takes at most this many staged results (RepreviewRequest.column_decisions).
+RULE_BATCH = 64
+# Nor may many small tables: past this many seconds the regions not yet read are left to the questions.
+RULE_SECONDS = 20
 
 
 def _affordable(preview, regions):
@@ -1358,16 +1363,14 @@ def automatic_after_readings(case_id, before, after):
                 and not after.get("reference_policy_available"))
 
 
-def member_rows(session, member_path, encoding, sheet, last, profile):
-    """{row: {column: text}} of one whole member of the retained original, or None where it cannot be read."""
-    from .. import imports
-
+def member_rows(source, session, member_path, encoding, sheet, last, profile):
+    """{row: {column: text}} of one whole member of the opened original, or None where it cannot be read."""
     try:
-        with imports._source(session, snapshot=True) as source:
-            return {number: {column: text for column, (_kind, text) in cells.items()}
-                    for number, cells in import_originals.iter_region_rows(
-                        source, session["suffix"], {"member_path": member_path, "encoding": encoding},
-                        {"sheet": sheet}, profile, 1, last)}
+        source.seek(0)
+        return {number: {column: text for column, (_kind, text) in cells.items()}
+                for number, cells in import_originals.iter_region_rows(
+                    source, session["suffix"], {"member_path": member_path, "encoding": encoding},
+                    {"sheet": sheet}, profile, 1, last)}
     except (*_READ_ERRORS, ServiceError):
         return None
 
@@ -1389,27 +1392,46 @@ def settle_headers(case_id, import_id, preview):
     revision = (request.get(import_ready_evidence._KEY) or {}).get("revision")
     if session["stage"] != "ready" or not revision or request.get("_table_overrides"):
         return preview
-    profile, receipts, ordinals = imports._table_profile(session), [], list(members)
-    for document in found:
-        path, last = document["member_path"], document.get("source_rows")
-        if type(last) is not int or not 1 < last <= RULE_ROWS:
-            continue
-        encoding, sheet = members[path]["encoding"], document.get("sheet", "")
-        rows = member_rows(session, path, encoding, sheet, last, profile)
-        header = import_readings.header_row(rows, profile) if rows else None
-        if header is None:
-            continue
-        scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
-                 "region_last_row": last, "preview_revision": revision}
-        position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
-        _stage(case_id, import_id, revision, position, {
-            **import_readings.staged(scope, rows[header], import_readings.HEADER, None, None, profile),
-            "encoding": encoding, "sheet": sheet})
-        receipts.append(position)
+    profile, ordinals = imports._table_profile(session), list(members)
+    chosen, cells, started = [], 0, time.monotonic()
+    try:
+        with imports._source(session, snapshot=True) as source:
+            for document in found:
+                path, last = document["member_path"], document.get("source_rows")
+                if type(last) is not int or last < 2:
+                    continue
+                cells += last
+                if cells > RULE_ROWS or time.monotonic() - started > RULE_SECONDS:
+                    break
+                encoding, sheet = members[path]["encoding"], document.get("sheet", "")
+                rows = member_rows(source, session, path, encoding, sheet, last, profile)
+                if rows and (header := import_readings.header_row(rows, profile)) is not None:
+                    chosen.append((path, header, last, encoding, sheet, rows[header]))
+    except (OSError, ServiceError):
+        chosen = []
     before = preview
     try:
-        if receipts:
-            preview = _admit_rules(case_id, import_id, preview, revision, receipts)
+        for start in range(0, min(len(chosen), RULE_BATCH * RULE_ATTEMPTS), RULE_BATCH):
+            receipts = []
+            for path, header, last, encoding, sheet, headings in chosen[start:start + RULE_BATCH]:
+                scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
+                         "region_last_row": last, "preview_revision": revision}
+                position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
+                _stage(case_id, import_id, revision, position, {
+                    **import_readings.staged(scope, headings, import_readings.HEADER, None, None, profile),
+                    "encoding": encoding, "sheet": sheet})
+                receipts.append(position)
+            try:
+                preview = _admit_rules(case_id, import_id, preview, revision, receipts)
+            except ServiceError:
+                if preview is before:
+                    raise
+                # The headings already taken stay; these members stay as they were read.
+                break
+            revision = (json.loads(imports._session(case_id, import_id)["request_json"] or "{}").get(
+                import_ready_evidence._KEY) or {}).get("revision")
+            if not revision:
+                break
     finally:
         if preview is before:
             import_ready_evidence.forget_unrecognized(import_id)
@@ -1430,7 +1452,7 @@ def settle_readings(case_id, import_id, preview):
     from .. import import_column_decision
     from . import import_readings
 
-    left, size, found = None, None, {}
+    left, size, found, started = None, None, {}, time.monotonic()
     for _attempt in range(RULE_ATTEMPTS):
         layout = _layout(case_id, import_id, preview)
         summary = preview.get("table_summary") or {}
@@ -1454,18 +1476,31 @@ def settle_readings(case_id, import_id, preview):
             # A region is read once for its answer, and again only after one of its own was taken.
             if key not in found:
                 region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
-                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS else None)
+                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS
+                          and (not found or time.monotonic() - started <= RULE_SECONDS) else None)
                 found[key] = (region.headings, import_readings.settle(
-                    region, profile, held, import_readings.booked_days(case_id, region))) if region else ({}, [])
-        _one_day_order(found, regions.keys() & ends.keys(), documents, asked, lambda key: _whole_region(case_id, import_id, scope(key)))
+                    region, profile, held, lambda factors, region=region: import_readings.booked_days(case_id, region, factors)),
+                    import_readings.leaning(region, profile, held)) if region else ({}, [], None)
+
+        def leaning(key):
+            region = (_whole_region(case_id, import_id, scope(key)) if key in regions and key in ends
+                      and time.monotonic() - started <= RULE_SECONDS else None)
+            return import_readings.leaning(region, profile, held) if region else None
+
+        _one_day_order(found, documents, leaning)
         tables = _same_tables(left, found, documents)
         left = [key for table in tables for key in table]
-        batch = tables[:size]
+        batch, count = [], 0
+        for table in tables[:size]:
+            more = sum(len(found[key][1]) for key in table)
+            if count + more <= RULE_BATCH:
+                batch.append(table)
+                count += more
         if not batch:
             return preview
         taken, positions = [key for table in batch for key in table], []
         for key in taken:
-            headings, readings = found[key]
+            headings, readings, _leaning = found[key]
             for reading, column, value in readings:
                 position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
                 _stage(case_id, import_id, revision, position,
@@ -1493,29 +1528,39 @@ def _labels(documents, member, header):
     return tuple(columns if isinstance(columns, list) else documents[member]["columns"])
 
 
-def _one_day_order(found, regions, documents, asked, read):
+def _one_day_order(found, documents, leaning):
     """Drop each day order in `found` that another table of the source under the same headings
-    speaks against, or may: one export writes its dates one way, whichever sheet or member it fills."""
+    speaks against, or may: one export writes its dates one way, whichever sheet or member it fills.
+    Every such table the source has is asked, on the list of regions or not; one that cannot be read may."""
     from . import import_readings
 
     given = {}
-    for (member, header), (_headings, readings) in found.items():
+    for (member, header), (_headings, readings, _leaning) in found.items():
         for reading, column, value in readings:
             if reading == import_readings.DAY:
                 given.setdefault((_labels(documents, member, header), column), set()).add(value)
     for (labels, column), values in given.items():
-        others = [key for key in regions - found.keys() if _labels(documents, *key) == labels]
-        if len(values) == 1 and not asked.intersection(others) and len(others) <= RULE_ATTEMPTS:
-            for key in others:
-                region = read(key)
-                order = import_readings.proven_order(region.cells.get(column, ())) if region else "both"
-                values |= {"dmy", "mdy"} if order == "both" else {order} if order else set()
-        else:
-            values = {"dmy", "mdy"}
+        tables = [(member, header) for member, document in documents.items() for header in document.get("header_rows") or ()
+                  if _labels(documents, member, header) == labels]
+        unread = [key for key in tables if key not in found or found[key][2] is None]
+        told = [found[key][2] for key in tables if key in found and found[key][2] is not None]
+        for each in told:
+            values |= each
+        if len(values) == 1 and len(unread) <= RULE_ATTEMPTS:
+            for key in unread:
+                spoken = leaning(key)
+                if spoken is None:
+                    values |= {"dmy", "mdy"}
+                    break
+                if key in found:
+                    found[key] = (*found[key][:2], spoken)
+                values |= spoken
+        elif unread:
+            values |= {"dmy", "mdy"}
         if len(values) > 1:
-            for key, (headings, readings) in found.items():
+            for key, (headings, readings, spoken) in found.items():
                 if _labels(documents, *key) == labels:
-                    found[key] = headings, [item for item in readings if item[:2] != (import_readings.DAY, column)]
+                    found[key] = headings, [item for item in readings if item[:2] != (import_readings.DAY, column)], spoken
 
 
 def _same_tables(left, found, documents):
@@ -1530,7 +1575,7 @@ def _same_tables(left, found, documents):
             tables.setdefault(labels(*key), []).append(key)
     for table in list(tables):
         member = table[0]
-        units = {frozenset(item for item in found.get((member, header), ({}, []))[1] if item[0] == "unit")
+        units = {frozenset(item for item in found.get((member, header), ({}, [], None))[1] if item[0] == "unit")
                  for header in documents[member]["header_rows"] if labels(member, header) == table}
         if len(units) != 1:
             del tables[table]
@@ -1558,11 +1603,15 @@ def apply_rules(case_id, import_id, preview):
         return preview
     profile = imports._table_profile(session)
     ends = _region_ends(manifest, preview.get("table_summary") or {})
-    receipts = []
+    receipts, started = [], time.monotonic()
     # Too few rows for the chain's minimum: the original is not read again.
     eligible = [(key, fields) for key, fields, _targets, _private in open_cells
                 if set(fields) & set(RULE_FIELDS) and key in ends and ends[key] - key[1] > import_balance_proof.MIN_STEPS]
     for (member, header), fields in _affordable(preview, eligible):
+        # What one repreview cannot take, or takes too long to read, is left to the questions.
+        if len(receipts) + len(set(fields) & set(RULE_FIELDS)) > RULE_BATCH or (
+                receipts and time.monotonic() - started > RULE_SECONDS):
+            break
         last = ends[member, header]
         scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
                  "region_last_row": last, "preview_revision": revision,

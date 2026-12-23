@@ -167,3 +167,63 @@ def test_the_scales_the_headings_name_are_used_and_a_wrong_one_leaves_it_open():
     broken = [list(row) for row in ROWS]
     broken[1][4] = "31.00"
     assert _read(_head(交易时间="本笔时间戳", 交易金额="交易金额(单位)"), *broken) is None
+
+
+@pytest.mark.parametrize("line", [
+    ["2026-01-01 23:59:59", "SYN-A", "", "收入", "5000.00", "", "收入合计"],
+    ["2026-01-01 23:59:59", "SYN-A", "", "", "5000.00", "", "合计"],
+    ["2026-01-01 23:59:59", "SYN-A", "", "收入", "5000.00", "114.50", "本月合计"],
+    ["2026-01-01 23:59:59", "合计", "", "收入", "5000.00", "114.50", ""],
+    ["2026-01-01 23:59:59", "SYN-A", "", "收入", "5000.00", "", ""]], ids=str)
+def test_a_dated_total_under_the_table_leaves_it_open(line):
+    assert _read(AMOUNT, *ROWS, line) is None
+    assert _read(TIME, *ROWS, line) is None
+
+
+@pytest.mark.parametrize("line, found", [
+    (["对方信息"], None), (["", "对方信息"], None), (["", "", "对方"], None), (["交易对手信息"], None), (["", "合成标题"], None),
+    (["合成银行交易明细"], 2), (["账户交易流水"], 2), (["查询结果：共 3 笔"], 2)], ids=str)
+def test_only_a_title_or_a_note_may_stand_alone_above_the_heading(line, found):
+    assert _read(line, AMOUNT, *ROWS) == found
+
+
+def test_a_wrong_amount_beside_a_row_without_a_direction_is_not_borne_out():
+    rows = [*ROWS, ["2026-01-01 10:04:00", "SYN-A", "SYN-B", "收入", "1.00", "115.50", "运费"],
+            ["2026-01-01 10:05:00", "SYN-A", "SYN-B", "收入", "1.00", "116.50", "运费"]]
+    assert _read(AMOUNT, *rows) == 1
+    for wrong, column, text in ((1, 4, "31.00"), (1, 4, "30.00")):
+        broken = [list(row) for row in rows]
+        broken[wrong][column], broken[3][3] = text, ""
+        assert _read(AMOUNT, *broken) is None
+
+
+def _members(count, head=AMOUNT):
+    return {f"{n:03d}/明细.csv": _csv(head, *[[row[0], f"SYN-{n}", *row[2:]] for row in ROWS]) for n in range(count)}
+
+
+def _packed(members):
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for name, raw in members.items():
+            target.writestr(name, raw)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("count, batch", [(65, 64), (5, 2)])
+def test_more_members_than_one_repreview_takes_are_taken_in_turns(client, make_case, monkeypatch, count, batch):
+    monkeypatch.setattr(import_queue, "RULE_BATCH", batch)
+    monkeypatch.setattr(import_queue, "RULE_SECONDS", 600)
+    view = preview(client, make_case("合成多成员"), _packed(_members(count)), filename="合成.zip")
+    assert all(document["header_rows"] == [1] for document in view["table_summary"]["documents"])
+
+
+def test_a_directory_reads_as_the_same_files_packed_do(client, make_case):
+    members = _members(3)
+    packed = preview(client, make_case("合成打包"), _packed(members), filename="合成.zip")
+    response = client.post(f"/api/v1/cases/{make_case('合成目录')}/imports/directory/preview",
+                           files=[("files", (name, raw)) for name, raw in members.items()])
+    assert response.status_code == 200, response.text
+    keys = ("accepted", "unresolved", "reason_counts")
+    assert {key: response.json()["table_summary"][key] for key in keys} == {key: packed["table_summary"][key] for key in keys}
+    assert all(document["header_rows"] == [1] for document in response.json()["table_summary"]["documents"])
