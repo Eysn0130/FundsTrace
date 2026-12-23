@@ -105,16 +105,18 @@ def test_a_debt_whose_purchase_comes_straight_back(client, make_case):
 def test_a_ledger_written_the_wrong_way_round_pairs_as_it_moved(client, make_case):
     """Every flag against the balances: 进 20 was paid, 进 -20 came back; 出 10 was received."""
     case_id = make_case("Wrong way round")
+    interest = [[f"2030-0{month}-01 08:00:00", A, C, "0.01", "出", balance, "CNY", f"SYN-I{month}", "结息"]
+                for month, balance in ((2, "99.97"), (3, "99.98"), (4, "99.99"), (5, "100.00"))]
     rows = [("08:00:00", C, "50.00", "出", "150.00", "SYN-0", "转账"), ("08:10:00", C, "7.00", "进", "143.00", "SYN-1", "消费"),
             ("08:20:00", C, "9.00", "进", "134.00", "SYN-2", "取现"), ("08:30:00", C, "4.00", "进", "130.00", "SYN-3", "消费"),
             ("08:40:00", C, "20.00", "出", "150.00", "SYN-4", "转账"),
             ("08:50:00", C, "10.00", "出", "160.00", "SYN-6", "转账"),
             ("09:00:00", B, "20.00", "进", "140.00", "SYN-LONG-7", "转账"), ("09:00:40", B, "-20.00", "进", "160.00", "SYN-LONG-7", "转账"),
             ("10:00:00", C, "3.00", "进", "157.00", "SYN-5", "消费")]
-    view, _ = _import(client, case_id, "book.csv", _csv(HEADERS, [
+    view, _ = _import(client, case_id, "book.csv", _csv(HEADERS, [*interest, *[
         [f"2030-06-01 {clock}", A, other, amount, flag, balance, "CNY", number, text]
-        for clock, other, amount, flag, balance, number, text in rows]))
-    assert {row for row, record in _records(client, case_id, view).items() if record["reason_code"] == "reversal_pair"} == {8, 9}
+        for clock, other, amount, flag, balance, number, text in rows]]))
+    assert {row for row, record in _records(client, case_id, view).items() if record["reason_code"] == "reversal_pair"} == {12, 13}
     assert not [flow for flow in _money_flows(client, case_id) if B in flow]
 
 

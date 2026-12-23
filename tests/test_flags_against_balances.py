@@ -230,6 +230,21 @@ def test_loans_to_others_in_a_deposit_need_cash_drawn_beside_its_interest(client
         assert _money_flows(client, case_id) == (_flows(A, movements) if read else [])
 
 
+@pytest.mark.parametrize("kind", ["loan", "card", "available"])
+@pytest.mark.parametrize("cash", ["柜面取款", "境外取现"])
+def test_cash_drawn_from_a_debt_never_turns_it(client, make_case, kind, cash):
+    """A right ledger: a loan paid out and drawn in cash, a card's cash advance, and a card whose balance is the
+    credit left, which cash drawn lowers as it lowers a deposit. Each names its debt and its interest."""
+    movements = [("in", "3000.00", "贷款还款"), ("out", "500.00", "贷款发放" if kind == "loan" else "信用消费"),
+                 ("out", "200.00", ""), ("out", "9.00", "结息"), ("in", "800.00", "贷款还款"), ("out", "300.00", ""),
+                 ("out", "9.10", "结息"), ("out", "120.00", ""), ("out", "9.20", "结息"), ("in", "60.00", "贷款还款")]
+    rows = _book(A, movements, start="20000.00", owed=kind != "available")
+    rows = [[*row, cash if not row[-1] else ""] for row in rows]
+    case_id, _ = _read(client, make_case, rows, body=_csv([*HEADERS, "交易类型"], rows))
+    # The credit left moves as the flags say; the others may wait, but are never booked the other way.
+    assert _money_flows(client, case_id) in ([_flows(A, movements)] if kind == "available" else [[], _flows(A, movements)])
+
+
 def test_one_row_against_its_flag_in_a_right_ledger_counts_as_written(client, make_case):
     """A row left out of the export explains it: the flag stands, and the breakpoint is kept."""
     movements = [("in" if number % 2 else "out", f"{number + 1}.10", "转账") for number in range(12)]
