@@ -193,7 +193,7 @@ class Drill:
                 ("出", "本方付钱，对方收钱"), ("入", "对方付钱，本方收钱")) if way in ways)
             if len(ways & {"出", "入"}) == 1:
                 text += "本次只选了这一个方向，请核对是否就是所问的方向。"
-        return text if len(text) <= 600 else ""
+        return text if len(text) <= 600 else "所选流水合计过长，未附，请缩小范围再汇总。"
 
     def read(self, snap, target):
         if target.get("handle", "").isdecimal():

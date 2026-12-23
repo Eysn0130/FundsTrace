@@ -32,6 +32,9 @@ MIXED = [
     # A conflicting record has a currency and no fact_currency.
     "select fact_currency, sum(amount) from ledger_rows group by fact_currency",
     "select way w, sum(amount) t from ledger_rows group by w order by t desc limit 1",
+    # The totals of two currencies side by side, neither named.
+    "select way, sum(amount) m from ledger_rows group by way, currency",
+    "select sum(amount) over (partition by currency) from ledger_rows",
     # A window runs across the groups.
     "select currency, sum(amount) t, sum(amount)/sum(sum(amount)) over () share from ledger_rows group by currency",
     "select currency, payee_name, sum(amount) t, rank() over (order by sum(amount) desc) r from ledger_rows group by 1, 2",
@@ -77,6 +80,10 @@ FORM = [
     "select l.payee_name, l.amount from ledger_rows l join source_records s using(flow_no) order by 2 desc limit 1",
     "select * from (select payee_name, amount from ledger_rows) order by 2 desc limit 1",
     "select distinct on (way) way, amount from (select way, amount from ledger_rows) order by 1, 2 desc",
+    "select first(payee_name) f from (select payee_name, amount from ledger_rows order by amount desc)",
+    "select list(payee_name)[1] f from (select payee_name, amount from ledger_rows order by 2 desc)",
+    "select payee_name from (select payee_name, amount from ledger_rows order by amount desc) qualify row_number() over ()=1",
+    "with x as (select payee_name, amount from ledger_rows order by amount desc) select payee_name, row_number() over () r from x",
     "select sum((records).amount) m from ledger_rows records",
     "select sum(records['amount']) m from ledger_rows records",
     "with records as (select amount from ledger_rows) select max(records) m from records",
@@ -97,7 +104,8 @@ RUNS = [
     "select currency, way, sum(amount) from ledger_rows group by currency, way",
     "select sum(amount), currency from ledger_rows group by all",
     "select way, sum(amount) from ledger_rows where currency='CNY' and way='出' group by way",
-    "select sum(amount) over (partition by currency) from ledger_rows",
+    "select currency, sum(amount) over (partition by currency) from ledger_rows",
+    "select l.flow_no, l.amount from ledger_rows l join source_records s using(flow_no) order by l.amount",
     "select currency, count(*) from ledger_rows group by currency",
     "select count(*), sum(records) from accounts",
     "select payee_name, amount, currency from ledger_rows order by amount desc limit 3",

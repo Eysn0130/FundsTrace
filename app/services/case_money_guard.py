@@ -157,6 +157,9 @@ def _plain(node, several, folded):
         if several and any(not _CURRENCY[name] & fixed for name in money):
             raise _Refused("mixed")
 
+    # Each total is to be read beside its currency.
+    shown = {_name(item) for item in items} | (
+        {"currency", "fact_currency"} if any(_whole(item) for item in node["select_list"]) else set())
     orders = [item["orders"] for item in _modifiers(node, "ORDER_MODIFIER")]
     orders = list(positioned([order["expression"] for group in orders for order in group]))
     rest = {key: value for key, value in node.items() if key not in ("select_list", "modifiers", "from_table", "group_expressions")}
@@ -165,12 +168,10 @@ def _plain(node, several, folded):
             continue
         # A window runs across the groups, so only its own partitions divide it.
         parts = item.get("partitions") or () if item["class"] == "WINDOW" else groups
-        within_one(money, named | {_name(part) for part in parts})
+        within_one(money, named | {_name(part) for part in parts} & shown)
         if name not in _ONE_OF and (folded or item.get("distinct")):
             raise _Refused("twice")
     if _cut(node):
-        shown = {_name(item) for item in items} | (
-            {"currency", "fact_currency"} if any(_whole(item) for item in node["select_list"]) else set())
         for item in orders:
             within_one(_money(item), named | shown)
 
@@ -184,13 +185,15 @@ def _listed(statement):
         if money and not (name in _ROW and item["class"] == "FUNCTION"
                           and sum(bool(_money(part)) for part in item.get("arguments") or item.get("children") or ()) < 2):
             raise _Refused("form")
+    # An order inside another query decides which row comes first, with a LIMIT or without.
+    last = {id(item) for item in _modifiers(statement, "ORDER_MODIFIER")}
     for item in _walk(statement):
         kind = str(item.get("type", ""))
         if (item.get("class") == "SUBQUERY" and _money(item)
                 or kind == "COMPARE_BETWEEN" and _money(item["input"]) and _money([item["lower"], item["upper"]])
                 or kind.startswith("COMPARE_") and kind != "COMPARE_EQUAL" and "left" in item
                 and _money(item["left"]) and _money(item["right"])
-                or kind == "ORDER_MODIFIER" and _cut(statement) and (
+                or kind == "ORDER_MODIFIER" and (id(item) not in last or _cut(statement)) and (
                     _money(item) or any(_constant(order["expression"]) is not None for order in item["orders"]))):
             raise _Refused("form")
 
