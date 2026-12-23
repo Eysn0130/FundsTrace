@@ -288,7 +288,8 @@ def test_what_the_payee_pays_on_to_somebody_else_is_no_return(client, make_case,
 
 @pytest.mark.parametrize("payer,onward", [
     ("HECHENGJIA", "合成甲"), ("合成乙", "合成甲"), ("待清算", "合成甲"), ("合成甲", "待清算"),
-    ("合成甲科技有限公司", "合成甲科技"), ("合成甲科技有限公司", "合成甲科技有限公"), ("HE CHENGJIA", "CHENGJIA HE"),
+    ("合成甲科技有限公司", "合成甲科技"), ("合成甲科技有限公司", "合成甲科技有限公"),
+    ("合成甲科技有限公司", "合成甲公司"), ("HE CHENGJIA", "CHENGJIA HE"),
     ("合成甲", "合成*甲某"), ("合成甲", "无"),
 ])
 def test_a_name_that_may_be_the_payers_leaves_the_return_open(client, make_case, local, monkeypatch, payer, onward):
@@ -550,7 +551,7 @@ def test_a_log_of_queries_is_a_list_of_another_kind():
     assert possible([*log[:-1], "43.00"]) and possible([*log[:-1], "####"])
     # An amount frozen has not moved. One under a heading that may be of money moved has, and it may be lost.
     assert not possible(log, [*names[:5], "冻结金额", names[6]])
-    assert all(possible(log, [*names[:5], head, names[6]]) for head in ("发生额", "借方", "扣划金额", "收款金额"))
+    assert all(possible(log, [*names[:5], head, names[6]]) for head in ("发生额", "冻结扣划金额", "借方", "扣划金额", "收款金额"))
     # With an amount among its headings, or in a file the import took for a ledger, it is a row like any other.
     assert possible(log, [*names[:-1], "交易金额"]) and possible(log, listed=False)
 

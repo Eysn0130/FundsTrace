@@ -205,6 +205,12 @@ def _known_as(ledgers, account):
     return own | others
 
 
+def _within(short, long):
+    """Whether `short` is `long` with characters left out, wherever they stood."""
+    rest = iter(long)
+    return all(character in rest for character in short)
+
+
 def _strangers(left, right):
     """Whether no name of one side can be the other's, however it was cut short, transcribed or left unsettled.
     One wrong character cannot be told from another holder."""
@@ -212,7 +218,7 @@ def _strangers(left, right):
             counterparty.is_placeholder(name, name=True) or _NO_HOLDER.search(name) for name in (*left, *right)):
         return False
     ours, theirs = ([account_identity.holder(name)[0] for name in side] for side in (left, right))
-    return not any(one in other or other in one or sorted(one) == sorted(other)
+    return not any(_within(one, other) or _within(other, one) or sorted(one) == sorted(other)
                    or bool(_HAN.search(one)) != bool(_HAN.search(other)) for one in ours for other in theirs)
 
 
