@@ -71,3 +71,20 @@ def test_every_named_amount_is_covered(tmp_path, label, word):
 def test_a_clause_on_another_matter_may_accompany_the_amount(tmp_path):
     source = SOURCE + "补件代码 YS-4826。\n"
     assert not held(tmp_path, source, "登记金额为人民币 8600.00 元，补件代码 YS-4826。")
+
+
+@pytest.mark.parametrize("raw,right,wrong", [
+    ("12345.67元", ["12,345.67 元", "¥12345.67", "RMB 12345.67", "人民币 12345.67 元整", "12345.67元（大写：壹万贰仟叁佰肆拾伍元陆角柒分）",
+                    "壹万贰仟叁佰肆拾伍圆陆角柒分", "12345.67元，币种：人民币", "1.234567万元"],
+     ["12345.76元", "壹万贰仟叁佰肆拾伍元柒角陆分", "12345.67元（大写：壹万贰仟叁佰肆拾伍元陆角）", "12345.67美元",
+      "-12345.67元", "12345.67元，币种：美元", "12345.67万元"]),
+    ("-100元", ["负100元", "负 人民币 100 元", "− 100元", "-¥100", "负壹佰元整"], ["100元", "壹佰元整", "负壹佰元伍角"]),
+    ("人民币100.05元", ["壹佰元零伍分", "人民币壹佰元零伍分", "100.05元（小写），壹佰元零伍分（大写）"], ["壹佰元伍角", "壹佰零伍元"]),
+    ("900美元", ["900.00美元", "USD 900", "玖佰美元"], ["900元", "玖佰元整", "人民币900元", "900欧元"]),
+])
+def test_any_correct_way_to_write_an_amount_is_the_same_amount(tmp_path, raw, right, wrong):
+    doc = document(tmp_path, 1, "合同.txt", f"合同 AA-100，金额{raw}。合同 BB-200，金额7元。".encode())
+    for text, allowed in [(t, True) for t in right] + [(t, False) for t in wrong]:
+        reply = _reply(doc, doc["chunks"][0])
+        stopped = evidence.verified_answer(tmp_path, [doc], [reply], "合同 AA-100 的金额是多少？", f"合同 AA-100 的金额为{text}。")[2]
+        assert stopped != allowed, text

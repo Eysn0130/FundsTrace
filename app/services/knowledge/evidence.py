@@ -835,10 +835,17 @@ _FREE = re.compile(
     r"(?:显示|载明|记载|写明|注明|可知|规定|约定))|(?:根据|依据|按照?)(?:现有|该|上述)?(?:登记表?|原文|原件|文件|材料|资料|合同|协议)|"
     r"(?:资料|文件|数据|信息|原文)?来源|出处|出自|参考|依据|原文|原件|文件名?|材料|资料|[参详]?见|等于|违约(?:后|时)?[需应要]?(?:赔偿|支付)的?|登记编号|编号|合同|协议|"
     r"(?:以下|如下)(?:是|为)?|(?:本次|所)?(?:检索|查询|查阅|查|找)到?的?|知识库|信息|内容|结果|情况|明细|详情|答复|核对|整理|关于|针对|根据|依据|您的?问题|"
-    r"中(?=\s*[，,：:|]|\s*$)|已经?|本次|目前|现在|[该这此]笔|上述|该|此|您(?:查询|询问|所问)的|所问的|申请人|客户|退款|申请|登记|金额|总额|价款|款项|"
+    r"中(?=\s*[，,：:|]|\s*$)|已经?|本次|目前|现在|[该这此]笔|上述|该|此|您(?:查询|询问|所问)的|所问的|申请人|客户|退款|申请|登记|金额|总额|价款|款项|币种|[大小]写|"
     r"共(?![计同])|一共|了|的|为|是|人民币|美元|美金|港[元币]|欧元|英镑|日元|元|整|"
     + _NOT_PROVEN + "|" + amount_binding._RELATION.pattern)
-_FIGURE = re.compile(r"[+-]?\d[\d,]*(?:\.\d+)?\s*[万亿]?|[" + amount_binding._HAN + r"]{2,}(?=\s*(?:元|美元|港元|欧元|[万亿]))|[A-Z]{3}(?![A-Za-z])|[（(/／]\s*[万亿]?\s*(?=" + amount_binding._UNIT + ")|[万亿](?=" + amount_binding._UNIT + "|\\W|$)")
+# One whole amount however it is written: sign, currency, digits or words, unit, 角 and 分. Its value, currency and
+# sign are compared as a claim, so here it only has to be recognized. A lone 万元 or currency code heads a column.
+_SIGN = r"[-+−➖＋➕负]?\s*"
+_FIGURE = re.compile(
+    rf"{_SIGN}(?:(?:{amount_binding._UNIT})\s*)?{_SIGN}(?:\d[\d,]*(?:\.\d+)?|(?<=[币元金镑¥$€£])\s*[{amount_binding._HAN}]+|"
+    rf"[{amount_binding._HAN}]{{2,}}(?=\s*(?:{amount_binding._UNIT}|[圆圓])))\s*[万亿]?"
+    rf"(?:\s*(?:{amount_binding._UNIT}|[圆圓])\s*(?:零?[{amount_binding._HAN}]角)?(?:零?[{amount_binding._HAN}]分)?(?:[整正](?![\u4e00-\u9fff]))?)?|"
+    rf"[A-Z]{{3}}(?![A-Za-z])|[（(/／]\s*[万亿]?\s*(?={amount_binding._UNIT})|[万亿](?={amount_binding._UNIT}|\W|$)")
 # What the original says its amount covers. An answer that leaves such a word out has widened it.
 # Totals, limits and corrections are read as fields of the amount (`Fact`), not here.
 _COVERS = re.compile(r"每[一个]?[月年季周日天期]|第[一二三四五六七八九十\d]+[期笔次]|另案|另一?[份笔项]|剩余|其余|首[期付笔]|尾[款期]|不?含税|暂[定估]|预估")
