@@ -148,7 +148,8 @@ def test_other_sentences_of_a_document_about_one_record_are_listed(tmp_path, ask
     engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
     ask(doc, "合同 QH-HT-93 乙方交货了吗？", "合同 QH-HT-93 乙方已交货。")
     rows = ask.provider.excerpts["rows"]
-    assert (rows[0]["text"], rows[0]["bare"]) == ("乙方未交货。", True)
+    # The nearest sentence comes first, right below the number it belongs to.
+    assert [(row["text"], row["bare"]) for row in rows[:2]] == [("合同编号：QH-HT-93", False), ("乙方未交货。", True)]
 
 
 def test_a_sentence_put_in_doubt_is_listed_with_the_line_that_doubts_it(tmp_path, ask):
@@ -175,3 +176,13 @@ def test_a_nearest_sentence_comes_with_the_number_above_it(tmp_path, ask):
     ask(doc, "乙方交货了吗？", "乙方已交货。")
     rows = ask.provider.excerpts["rows"]
     assert {row["text"] for row in rows} == set(text.split("\n\n")) and all(row["bare"] for row in rows if "方" in row["text"])
+
+
+def test_a_withdrawal_comes_with_the_number_it_is_about(tmp_path, ask):
+    text = "合同 QH-HT-93 货物完好。\n\n合同 QH-HT-94 货物丢失。\n\n该合同已作废。"
+    doc = document(tmp_path, 1, "合成1.md", text.encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "合同 QH-HT-93 的货物怎么样？", "合同 QH-HT-93 的货物坏了。")
+    rows = ask.provider.excerpts["rows"]
+    assert [(row["text"], row["other"]) for row in rows] == [
+        ("合同 QH-HT-93 货物完好。", False), ("合同 QH-HT-94 货物丢失。", True), ("该合同已作废。", False)]

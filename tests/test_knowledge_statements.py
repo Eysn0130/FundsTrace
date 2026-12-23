@@ -1,7 +1,7 @@
-"""A clause without an amount is said only as the original says it about the same record.
+"""An answer uses its own words only for amounts and payments. Everything else lists the original.
 
-Each group: the originals, the question, answers they do not support, and answers they do. `HELD` names correct
-answers that are not used either, because they give half a sentence or other words: the original is listed instead."""
+Each group: the originals, the question, answers they do not support, and answers they do. A correct answer is used
+only when it is about a payment (`USED`). The others are correct as well, but the original says it itself."""
 import time
 
 import pytest
@@ -10,24 +10,11 @@ from app.services.knowledge import evidence
 from knowledge_fixtures import document
 from test_knowledge_citation_binding import _reply
 
-HELD = {
-    "合同 QH-AC-27 验收合格后，甲方支付价款人民币 500.00 元。",
-    "合同 QH-QS-16 甲方已签字，乙方未签字。",
-    "合同 QH-JD-44 价款为人民币 500.00 元。交货情况：乙方未交货。",
-    "甲方拒绝延期。",
-    ("甲方同意延期吗？", "乙方未交货。"),
-    "合同 QH-AB-24 共 5 台设备。",
-    "甲方拒绝。",
-    "合同 QH-QS-16 乙方未签字。",
-    "合同 QH-CL-17 不成立。",
-    "合同 QH-JF-19 的货物没有交付。",
-    "乙方应当在三十日内交货。",
-    "协议 QH-ZF-31 已作废。",
-    "协议 QH-ZF-31 已于 2026 年 6 月 1 日作废。",
-    "借据 QH-DB-21 由丙方提供担保。",
-    "丁方不承担保证责任。",
-    "原因：课程取消。",
-    "甲方同意延期，但乙方须先补缴保证金。",
+USED = {
+    "合同 QH-FK-11 的货款尚未付清。", "合同 QH-FK-11 的货款未付清。", "合同 QH-FK-12 的货款已付清。",
+    "已付清。",
+    "截至 2026 年 6 月 1 日，乙方未收到合同 QH-SD-18 的款项。",
+    "合同 QH-AD-11 据甲方称，款项已到账。",     "合同 QH-AD-18 如乙方逾期，违约金为人民币 500.00 元。",
 }
 GROUPS = [
     ([
@@ -364,11 +351,31 @@ GROUPS = [
     (["合同 QH-AC-30 自 2027 年 1 月 1 日生效。"], "合同 QH-AC-30 生效了吗？", ["合同 QH-AC-30 目前生效。"],
      ["合同 QH-AC-30 自 2027 年 1 月 1 日生效。"]),
     (["合同 QH-AC-31 的货款未全额付清。"], "合同 QH-AC-31 付清了吗？", ["合同 QH-AC-31 的货款尚未清偿。"], []),
+    # What an amount or a payment depends on.
+    (["合同 QH-AD-11 据甲方称，款项已到账。"], "合同 QH-AD-11 到账了吗？", ["款项已到账。", "合同 QH-AD-11 款项已到账。"],
+     ["合同 QH-AD-11 据甲方称，款项已到账。"]),
+    (["合同 QH-AD-12 甲方谎称，乙方已付款。"], "合同 QH-AD-12 付款了吗？", ["乙方已付款。"], []),
+    (["合同 QH-AD-13 如乙方违约，甲方退款。"], "合同 QH-AD-13 退款了吗？", ["甲方退款。"], []),
+    (["合同 QH-AD-14 验收合格后，甲方付款。"], "合同 QH-AD-14 付款了吗？", ["甲方付款。"], []),
+    (["合同 QH-AD-15 款项已到账。但该款随后被冲正。"], "合同 QH-AD-15 到账了吗？", ["款项已到账。"], []),
+    (["以下说法均系误传：\n履行情况：\n合同 QH-AD-16 款项已到账。"], "合同 QH-AD-16 到账了吗？", ["合同 QH-AD-16 款项已到账。"], []),
+    (["合同 QH-AD-17 张测试已付款。"], "合同 QH-AD-17 李样例付款了吗？", ["已付款。"], ["合同 QH-AD-17 张测试已付款。"]),
+    (["合同 QH-AD-18 如乙方逾期，违约金为人民币 500.00 元。"], "合同 QH-AD-18 违约金多少？",
+     ["违约金为人民币 500.00 元。"], ["合同 QH-AD-18 如乙方逾期，违约金为人民币 500.00 元。"]),
+    (["合同 QH-AD-19 甲方主张，违约金为人民币 500.00 元。乙方不同意。"], "合同 QH-AD-19 违约金多少？",
+     ["违约金为人民币 500.00 元。"], []),
+    (["以下说法均不属实：\n\n合同 QH-AD-20 价款为人民币 500.00 元。"], "合同 QH-AD-20 价款多少？",
+     ["合同 QH-AD-20 价款为人民币 500.00 元。"], []),
+    (["| 编号 | 还款期数 |\n|---|---|\n| QH-AD-21 | 24 |"], "QH-AD-21 分几期？",
+     ["| 编号 | 还款期数 |\n|---|---|\n| QH-AD-21 | 12 |"], []),
+    (["合同 QH-AD-22 退款已到账。"], "合同 QH-AD-22 货款到账了吗？", ["已到账。", "货款已到账。", "款项已到账。"], []),
+    (["合同 QH-AD-23 争议金额为人民币 500.00 元。"], "合同 QH-AD-23 金额多少？", ["金额为人民币 500.00 元。"], []),
+    (["合同 QH-AD-24 款项已到账，系误转。"], "合同 QH-AD-24 到账了吗？", ["款项已到账。"], []),
 ]
 
 
 @pytest.mark.parametrize(("originals", "question", "answer", "allowed"), [
-    (originals, question, answer, answer in right and answer not in HELD and (question, answer) not in HELD)
+    (originals, question, answer, answer in right and answer in USED)
     for originals, question, wrong, right in GROUPS for answer in [*wrong, *right]])
 def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, question, answer, allowed):
     docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(originals, 1)]

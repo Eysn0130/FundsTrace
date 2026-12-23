@@ -369,22 +369,14 @@ def _hits(text, words):
     return spans
 
 
-def _doubted(listed):
-    """{row: the line above that puts it in doubt}, and the rows that speak of the lines around them."""
-    under, lead = {}, None
-    for i, row in enumerate(listed):
-        opened = evidence.governs(row.text)
-        if opened is not None:
-            lead = i if opened else None
-        elif lead is not None:
-            under[i] = lead
-    return under, [i for i, row in enumerate(listed) if evidence.RECANTS.search(row.text)]
-
-
 def _listing(ident, blocks, listed, chosen, asked=None):
     """The chosen rows in their order, with the lines that put them in doubt."""
-    under, recants = _doubted(listed)
-    chosen = sorted({*chosen, *(under[i] for i in chosen if i in under), *recants})
+    under = evidence.doubted([row.text for row in listed])
+    recants = [i for i, row in enumerate(listed) if evidence.RECANTS.search(row.text)]
+    named = [any(owner.number for owner in _named_in(row)) for row in listed]
+    chosen = {*chosen, *(under[i] for i in chosen if i in under), *recants}
+    # The number written above a sentence tells whose it is.
+    chosen = sorted(chosen | {above for i in chosen if (above := next((k for k in range(i, -1, -1) if named[k]), None)) is not None})
     for i in chosen:
         row = listed[i]
         numbered = [owner for owner in _named_in(row) if owner.number]
@@ -404,7 +396,10 @@ def ranked(listed, documents, question):
     free = [i for i, row in enumerate(rows) if row["free"]]
     if free:
         first = max(free, key=lambda i: (_score(rows[i]["text"], words), -i))
-        rows.insert(0, rows.pop(first))
+        # A sentence without a number moves together with the number above it.
+        above = next((k for k in range(first, -1, -1) if not rows[k]["bare"] and rows[k]["id"] == rows[first]["id"]), first)
+        group = [rows[above]] if above != first else []
+        rows[:] = [*group, rows[first], *(row for i, row in enumerate(rows) if i not in (above, first))]
     return listed
 
 
@@ -435,9 +430,6 @@ def nearest(folder, documents, question, retrieved):
     rows, best = [], sorted(found, key=lambda item: -item[0])[:MAX_NEAR]
     for number, (ident, blocks, listed) in enumerate(texts):
         if chosen := {i for _, n, i in best if n == number}:
-            # The number written above a sentence tells whose it is.
-            chosen |= {above for i in chosen if (above := next((k for k in range(i, -1, -1) if any(
-                owner.number for owner in _named_in(listed[k]))), None)) is not None}
             block = list(_listing(ident, blocks, listed, chosen))
             if len(rows) + len(block) > MAX_ROWS or any(len(row["text"]) > MAX_ROW for row in block):
                 opened.append(ident)

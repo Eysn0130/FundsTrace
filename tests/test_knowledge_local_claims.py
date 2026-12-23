@@ -33,7 +33,7 @@ def test_truncated_amount_is_never_a_smaller_sum(tmp_path, tail, false_value, tr
         for amount in (false_value, true_value) if true_value else (false_value,):
             ok = i == 2 and amount == true_value
             verify(tmp_path, [doc], [(doc, first)], "合同001金额？", f"合同001金额人民币{amount}。",
-                   answer_ok=ok, page_ok=ok)
+                   answer_ok=False, page_ok=ok)  # The answer leaves out the rest of that sentence.
 
 
 @pytest.mark.parametrize("header,original,value", [
@@ -130,7 +130,9 @@ def test_cell_currency_never_overrides_a_header_and_vice_versa(tmp_path):
 def test_a_reservation_belongs_to_the_local_amount(tmp_path):
     source = "合同001金额100元，合同002金额900元，尚待核实。合同003已支付20元，仍有误。"
     doc = document(tmp_path, 1, "清单.txt", source.encode())
-    check(tmp_path, doc, "", "合同001金额100元。", True)
+    chunks = [(doc, doc["chunks"][0])]
+    # An answer that leaves out "尚待核实" lists the original, whichever amount it is about.
+    verify(tmp_path, [doc], chunks, "", "合同001金额100元。", answer_ok=False, page_ok=True)
     check(tmp_path, doc, "", "合同002金额900元。", False)
     check(tmp_path, doc, "", "合同003已支付20元。", False)
     raw = table(["合同编号", "金额（元）", "备注"], ["001", "100", "待核"], ["002", "900", ""])
