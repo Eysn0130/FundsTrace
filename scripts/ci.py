@@ -15,7 +15,7 @@ GROUPS = ("python", "react", "desktop")
 # report under the workflow's other name for this gate, so the "PR required" check
 # stays absent and main stays closed to them until a full run reports it.
 REQUIRED_CHECK = "PR required"
-JOBS = ("plan", "python", "affected", "react", "desktop")
+JOBS = ("plan", "python", "affected", "upgrade", "react", "desktop")
 AWAIT_TRAIN = (
     "本 PR 的自身检查已通过。全量 Python 测试随集成车次（train/ 分支）或 full-ci 标签运行，"
     "之前 PR required 保持等待，不能合并。"
@@ -153,7 +153,7 @@ def check_gate(needs):
         raise ValueError("plan outputs must be exactly python/react/desktop/full with true/false strings")
     awaiting = outputs["python"] == "true" and outputs["full"] == "false"
     run = {group: outputs[group] == "true" for group in GROUPS}
-    run.update(python=run["python"] and not awaiting, affected=awaiting)
+    run.update(python=run["python"] and not awaiting, affected=awaiting, upgrade=run["python"])
     for job, selected in run.items():
         expected = "success" if selected else "skipped"
         actual = needs[job].get("result")
