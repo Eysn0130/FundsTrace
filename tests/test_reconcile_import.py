@@ -448,7 +448,7 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
 
 @pytest.mark.parametrize("first, second, found", [
     (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,{OWN},{BACK},,1234", set()),
-    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,{OWN},{BACK},,2", set()),                                   # 对方相同、两分钟内
+    (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,{OWN},{BACK},,2", {"pair_without_evidence"}),               # 对方相同、两分钟内不够
     (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:05:00,{OWN},{BACK},,2", {"pair_without_evidence"}),
     (f"02 10:00:00,{OWN},{OUT},,1", f"02 10:01:00,SYN-A1,SYN-B2,{BACK},,2", {"pair_without_evidence"}),
     (f"02 10:00:01,{OWN},{OUT},,1234", f"02 10:00:00,{OWN},{BACK},,1234", {"pair_without_evidence"}),         # 到账后转出
@@ -463,7 +463,7 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
     (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,,1234", {"pair_without_evidence"}),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},进,10.00,500.00,冲正 原流水号1234,5678", set()),          # 自己的流水号不同
     (f"02 10:00:00,{OWN},{OUT},,1234", f"02 10:00:01,SYN-A1,SYN-B2,{BACK},,1234", {"pair_without_evidence"}),       # 对方不同
-    (f"02 23:59:45,{OWN},{OUT},,1", f"03 00:00:15,{OWN},{BACK},,2", set())])
+    (f"02 23:59:45,{OWN},{OUT},,1", f"03 00:00:15,{OWN},{BACK},,2", {"pair_without_evidence"})])
 def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
     before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
     assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
@@ -473,32 +473,32 @@ def test_parties_are_compared_by_name_or_by_the_two_ends():
     def found(head, *rows):
         return pairs_reported(head + ",交易流水号", *(f"2026-01-02 10:00:{second},{row}" for second, row in zip(("00", "30"), rows)))
     named = "交易时间,本方账号,对方户名,收付标志,交易金额,账户余额"
-    assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,甲公司,进,10.00,100.00,2") == 0
+    assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,甲公司,进,10.00,100.00,1") == 0
     assert found(named, "SYN-A1,甲公司,出,10.00,90.00,1", "SYN-A1,乙公司,进,10.00,100.00,1") == 2
     both = "交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,账户余额"
     for first, second, wrong in (("6200000000001234,甲", "6200000000009999,甲", 2), ("6200000000001234,甲", "620000******1234,甲", 0),
                                  ("6200000000001234,甲", "1234,", 0), ("6200000000001234,甲", "1234,乙", 2), ("6200000000001234,甲", "9999,甲", 2),
-                                 ("6200000000001234,甲", ",甲", 0), ("6200000000001234,甲", ",", 2)):
-        assert found(both, f"SYN-A1,{first},出,10.00,90.00,1", f"SYN-A1,{second},进,10.00,100.00,2") == wrong
-    assert found(both, "SYN-A1,6200000000000000,甲,出,10.00,90.00,1", "SYN-A1,0000,甲,进,10.00,100.00,2") == 0      # 占位账号等于没写，比户名
-    assert found(both, "SYN-A1,6200000000001111,甲,出,10.00,90.00,1", "SYN-A1,1111,甲,进,10.00,100.00,2") == 2      # 全是同一数字的尾号不作证
+                                 ("6200000000001234,甲", ",甲", 0), ("6200000000001234,甲", ",", 0)):
+        assert found(both, f"SYN-A1,{first},出,10.00,90.00,1", f"SYN-A1,{second},进,10.00,100.00,1") == wrong
+    assert found(both, "SYN-A1,6200000000000000,甲,出,10.00,90.00,1", "SYN-A1,0000,甲,进,10.00,100.00,1") == 0      # 占位账号等于没写，比户名
+    assert found(both, "SYN-A1,6200000000001111,甲,出,10.00,90.00,1", "SYN-A1,1111,甲,进,10.00,100.00,1") == 2      # 全是同一数字的尾号不作证
     banks = "交易时间,本方账号,对方户名,对方开户行名称,收付标志,交易金额,账户余额"
-    assert found(banks, "SYN-A1,甲公司,某银行,出,10.00,90.00,1", "SYN-A1,乙公司,某银行,进,10.00,100.00,2") == 2
-    assert found(banks, "SYN-A1,-,某银行,出,10.00,90.00,1", "SYN-A1,-,某银行,进,10.00,100.00,2") == 2
+    assert found(banks, "SYN-A1,甲公司,某银行,出,10.00,90.00,1", "SYN-A1,乙公司,某银行,进,10.00,100.00,1") == 2
+    assert found(banks, "SYN-A1,-,某银行,出,10.00,90.00,1", "SYN-A1,-,某银行,进,10.00,100.00,1") == 0      # 占位的户名没有可比的
     ends = "交易时间,付款账号,收款账号,收付标志,交易金额,账户余额"
     for other, same in (("SYN-B1", True), ("SYN-B2", False)):
         [region] = tool.regions(tables("a.csv", table(ends, "2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00", f"2026-01-02 10:00:30,{other},SYN-A1,进,10.00,100.00"))[0])
         assert tool._same_party((2, region), (3, region)) is same
     ends = "交易时间,本方账号,付款账号,收款账号,交易金额,账户余额"
-    assert found(ends, "SYN-A1,SYN-A1,SYN-B1,10.00,90.00,1", "SYN-A1,SYN-B1,SYN-A1,10.00,100.00,2") == 0
+    assert found(ends, "SYN-A1,SYN-A1,SYN-B1,10.00,90.00,1", "SYN-A1,SYN-B1,SYN-A1,10.00,100.00,1") == 0
 
 
 def test_two_pairs_of_one_amount_are_told_apart():
     def rows(last):
-        return [f"2026-01-{day} 10:0{clock},SYN-A1,SYN-B1,{flag},10.00,{left},{serial}" for day, clock, flag, left, serial in
-                (("02", "0:00", "出", "90.00", 1), ("02", "0:30", "进", "100.00", 2), ("03", "0:00", "出", "90.00", 3), ("03", last, "进", "100.00", 4))]
-    assert pairs_reported(PLAIN + ",交易流水号", *rows("0:30")) == 0
-    assert pairs_reported(PLAIN + ",交易流水号", *rows("9:00")) == 2
+        return [f"2026-01-{day} 10:00:{clock},SYN-A1,SYN-B1,{flag},10.00,{left},{serial}" for day, clock, flag, left, serial in
+                (("02", "00", "出", "90.00", 1), ("02", "30", "进", "100.00", 1), ("03", "00", "出", "90.00", 1), ("03", "30", "进", "100.00", last))]
+    assert pairs_reported(PLAIN + ",交易流水号", *rows(1)) == 0
+    assert pairs_reported(PLAIN + ",交易流水号", *rows(2)) == 2
 
 
 def test_a_pair_at_one_moment_with_no_neighbour_is_listed():
@@ -547,17 +547,26 @@ def test_rows_of_one_moment_written_out_of_order_are_no_give_back():
 def test_a_debit_may_be_given_back_a_few_rows_later_to_the_same_party():
     rows = [("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "7.00", "83.00", ""), ("出", "10.00", "93.00", ""), ("进", "1.00", "94.00", "")]
     lines = day_by_day(*rows)
+    assert given_back(*lines) == {5: "rebound_unproven"}       # 隔了一天又没有别的依据
+    lines[3] += "退汇"
     assert given_back(*lines) == {3: "rebound", 5: "rebound"}
     assert given_back(*lines[:3], lines[3].replace("SYN-B1", "SYN-B2"), lines[4]) == {}
     assert given_back(*lines[:4], lines[4].replace("94.00", "84.00")) == {}
 
 
-@pytest.mark.parametrize("day,clock,serial,why", [("20", "10:00:00", "99", "rebound_unproven"), ("20", "10:00:00", "88", "rebound"), ("03", "10:01:30", "99", "rebound")])
-def test_a_later_give_back_known_by_name_alone_needs_the_serial_or_two_minutes(day, clock, serial, why):
-    head = "交易时间,本方账号,对方户名,收付标志,交易金额,账户余额,交易流水号"
+@pytest.mark.parametrize("day,clock,serial,why", [("20", "10:00:00", "99", "rebound_unproven"), ("20", "10:00:00", "88", "rebound_unproven"), ("03", "11:00:00", "88", "rebound"), ("03", "10:01:30", "99", "rebound")])
+@pytest.mark.parametrize("party", ["对方户名", "对方账号"])
+def test_a_later_give_back_needs_the_serial_or_two_minutes(party, day, clock, serial, why):
+    head = f"交易时间,本方账号,{party},收付标志,交易金额,账户余额,交易流水号"
     lines = ["2026-01-02 10:00:00,SYN-A1,甲公司,出,5.00,100.00,1", "2026-01-03 10:00:00,SYN-A1,甲公司,出,10.00,90.00,88", "2026-01-03 10:00:30,SYN-A1,乙公司,出,7.00,83.00,2",
              f"2026-01-{day} {clock},SYN-A1,甲公司,出,10.00,93.00,{serial}", "2026-01-21 10:00:00,SYN-A1,甲公司,进,1.00,94.00,3"]
     assert given_back(*lines, head=head)[5] == why
+
+
+def test_a_book_of_payments_only_proves_no_give_back():
+    rows = [("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", ""), ("出", "7.00", "93.00", ""), ("出", "3.00", "90.00", "")]
+    assert given_back(*day_by_day(*rows)) == {4: "rebound_unproven"}
+    assert given_back(*day_by_day(*rows, ("进", "1.00", "91.00", ""))) == {3: "rebound", 4: "rebound"}
 
 
 def test_what_the_balances_cannot_settle_is_no_give_back():

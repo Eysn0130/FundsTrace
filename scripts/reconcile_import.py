@@ -32,13 +32,13 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 ``pair_without_evidence``：两行都是正常收付时，流水号相同也不是冲正；退款、退货是真实收付；整列付出一律写负号的，
 负号只是方向。依据同为 2026-12-23 的口径裁定。
 
-两行都没有字样时，先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日）或对方相同、两分钟以内的，也是冲正；
+两行都没有字样时，先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日）的，也是冲正；对方相同、两分钟以内不够；
 先收入后付出是到账后转出，不是冲正。同一时刻分不出先后的列为待看 ``pair_order_unclear``。八位以内的流水号会循环重复，隔日成对报 ``pair_by_short_serial``；写明冲正、只隔一天的
-列为待看。对方先比账号，没写全的比户名，写了且不同的不算冲正。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
+列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
-（正数、负数都算，中间夹有别的行时须同一对方）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
-没有余额可证的，或两行写了不同对方的，冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
+（正数、负数都算；中间夹有别的行时须同一对方，并且流水号相同、两分钟以内或有冲正一类字样）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
+没有余额可证的、两行写了不同对方的，或整本账没有收付两向都接得上的（例如只导出付款），冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
 符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
@@ -685,8 +685,11 @@ class Region:
     def cancels(self, number):
         """这一行自己写明是冲正、撤销、退汇一类，或金额的负号不是写法而是冲销。退款、退货是真实收付，不算；否定写法不算。"""
         row, out = self.table.rows[number], self.read(number)
-        if out.amount and self._reversed_sign(row, out) or number in self.rebounds:
-            return True
+        return bool(out.amount and self._reversed_sign(row, out)) or number in self.rebounds or self.says_cancelled(number)
+
+    def says_cancelled(self, number):
+        """这一行有冲正、撤销、退汇一类字样。"""
+        row = self.table.rows[number]
         for index, name in enumerate(map(_folded, self.names)):
             text = _folded(row[index].text) if index < len(row) else ""
             named = re.search(r"冲正|冲销|冲账|撤销|抹账|退汇", name)
@@ -1308,8 +1311,10 @@ def _only_shuffled(order, place, wrote):
 def _given_back(order, found, owner):
     """失败或撤销后的冲回：标志与被冲的那笔相同，余额却按同额退了回去。{冲回行: (被冲行, 去向)}。
     被冲的是紧挨的上一笔，或五十行内同额同对方的一笔；下一行须从退回后的余额接上，近旁没有同额的反向收付。
-    隔着别的行、只有户名相同的，还须同流水号或相隔不超过两分钟，否则为 rebound_unproven。上一笔自己的变动没有余额可证的为 rebound_unproven，不能认定，也不能计入。"""
+    隔着别的行的，还须同一可靠流水号、相隔不超过两分钟或有冲正一类字样。不满足的，上一笔自己的变动没有余额可证的，
+    整本账没有收付两向都接得上的，为 rebound_unproven：不能认定，也不能计入。"""
     wrote, back = (lambda row: row.direction or row.minus), {}
+    whole = {side for side, row in found.values() if wrote(row) == side} >= {"in", "out"}      # 只导出付款的账，中间缺了收入，不能认定
     for place, row in enumerate(order):
         flag = wrote(row)
         if not flag or found.get(row.number, (flag,))[0] == flag:
@@ -1323,17 +1328,15 @@ def _given_back(order, found, owner):
             continue
         if first.amount == row.amount and wrote(first) == flag:
             if found.get(first.number, ("",))[0] == flag:
-                back[row.number] = first.number, "rebound_unproven" if _same_party((first.number, owner[first.number]), (row.number, owner[row.number])) is False else "rebound"
+                back[row.number] = first.number, "rebound" if whole and _same_party((first.number, owner[first.number]), (row.number, owner[row.number])) is not False else "rebound_unproven"
             elif first.number not in found:
                 back[row.number] = first.number, "rebound_unproven"
             continue
         for first in order[max(place - 50, 0):place][::-1]:
             if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
                     and _same_party(*(ends := [(each.number, owner[each.number]) for each in (first, row)])):
-                serials, moments = [_serial_of(*end) for end in ends], (first.moment, row.moment)
-                near = all(moments) and all(each.clock for each in moments) and abs(
-                    (row.clock()[0] - first.clock()[0]).days * 86400 + sum((b - a) * unit for a, b, unit in zip(first.clock()[1:4], row.clock()[1:4], (3600, 60, 1)))) <= 120
-                sure = _same_party(*ends, by_name=False) or serials[0] and serials[0] == serials[1] or near
+                apart = _seconds_apart(first, row)
+                sure = whole and (_same_serial(*ends) or apart is not None and abs(apart) <= 120 or any(area.says_cancelled(number) for number, area in ends))
                 back[row.number] = first.number, "rebound" if sure else "rebound_unproven"
                 break
     return back
@@ -1857,7 +1860,21 @@ def _serial_of(number, area):
     return "" if _BLANK_WORD.fullmatch(text) else text
 
 
-def _same_party(one, two, by_name=True):
+def _seconds_apart(one, two):
+    """第二行比第一行晚多少秒；有一行没写时刻的为 None。"""
+    if not one.moment or not two.moment or not one.moment.clock or not two.moment.clock:
+        return None
+    first, second = (sum(int(part or 0) * unit for part, unit in zip(row.moment.clock, (3600, 60, 1))) for row in (one, two))
+    return (two.moment.day - one.moment.day).days * 86400 + second - first
+
+
+def _same_serial(one, two):
+    """两行是否写了同一可靠流水号。八位以内的会循环重复，只在同一天作证。"""
+    serial, days = _serial_of(*one), [area._read_row(number).moment for number, area in (one, two)]
+    return bool(serial) and serial == _serial_of(*two) and (len(serial) > 8 or all(days) and days[0].day == days[1].day)
+
+
+def _same_party(one, two):
     """两行的对方是否相同；没有可比的为 None。两边都写了账号且不同的，户名相同也不算同一对方；一边没写账号的比户名。
     账号带星号或只有尾号的，对得上的部分不冲突、户名也不冲突就算相同。"""
     accounts, names = [], []
@@ -1870,7 +1887,7 @@ def _same_party(one, two, by_name=True):
                       and not _BLANK_WORD.fullmatch(text := squash(row[index].text))})
     same_name = bool(names[0] & names[1]) if all(names) else None
     if not all(accounts):
-        return same_name if by_name else None
+        return same_name
     partly = any(_same_name(first, second) or len(short := min(first, second, key=len)) in range(4, 9) and len(set(short)) > 1
                  and first.endswith(short) and second.endswith(short)
                  for first in accounts[0] for second in accounts[1])
@@ -1878,25 +1895,18 @@ def _same_party(one, two, by_name=True):
 
 
 def _paid_and_returned(one, two):
-    """两行都没有字样时，能否凭余额认作冲正：先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日），或对方相同、
-    相隔不超过两分钟。先收入后付出是到账后转出，两笔都是真的。活期、定期各有余额，互转的两行对不上。先后分不出时返回 None。"""
+    """两行都没有字样时，能否凭余额认作冲正：先付出、后按同额退回，余额回到原数，且同一可靠流水号；写了不同对方的不算。
+    对方相同、相隔很近不够，先收入后付出是到账后转出，两笔都是真的。活期、定期各有余额，互转的两行对不上。先后分不出时返回 None。"""
     paid, back = sorted((one, two), key=lambda row: _side(row[3]) != "out")
     out, into = paid[3], back[3]
-    party = _same_party((paid[0], paid[4]), (back[0], back[4]))
-    if party is False or not _balance_back(out, into):     # 对方不同的，流水号相同也不是冲正
+    ends = (paid[0], paid[4]), (back[0], back[4])
+    if not _balance_back(out, into) or not _same_serial(*ends) or _same_party(*ends) is False:
         return False
     if not out.moment or not into.moment:
         return None
-    apart = abs((into.moment.day - out.moment.day).days)
-    clocks = [sum(int(part) * unit for part, unit in zip(row.moment.clock, (3600, 60, 1)) if part is not None) if row.moment.clock else None for row in (out, into)]
-    same_serial = paid[2] and paid[2] == back[2] and (len(paid[2]) > 8 or not apart)
-    close = None not in clocks and abs((into.moment.day - out.moment.day).days * 86400 + clocks[1] - clocks[0]) <= 120
-    if not same_serial and party and not apart and None in clocks:
-        return None     # 只写日期，看不出相隔多久
-    if not same_serial and not (party and close):
-        return False
-    if apart or None not in clocks and clocks[0] != clocks[1]:
-        return (out.moment.day, clocks[0] or 0) < (into.moment.day, clocks[1] or 0)
+    later = _seconds_apart(out, into)
+    if later or into.moment.day != out.moment.day:
+        return later > 0 if later is not None else into.moment.day > out.moment.day
     # 同一时刻：看紧邻的行从哪一个余额接上
     ends = set()
     for number, area in ((paid[0], paid[4]), (back[0], back[4])):
