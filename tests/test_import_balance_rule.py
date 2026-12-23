@@ -152,16 +152,24 @@ def test_the_user_remapping_wins_and_a_repreview_keeps_the_rule(client, make_cas
     assert frozen(remapped) == [] and evidence(remapped, "balance") == []
 
 
-def test_a_package_the_entry_refuses_keeps_no_rule_suggestion(client, make_case):
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_package_is_ruled_as_its_table_alone_and_a_refusal_leaves_nothing(client, make_case, monkeypatch, refused):
     import io
     import zipfile
 
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:
         archive.writestr("ledger.csv", ledger(OPEN_BALANCE))
+    if refused:
+        from app.services import imports
+
+        def refuse(*_args, **_options):
+            raise imports.ServiceError(422, "column_decision_unsupported", "synthetic refusal")
+        monkeypatch.setattr(imports, "repreview", refuse)
     view = preview(client, make_case("package"), packed.getvalue(), filename="synthetic.zip")
-    assert frozen(view) == []
-    assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
+    assert frozen(view) == ([] if refused else [("balance", 6, "rule_verified", "rule")])
+    if refused:
+        assert not db.q_raw("select 1 from import_column_decisions where import_id=?", [view["import_id"]])
 
 
 def committed_by_a_stopped_process(client, case, monkeypatch):

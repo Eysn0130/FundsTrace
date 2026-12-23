@@ -141,7 +141,7 @@ def test_a_withdrawn_source_cannot_take_late_suggestions(client, make_case, mode
     assert refused.status_code == 404 and refused.json()["error"]["code"] == "column_apply_source_missing"
 
 
-@pytest.mark.parametrize("version", [f"import-column-use-v{v}" for v in range(3, 12)])
+@pytest.mark.parametrize("version", [f"import-column-use-v{v}" for v in range(3, 13)])
 @pytest.mark.parametrize("restored", [False, True])
 def test_previous_summary_requires_current_physical_evidence_and_a_separate_commit(
         client, make_case, models, tmp_path, database, version, restored):
@@ -427,7 +427,7 @@ def test_a_late_account_shape_is_proved_only_for_the_active_committed_revision(c
 
 
 @pytest.mark.parametrize("entry", ["ready", "done"])
-@pytest.mark.parametrize("version", [f"import-column-use-v{v}" for v in range(3, 12)])
+@pytest.mark.parametrize("version", [f"import-column-use-v{v}" for v in range(3, 13)])
 def test_prior_identity_suggestion_cannot_be_confirmed_or_replace_a_source(
         client, make_case, models, database, monkeypatch, entry, version):
     from app.services.decisions import import_columns
