@@ -314,14 +314,15 @@ def _fuller(one, other):
 
 
 def _same_rows(left, right, currency):
-    """Whether two exports state exactly the same legs of one currency over the days both cover it."""
+    """Whether two exports state exactly the same legs of one currency over the days both cover it, no two
+    of them alike in instant, direction and amount: each has the one counterpart it can have."""
     left, right = ([leg._replace(to_second=False) for leg in side if leg.currency == currency] for side in (left, right))
     if any(leg.balance is None for leg in (*left, *right)):
         return False
     first = max(min(leg.clock[1].date() for leg in side) for side in (left, right))
     last = min(max(leg.clock[1].date() for leg in side) for side in (left, right))
     left, right = (Counter(leg for leg in side if first <= leg.clock[1].date() <= last) for side in (left, right))
-    return bool(left) and left == right
+    return bool(left) and left == right and len({(leg.clock, leg.direction, leg.amount) for leg in left}) == left.total()
 
 
 def copies(left, right, *, bar=BAR, issued=None):

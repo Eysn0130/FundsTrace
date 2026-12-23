@@ -134,7 +134,7 @@ def test_each_currency_needs_its_own_three_debits(client, make_case, complete):
         {"CNY": "427.00", "USD": "427.00"} if complete else {"CNY": "462.00", "USD": "392.00"})
 
 
-@pytest.mark.parametrize("other,joined", [("same", True), ("balance", False), ("missing", False), ("time", False)])
+@pytest.mark.parametrize("other,joined", [("same", True), ("balance", False), ("missing", False), ("time", False), ("rival", False)])
 def test_a_short_second_currency_follows_a_proved_one_only_where_its_rows_are_the_same(client, database, make_case, other, joined):
     """Six CNY postings prove the ledger; the USD book, two postings, cannot prove it and must not speak against it."""
     cid = make_case()
@@ -157,6 +157,12 @@ def test_a_short_second_currency_follows_a_proved_one_only_where_its_rows_are_th
             column = next(n for n, name in enumerate(names) if "流水号" in name)
             cells[column] = f"F{own[-3:]}{i}" if other == "time" else f"F{i}"
             rows.append(",".join(cells) + ",USD")
+            if other == "rival" and i == 1:
+                # A second posting of the same instant and amount, alike in both exports.
+                cells[column] = "F9"
+                balance = next(n for n, name in enumerate(names) if "余额" in name)
+                cells[balance] = str(Decimal(cells[balance]) + 7)
+                rows.append(",".join(cells) + ",USD")
         last = register(client, cid, (name, "\n".join(rows).encode()))
     assert account_identity.wait_idle(30)
     [pair] = db.q_raw("select verdict from standing_ledger_identity_pairs where case_id=?", [cid])
@@ -173,7 +179,7 @@ def test_a_short_second_currency_follows_a_proved_one_only_where_its_rows_are_th
         assert account_identity.wait_idle(30)
         assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == 8
     else:
-        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == (15 if other == "missing" else 16)
+        assert client.get(f"/api/v1/cases/{cid}/stats").raise_for_status().json()["flows"] == {"missing": 15, "rival": 18}.get(other, 16)
 
 
 @pytest.mark.parametrize("minutes", [True, False])
