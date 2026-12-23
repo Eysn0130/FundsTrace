@@ -414,6 +414,8 @@ def test_a_minus_that_only_writes_the_direction_is_no_evidence():
     assert pairs_reported(split, f"{start},,10.00,90.00,7", f"{start},,-10.00,300.00,7") == 0
     # 付出多数写负、夹一行写正：负号仍是方向
     assert pairs_reported(split, f"{start},,-10.00,90.00,7", f"{start},10.00,,120.00,7", f"{start},,-20.00,80.00,8", f"{start},,5.00,75.00,9") >= 2
+    # 另一栏填的 0.00 不算正数
+    assert pairs_reported(split, f"{start},0.00,-10.00,90.00,7", f"{start},10.00,0.00,120.00,7") == 2
     flagged = PLAIN + ",交易流水号"
     assert pairs_reported(flagged, f"{start},出,-10.00,90.00,7", f"{start},进,10.00,120.00,7", f"{start},出,-20.00,80.00,8", f"{start},出,5.00,75.00,9") >= 2
 
@@ -455,7 +457,9 @@ OWN, OUT, BACK = "SYN-A1,SYN-B1", "出,10.00,90.00", "进,10.00,100.00"
     (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},{BACK},,1234", {"pair_by_short_serial"}),
     (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},{BACK},,20260102123456", set()),
     (f"02 10:00:00,{OWN},{OUT},,1234", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial"}),
-    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set())])
+    (f"02 10:00:00,{OWN},{OUT},,20260102123456", f"20 10:00:00,{OWN},进,10.00,500.00,冲正,20260102123456", set()),
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"05 10:00:00,{OWN},{BACK},冲正,1234", set()),                           # 写明冲正，余额也退回
+    (f"02 10:00:00,{OWN},{OUT},,1234", f"03 10:00:00,{OWN},进,10.00,500.00,冲正,1234", {"pair_by_short_serial_next_day"})])
 def test_a_pair_without_words_needs_money_paid_and_then_returned(first, second, found):
     before = f"2026-01-01 10:00:00,{OWN},进,1.00,100.00,,9"
     assert pair_codes(before, f"2026-01-{first}", f"2026-01-{second}") == found
@@ -493,6 +497,15 @@ def test_a_debit_given_back_is_counted_on_neither_side(amount):
             record.update(disposition="non_transaction", reason_code="reversal_pair", flow_id=None)
         source.totals["CNY"] = str(sum(record["amount"] for record in source.records if record["disposition"] == "imported"))
         assert not tool.reconcile([item], {}, source).wrong
+
+
+def test_rows_of_one_moment_written_out_of_order_are_no_give_back():
+    fees = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,5.00,{left}.00,手续费" for left in (995, 990, 985, 975, 980)]
+    assert given_back("2026-01-01 10:00:00,SYN-A1,SYN-B1,进,1.00,1000.00,", *fees, "2026-01-03 10:00:00,SYN-A1,SYN-B1,进,1.00,976.00,") == {}
+    paid = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,出,5.00,{left}.00," for left in (995, 1000)]
+    ends = "2026-01-01 10:00:00,SYN-A1,SYN-B1,进,1.00,1000.00,", "2026-01-03 10:00:00,SYN-A1,SYN-B1,进,1.00,1001.00,", "2026-01-04 10:00:00,SYN-A1,SYN-B1,进,1.00,1002.00,"
+    assert given_back(ends[0], *paid, *ends[1:]) == {3: "rebound", 4: "rebound"}
+    assert given_back(ends[0], paid[0], paid[1].replace("SYN-B1", "SYN-B2"), *ends[1:]) == {4: "rebound_unproven"}
 
 
 def test_a_debit_may_be_given_back_a_few_rows_later_to_the_same_party():

@@ -37,7 +37,8 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
 （正数、负数都算，中间夹有别的行时须同一对方）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
-没有余额可证的，冲回行进 2+1，计入的报 ``hold:rebound_unproven``。
+没有余额可证的，或两行写了不同对方的，冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
+符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
 ``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
@@ -716,7 +717,7 @@ class Region:
             split = index in self.columns("in") + self.columns("out")
             for number in self.numbers():
                 row = self.table.rows[number]
-                if index >= len(row) or not row[index].text.strip() or is_total(row):
+                if index >= len(row) or not row[index].text.strip() or is_total(row) or not _sign(row[index]):     # 另一栏填的 0.00 不算
                     continue
                 out = None if split else self._read_row(number)
                 counts["split" if split else out.minus or out.direction][_negative(row[index])] += 1
@@ -1149,11 +1150,16 @@ def _folded(text):
     return squash(text).translate(str.maketrans("沖銷帳帐匯撤無", "冲销账账汇撤无"))
 
 
-def _negative(cell):
+def _sign(cell):
     try:
-        return (read_money(cell) or [0])[0] < 0
+        value = (read_money(cell) or [0])[0]
+        return (value > 0) - (value < 0)
     except (ValueError, InvalidOperation, TypeError):
-        return False
+        return 1
+
+
+def _negative(cell):
+    return _sign(cell) < 0
 
 
 def _apart(text):
@@ -1257,6 +1263,45 @@ def _read_book(book, owner):
     return {number: side for number, (side, row) in found.items() if row.minus}
 
 
+def _only_shuffled(order, place, wrote):
+    """同一时刻的几笔换个先后就都符合标志，只是原件没有按先后排，没有冲回。每笔是从变动前余额到变动后余额的一步，
+    这几步能首尾相接走完，且接得上前一行和后一行。"""
+    clock = lambda row: row.moment and row.clock()
+    if not (moment := clock(order[place])):
+        return False
+    start = end = place
+    while start and clock(order[start - 1]) == moment:
+        start -= 1
+    while end + 1 < len(order) and clock(order[end + 1]) == moment:
+        end += 1
+    group = order[start:end + 1]
+    if len(group) < 2 or not all(row.usable and wrote(row) for row in group):
+        return False
+    came = lambda row: row.balance - (row.amount if wrote(row) == "in" else -row.amount)
+
+    def beside(index, step, value):     # 前后也是同一时刻的几笔时，其中任一笔都可能相接；接不上可比的行为 None
+        found, near = set(), index
+        while 0 <= near < len(order) and (near == index or clock(order[near]) and clock(order[near]) == clock(order[index])):
+            if not order[near].usable or not wrote(order[near]):
+                return None
+            found.add(value(order[near]))
+            near += step
+        return found or None
+    first, last = beside(start - 1, -1, lambda row: row.balance), beside(end + 1, 1, came)
+    lean, linked = Counter(), {came(group[0])}
+    for row in group:
+        lean[came(row)] += 1
+        lean[row.balance] -= 1
+    while more := {value for row in group for value in (came(row), row.balance) if {came(row), row.balance} & linked} - linked:
+        linked |= more
+    if not all(row.balance in linked for row in group) or any(abs(count) > 1 for count in lean.values()):
+        return False
+    begins, stops = ([value for value, count in lean.items() if count == sign] for sign in (1, -1))
+    if not begins:      # 走一圈回到原处
+        return bool((linked if first is None else first) & (linked if last is None else last) & linked)
+    return len(begins) == 1 and (first is None or begins[0] in first) and (last is None or stops[0] in last)
+
+
 def _given_back(order, found, owner):
     """失败或撤销后的冲回：标志与被冲的那笔相同，余额却按同额退了回去。{冲回行: (被冲行, 去向)}。
     被冲的是紧挨的上一笔，或五十行内同额同对方的一笔；下一行须从退回后的余额接上，近旁没有同额的反向收付。
@@ -1271,9 +1316,12 @@ def _given_back(order, found, owner):
         if any(other.amount == row.amount and wrote(other) not in {None, flag} for other in near) or after and after.number not in found:
             continue
         first = order[place - 1]
+        if _only_shuffled(order, place, wrote):
+            continue
         if first.amount == row.amount and wrote(first) == flag:
+            parties = [{account_text(cell.text) for cell in owner[each.number]._read_row(each.number).peer} for each in (first, row)]
             if found.get(first.number, ("",))[0] == flag:
-                back[row.number] = first.number, "rebound"
+                back[row.number] = first.number, "rebound_unproven" if all(parties) and not parties[0] & parties[1] else "rebound"
             elif first.number not in found:
                 back[row.number] = first.number, "rebound_unproven"
             continue
@@ -1721,8 +1769,9 @@ def reconcile(tables, unread, source, kept=None):
                 else:
                     report.info["pairs_by_balance"] += 1
                 continue
-            if two and len(rows[0][2]) in range(1, 9) and all(out.moment for out in two) and abs((two[0].moment.day - two[1].moment.day).days) > 1:
-                report.add("wrong", "pair_by_short_serial", member, rows[0][0])    # 短流水号会循环重复，隔日的不是同一笔
+            days = abs((two[0].moment.day - two[1].moment.day).days) if two and all(out.moment for out in two) else 0
+            if days and len(rows[0][2]) in range(1, 9) and (len(unproved) == 2 or not _balance_back(*two)):    # 短流水号会循环重复
+                report.add(*("wrong", "pair_by_short_serial") if days > 1 else ("review", "pair_by_short_serial_next_day"), member, rows[0][0])
                 continue
             for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
                 report.add("wrong", "pair_without_evidence", member, number)
@@ -1777,12 +1826,18 @@ def reconcile(tables, unread, source, kept=None):
     return report
 
 
+def _balance_back(one, two):
+    """一进一出的两行，收入那行的余额正好是付出那行变动之前的余额。先后不论。"""
+    out, into = sorted((one, two), key=lambda row: row.direction != "out")
+    return (out.direction, into.direction) == ("out", "in") and None not in (out.balance, into.balance) and into.balance == out.balance + into.amount
+
+
 def _paid_and_returned(one, two):
     """两行都没有字样时，能否凭余额认作冲正：先付出、后按同额退回，余额回到原数，且流水号相同（短号须同日），或对方相同、
     相隔不超过两分钟。先收入后付出是到账后转出，两笔都是真的。活期、定期各有余额，互转的两行对不上。先后分不出时返回 None。"""
     paid, back = sorted((one, two), key=lambda row: row[3].direction != "out")
     out, into = paid[3], back[3]
-    if (out.direction, into.direction) != ("out", "in") or None in (out.balance, into.balance) or into.balance != out.balance + into.amount:
+    if not _balance_back(out, into):
         return False
     if not out.moment or not into.moment:
         return None
