@@ -669,9 +669,10 @@ def _retained_until(ledger, anchor_span):
 
 # Distinct sums weighed when asking whether waiting rows could cancel one another out.
 _CANCEL_BUDGET = 100_000
-# A row an import kept waiting for one of these may itself write money in and money out.
-_BOTH_WAYS = {"conflicting_income_expense", "conflicting_amount", "invalid_amount", "conflicting_direction",
-              "conflicting_unit", "conflicting_field"}
+# A row kept waiting for these alone, its amount read, moves that one amount one way. Any other reason, one this
+# list does not know included, leaves open whether it writes money in and money out.
+_ONE_WAY = {"missing_identity", "missing_direction", "invalid_direction", "missing_time", "invalid_time",
+            "conflicting_time", "invalid_currency", "unknown_status"}
 _UNCLOCKED = {"conflicting_time", "invalid_time", "missing_time"}
 # Two days cover any zone, a clock's own imprecision and a date without a time.
 WAITING_SLACK = timedelta(days=2)
@@ -682,8 +683,7 @@ class _Waiting(NamedTuple):
     currency: str | None
     clock: datetime | None
     ends: frozenset | None
-    units: int              # 0: nobody could read it
-    alone: bool             # its own movements may cancel out
+    units: int | None       # None: it may write any amount, both ways
 
 
 def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
@@ -724,22 +724,35 @@ def waiting_rows(case_id, *, batch_id=None, low=None, high=None):
             account_keys.unusable_identifier(end) or account_keys.partial_number(end) for end in ends)
         value = raw.get("amount") or facts.get("amount")
         try:
-            units = abs(principal_ledger.units(value)) if value and not issues & _BOTH_WAYS and "missing_amount" not in issues else 0
+            units = abs(principal_ledger.units(value)) if value and issues - {""} <= _ONE_WAY else None
         except (TypeError, ValueError, InvalidOperation):
-            units = 0
+            units = None
         found.append(_Waiting(None if "invalid_currency" in issues else raw.get("currency") or facts.get("currency"), stamp,
-                              frozenset(account_keys.spelling_key(end) or end for end in ends) if named else None,
-                              units, bool(issues & _BOTH_WAYS)))
+                              frozenset(account_keys.spelling_key(end) or end for end in ends) if named else None, units))
     return found
 
 
+def known_numbers(case_id, accounts):
+    """{account: every number the case knows it by}: its written spellings, cards and joined numbers."""
+    accounts = sorted(accounts)
+    known = {account: {account_keys.spelling_key(account) or account} for account in accounts}
+    for row in db.q_raw("""with wanted as (select unnest(?::varchar[]) account),
+            flows as materialized (select self_account,raw_self_account,payer_account,raw_payer_account,payee_account,raw_payee_account
+                from effective_flows where case_id=? and (self_account in (select * from wanted)
+                    or payer_account in (select * from wanted) or payee_account in (select * from wanted)))
+        select account,raw_account raw from effective_account_subjects where case_id=? and account in (select * from wanted)
+        union select self_account,raw_self_account from flows where self_account in (select * from wanted)
+        union select payer_account,raw_payer_account from flows where payer_account in (select * from wanted)
+        union select payee_account,raw_payee_account from flows where payee_account in (select * from wanted)""",
+                        [accounts, case_id, case_id]):
+        if row["raw"]:
+            known[row["account"]].add(account_keys.spelling_key(row["raw"]) or row["raw"])
+    return known
+
+
 def own_numbers(case_id, account):
-    """Every number the case knows the account by: its written spellings, cards and joined numbers."""
-    rows = db.q_raw("""select raw_account raw from effective_account_subjects where case_id=? and account=?
-        union select raw_self_account from effective_flows where case_id=? and self_account=?
-        union select raw_payer_account from effective_flows where case_id=? and payer_account=?
-        union select raw_payee_account from effective_flows where case_id=? and payee_account=?""", [case_id, account] * 4)
-    return {account_keys.spelling_key(value) or value for value in (account, *(row["raw"] for row in rows)) if value}
+    """Every number the case knows the account by (``known_numbers``)."""
+    return known_numbers(case_id, [account])[account]
 
 
 def may_concern(row, currency, numbers):
@@ -752,22 +765,20 @@ def unposted_may_cancel(case_id, account, currency, low, high):
     """Whether waiting source rows could move money of a closed ledger between two times without its balances showing it.
 
     Each balance of a closed ledger is the previous one moved by the amount, so what it does not show must
-    bring its sum back to nothing: one row that writes money both ways, or several. Rows of another account,
-    currency or period are left out by what their own originals state; the rest must have no signed sum of
-    zero, and an amount nobody could read may be any amount."""
+    bring its sum back to nothing: one row that writes money both ways, as one whose amounts nobody could
+    read may, or several. Rows of another account, currency or period are left out by what their own
+    originals state, and so is one of no amount; the rest must have no signed sum of zero."""
     rows = waiting_rows(case_id, low=_shift(low.replace(tzinfo=None), -WAITING_SLACK), high=_shift(high.replace(tzinfo=None), WAITING_SLACK))
     if not rows:
         return False
     numbers = own_numbers(case_id, account)
-    rows = [row for row in rows if may_concern(row, currency, numbers)]
-    if any(row.alone for row in rows):
+    rows = [row for row in rows if row.units != 0 and may_concern(row, currency, numbers)]
+    if any(row.units is None for row in rows):
         return True
-    if len(rows) < 2:
-        return False
     sums = set()
     for row in rows:
         reached = {row.units, -row.units} | {total + move for total in sums for move in (row.units, -row.units)}
-        if 0 in reached or not row.units:
+        if 0 in reached:
             return True
         sums |= reached
         if len(sums) > _CANCEL_BUDGET:

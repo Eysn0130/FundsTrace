@@ -122,14 +122,15 @@ def judged(case_id, canvas_id, anchor_id, flow_ids):
 
     Records on the step's side (paid from the anchor's payee, for a
     destination; paid to its payer, for a source) answer a step that shows a
-    dot on this canvas, was judged before, or was traced here and drew nothing. The judgment is kept, bound to the
+    dot on this canvas, was judged before, or was traced here and has
+    nothing to show (its money still kept in the account). The judgment is kept, bound to the
     original rows of the anchor and the chosen records, and replaces an
     earlier one; the step's dots go on every canvas."""
     anchor_id = int(anchor_id or 0)
     ids = sorted(set(map(int, flow_ids)) - {anchor_id})
     if not anchor_id or not ids:
         return
-    anchor = db.q("select payer_account,payee_account from effective_flows where case_id=? and id=?", [case_id, anchor_id])
+    anchor = db.q("select *,cast(trade_time as varchar) _precise_time from effective_flows where case_id=? and id=?", [case_id, anchor_id])
     if not anchor:
         return
     added = db.q("select id,payer_account,payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
@@ -138,13 +139,18 @@ def judged(case_id, canvas_id, anchor_id, flow_ids):
              "source": [row["id"] for row in added if row["payee_account"] and row["payee_account"] == anchor[0]["payer_account"]]}
     for direction, chosen in sides.items():
         open_question = db.q("""select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?
-            union all select 1 from trace_judgments where case_id=? and anchor_id=? and direction=?
-            union all select 1 from trace_requests where case_id=? and canvas_id=? and anchor_id=? and direction=?
-                and origin='user' and drawn_ids='[]' limit 1""",
-                             [case_id, canvas_id, anchor_id, direction, case_id, anchor_id, direction,
-                              case_id, canvas_id, anchor_id, direction])
-        if not chosen or not open_question:
+            union all select 1 from trace_judgments where case_id=? and anchor_id=? and direction=? limit 1""",
+                             [case_id, canvas_id, anchor_id, direction, case_id, anchor_id, direction])
+        if not chosen:
             continue
+        if not open_question:
+            # Drew nothing may also mean that the proven record was already on the canvas: ask the step itself.
+            if not db.q("""select 1 from trace_requests where case_id=? and canvas_id=? and anchor_id=? and direction=?
+                    and origin='user' and drawn_ids='[]'""", [case_id, canvas_id, anchor_id, direction]):
+                continue
+            account = anchor[0]["payer_account" if direction == "source" else "payee_account"]
+            if decide(case_id, account, _anchor(dict(anchor[0])), direction)["status"] != "none":
+                continue
         identities = _identities(case_id, [anchor_id, *chosen])
         db.x("delete from trace_judgments where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
         for flow in sorted(chosen):
@@ -873,11 +879,16 @@ NARROW = True
 
 def changed_records(case_id, where, params):
     """The accounts and times of records an import added or a withdrawal is about to remove."""
-    from app import transaction_time
-    rows = db.q(f"""select self_account,payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+    from app import account_keys, transaction_time
+    names = [side + kind for side in ("self", "payer", "payee") for kind in ("_account", "_card")]
+    names += ["raw_self_account", "raw_payer_account", "raw_payee_account", "self_source_card"]
+    rows = db.q(f"""select {",".join(names)},trade_time_utc,cast(trade_time as varchar) trade_time
         from effective_flows where case_id=? and {where}""", [case_id, *params])
     return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
-             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None} for row in rows]
+             "own": row["self_account"], "zoned": row["trade_time_utc"] is not None,
+             # Every number the record writes or stands for: it may be what ties two of them together.
+             "written": frozenset(account_keys.spelling_key(row[name]) or row[name] for name in names if row[name])}
+            for row in rows]
 
 
 def _reachable(case_id, requests, changed, gone):
@@ -1121,10 +1132,13 @@ def _journal_changes(case_id, batch_id):
             [case_id])}
 
 
-def _waiting_changed(case_id, batch_id):
-    """Decide again the empty destination windows that a batch's waiting rows can reach, returning how many
-    automatic steps it took off (none: these draw nothing). Past the import's limit the whole case waits
-    for the background refresh, so that one unread row never holds the writers' lock for every step."""
+def _waiting_changed(case_id, batch_id, changed=()):
+    """Decide again the empty destination windows that waiting rows can answer otherwise since a batch came or
+    went, returning how many automatic steps it took off (none: these draw nothing).
+
+    Its own waiting rows count, and, for an account its records name, those of every other batch: with the
+    records a number of the account may have become known or been forgotten. Past the import's limit the
+    whole case waits for the background refresh, so that no import holds the writers' lock for every step."""
     if batch_id is None:
         return 0
     steps = db.q("""select t.canvas_id,t.anchor_id,t.direction,f.payee_account account from trace_requests t
@@ -1133,16 +1147,25 @@ def _waiting_changed(case_id, batch_id):
                  and p.anchor_id=t.anchor_id and p.direction=t.direction
             where t.case_id=? and t.direction='target' and t.origin='user' and t.drawn_ids='[]'
               and (p.reason is null or p.reason='window_empty')""", [case_id])
-    if not steps or not (rows := ledger_navigation.waiting_rows(case_id, batch_id=batch_id)):
+    if not steps:
         return 0
-    changed = []
-    for account in {step["account"] for step in steps}:
-        numbers = ledger_navigation.own_numbers(case_id, account)
+    brought = ledger_navigation.waiting_rows(case_id, batch_id=batch_id)
+    written = [item["written"] for item in changed or () if item.get("written")]
+    if not brought and not written:
+        return 0
+    reached, others = [], None
+    for account, numbers in ledger_navigation.known_numbers(case_id, {step["account"] for step in steps}).items():
+        rows = brought
+        if named := [ends for ends in written if ends & numbers]:
+            numbers = numbers.union(*named)
+            others = ledger_navigation.waiting_rows(case_id) if others is None else others
+            # A row that does not name its ends counted before and counts now.
+            rows = [*brought, *(row for row in others if row.ends is not None)]
         for clock in {row.clock and row.clock.replace(hour=0, minute=0, second=0, microsecond=0)
                       for row in rows if row.ends is None or row.ends & numbers}:
-            changed.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
+            reached.append({"accounts": {account}, "clock": clock, "own": None, "zoned": False,
                             "slack": ledger_navigation.WAITING_SLACK + timedelta(days=1)})
-    return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed,
+    return rederive(case_id, {account for item in reached for account in item["accounts"]}, changed=reached,
                     only={(step["canvas_id"], step["anchor_id"], step["direction"]) for step in steps}, limit=BATCH_STEP_LIMIT)
 
 
@@ -1154,7 +1177,7 @@ def after_import(case_id, batch_id):
     if guard := _journal_changes(case_id, batch_id):
         changed.append({"accounts": guard, "clock": None, "own": None, "zoned": False})
     return (rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
-            + _waiting_changed(case_id, batch_id))
+            + _waiting_changed(case_id, batch_id, changed))
 
 
 def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
@@ -1190,7 +1213,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id)
+    withdrawn = rederive(case_id, set(accounts) | guard, gone, changed) + _waiting_changed(case_id, batch_id, changed)
     if batch_id is not None:
         traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:

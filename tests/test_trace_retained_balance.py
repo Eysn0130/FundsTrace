@@ -176,17 +176,75 @@ def test_untimed_rows_are_the_accounts_under_any_number_it_is_known_by(client, m
     assert bool(graph(client, cid)["trace_pending"]) is blocked
 
 
-def test_one_row_writing_money_both_ways_hides_from_the_balances(client, make_case):
+def test_a_card_learnt_or_forgotten_decides_the_step_again(client, make_case, monkeypatch):
+    """The untimed rows under the card concern the account only while the case knows the card is its own."""
+    monkeypatch.setitem(NAMES, CARD, NAMES[A])
+    untimed = statement(CARD, ("", E, "进", "80.00"), ("", E, "出", "80.00")).split(b"\n", 1)[1]
+    learnt = _carded(statement(A, ("2025-01-02 09:00:00", E, "出", "9.00")))
+
+    def shows(rule):
+        value = graph(client, cid)
+        assert _step(client, cid, anchor)["rule"] == rule and not value["trace_stale"]
+        assert [item["reason"] for item in value["trace_pending"]] == (["window_empty"] if rule == "window_empty" else [])
+
+    for together in (False, True):
+        cid = make_case(f"SYN card comes and goes {together}")
+        anchor = _start(client, cid)
+        trace(client, cid, anchor)
+        if together:
+            line = b"".join(row + b"," + CARD.encode() + b"\n" for row in untimed.splitlines())
+            batch = imported(client, cid, learnt + line, "both.csv")
+        else:
+            imported(client, cid, statement(D, ("2025-01-02 09:00:00", E, "出", "9.00")) + untimed, "untimed.csv")
+            shows("retained_until")
+            batch = imported(client, cid, learnt, "card.csv")
+        shows("window_empty")
+        client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+        shows("retained_until")
+
+
+@pytest.mark.parametrize("income,expense", [
+    ("80.00", "80.00"), ("80.001", "80.001"), ("80.001", "80.00"), ("八十x", "八十x"),
+    ("99999999999999999999.00", "99999999999999999999.00")])
+def test_one_row_that_may_write_money_both_ways_hides_from_the_balances(client, make_case, income, expense):
     cid = make_case("SYN both ways")
     anchor = _start(client, cid)
     trace(client, cid, anchor)
     head = "交易时间,本方账号,本方户名,对方账号,对方户名,收入金额,支出金额,交易币种,摘要\n"
-    row = f",{A},甲,{E},戊,80.00,80.00,CNY,转账\n"
-    for clock, blocked in ((NEAR, True), ("2026-07-01 10:30:00", False)):
+    row = f",{A},甲,{E},戊,{income},{expense},CNY,转账\n"
+    for clock, hides in ((NEAR, True), ("2026-07-01 10:30:00", False)):
         batch = imported(client, cid, (head + f"2025-01-02 09:00:00,{A},甲,{E},戊,,9.00,CNY,转账\n" + clock + row).encode(), "legs.csv")
-        assert (_step(client, cid, anchor)["rule"] == "window_empty") is blocked
-        assert bool(graph(client, cid)["trace_pending"]) is blocked
+        assert db.q_raw("""select count(*) n from import_records r join import_source_operations o using(case_id,source_id)
+            where case_id=? and disposition='unresolved' and o.active""", [cid]) == [{"n": 1}]
+        assert (_step(client, cid, anchor)["rule"] == "window_empty") is hides
+        assert bool(graph(client, cid)["trace_pending"]) is hides
         client.delete(f"/api/batches/{batch['result']['batch_id']}", params={"case_id": cid}).raise_for_status()
+
+
+def test_only_rows_kept_waiting_for_another_reason_count_as_one_movement():
+    """Every reason an amount is not read leaves open whether the row writes both ways; so does an unknown one."""
+    from app import ledger_navigation
+    amounts = {"amount_precision", "amount_overflow", "unknown_unit", "formula_value", "invalid_cell_type", "conflicting_unit",
+               "invalid_amount", "missing_amount", "conflicting_amount", "conflicting_income_expense", "conflicting_direction"}
+    assert not amounts & ledger_navigation._ONE_WAY
+
+
+def test_adding_a_record_by_hand_does_not_replace_a_proven_destination(client, make_case):
+    cid = make_case("SYN proven by hand")
+    imported(client, cid, statement(A, ("2026-05-01 09:00:00", B, "进", "100.00"), ("2026-05-01 10:00:00", C, "出", "30.00"),
+                                    ("2026-05-01 11:00:00", D, "出", "100.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A}).raise_for_status()
+    ids = rows_by(client, cid)
+    anchor, proven = ids[B, A, "100.00"], ids[A, D, "100.00"]
+    client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(proven)]}).raise_for_status()
+    trace(client, cid, anchor)
+    current = graph(client, cid)["tracked_ids"]
+    client.put("/api/track/state", json={
+        "case_id": cid, "canvas_id": 0, "expected_ids": current, "desired_ids": sorted({*current, int(ids[A, C, "30.00"])}),
+        "review_token": review(client, cid, anchor)["review"]["token"]}).raise_for_status()
+    step = _step(client, cid, anchor)
+    assert (step["status"], step["row_ids"]) == ("proven", [proven])
+    assert not db.q_raw("select 1 from trace_judgments where case_id=?", [cid])
 
 
 def _zoned(*rows):
