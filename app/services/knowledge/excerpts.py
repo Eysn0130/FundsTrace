@@ -27,7 +27,7 @@ MAX_ROWS, MAX_TEXT, MAX_ROW, MAX_FILES = 20, 6000, 600, 20
 # sentences could be another file's.
 UNSEARCHED = "identifier_not_in_retrieved_chunks"
 REASONS = {"amount_from_other_source", "amount_scope", "result", "payment_not_proven", "unverified_identifier",
-           "scan_requires_original", "identifier_conflict", "state",
+           "scan_requires_original", "identifier_conflict", "statement",
            UNSEARCHED}
 # Words that can withdraw or replace what another sentence of the same document says. No list is complete, so a
 # listed amount without a number of its own always comes with PARTIAL.

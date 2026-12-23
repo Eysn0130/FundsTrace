@@ -2,6 +2,7 @@
 from html import unescape
 import json
 import re
+import unicodedata
 from typing import NamedTuple
 
 from . import amount_binding
@@ -915,62 +916,158 @@ def _amount_scope_risk(answer, pairs):
     return False
 
 
-# Whether a record still stands. Words that only name a term, a date or a document are not such a statement.
-_STATE = re.compile(
-    r"(?P<deny>(?:尚未|并未|从未|未曾|未被|没有被?|不再|并非|不是|未|不|非)(?:正式|实际|全部|完全|继续|具有|具备|已经?)?)?(?:"
-    r"(?P<void>作废|失效|无效|废止|撤销|撤回|解除|终止|(?<=被)(?:取代|替代)|(?<=由)[^，,。；;\n]{1,40}?(?:取代|替代))(?!日|时间|条款|条件|协议书|通知|权)"
-    r"|(?P<valid>有效(?!期|票|证|凭|联系|身份|签|日|时|文件|的)|(?:继续|正常|照常)(?:履行|执行|使用))"
-    r"|(?P<effect>生效(?!日|时间|条件|判决|法律|的))"
-    r"|(?P<done>(?:履行|执行)(?:完毕|完成|完了?)|(?<=已)(?:经)?(?:全部|全面|完全)?履行(?!了?[^，,。；;\n]{0,8}义务)))")
-# A right, a duty, a condition or a doubt says nothing about what has happened.
-_UNSETTLED = re.compile(
-    r"如果?|若|倘|一旦|除非|的话|有权|可以|可(?=解除|终止|撤|继续)|应当?|须|不得|不能|无法|是否|能否|未(?:载明|提及|明确|说明|记载|写明|找到|发现|见)|"
-    r"没有(?:载明|提及|明确|说明|记载|写明|找到|发现|提供)|不(?:确定|清楚|明确)|难以|自[^，,。；;\n]{0,30}(?:起|后)|[时后](?=[，,]?[^，,。；;\n]{0,12}(?:解除|终止|失效|生效|作废))|[？?]|吗")
+# What is not an amount is said only as the original says it. No list of opposites is kept: a clause of the answer has
+# to be a clause of the original about the same record, and otherwise the original speaks for itself.
+_SAME = [(re.compile(a), b) for a, b in (
+    (r"(?:尚|还|仍|并|从|至今)*(?:未曾?|没有|没)(?!收款人)", "未"), (r"并不|并非|不是", "不"))]
+_MARKUP = re.compile(r"[*_`#<>\s“”\"'《》「」（）()]+")
+# Words that only point at the source. A clause made of nothing else states nothing.
+_META = (r"(?:根据|依据|按照?|从|由|现有|上述|本次|以下|如下|检索|查询|查阅|查|找|到|得|提供|您|这份|该|此|的|中|里|文件|文档|材料|资料|原文|原件|原句|"
+         r"出处|来源|引用|表格|台账|信息|内容|名称?|结论|回答|答复?|明确|显示|载明|记载|写明|注明|注|可知|规定|约定|为|是|[:：、,\-\d.])")
+_ONLY_META = re.compile(_META + "+")
+_FRAME = re.compile(
+    r"^(?:\d{1,2}[.、])?(?:(?:以?及|和|与|、)(?=<|合同|协议)|因此|所以|综上(?:所述)?|总之|另外|此外|同时|并且|而且|且|其中|也就是说|即|经(?:核实|核对|查)|(?:关于)?[^<]{1,12}?情况[：:]|"
+    rf"(?:根据|依据|按照?|从){_META}*(?:显示|载明|记载|写明|注明|可知|规定|约定|内容|文件|[:：])|(?:文件|材料|资料|原文|原件|备注栏?)中?(?:明确)?(?:显示|载明|记载|写明|注明))[：:]*")
+_PARTICLES = re.compile(r"目前|现在|仍然?|依然|是(?!否)|[了为：:]|的(?!$)")
+_LABEL = re.compile(r"(?:合同|协议|借据|订单|单据|申请|登记)?书?(?:的?编?号)?[:：]?(?=<)")
+_THIS = re.compile(r"[本该此](?:合同|协议|借据|订单|单据|申请|登记)书?")
+_DATED = re.compile(r"(?:于|在|自)?\d{4}年\d{1,2}月(?:\d{1,2}日)?")
+_DONE = re.compile(r"已经?")
+_NOT = re.compile(r"[未不无非没否]|拒绝")
+# A clause that limits its neighbours: leaving it out changes what they say.
+_LIMITS = re.compile(r"^(?:如|若|倘|一旦|除非|除|但|截至|截止|只有|仅|在.*前提|经.*后)|(?:的|时|后|前|之日|情况下|除外|为限|为准|条件|前提)$")
+# A premise asserts nothing by itself. What follows from it is compared with it.
+_PREMISE = re.compile(r"^(?:如|若|倘|一旦)|(?:的|时|后|前|之日|情况下)$")
+_DOUBT = re.compile(
+    r"(?:无法|不能|难以|未能|不足以)(?:据此)?(?:确认|判断|确定|核实|证明|认定|得出)|(?:未|没有)(?:明确)?(?:载明|提及|写明|注明|说明|记载|提供|显示|找到|检索到|查到)|"
+    r"^请|建议|需要?(?:进一步)?(?:核对|核实|补充|查看)")
+_NAVIGATION = re.compile(r"^中?(?:明确)?(?:显示|载明|记载|写明|注明|规定|约定)$|^(?:资料|文件|原文|信息|数据)?(?:来源|出处|出自|参考|依据|见|详见|参见)")
+_YES_NO = re.compile(r"是的?|对的?|否|不|未|有|无|正确|属实|可以|确实")
 
 
-_LISTED = re.compile(r"\s*(?:、|和|及|与|以及)\s*(?:协议|合同)?(?:书)?(?:编?号)?\s*[:：]?\s*")
+class _Clause(NamedTuple):
+    owner: str
+    text: str
+    done: bool
+    whole: tuple
+    header: str = ""
+    headers: tuple = ()
 
 
-def _subjects_before(sentence, end):
-    """The record a statement is about: the last number before it, with those listed beside that number."""
-    found = [m for m in CODE.finditer(sentence) if m.start() < end]
-    owners = found[-1:]
-    for before, after in zip(found[-2::-1], found[:0:-1], strict=True):
-        if not _LISTED.fullmatch(sentence[before.end():after.start()]):
-            break
-        owners.append(before)
-    return {m[0].casefold() for m in owners}
+def _plain_clause(text):
+    text, start, parts = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)), 0, []
+    if len(text) > 600:
+        return text  # No sentence is this long. It is compared as it stands.
+    for match in CODE.finditer(text):
+        parts += [_MARKUP.sub("", text[start:match.start()]), f"<{match[0].casefold()}>"]
+        start = match.end()
+    text = _FRAME.sub("", "".join([*parts, _MARKUP.sub("", text[start:])]))
+    for pattern, same in _SAME:
+        text = pattern.sub(same, text)
+    return _LABEL.sub("", text)
 
 
-def _states(text):
-    """Each statement that a record stands, fell, took effect or was performed, with the records it is about."""
-    for sentence in re.split(r"[。；;！!\n]", text):
-        for part in re.finditer(r"(?:[^，,]|[，,](?=\d{3}))+", sentence):
-            clause = part[0]
-            if _UNSETTLED.search(clause):
-                continue
-            for match in _STATE.finditer(clause):
-                denied = bool(match["deny"])
-                kind = next(k for k in ("void", "valid", "effect", "done") if match[k])
-                if kind in ("void", "valid"):
-                    # "不再有效" says the same as "作废".
-                    kind, denied = ("valid" if (kind == "valid") != denied else "void"), False
-                yield kind, denied, _subjects_before(sentence, part.start() + match.start())
+# "合同甲（已签署）尚未付款" says two things about 合同甲.
+_ASIDE = re.compile(r"(?:(?<=[，,（()）。；;\n])|^)([^，,（()）。；;\n]{0,80})[（(]([^（()）]*(?:已|未|不|无|没)[^（()）]*)[)）]", re.M)
 
 
-def _state_risk(answer, pairs, question):
-    asked = {v.casefold() for v in CODE.findall(question)}
-    known = []
-    for _, chunk in pairs:
-        text = chunk["content"]
-        own = {v.casefold() for v in CODE.findall(text)}
-        # A sentence without a number speaks of its own document's records.
-        known += [(kind, denied, codes or own) for kind, denied, codes in _states(text)]
-    for kind, denied, codes in _states(answer):
-        about = [(k, d) for k, d, owners in known if not (codes or asked) or owners & (codes or asked)]
-        against = {"valid": ("void", False), "void": ("valid", False)}.get(kind, (kind, not denied))
-        if (kind, denied) not in about or against in about:
+def _clauses(text, owner=""):
+    """The clauses of a text with the record each is about: a number in it, else the last number before it."""
+    headers = ()
+    for line in _ASIDE.sub(r"\1\2，\1", visible_text(text)).split("\n"):
+        if line.lstrip().startswith("|"):
+            cells = [_plain_clause(cell) for cell in line.strip().strip("|").split("|")]
+            if not headers:
+                headers = tuple(cells)
+            codes = re.findall(r"<([^>]+)>", " ".join(cells))
+            for name, cell in zip(headers, cells):
+                yield _Clause(codes[0] if len(codes) == 1 else "?", _PARTICLES.sub("", _DONE.sub("", cell)),
+                              bool(_DONE.search(cell)), (), _PARTICLES.sub("", name), headers)
+            continue
+        headers = ()
+        for sentence in re.split(r"[。；;！!？?]", line):
+            # What follows a sentence naming several records is about the one it opens with, if it opens with one.
+            named = re.findall(r"<([^>]+)>", opened := _plain_clause(sentence))
+            following = named[0] if len(set(named)) == 1 or opened.startswith("<") else "?" if named else owner
+            parts = [_plain_clause(part) for part in re.split(r"[，,](?!\d{3})", sentence)]
+            limits = tuple(p for p in parts if _LIMITS.search(p))
+            for part in parts:
+                codes = re.findall(r"<([^>]+)>", part)
+                before, owner = owner, codes[0] if codes else owner
+                bare = _THIS.sub("", part)
+                if len(codes) == 1:
+                    bare = bare.replace(f"<{owner}>", "")
+                    # "由协议乙取代" is about the record named before it.
+                    if re.match(r"[由被向与和同将把]", bare) and before not in ("", owner):
+                        bare, owner = part, before
+                done = bool(_DONE.search(bare))
+                bare = _PARTICLES.sub("", _DONE.sub("", bare)).strip("、|-:： ")
+                yield _Clause(owner, bare, done, limits)
+            owner = following
+
+
+def _said(claim, ref, spoken, question):
+    if claim.done and not ref.done or any(limit not in spoken for limit in ref.whole):
+        return False
+    for text in (ref.text, _DATED.sub("", ref.text)):
+        if claim.text == text:
             return True
+        # A cell under its own heading, or under the question's word for it when the table has no such heading.
+        if ref.header and claim.text.endswith(text):
+            label = re.sub(r"(?:备注|说明)栏?(?:显示|载明|记载|写明|注明)$", "", claim.text[:-len(text)])
+            if label == ref.header or label not in ref.headers and label in question and not _NOT.search(label):
+                return True
+        # "尚未付清" leaves its subject to the question. What is left out must be there, and never a denial.
+        left = text[:-len(claim.text)] if text.endswith(claim.text) else ""
+        # Who has not seen a receipt may be left out too: the missing receipt proves no payment either way.
+        if left and not _NOT.search(left) and (left in question or re.match(r"未(?:收到|取得|见到?).*(?:回单|凭证)$", claim.text)):
+            return True
+    return False
+
+
+_DENIAL = r"(?:尚|还|并|从)*(?:未曾|未能|未|没有|不曾|并非)?"
+
+
+def _doubted(claim):
+    """"无法确认是否到账" claims nothing. "无法确认价款而乙方已交货" does."""
+    found = _DOUBT.search(claim.text)
+    return found and not re.search("(?<=.)[而但且]", claim.text) and (
+        not claim.done or found.start() <= 1 or re.search("是否|能否|有无", claim.text))
+
+
+def _statement_risk(answer, pairs, question):
+    """A clause without an amount that the original does not say about the same record."""
+    asked = list(dict.fromkeys(v.casefold() for v in CODE.findall(question)))
+    known = [clause for _, chunk in pairs for clause in _clauses(chunk["content"])]
+    asking = "".join(clause.text for clause in _clauses(question))
+    spoken = {_plain_clause(part) for part in re.split(r"[。；;！!？?\n]|[，,](?!\d{3})", visible_text(answer))}
+    # Payments, arrivals, refunds and their nature have been compared already, together with their parties and dates.
+    compared = {_DENIAL + re.escape(phrase) if kind != "classification" else
+                "(?:其|该笔?|并|性质|款项|退款|不|非|属于|是|为)*" + re.escape(re.split("属于|不是|并非|是|非", phrase)[-1])
+                for (kind, *_), phrase in results(answer) if kind != "unresolved"}
+    for line in _ASIDE.sub(r"\1\2，\1", visible_text(answer)).split("\n"):
+        owner = asked[0] if len(asked) == 1 else ""
+        for clause in re.split(r"[。；;！!？?]|[，,](?!\d{3})", line):
+            for claim in _clauses(clause, owner):
+                owner = claim.owner
+                rest = clause
+                for phrase in compared:
+                    rest = re.sub(phrase, "", rest)
+                if rest != clause and not _DONE.search(rest) and not _NOT.search(rest):
+                    continue
+                if _YES_NO.fullmatch(_plain_clause(clause)):
+                    return True
+                if (not claim.text or _ONLY_META.fullmatch(claim.text) or _doubted(claim) or _PREMISE.search(claim.text) and not claim.done or _NAVIGATION.search(claim.text)
+                        or amount_binding.claims(clause, "")):
+                    continue
+                about = [ref for ref in known if ref.text and (
+                    not claim.owner or ref.owner == claim.owner or _LIMITS.search(claim.text))]
+                found = any(_said(claim, ref, spoken, asking) for ref in about)
+                same = _NOT.sub("", claim.text)
+                # The same words both denied and not denied, in one original or in two, settle nothing.
+                opposed = any(_NOT.sub("", ref.text) == same and ref.text != claim.text for ref in about)
+                if opposed or not found and (asked or claim.done or _NOT.search(claim.text)):
+                    return True
     return False
 
 
@@ -1033,10 +1130,10 @@ def verified_answer(folder, documents, proof, question, answer, *, diagnostics=N
               "file_number_mismatch" if cross_document_heading(answer, pairs, names) else issue)
     if reason:
         return hold(reason, "回答中的编号、金额或出处未能通过原文核对，暂时无法确认。请查看下方材料。", refs)
-    if _state_risk(plain, pairs, question):
-        return hold("state", "原文没有写明，或对是否有效、是否履行写法不一，暂时无法确认。请核对来源。", refs)
     if _amount_scope_risk(plain, pairs):
         return hold("amount_scope", "编号、金额、币种或款项用途无法在同一条原文中核实，请核对来源。", refs)
+    if _statement_risk(plain, pairs, question):
+        return hold("statement", "答复的说法与原文写法不一致，没有采用。请以原文为准。", refs)
     display, _ = names.display(answer, set(refs))
     return display, refs, False
 
