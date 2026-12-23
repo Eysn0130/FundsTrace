@@ -29,7 +29,7 @@ from ... import account_keys, import_balance_proof, table_contracts, table_finan
 
 KIND = "region_reading"
 VERSION = "region-reading-balance-v1"
-UNIT, DAY = "unit", "day_order"
+UNIT, DAY, HEADER = "unit", "day_order", "header_row"
 DAY_VERSION = "region-day-order-balance-v1"
 # Without a second witness: how many places must tell the readings apart, over how many months.
 DAY_PLACES, DAY_MONTHS = 5, 3
@@ -37,6 +37,9 @@ DAY_PLACES, DAY_MONTHS = 5, 3
 # readings of one date are four weeks apart at least, so a date cannot stand near both.
 _NEAR_DAYS = 5
 _WITNESS_ROWS = 3
+HEADER_VERSION = "header-row-aliases-v1"
+# A heading row stands near the top; a later one belongs to a further table and stays open.
+HEADER_SCAN = 60
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
 # What the parser calls the scale of a money heading that writes none.
 _SILENT = "元/默认基础单位"
@@ -53,6 +56,9 @@ def parse_input(readings):
     """The frozen readings as `table_import.region_readings` takes them, or None."""
     found = {}
     for item in readings:
+        if item["reading"] == HEADER:
+            found.setdefault("header_rows", {}).setdefault(item["member_path"], []).append(item["header_row"])
+            continue
         found.setdefault("units" if item["reading"] == UNIT else "day_orders", {}).setdefault(
             (item["member_path"], item["header_row"]), {})[item["column"]] = item["value"]
     return found or None
@@ -299,7 +305,112 @@ def booked_days(case_id, region):
             if len(places) == 1 and len(days := held.get(key, ())) == 1}
 
 
-def staged(scope, headings, reading, column, value):
+def _record(row, uses, width, scales):
+    """Whether one original row states a posting under `uses` {column: field}, every typed cell readable.
+    `scales` {column: factor or None} is what each money heading names."""
+    from . import import_queue
+
+    texts = {column: str(text).strip() for column, text in row.items() if text is not None and str(text).strip()}
+    if not texts or max(texts) > width:
+        return False
+    money = 0
+    for column, field in uses.items():
+        text = texts.get(column)
+        if field == "trade_time":
+            if text is None or table_import._time(text) is None:
+                return False
+        elif field in _MONEY and text is not None:
+            factor = scales.get(column)
+            if re.fullmatch(r"\d{8,}", text) or all(
+                    _scaled(text, one) is None for one in ((factor,) if factor is not None else _WORDS)):
+                return False
+            money += field != "balance"
+        elif field == "direction" and text is not None and import_queue._chain_flag(text) is None:
+            return False
+    return money > 0
+
+
+def _closes(body, uses, names, profile):
+    """False where the balance equation can be read down the table and a step contradicts it.
+
+    Each money column counts at the scale its heading names. Where a heading names none,
+    one scale has to close every step; which one it is stays with the unit rule."""
+    from . import import_assessed
+
+    given = list(uses.values())
+    roles = {field: column for column, field in uses.items() if given.count(field) == 1}
+    factors = {column: table_import._header_parts(names[column], profile)[1]
+               for column, field in uses.items() if field in _MONEY}
+
+    def read(scales):
+        def text(row, column):
+            value = row.get(column)
+            if column not in scales or value is None:
+                return value
+            amount = _scaled(value, scales[column])
+            return None if amount is None else format(amount, "f")
+
+        class Body:
+            rows = tuple(range(len(body)))
+            cells = {column: tuple(text(row, column) for row in body)
+                     for column in {column for row in body for column in row} | set(uses)}
+        return import_assessed._chain(Body, roles)[1]
+
+    unread = [column for column, factor in factors.items() if factor is None]
+    closes = read({**factors, **dict.fromkeys(unread, Decimal(1))})
+    if closes is not False or not unread or len(unread) == len(factors):
+        return closes
+    return any(read({**factors, **dict(zip(unread, scales))}) for scales in product(_WORDS, repeat=len(unread)))
+
+
+def header_row(rows, profile):
+    """The one heading row of a member the reader found none in, or None.
+
+    `rows` are all of its original rows, {row: {column: text}}. The reader needs a
+    time and an amount it knows by name; here exactly one of the two is missing.
+    A row is the heading only where the whole table says so:
+
+    - it names at least three further uses the rules know, in distinct headings;
+    - exactly one other column can be the missing one, by its heading and by its cells;
+    - every row below states a posting under that reading, down to the last one, so a
+      repeated heading, a total or a second table leaves the member open;
+    - no row above states a posting, or could be an upper level of the heading;
+    - where the balance equation can be read, every step closes.
+
+    Two rows or two columns that could both be meant leave it open. This gives no
+    column a use: that stays with the rules and the questions."""
+    written = {number: {column: str(text).strip() for column, text in cells.items()
+                        if text is not None and str(text).strip()} for number, cells in sorted(rows.items())}
+    written = {number: cells for number, cells in written.items() if cells}
+    fits = []
+    for number, names in written.items():
+        if number > HEADER_SCAN:
+            break
+        if (len(names) < 5 or len(set(names.values())) != len(names)
+                or any(any(char.isdigit() for char in text) for text in names.values())):
+            continue
+        width = max(names)
+        known = table_import._candidates([names.get(n, "") for n in range(1, width + 1)], profile)
+        uses = {item["index"] + 1: field for field, items in known.items() for item in items
+                if type(item.get("index")) is int}
+        money = {n for n, field in uses.items() if field in table_import._MODEL_COVERS["amount"]}
+        times = {n for n, field in uses.items() if field == "trade_time"}
+        if bool(money) == bool(times) or len(set(uses.values())) < 4 or any(
+                len(cells) > 1 for above, cells in written.items() if above < number):
+            continue
+        body = [cells for below, cells in written.items() if below > number]
+        scales = {n: table_import._header_parts(name, profile)[1] for n, name in names.items()}
+        wanted = ("trade_time",) if money else ("amount",)
+        readings = [(n, field) for n, name in names.items() if n not in uses for field in wanted
+                    if field in table_import._model_confirm_headings(name, profile)
+                    and all(_record(row, {**uses, n: field}, width, scales) for row in body)]
+        if body and len(readings) == 1 and _closes(
+                body, {**uses, readings[0][0]: readings[0][1]}, names, profile) is not False:
+            fits.append(number)
+    return fits[0] if len(fits) == 1 else None
+
+
+def staged(scope, headings, reading, column, value, parser):
     """What is kept of one settled reading: positions, the word and digests, no cell value."""
     from . import import_queue
 
@@ -307,4 +418,6 @@ def staged(scope, headings, reading, column, value):
             "scope": {key: scope[key] for key in ("source_sha256", "member_path", "header_row",
                                                   "region_last_row", "preview_revision")},
             "header_sha256": import_queue._header_digest(headings),
-            "proof": {"kind": KIND, "version": DAY_VERSION if reading == DAY else VERSION, "policy": import_balance_proof.POLICY}}
+            "proof": {"kind": KIND, "parser": parser, **(
+                {"version": HEADER_VERSION} if reading == HEADER else
+                {"version": DAY_VERSION if reading == DAY else VERSION, "policy": import_balance_proof.POLICY})}}

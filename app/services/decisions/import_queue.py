@@ -9,6 +9,7 @@ calling either model. Late replies survive a commit of the same revision,
 but never a new preview, a manual mapping, a failed import or a deleted case.
 """
 from bisect import bisect_right
+import csv
 from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -17,6 +18,8 @@ import logging
 import re
 from decimal import Decimal
 import threading
+import zipfile
+import zlib
 
 from ... import analysis_snapshot, db, import_originals, table_amount_sign, table_financial, table_import
 from ..cases import ServiceError
@@ -1316,6 +1319,8 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
         raise
 
 
+_READ_ERRORS = (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zlib.error,
+                           zipfile.BadZipFile, import_originals.ET.ParseError)
 # What a settled reading can release: the reasons its rows are held under, and as its columns are asked about.
 _READING_REASONS = frozenset({"unknown_unit", "invalid_time"})
 _READING_QUESTIONS = frozenset({"unknown_unit", "day_month_undecided"})
@@ -1351,6 +1356,62 @@ def automatic_after_readings(case_id, before, after):
             and not summary.get("accepted"))
     return bool(held and before.get("automatic") is False and "reference_policy_basis" not in request
                 and not after.get("reference_policy_available"))
+
+
+def member_rows(session, member_path, encoding, sheet, last, profile):
+    """{row: {column: text}} of one whole member of the retained original, or None where it cannot be read."""
+    from .. import imports
+
+    try:
+        with imports._source(session, snapshot=True) as source:
+            return {number: {column: text for column, (_kind, text) in cells.items()}
+                    for number, cells in import_originals.iter_region_rows(
+                        source, session["suffix"], {"member_path": member_path, "encoding": encoding},
+                        {"sheet": sheet}, profile, 1, last)}
+    except (*_READ_ERRORS, ServiceError):
+        return None
+
+
+def settle_headers(case_id, import_id, preview):
+    """Rules first: the heading row of a member no heading was found in, where the whole table bears it out."""
+    from .. import import_ready_evidence, imports
+    from . import import_readings
+
+    summary = preview.get("table_summary") or {}
+    members = {member["member_path"]: member for member in summary.get("members", ()) if member.get("role") == "table"}
+    found = [document for document in summary.get("documents", ()) if document["member_path"] in members
+             and not document.get("header_rows") and any(question["reason_code"] == "unknown_table"
+                                                         for question in document.get(table_import.COLUMN_QUESTIONS, ()))]
+    if not found:
+        return preview
+    session = imports._session(case_id, import_id)
+    request = json.loads(session["request_json"] or "{}")
+    revision = (request.get(import_ready_evidence._KEY) or {}).get("revision")
+    if session["stage"] != "ready" or not revision or request.get("_table_overrides"):
+        return preview
+    profile, receipts, ordinals = imports._table_profile(session), [], list(members)
+    for document in found:
+        path, last = document["member_path"], document.get("source_rows")
+        if type(last) is not int or not 1 < last <= RULE_ROWS:
+            continue
+        encoding, sheet = members[path]["encoding"], document.get("sheet", "")
+        rows = member_rows(session, path, encoding, sheet, last, profile)
+        header = import_readings.header_row(rows, profile) if rows else None
+        if header is None:
+            continue
+        scope = {"source_sha256": session["sha256"], "member_path": path, "header_row": header,
+                 "region_last_row": last, "preview_revision": revision}
+        position = f"{revision[:12]}:{ordinals.index(path)}:{header}:{import_readings.HEADER}"
+        _stage(case_id, import_id, revision, position, {
+            **import_readings.staged(scope, rows[header], import_readings.HEADER, None, None, profile),
+            "encoding": encoding, "sheet": sheet})
+        receipts.append(position)
+    if not receipts:
+        return preview
+    before, preview = preview, _admit_rules(case_id, import_id, preview, revision, receipts)
+    request = json.loads(imports._session(case_id, import_id)["request_json"] or "{}")
+    preview["automatic"] = before.get("automatic") is True and not _waits(before, preview, request)
+    return preview
 
 
 def settle_readings(case_id, import_id, preview):
@@ -1402,7 +1463,7 @@ def settle_readings(case_id, import_id, preview):
             for reading, column, value in readings:
                 position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
                 _stage(case_id, import_id, revision, position,
-                       import_readings.staged(scope(key), headings, reading, column, value))
+                       import_readings.staged(scope(key), headings, reading, column, value, profile))
                 positions.append(position)
         try:
             before, preview = preview, _admit_rules(case_id, import_id, preview, revision, positions)
@@ -1482,7 +1543,7 @@ def apply_rules(case_id, import_id, preview):
     from app import import_balance_proof
     from .. import imports
 
-    preview = settle_readings(case_id, import_id, preview)
+    preview = settle_readings(case_id, import_id, settle_headers(case_id, import_id, preview))
     layout = _layout(case_id, import_id, preview)
     if layout is None:
         return preview

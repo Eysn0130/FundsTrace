@@ -223,7 +223,15 @@ def remember_preview(import_id, result):
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])
     import_source_money.remember(stored, request, manifest, summary["profile"])
     request.pop(_KEY, None)
-    if manifest["regions"] or layout_members or party_scope or name_scope or complete_address_scope or measure_scope:
+    # Without any region or layout, a table member no heading was found in still binds one
+    # revision: only the rule that finds its heading row uses it (decisions/import_readings).
+    tables = {member["member_path"] for member in summary["members"] if member["role"] == "table"}
+    unrecognized = not (manifest["regions"] or layout_members) and [
+        doc["member_path"] for doc in summary["documents"] if doc["member_path"] in tables and not doc["header_rows"]]
+    if unrecognized:
+        manifest["unrecognized_members"] = unrecognized
+    if (manifest["regions"] or layout_members or unrecognized
+            or party_scope or name_scope or complete_address_scope or measure_scope):
         request[_KEY] = manifest
     encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     if FURTHER in manifest and len(encoded.encode("utf-8")) > _MAX_MANIFEST_BYTES:

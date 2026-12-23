@@ -426,15 +426,27 @@ def _reading(case_id, import_id, session, request, choice, revision):
     scope = staged["scope"]
     if rows[0]["preview_revision"] != revision or scope["preview_revision"] != revision:
         raise ServiceError(409, "ready_evidence_stale", "原件核对对应的预览已更新，请重新预览")
-    region = (import_queue._whole_region(case_id, import_id, scope)
-              if scope["source_sha256"] == session["sha256"] and not choice.confirmed_by_user else None)
+    profile = imports._table_profile(session)
+    # Another original or another parser version is another table: nothing carries over.
+    bound = (scope["source_sha256"] == session["sha256"] and staged["proof"].get("parser") == profile
+             and not choice.confirmed_by_user)
+    entry = {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
+             "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
+    if staged["reading"] == import_readings.HEADER:
+        rows = import_queue.member_rows(session, scope["member_path"], staged["encoding"], staged["sheet"],
+                                        scope["region_last_row"], profile) if bound else None
+        if (not rows or staged["proof"].get("version") != import_readings.HEADER_VERSION
+                or import_readings.header_row(rows, profile) != scope["header_row"]
+                or staged["header_sha256"] != import_queue._header_digest(rows[scope["header_row"]])):
+            raise ServiceError(422, "column_decision_unproven", "原件不足以核定这张表的表头行，请重新预览")
+        return entry
+    region = import_queue._whole_region(case_id, import_id, scope) if bound else None
     if (not region or staged["header_sha256"] != import_queue._header_digest(region.headings)
             or (staged["reading"], staged["column"], staged["value"]) not in import_readings.settle(
-                region, imports._table_profile(session), frozen_readings(request),
+                region, profile, frozen_readings(request),
                 import_readings.booked_days(case_id, region) if staged["reading"] == import_readings.DAY else None)):
         raise ServiceError(422, "column_decision_unproven", "原件不足以核定这一列的单位或日期顺序，请重新预览")
-    return {"member_path": scope["member_path"], "header_row": scope["header_row"], "reading": staged["reading"],
-            "column": staged["column"], "value": staged["value"], "receipt_id": choice.receipt_id, "decision": staged}
+    return entry
 
 
 def _staged(case_id, import_id, session, choice, revision):

@@ -361,8 +361,8 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
 
 
 async def _rules_first(value):
-    """Rules before any question: the import's balance-chain rule decides the columns it proves."""
-    if not value.get("ready_evidence"):
+    """Rules before any question: the heading row, the units and day orders, and the columns the original proves."""
+    if not value.get("table_summary"):
         return value
     from app.services.decisions import import_queue
 
