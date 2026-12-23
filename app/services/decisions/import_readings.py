@@ -14,6 +14,7 @@ replayed by every parse (`table_import.region_readings`) and computed again
 over the retained original before it is frozen. It never overrides a unit or
 an order the source states: the parser refuses that.
 """
+import re
 from decimal import Decimal
 from itertools import product
 
@@ -25,6 +26,7 @@ UNIT, DAY = "unit", "day_order"
 _WORDS = {Decimal("0.01"): "分", Decimal("0.1"): "角", Decimal(1): "元", Decimal(1000): "千元", Decimal(10000): "万元"}
 # What the parser calls the scale of a money heading that writes none.
 _SILENT = "元/默认基础单位"
+_DATED = re.compile(r"\d{4}\D{0,2}\d{1,2}\D{0,2}\d{1,2}")
 _MONEY = ("amount", "income_amt", "expense_amt", "balance")
 
 
@@ -149,7 +151,24 @@ def _day_order(region, roles, combination, factors, column):
     if _prove(region, roles, combination, factors) is None:
         return []
     fits = [order for order in ("dmy", "mdy") if _prove(region, roles, combination, factors, when(order))]
-    return [(DAY, column, fits[0])] if len(fits) == 1 else []
+    if len(fits) != 1 or _dated_otherwise(region, column, *fits):
+        return []
+    return [(DAY, column, fits[0])]
+
+
+def _dated_otherwise(region, column, order):
+    """Whether another column of a row states the very day the refused order reads there.
+    The chain orders the postings, and a date of trade can lie before its posting."""
+    chosen, refused = [[table_import._time(text, day_month=each) for text in region.cells[column]]
+                       for each in (order, "mdy" if order == "dmy" else "dmy")]
+    for other, texts in region.cells.items():
+        if other == column:
+            continue
+        for text, taken, left in zip(texts, chosen, refused):
+            if text and _DATED.search(str(text)) and (day := table_import._time(str(text).strip())):
+                if str(day)[:10] == str(left)[:10] != str(taken)[:10]:
+                    return True
+    return False
 
 
 def staged(scope, headings, reading, column, value):

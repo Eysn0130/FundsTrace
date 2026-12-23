@@ -1276,6 +1276,8 @@ def _region_ends(manifest, summary):
 # Each region is read back with a parse of its whole source, inside the upload's own request.
 # A large package leaves its further regions to the background questions.
 RULE_ROWS = 200_000
+# And how often the upload is read again for them: a few refused tables never hold it for long.
+RULE_ATTEMPTS = 8
 
 
 def _affordable(preview, regions):
@@ -1304,6 +1306,18 @@ def _admit_rules(case_id, import_id, preview, revision, receipts):
 _READING_REASONS = frozenset({"unknown_unit", "day_month_undecided"})
 
 
+def _waits(before, after, request):
+    """Whether the rows a rule has made readable show something the user must settle first."""
+    from .. import imports
+
+    def conflicts(preview):
+        return int(((preview.get("table_summary") or {}).get("reason_counts") or {}).get("conflicting_field") or 0)
+
+    # A repreview does not say which reference conflict it met; any new one holds where that choice is offered.
+    return imports._preview_needs_confirmation(
+        after, request, reference_choice_conflict=conflicts(after) > conflicts(before))
+
+
 def automatic_after_readings(case_id, before, after):
     """Whether a preview the rules have just given its unit or day order may go in by itself.
 
@@ -1313,7 +1327,7 @@ def automatic_after_readings(case_id, before, after):
     from .. import imports
 
     request = json.loads(imports._session(case_id, after["import_id"])["request_json"] or "{}")
-    if imports._preview_needs_confirmation(after, request):
+    if _waits(before, after, request):
         return False
     if before.get("automatic") is True:
         return True
@@ -1336,11 +1350,12 @@ def settle_readings(case_id, import_id, preview):
     from .. import import_column_decision
     from . import import_readings
 
-    left, size = None, None
-    while left is None or left:
+    left, size, found = None, None, {}
+    for _attempt in range(RULE_ATTEMPTS):
         layout = _layout(case_id, import_id, preview)
         summary = preview.get("table_summary") or {}
-        asked = {(document["member_path"], question["header_row"]) for document in summary.get("documents", ())
+        documents = {document["member_path"]: document for document in summary.get("documents", ())}
+        asked = {(member, question["header_row"]) for member, document in documents.items()
                  for question in document.get(table_import.COLUMN_QUESTIONS, ())
                  if question["reason_code"] in _READING_REASONS}
         if layout is None or not asked:
@@ -1348,49 +1363,67 @@ def settle_readings(case_id, import_id, preview):
         session, manifest, revision, members, regions, *_rest = layout
         ends, profile = _region_ends(manifest, summary), imports._table_profile(session)
         held = import_column_decision.frozen_readings(json.loads(session["request_json"] or "{}"))
+
+        def scope(key):
+            return {"source_sha256": session["sha256"], "member_path": key[0], "header_row": key[1],
+                    "region_last_row": ends[key], "preview_revision": revision}
+
         if left is None:
             left = _affordable(preview, sorted(asked & regions.keys() & ends.keys()))
-        batch = {}
-        for member, header in list(left):
-            if (member, header) not in asked or (member, header) not in regions or (member, header) not in ends:
-                left.remove((member, header))
-                continue
-            last = ends[member, header]
-            scope = {"source_sha256": session["sha256"], "member_path": member, "header_row": header,
-                     "region_last_row": last, "preview_revision": revision}
-            region = (_whole_region(case_id, import_id, scope)
-                      if last - header > import_readings.import_balance_proof.MIN_STEPS else None)
-            found = import_readings.settle(region, profile, held) if region else []
-            if not found:
-                left.remove((member, header))
-                continue
-            table = member, _header_digest(region.headings)
-            if len(batch) == size and table not in batch:
-                continue
-            batch.setdefault(table, ([], []))[0].append((member, header))
-            for reading, column, value in found:
-                position = f"{revision[:12]}:{members.index(member)}:{header}:{reading}{column}"
-                _stage(case_id, import_id, revision, position,
-                       import_readings.staged(scope, region.headings, reading, column, value))
-                batch[table][1].append(position)
+        for key in left:
+            # A region is read once for its answer, and again only after one of its own was taken.
+            if key not in found:
+                region = (_whole_region(case_id, import_id, scope(key)) if key in asked and key in ends
+                          and ends[key] - key[1] > import_readings.import_balance_proof.MIN_STEPS else None)
+                found[key] = (region.headings, import_readings.settle(region, profile, held)) if region else ({}, [])
+        tables = _same_tables(left, found, documents)
+        left = [key for table in tables for key in table]
+        batch = tables[:size]
         if not batch:
             return preview
+        taken, positions = [key for table in batch for key in table], []
+        for key in taken:
+            headings, readings = found[key]
+            for reading, column, value in readings:
+                position = f"{revision[:12]}:{members.index(key[0])}:{key[1]}:{reading}{column}"
+                _stage(case_id, import_id, revision, position,
+                       import_readings.staged(scope(key), headings, reading, column, value))
+                positions.append(position)
         try:
-            before, preview = preview, _admit_rules(case_id, import_id, preview, revision, [
-                position for _regions, positions in batch.values() for position in positions])
+            before, preview = preview, _admit_rules(case_id, import_id, preview, revision, positions)
         except ServiceError as refused:
             if not _live(case_id, import_id, revision):
                 raise
             _log.info("region reading not applied: %s", refused.code)
             if len(batch) == 1:
-                [(refused_regions, _positions)] = batch.values()
-                left = [region for region in left if region not in refused_regions]
-            else:
-                size = len(batch) // 2
+                left = [key for key in left if key not in taken]
+            size = max(1, len(batch) // 2)
             continue
         size = size and size * 2
+        for key in taken:
+            del found[key]
         preview["automatic"] = automatic_after_readings(case_id, before, preview)
     return preview
+
+
+def _same_tables(left, found, documents):
+    """`left` in tables: regions of one member under the same headings are on one scale, so a unit
+    counts only where every one of them, asked or not, was given the same. Regions with nothing found go."""
+    def labels(member, header):
+        columns = documents[member].get("region_columns", {}).get(str(header))
+        return member, tuple(columns if isinstance(columns, list) else documents[member]["columns"])
+
+    tables = {}
+    for key in left:
+        if found[key][1]:
+            tables.setdefault(labels(*key), []).append(key)
+    for table in list(tables):
+        member = table[0]
+        units = {frozenset(item for item in found.get((member, header), ({}, []))[1] if item[0] == "unit")
+                 for header in documents[member]["header_rows"] if labels(member, header) == table}
+        if len(units) != 1:
+            del tables[table]
+    return list(tables.values())
 
 
 def apply_rules(case_id, import_id, preview):
@@ -1442,8 +1475,7 @@ def apply_rules(case_id, import_id, preview):
     # A rule's decision asks nothing of the user: the import stays as automatic as it was,
     # unless the rows now read show a reason to wait.
     result["automatic"] = preview.get("automatic") if preview.get("automatic") is not True else (
-        not imports._preview_needs_confirmation(result, json.loads(
-            imports._session(case_id, import_id)["request_json"] or "{}")))
+        not _waits(preview, result, json.loads(imports._session(case_id, import_id)["request_json"] or "{}")))
     return result
 
 

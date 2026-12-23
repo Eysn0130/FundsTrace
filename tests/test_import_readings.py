@@ -333,3 +333,53 @@ def test_an_ordinary_ledger_that_writes_no_unit_goes_in_as_before(client, make_c
     assert job["stage"] == "done" and job["result"]["ok"] == rows and "column_readings" not in job["result"]
     booked = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
     assert sorted(row["amount"] for row in booked) == sorted(f"{Decimal(row[4]):.2f}" for row in _rows(rows, scale=1))
+
+
+@pytest.mark.parametrize("dates", ["%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"])
+def test_a_reference_conflict_only_the_read_rows_show_waits_for_the_user(client, make_case, dates):
+    rows = [[*row, f"SYN{i:04}", f"REF{i:04}" if i >= 18 else ""] for i, row in enumerate(_rows(scale=1, dates=dates))]
+    content = "\n".join(",".join(line) for line in [[*HEAD, "交易流水号", "凭证号"], *rows]).encode() + b"\n"
+    view = preview(client, make_case(), content)
+    assert view["table_summary"]["reason_counts"].get("conflicting_field") == 6 and view["automatic"] is False
+
+
+@pytest.mark.parametrize("stated, order", [(None, ["mdy"]), ("2026-01-05 2026-02-04 2026-03-03", ["mdy"]),
+                                           ("2026-05-01 2026-04-02 2026-03-03", [])])
+def test_another_date_in_the_row_that_agrees_with_the_refused_order_keeps_it_open(stated, order):
+    days = ["01/05/2026", "02/04/2026", "03/03/2026"]
+    rows = [[f"{days[i // 8]} {9 + i % 8:02}:00:00", *row[1:]] for i, row in enumerate(_rows(scale=1))]
+    region = _region(rows)
+    if stated:
+        region = evidence_import.region("t.csv", 1, {**region.headings, 8: "起息日期"}, [
+            (number, dict(enumerate([*row, stated.split()[i // 8]], 1))) for i, (number, row) in enumerate(enumerate(rows, 2))],
+            decided=region.decided)
+    assert [value for _reading, _column, value in import_readings.settle(region, PROFILE)] == order
+
+
+@pytest.mark.parametrize("short", [False, True], ids=["whole", "with_a_short_page"])
+def test_many_tables_are_read_a_bounded_number_of_times(client, make_case, monkeypatch, short):
+    from openpyxl import Workbook
+
+    from app.services.decisions import import_queue
+
+    book, packed, counts = Workbook(), io.BytesIO(), {"read": 0, "admitted": 0}
+    book.remove(book.active)
+    for number in range(8):
+        sheet = book.create_sheet(f"表{number}")
+        lines = _csv(_rows(), **UNKNOWN).replace(b"SYN-A", f"SYN-{number}".encode()).decode().splitlines()
+        for line in lines + (lines[:4] if short else []):
+            sheet.append(line.split(","))
+    book.save(packed)
+    read, admit = import_queue._whole_region, import_queue._admit_rules
+
+    def counted(name, call):
+        def run(*args, **options):
+            counts[name] += 1
+            return call(*args, **options)
+        return run
+
+    monkeypatch.setattr(import_queue, "_whole_region", counted("read", read))
+    monkeypatch.setattr(import_queue, "_admit_rules", counted("admitted", admit))
+    view = preview(client, make_case(), packed.getvalue(), filename="合成.xlsx")
+    assert view["table_summary"]["accepted"] == (0 if short else 192)
+    assert counts["admitted"] == (0 if short else 1) and counts["read"] <= 16
