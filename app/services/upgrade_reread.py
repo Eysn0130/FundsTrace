@@ -140,19 +140,23 @@ from .cases import ServiceError
 #      F83: 记账日, 本次发生额, 往来单位简称 ... are read where nothing else names the item.
 #      F84: freeze, feedback and rights material whose lines have another number of
 #      cells than their header is auxiliary, no longer a row that may be a posting.
-REREAD_GENERATION = 29
+#  30  region readings settled at upload (decisions/import_readings.py): units, day orders and heading rows the
+#      whole table bears out; a table lacking only its time or its amount keeps its heading row, so that
+#      column can be asked of the models and chosen by the user. One whose heading row was not found is read again.
+REREAD_GENERATION = 30
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {29: "db6bf334e7c1b8a140f25807d1e82d11"}
+READINGS_PINNED = {30: "ed69c20a1b0b40e9fa31ffddeb5605a3"}
 
 
 def readings_digest():
     """A digest of every versioned reading of registered originals in this program."""
     from app import importer, pdf_import, pdf_text_import, table_archive, table_contracts, table_import
     from app import table_sign_declarations, table_time_formats, feedback_import, evidence_resolution, table_cancellations
+    from .decisions import import_readings
     from .import_posting_overlap import POSTING_IDENTITY_VERSION
     from .imports import SOURCE_CURRENCY_INTERPRETATION_VERSION
     readings = {"profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
@@ -160,7 +164,8 @@ def readings_digest():
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION,
-                             table_cancellations.REFERENCE_READING],
+                             table_cancellations.REFERENCE_READING, import_readings.VERSION, import_readings.HEADER_VERSION,
+                             import_readings.OPEN_HEADER_VERSION],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
                 "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
                     *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
