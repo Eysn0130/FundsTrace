@@ -1277,6 +1277,8 @@ test('hidden Excel before ' + action, async () => {
   };
   const { output, writing, requests } = await hiddenExport(h, 'xlsx', reply, files);
   if (action.startsWith('path')) {
+    // Each hop prints its amount with the page's own formatter; without it the result never renders.
+    vm.runInContext(section(app, 'const fmtMoney =', 'function toast('), c);
     c.FundsGraphRelations = c.window.FundsGraphRelations;
     Object.assign(h.element('investigationDialog'), { showModal() { this.open = true; }, close() { this.open = false; } });
     h.element('pathResults').replaceChildren = function () { this.innerHTML = ''; };
