@@ -320,3 +320,16 @@ def test_tables_under_the_same_headings_go_in_together(client, make_case):
     content = _csv(_rows(), **UNKNOWN)
     view = preview(client, make_case(), content + content.replace(b"SYN-A", b"SYN-D"))
     assert view["automatic"] is True and view["table_summary"]["accepted"] == 48
+
+
+@pytest.mark.parametrize("rows", [24, 5])
+def test_an_ordinary_ledger_that_writes_no_unit_goes_in_as_before(client, make_case, rows):
+    # No heading raises a question of units: yuan by the standing contract, whatever the length.
+    case, content = make_case(), _csv(_rows(rows, scale=1))
+    assert import_readings.settle(_region(_rows(rows, scale=1)), PROFILE) == []
+    view = preview(client, case, content)
+    assert view["automatic"] is True and view["table_summary"]["accepted"] == rows
+    job = complete(client, case, view, ready=True)
+    assert job["stage"] == "done" and job["result"]["ok"] == rows and "column_readings" not in job["result"]
+    booked = client.get(f"/api/v1/cases/{case}/flows?granularity=observations&page_size=100").json()["items"]
+    assert sorted(row["amount"] for row in booked) == sorted(f"{Decimal(row[4]):.2f}" for row in _rows(rows, scale=1))
