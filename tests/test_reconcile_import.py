@@ -514,8 +514,8 @@ def test_one_proved_pair_does_not_vouch_for_another_of_the_same_amount():
     assert pairs_reported(PLAIN + ",摘要,交易流水号", *lines[:2]) == 0
 
 
-def given_back(*rows):
-    [region] = tool.regions(tables("a.csv", table(PLAIN + ",摘要", *rows))[0])
+def given_back(*rows, head=PLAIN + ",摘要"):
+    [region] = tool.regions(tables("a.csv", table(head, *rows))[0])
     region._settle()
     return region.returned
 
@@ -550,6 +550,14 @@ def test_a_debit_may_be_given_back_a_few_rows_later_to_the_same_party():
     assert given_back(*lines) == {3: "rebound", 5: "rebound"}
     assert given_back(*lines[:3], lines[3].replace("SYN-B1", "SYN-B2"), lines[4]) == {}
     assert given_back(*lines[:4], lines[4].replace("94.00", "84.00")) == {}
+
+
+@pytest.mark.parametrize("day,clock,serial,why", [("20", "10:00:00", "99", "rebound_unproven"), ("20", "10:00:00", "88", "rebound"), ("03", "10:01:30", "99", "rebound")])
+def test_a_later_give_back_known_by_name_alone_needs_the_serial_or_two_minutes(day, clock, serial, why):
+    head = "交易时间,本方账号,对方户名,收付标志,交易金额,账户余额,交易流水号"
+    lines = ["2026-01-02 10:00:00,SYN-A1,甲公司,出,5.00,100.00,1", "2026-01-03 10:00:00,SYN-A1,甲公司,出,10.00,90.00,88", "2026-01-03 10:00:30,SYN-A1,乙公司,出,7.00,83.00,2",
+             f"2026-01-{day} {clock},SYN-A1,甲公司,出,10.00,93.00,{serial}", "2026-01-21 10:00:00,SYN-A1,甲公司,进,1.00,94.00,3"]
+    assert given_back(*lines, head=head)[5] == why
 
 
 def test_what_the_balances_cannot_settle_is_no_give_back():
@@ -1138,6 +1146,15 @@ def test_one_chance_agreement_does_not_hide_a_reversed_book():
         rows.append(("出", f"{step}.00", f"{left}.00", "消费" if step % 5 else "取款"))
     lines = [f"2026-01-02 {10 + place // 60}:{place % 60:02}:00,SYN-A1,SYN-B1,{','.join(row)}" for place, row in enumerate(rows)]
     assert books_of(*lines, before=("信用卡对账单",)) == [(61, "liability")]
+
+
+def test_a_failed_purchase_does_not_make_a_card_book_unclear():
+    rows, left = [("出", "1.00", "1000.00", "")], 1000
+    for step in range(1, 61):
+        left += step if step != 30 else -step
+        rows.append(("出", f"{step}.00", f"{left}.00", "消费"))
+    lines = [f"2026-01-02 {10 + place // 60}:{place % 60:02}:00,SYN-A1,SYN-B1,{','.join(row)}" for place, row in enumerate(rows)]
+    assert books_of(*lines) == [(61, "liability")]
 
 
 def test_a_normal_book_of_equal_amounts_is_not_reversed():

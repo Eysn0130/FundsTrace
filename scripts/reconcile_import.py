@@ -42,9 +42,9 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
-``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
+``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，与标志相同的不到五十分之一，整本以余额为准，
 登记仍照标志的每行报 ``book_direction``；``liability`` 是余额为欠款的信用卡、贷款，照标志；``unclear`` 凭摘要
-分不清，计入的每行报 ``hold:book_unclear``；``mixed`` 另有与标志相同的变动，照标志。
+分不清，计入的每行报 ``hold:book_unclear``；``mixed`` 与标志相同的变动不止五十分之一，照标志。
 
 余额只在次序说得通时作证。原件时间写错、同额多笔又含负数的小账，仍可能定错负数行的方向，遇到时先核原件时间；
 原件缺行时 ``balance_opposes_flag`` 会偏多，整本相反的账也可能只剩 ``balance_break``。
@@ -1232,12 +1232,13 @@ def _read_book(book, owner):
             found[number] = "in" if moved > 0 else "out", row
     if leans == {-1}:
         alone = max(item[4] for item in best) * 50 <= top      # 一千多处相反里夹一两处相同，是同额的巧合
-        # 没有一处相同时，十处相反且占一半即可：其余多是同一时刻的几笔排不出先后
+        # 几乎没有相同时，十处相反且占一半即可：其余多是同一时刻的几笔排不出先后
         flagged = sum(row.direction in known for row, _moved in best[0][3].values())     # 负数行的标志不算数
         named = alone and _named_kinds(owner) == {"liability"}      # 标题写明是欠款账的，一处就够
         if top * 5 >= flagged * 4 and (top >= 2 or named) or alone and top >= 10 and top * 2 >= flagged:
             first = min(row.number for row in book)
-            kind = "mixed" if not alone else _kind_of_book(found, owner)
+            turned = {number: (side, row) for number, (side, row) in found.items() if row.direction != side}     # 与标志相同的几处是巧合或退回，摘要不作证
+            kind = "mixed" if not alone else _kind_of_book(turned, owner)
             owner[first].reversed_books.append((first, len(book), kind))
             if kind != "mixed":
                 for row in book:
@@ -1307,7 +1308,7 @@ def _only_shuffled(order, place, wrote):
 def _given_back(order, found, owner):
     """失败或撤销后的冲回：标志与被冲的那笔相同，余额却按同额退了回去。{冲回行: (被冲行, 去向)}。
     被冲的是紧挨的上一笔，或五十行内同额同对方的一笔；下一行须从退回后的余额接上，近旁没有同额的反向收付。
-    上一笔自己的变动没有余额可证的为 rebound_unproven，不能认定，也不能计入。"""
+    隔着别的行、只有户名相同的，还须同流水号或相隔不超过两分钟，否则为 rebound_unproven。上一笔自己的变动没有余额可证的为 rebound_unproven，不能认定，也不能计入。"""
     wrote, back = (lambda row: row.direction or row.minus), {}
     for place, row in enumerate(order):
         flag = wrote(row)
@@ -1328,8 +1329,12 @@ def _given_back(order, found, owner):
             continue
         for first in order[max(place - 50, 0):place][::-1]:
             if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
-                    and _same_party((first.number, owner[first.number]), (row.number, owner[row.number])):
-                back[row.number] = first.number, "rebound"
+                    and _same_party(*(ends := [(each.number, owner[each.number]) for each in (first, row)])):
+                serials, moments = [_serial_of(*end) for end in ends], (first.moment, row.moment)
+                near = all(moments) and all(each.clock for each in moments) and abs(
+                    (row.clock()[0] - first.clock()[0]).days * 86400 + sum((b - a) * unit for a, b, unit in zip(first.clock()[1:4], row.clock()[1:4], (3600, 60, 1)))) <= 120
+                sure = _same_party(*ends, by_name=False) or serials[0] and serials[0] == serials[1] or near
+                back[row.number] = first.number, "rebound" if sure else "rebound_unproven"
                 break
     return back
 
@@ -1726,11 +1731,7 @@ def reconcile(tables, unread, source, kept=None):
                 _left_out(report, area, record, out, (member, number))
                 if record["reason_code"] in {"matched_cancellation", "reversal_pair"} and out.amount:
                     own = tuple(account_text(cell.text) for cell in out.own)
-                    row = table.rows[number]
-                    serial = next((squash(row[index].text) for index, name in enumerate(area.names)
-                                   if index < len(row) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
-                    if _BLANK_WORD.fullmatch(serial):
-                        serial = ""        # 占位的流水号不作依据
+                    serial = _serial_of(number, area)
                     pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number), serial, area._read_row(number), area))
                 continue
             if record["flow_id"] is None:
@@ -1848,7 +1849,15 @@ def _balance_back(one, two):
 _BLANK_WORD = re.compile(r"无|空|N/?A|NULL|NONE|NIL|[-0_./ —]*|([^0-9A-Za-z\u4e00-\u9fff])\1*", re.I)     # 占位的写法等于没有写
 
 
-def _same_party(one, two):
+def _serial_of(number, area):
+    """这一行的流水号；占位的写法不作依据。"""
+    row = area.table.rows[number]
+    text = next((squash(row[index].text) for index, name in enumerate(area.names)
+                 if index < len(row) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
+    return "" if _BLANK_WORD.fullmatch(text) else text
+
+
+def _same_party(one, two, by_name=True):
     """两行的对方是否相同；没有可比的为 None。两边都写了账号且不同的，户名相同也不算同一对方；一边没写账号的比户名。
     账号带星号或只有尾号的，对得上的部分不冲突、户名也不冲突就算相同。"""
     accounts, names = [], []
@@ -1861,7 +1870,7 @@ def _same_party(one, two):
                       and not _BLANK_WORD.fullmatch(text := squash(row[index].text))})
     same_name = bool(names[0] & names[1]) if all(names) else None
     if not all(accounts):
-        return same_name
+        return same_name if by_name else None
     partly = any(_same_name(first, second) or len(short := min(first, second, key=len)) in range(4, 9) and len(set(short)) > 1
                  and first.endswith(short) and second.endswith(short)
                  for first in accounts[0] for second in accounts[1])
