@@ -4031,10 +4031,15 @@ function bindCanvases() {
       ? $('#btnCanvasActions') : event?.currentTarget || button);
   }
   $('#canvasSel').onchange = async event => {
-    const context = caseContext(), v = Number(event.target.value) || 0;
+    let context = caseContext();
+    const v = Number(event.target.value) || 0;
     event.target.value = String(state.canvasId);
     const startup = state.firstScreen?.startup;
-    if (startup && (!await startup || !isCurrentCase(context))) return;
+    if (startup) {
+      // As in openManagedCase: the canvas picked during the opening is opened from wherever the opening arrived.
+      if (!await startup || !isCurrentCase(context, false)) return;
+      context = caseContext(); event.target.value = String(state.canvasId);
+    }
     if (v === state.canvasId || actions.status().pending || externalImportPending(context) || window.FundsAccountActions?.blocked(context)) return;
     if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
     if (!isCurrentCase(context) || actions.status().pending || externalImportPending(context)) return;
@@ -9695,7 +9700,12 @@ async function openManagedCase(id, context, options = {}) {
   const current = () => isCurrentCase(context) && (!options.canSwitch || options.canSwitch());
   if (!current()) return false;
   const startup = state.firstScreen?.startup;
-  if (startup && (!await startup || !current())) return false;
+  if (startup) {
+    // The opening settles on a canvas of its own (the one the case last showed, a link's) after the case was
+    // chosen. The choice is for the case: it holds while the case does, and goes on from that canvas.
+    if (!await startup || !isCurrentCase(context, false) || options.canSwitch && !options.canSwitch()) return false;
+    context = caseContext();
+  }
   if (window.FundsImportWorkflow) {
     const allowed = await window.FundsImportWorkflow.canWrite(context);
     if (!current()) return false;
