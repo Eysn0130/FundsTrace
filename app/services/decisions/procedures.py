@@ -26,7 +26,9 @@ FOLDER = "resources/review-skills"
 # Every procedure the review may deliver, by name: the digest of the whole file.
 REGISTRY = {
     "import-column": "3548f72eae6e5d2902728c7376ac41b53cedf28d23ddf87816059a44183fb6f3",
+    "pair-correspondence": "87ea1412c726174e78e920fc3123eed14c552470e115b1727b01a40eeddbcd62",
     "trace-counterparty": "10fc5d0484be641bac731c11549c5361a5c2e5c0048663ab3bf4aa4074e962be",
+    "trace-destination": "6795d24b2615281222123176d4374a79c1e3e370f3a70fea2a7e3a90be394f25",
 }
 # The only front matter a procedure carries. The flag keeps it out of any
 # catalog a Harness would offer the model, should it ever be loaded natively.
