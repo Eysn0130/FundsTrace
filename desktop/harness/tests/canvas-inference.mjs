@@ -23,7 +23,7 @@ for (const [from,to] of [[child,channel],[channel,child]]) {
 }
 const header='x-fundstrace-inference', issued=new Map(), grants=new Set(), history=[], received=[];
 const provider='fundstrace-local', model='qwen35-9b';
-const question='仅使用本案本机案件数据库，核对已登记的支出。';
+const question='核对已登记的支出。';
 const visible = raw => raw.toLowerCase().includes(header) || raw.toLowerCase().includes('x-ft-canvas-attempt') ||
   [...issued.keys(),...history].some(value=>raw.includes(value));
 let leaked=false, blocked, mode, toolCalls=0, checks=0, redirects=0, parallel;
@@ -85,7 +85,7 @@ const relay=await listen((req,res,raw)=>{
   if(mode==='retry'&&received.length===1)
     return res.writeHead(429,{'retry-after-ms':'1'}).end('{"error":{"message":"busy"}}');
   const body=JSON.parse(raw);
-  const call=['retry','late'].includes(mode) && body.messages.at(-1).role!=='tool';
+  const call=['retry','next'].includes(mode) && body.messages.at(-1).role!=='tool';
   const delta=call?{role:'assistant',tool_calls:[{index:0,id:randomUUID(),type:'function',
     function:{name:'mcp__fundstrace__case_db_schema',arguments:'{}'}}]}:{role:'assistant',content:'done'};
   res.writeHead(200,{'content-type':'text/event-stream'});
@@ -116,11 +116,11 @@ try{
     if(mode==='parallel')parallel=fetch(address+'/chat/completions',{method:'POST',body:'{}'});
     return headers;
   },{prepend:true});
-  for(mode of ['retry','ordinary','late','missing','denied','invalid','redirect','stop','revoke','concurrent','edit','spoof','parallel']){
+  for(mode of ['retry','ordinary','next','missing','denied','invalid','redirect','stop','revoke','concurrent','edit','spoof','parallel']){
     received.length=0;checks=0;
     const agent=await ctx.agentLoop.create(randomUUID(),{provider,model});
     const abort=new AbortController(),sessionId=agent.id;
-    const text=mode==='ordinary'?'普通问候':mode==='late'?'帮我核对这些支出。':question;
+    const text=mode==='ordinary'?'普通问候':question;
     const request={sessionId,requestId:randomUUID(),content:[{type:'text',text}]};
     const owner={sessionId,canvasId:'0',generation:1,revision:'a'.repeat(32),signal:abort.signal};
     const registration=['missing','spoof'].includes(mode)?null:await canvas.prepare(owner,request);
@@ -168,14 +168,14 @@ try{
       assert.ok(received.every(r=>r.valid&&r.grant===received[0].grant));
       assert.equal(events.filter(e=>e.type==='llm/retry').length,1);
       assert.equal(toolCalls,1);
-    }else if(mode==='late'){
-      assert.deepEqual(attempts,[0,1]);
+    }else if(mode==='next'){
+      assert.deepEqual(attempts,[1,2]);
       assert.equal(toolCalls,2);
     }else if(mode==='redirect'){
       assert.deepEqual(attempts,[1]);
       assert.equal(redirects,1);
     }else if(mode==='concurrent')assert.deepEqual(attempts,[0,0,1]);
-    else if(mode==='parallel')assert.deepEqual(attempts,[1]);
+    else if(['parallel','ordinary'].includes(mode))assert.deepEqual(attempts,[1]);
     else if(mode==='edit'){
       assert.deepEqual(attempts,[1,2]);
       // Both messages were claimed together. The edit owns the new grant,

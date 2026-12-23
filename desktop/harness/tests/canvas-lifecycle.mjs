@@ -37,7 +37,7 @@ for (const [from,to] of [[child,channel],[channel,child]]) {
 await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,createMcpToolDefinition}); }});
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
-const databaseOnly='仅使用本案本机案件数据库，核对已经登记的支出并说明原件位置。';
+const management='mcp__fundstrace__open_management_tools';
 const observed=[], issues=[], grants=new Map(), requests=[];
 let rejectQuery, blocked, pause, beforeSend, summary, tail, valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
@@ -64,8 +64,8 @@ class Receiver extends LlmAdapter {
       rejected:messages.includes('请核对工具名称和参数')});
     if (pause && text==='hold') { pause.started.resolve(); await pause.resume.promise; }
     const program=text?.startsWith('ptc ')&&opts.tools?.some(t=>t.name==='run_code');
-    if (!opts.purpose && (program || (tools && (text?.startsWith('ask') || text===databaseOnly))) && opts.messages.at(-1).role!=='tool') {
-      const id=randomUUID(), name=program?'run_code':prefix+'schema';
+    if (!opts.purpose && (program || (tools && (text?.startsWith('ask') || text?.startsWith('open')))) && opts.messages.at(-1).role!=='tool') {
+      const id=randomUUID(), name=program?'run_code':text.startsWith('open')?management:prefix+'schema';
       const code=text==='ptc follow'?'inspect(typeof printed === "undefined" ? "no state" : printed);':
         (text==='ptc ordinary'?'':'const printed=await tools.'+prefix+'schema({});inspect(printed);')+
         (text==='ptc success'?'':'throw new Error("synthetic ordinary error");');
@@ -172,31 +172,33 @@ async function scenario(label,run){
   }
 }
 try{
-  await scenario('explicit local database scope is per claimed question',async()=>{
-    const keep=['ask_user_question','skill'], extra=['pwsh','workflow'];
+  await scenario('management tools stay out until asked for, per question',async()=>{
+    const keep=['ask_user_question','pwsh','skill'], hidden=['schedule_create','subagent','workflow'];
     const register=name=>ctx.tools.register({name,description:name,
       parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:()=>[]},
       async execute(){throw Error('unrequested tool');}});
-    const dispose=[...keep,...extra].map(register);
+    const dispose=[...keep,...hidden].map(register);
     const catalogs=[];
+    let loaded=false;
     dispose.push(ctx.on('llm/stream',(request,next)=>{
       catalogs.push(request.tools.map(t=>t.name).filter(n=>!n.startsWith(prefix)).sort());
-      if(catalogs.length===1)dispose.push(register('plugin_manager'));
+      // One of ours and one of a plugin's own, both loaded in the middle of the turn.
+      if(!loaded){loaded=true;dispose.push(register('plugin_manager'),register('wiki_search'));}
       return next();
     }));
     try{
-      await ask(databaseOnly);await drain();
-      assert.deepEqual(catalogs,[keep,keep]);
-      assert.deepEqual(observed.map(x=>[x.text,x.tools,x.skill,x.marked]),
-        [[databaseOnly,4,true,false],[databaseOnly,4,true,true]]);
+      await ask('ask 一共花了多少');await drain();
+      const usual=[...keep,'wiki_search',management].sort(), all=[...usual,...hidden,'plugin_manager'].sort();
+      assert.deepEqual(catalogs.splice(0),[[...keep,management].sort(),usual]);
+      assert.deepEqual(observed.map(x=>[x.tools,x.skill,x.marked]),[[4,true,false],[4,true,true]]);
       assert.equal(requests.length,1);
-      await ask('请解释“仅使用本案本机案件数据库”并列出可用工具。');await drain();
-      await ask('请查本机案件数据库并结合附件分析。');await drain();
+      await ask('open 每天提醒我');await drain();
+      assert.deepEqual(catalogs.splice(0),[usual,all]);
+      await ask('ordinary');await drain();
+      assert.deepEqual(catalogs.splice(0),[usual]);
       gateway.bindCanvas(1,{path});
-      await ask(databaseOnly);await drain();
-      const normal=[...keep,...extra,'plugin_manager'].sort();
-      assert.deepEqual(catalogs.slice(2),[normal,normal,normal]);
-      assert.deepEqual(observed.slice(2).map(x=>x.tools),[4,4,0]);
+      await ask('ordinary');await drain();
+      assert.deepEqual(catalogs.splice(0),[all.filter(n=>n!==management)]);
       assert.equal(requests.length,1);
     }finally{for(const stop of dispose)stop();}
   });
