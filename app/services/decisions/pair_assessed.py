@@ -388,8 +388,8 @@ def _check(case_id, group, target, records, originals):
     if any(rival.why is None for rival in rivals):
         raise Refused("pair_rival_open")
     # A return this ledger does not book is another payment's, sent back: this receipt may be it, or this payment
-    # may have come back. Looked for as far as a pending group reaches.
-    if any(_unanswered(case_id, ledgers, row, *_days(row, mirror_pairs.PENDING_DAYS.days - HORIZON_DAYS)) for row in pair):
+    # may have come back. Looked for as far as a counterpart is.
+    if any(_unanswered(case_id, ledgers, row, *_days(row)) for row in pair):
         raise Refused("pair_return_open")
     spans = _span(pair, group.dated)
     # Around the pair, then over the whole reach of a counterpart: one read of the two ledgers.

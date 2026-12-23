@@ -238,7 +238,7 @@ def test_a_return_the_other_ledger_writes_opens_the_ledger_that_lacks_it(client,
     cid, anchor, _ = _books(client, make_case, wide=wide, after=[back])
     _runtime(local, monkeypatch, path=pair_assessed.PAYER_PATH if wide else pair_assessed.NEAR_PATH)
     review(client, cid, anchor)
-    near = back[0] < "2041-03-13"
+    near = back[0] < "2041-03-06"
     assert _settled(client, cid, "pair")["reason"] == ("pair_return_open" if near else "pair_ledger_open")
     assert not _decisions(cid)
 
