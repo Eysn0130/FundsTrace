@@ -796,47 +796,46 @@ OWN = [*DESCRIPTIONS, NOTICE + "98765432,测试银行"]
 PASSING = ["USD20481", "摊位费合成", "合成百货公寓", "合成万佳货款"]
 
 
-def yuan_table(notes, change=None, *, said=5, scale=1, n=130):
-    """A bank table some of whose remarks write their own row's amount out in yuan (工资3.03元)."""
+def remark_table(notes, change=None, *, remarks=230, n=300):
+    """A bank table where hundreds of payers' own remarks stand behind the one notice."""
     rows = bank_rows(notes, n=n)
-    for row in rows[60:60 + said]:
-        row[8] = f"合成工资{row[5]}元"
+    for i, row in enumerate(rows[len(notes):len(notes) + remarks]):
+        row[8] = NOTICE + f"合成往来第{i}笔"
     if change:
         change(rows)
-    for row in rows:
-        row[5], row[9] = (f"{Decimal(row[at]) / scale:.2f}" for at in (5, 9))
     return ("\n".join(",".join(_quote(value) for value in row) for row in [BANK_HEADER, *rows]) + "\n").encode()
 
 
 @pytest.mark.parametrize("tail", PASSING)
-def test_v3_a_word_of_size_in_one_rows_description_concerns_that_row_where_the_remarks_prove_yuan(tail):
+def test_v3_a_word_of_size_in_one_payers_remark_concerns_that_row_alone(tail):
     notes, at = [*OWN, NOTICE + tail], len(OWN)
-    assert held(yuan_table(notes)) == (130, [])
+    assert held(remark_table(notes)) == (300, [])
     # Its balance does not move by that figure: that row alone waits.
     def wrong(rows):
         rows[at][5] = "777.77"
-    assert held(yuan_table(notes, wrong)) == (129, [at + 2])
-    # No row, or fewer than three amounts, says yuan; or it is printed again and again.
-    assert held(yuan_table(notes, said=0))[0] == held(yuan_table(notes, said=2))[0] == 0
-    assert held(yuan_table([*notes, notes[-1]]))[0] == 0
+    assert held(remark_table(notes, wrong)) == (299, [at + 2])
+    # Too few remarks to know whose words stand there, or this one again and again.
+    assert held(remark_table(notes, remarks=150))[0] == 0
+    assert held(remark_table([*OWN, *[NOTICE + tail] * 4]))[0] == 0
 
 
-# The balance closes in any scale, so no list of such wordings has to be complete: none books without the proof in yuan.
-SCALED = """后三位省略 末三位省略 省略后4位 已省略000 去掉4个0 抹去后3位 数据少3位 缺4个0 数据已扩10000 扩100 增大100 后补四个零 后面加3个0
-尾部加000 前移4位 10000比1 1比10000 精确到万位 保留到万 四舍五入到千 数据千位制 W代表万 1K 分币 分制 分账单 以毫计 万为主 均万 账单万""".split()
+SCALED = """后三位省略 末三位省略 省略后4位 已省略000 去掉4个0 抹去后3位 数据少3位 已去3个零 缺4个0 数据已扩10000 扩100 增大100 后补四个零 后面加3个0
+尾部加000 前移4位 10000比1 1比10000 精确到万位 保留到万 四舍五入到千 数据千位制 W代表万 1K 分币 分制 分账单 以毫计 万为主 均万 账单万 缩小100
+以美计 只到元 到元为止 取到百 尾三位略 三位略 数据百位 万元制 按元 放大百倍 统一百元 本表以分计 单位：万元
+所有金额×100 各笔省略三位 以K计 thousand 全部翻十番 以下按佰计""".split()
 
 
-@pytest.mark.parametrize("tail", SCALED)
-def test_v3_a_hidden_scale_books_nothing_without_the_proof_in_yuan(tail):
-    for described in (OWN, [NOTICE + f"SYN65{i}A服务单" for i in range(10, 40)] + [OWN[-1]]):
-        assert held(yuan_table([*described, NOTICE + tail], said=0))[0] == 0
-        # Figures a thousand times too small: what the remarks say in yuan is no row's figure.
-        assert held(yuan_table([*described, NOTICE + tail], scale=1000))[0] == 0
+# Read since v2 as a payer's bare number or code where the column names organisations behind the notice.
+BARE = "120000 125000 01000000 inK tens US USA SG JP JPN EU CN CNH SEN HAO HUND SYN6584D货款3万元".split()
 
 
-@pytest.mark.parametrize("tail", ["本表以分计", "单位：万元", "所有金额×100", "各笔省略三位", "以K计", "thousand", "全部翻十番", "以下按佰计"])
-def test_v3_a_declaration_for_the_table_holds_it_against_any_proof(tail):
-    assert held(yuan_table([*OWN, NOTICE + tail]))[0] == 0
+@pytest.mark.parametrize("tail", [*SCALED, *(tail for tail in MEASURES if tail not in BARE)])
+def test_v3_a_remark_that_could_tell_a_scale_holds_the_table_among_any_number_of_others(tail):
+    assert held(remark_table([*OWN, NOTICE + tail]))[0] == 0
+
+
+def test_v3_scale_remarks_in_different_words_hold_the_table():
+    assert held(remark_table([*OWN, *[NOTICE + f"数据已扩10000第{i}次" for i in range(10)]]))[0] == 0
 
 
 AT = 80
@@ -876,7 +875,7 @@ def test_v3_no_other_accounts_or_unrelated_balance_proves_a_figure(case):
             for row in rows[20:AT]:  # row 20 prints the balance this one would open from, and goes on from there
                 row[9] = f"{Decimal(row[9]) + after - 3 - Decimal(rows[19][9]):.2f}" if row is not rows[19] else row[9]
             rows[19][9] = f"{after - 3:.2f}"
-    raw = yuan_table(OWN, change)
+    raw = remark_table(OWN, change)
     waiting = [line for line in held(raw)[1]]
     lines = raw.decode().splitlines()
     assert len(waiting) == 1 and "合成万佳" in lines[waiting[0] - 1]
@@ -884,21 +883,25 @@ def test_v3_no_other_accounts_or_unrelated_balance_proves_a_figure(case):
 
 def test_v3_a_row_out_of_order_is_proved_by_the_one_row_it_opens_from():
     def change(rows):
-        for at, amount in ((AT - 1, 7000), (AT, 30000)):  # balances no other row prints
+        for at, amount in ((AT - 1, 7000), (AT, 30000), (AT + 1, 900)):  # balances no other row prints
             step = Decimal(amount) - Decimal(rows[at][5]) * (1 if rows[at][4] == "入" else -1)
             for row in rows[at:]:
                 row[9] = f"{Decimal(row[9]) + step:.2f}"
             rows[at][4:6] = ["入", f"{amount}.00"]
         rows[AT][8] = NOTICE + "合成万佳货款"
         rows[AT], rows[AT + 1] = rows[AT + 1], rows[AT]
-    assert held(yuan_table(OWN, change)) == (130, [])
+    assert held(remark_table(OWN, change)) == (300, [])
 
 
-def test_v3_a_row_whose_remark_states_its_figure_in_another_scale_waits():
+@pytest.mark.parametrize("said", ["30000元", "3.0万元", "30,000元", "30，000元", "3 万元", "3万", "30000", "30000圆", "3千元", "3万圆"])
+def test_v3_a_row_whose_remark_writes_its_figure_in_another_scale_waits(said):
     def change(rows):
-        amount = Decimal(rows[AT][5])
-        rows[AT][8] = NOTICE + f"合成万佳货款{amount * 10000:.0f}元"
-    assert held(yuan_table(OWN, change, said=8)) == (129, [AT + 2])
+        step = Decimal(3) - Decimal(rows[AT][5]) * (1 if rows[AT][4] == "入" else -1)
+        for row in rows[AT:]:
+            row[9] = f"{Decimal(row[9]) + step:.2f}"
+        rows[AT][4:6] = ["入", "3.00"]
+        rows[AT][8] = NOTICE + "合成万佳货款" + said
+    assert held(remark_table(OWN, change)) == (299, [AT + 2])
 
 
 EXCHANGE = NOTICE + "购汇（美元折港币）"
