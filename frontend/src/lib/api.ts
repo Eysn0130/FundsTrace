@@ -1,6 +1,6 @@
 import type { Case, CaseList, CaseStats, FlowPage, ImportPreview, ImportJob, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, CommitRequest, RepreviewRequest, ImportSessionList, FlowSourceList, CleanupResult, WithdrawnImport, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
-import type { ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
+import type { FundsFlowFiltersV1, ImportModelTrialRequest, FundsReportDownloadV1, FundsReportQueryV1, FundsReportRecordsQueryV1, FundsReportAccountQueryV1 } from '../panel/host';
 import type { ColumnUseDecisions, ColumnUseAskRequest, ColumnUseAsked, ColumnApplyRequest, ColumnApplyResult, ColumnMappingReview, ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
 import type { RereadRevertRequest, RereadStatus } from '../../../contracts/api-v1';
 
@@ -64,8 +64,12 @@ export const api = {
   caseCounts: (signal?: AbortSignal) => request<{ items: { id: string; flow_count?: number | null }[] }>('/cases?with_counts=true', { signal }),
   createCase: (name: string, signal?: AbortSignal) => request<Case>('/cases', { ...json({ name }), signal }),
   stats: (id: string, signal?: AbortSignal) => request<CaseStats>(`${casePath(id)}/stats`, { signal }),
-  flows: (id: string, filters: { account: string; kw: string; page: number }, signal?: AbortSignal) =>
-    request<FlowPage>(`${casePath(id)}/flows?${new URLSearchParams({ ...filters, page: String(filters.page), page_size: '50', granularity: 'events' })}`, { signal }),
+  flows: (id: string, filters: FundsFlowFiltersV1, signal?: AbortSignal) => {
+    const { account, kw, page, ...rest } = filters;
+    // Conditions left empty stay out of the address, so the service applies its own defaults.
+    const optional = Object.fromEntries(Object.entries(rest).filter(([, value]) => value));
+    return request<FlowPage>(`${casePath(id)}/flows?${new URLSearchParams({ account, kw, ...optional, page: String(page), page_size: '50', granularity: 'events' })}`, { signal });
+  },
   // The optional preview id lets the import progress channel report rows read.
   preview: (id: string, file: File, signal?: AbortSignal, previewId?: string) => {
     const body = new FormData(); body.append('file', file);

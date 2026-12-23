@@ -32,9 +32,7 @@ def test_the_three_pages_agree_before_and_after_a_same_transfer_decision(client,
         shown, analysis_page = surfaces(client, cid)
         assert shown == {"case page": expected, "canvas": expected}
         assert analysis_page["flows"] == expected[0]
-        # The analysis header prints this field as soon as the service returns it.
-        if "amount_totals" in analysis_page:
-            assert {row["currency"]: Decimal(row["amount"]) for row in analysis_page["amount_totals"]} == expected[1]
+        assert {row["currency"]: Decimal(row["amount"]) for row in analysis_page["amount_totals"]} == expected[1]
         if expected[0] == 3:
             group, = graph["mirror_pending"]
             by_time = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}

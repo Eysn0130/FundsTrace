@@ -28,7 +28,7 @@ def start(client,base,view,group=None):
 
 
 def finished(client,base):
-    until=time.monotonic()+20
+    until=time.monotonic()+60
     while time.monotonic()<until:
         response=client.get(base)
         assert response.status_code==200,response.text

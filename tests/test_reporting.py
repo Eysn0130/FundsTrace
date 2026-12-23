@@ -54,9 +54,9 @@ with TestClient(app) as client:
         "observation_count": 2, "confirmed_event_count": 0, "unresolved_observation_count": 2,
         "count": {"lower": 0, "upper": 2},
         "totals": [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "250.02"}]}
-    assert snapshot["case"]["stats"] == {"flows": None, "funds": expected_funds,
-        "statistics_policy": "evidence-bounded-funds-v1", "amount_total": None,
-        "amount_totals": [{"currency": "CNY", "amount": None}], "accounts": 2, "import_coverage": {
+    assert snapshot["case"]["stats"] == {"flows": 2, "funds": expected_funds,
+        "statistics_policy": "evidence-bounded-funds-v1", "amount_total": "250.02", "undecided_groups": [],
+        "amount_totals": [{"currency": "CNY", "amount": "250.02"}], "accounts": 2, "import_coverage": {
         "scope": "source_reported_flows", "unresolved_records": 0, "non_monetary_records": 0,
         "cancelled_records": 0, "excluded_flows": 0, "financial_interpretation_complete": True}}
     assert snapshot["results"]["source_snapshot"] == snapshot["case"]["stats"]

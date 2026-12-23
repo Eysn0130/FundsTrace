@@ -1,4 +1,5 @@
 """Public exact case statistics and their same-read coverage counting contract."""
+from collections import Counter
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -35,7 +36,8 @@ def coverage_value(*, unresolved=0, non_monetary=0, cancelled=0, excluded=0):
             "excluded_flows": excluded, "financial_interpretation_complete": unresolved == 0}
 
 
-def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resolution=None, ordinary=()):
+def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resolution=None, ordinary=(),
+                counts=None, span=(None, None)):
     # Each fixture supplies literal observation counts and independent bounds;
     # neither an order number nor a source row establishes a confirmed event.
     funds = unresolved_funds(observations, *bounds)
@@ -43,7 +45,12 @@ def stats_value(cid, *, observations, accounts, batches, bounds, coverage, resol
     # never read them back from a conditional bound or an API response.
     assert ordinary or observations == 0
     totals = [{'currency': code or '', 'amount': value} for code, value in ordinary]
-    return {"source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
+    # One currency holds every observation; several state their own literal counts.
+    assert counts is not None or len(totals) < 2
+    counts = [(totals[0]['currency'], observations)] if counts is None and totals else counts or []
+    return {"currency_counts": [{"currency": code, "count": count} for code, count in counts], "undecided_groups": [],
+            "tmin": span[0], "tmax": span[1], "time_basis": "unqualified",
+            "source_ledger": {"count": 0, "paired_count": 0, "unknown_effect_count": 0, "zero_count": 0},
             "case_id": str(cid), "flows": observations, "accounts": accounts, "batches": batches,
             "amount_total": '0.00' if not observations else totals[0]['amount'] if len(totals) == 1 and totals[0]['currency'] else None,
             "currency": totals[0]['currency'] if len(totals) == 1 else None,
@@ -75,7 +82,7 @@ def assert_stats(client, cid, **arguments):
     legacy = client.get("/api/stats", params={"case_id": cid})
     assert legacy.status_code == 200, legacy.text
     assert legacy.json() == {**{key: expected[key] for key in (
-        "flows", "accounts", "batches", "funds", "statistics_policy", "import_coverage", "source_ledger")},
+        "flows", "accounts", "batches", "funds", "amount_totals", "statistics_policy", "import_coverage", "source_ledger")},
         **({key: expected[key] for key in ('resolution', 'resolution_revision')} if expected['resolution'] is not None else {}),
         "analysis_revision": revision, "event_summary": None}
     return expected
@@ -167,7 +174,8 @@ def test_stats_keeps_each_currency_group_and_unknown_legacy_amount_explicit(
         previous = grouped.get(currency, Decimal(0))
         grouped[currency] = previous + value if previous is not None and value is not None else None
     ordinary = [(currency, format(amount, '.2f') if amount is not None else None) for currency, amount in sorted(grouped.items())]
-    assert_stats(client, cid, observations=len(rows), accounts=0, batches=0, bounds=bounds, coverage=expected, ordinary=ordinary)
+    assert_stats(client, cid, observations=len(rows), accounts=0, batches=0, bounds=bounds, coverage=expected, ordinary=ordinary,
+                 counts=sorted(Counter(currency or '' for _, currency in rows).items()))
     assert_coverage_branches(database, cid, expected)
 
 
@@ -230,7 +238,8 @@ def test_default_and_known_excluded_coverage_preserve_versioned_proof_diagnostic
     expected = coverage_value(unresolved=0 if current else 1, cancelled=2, excluded=1 if current else 0)
     amount = "1.00" if current else "11.00"
     assert_stats(client, cid, observations=1 if current else 2, accounts=2, batches=1 + len(profiles),
-                 bounds=[("CNY", amount)], coverage=expected, ordinary=[('CNY', amount)])
+                 bounds=[("CNY", amount)], coverage=expected, ordinary=[('CNY', amount)],
+                 span=("2026-01-01 10:00:00", "2026-01-01 10:00:00" if current else "2026-01-01 10:01:00"))
     assert_coverage_branches(database, cid, expected)
 
 
@@ -269,7 +278,8 @@ def test_known_excluded_count_does_not_change_old_and_new_history_marker_scopes(
     assert record["details"]["counterparty_basis"] == marker
     expected = coverage_value(unresolved=unresolved, cancelled=2, excluded=1)
     assert_stats(client, cid, observations=2, accounts=4, batches=4,
-                 bounds=[("CNY", total)], coverage=expected, ordinary=[('CNY', total)])
+                 bounds=[("CNY", total)], coverage=expected, ordinary=[('CNY', total)],
+                 span=("2026-01-01 10:00:00", "2026-02-01 00:00:00"))
     assert_coverage_branches(database, cid, expected)
 
 
@@ -318,7 +328,8 @@ def test_known_excluded_still_runs_all_unrelated_financial_role_and_rule_diagnos
     total = "3.00" if future else "1.00"
     expected = coverage_value(unresolved=1, cancelled=2, excluded=1)
     assert_stats(client, cid, observations=2 if future else 1, accounts=4 if future else 2, batches=3,
-                 bounds=[("CNY", total)], coverage=expected, ordinary=[('CNY', total)])
+                 bounds=[("CNY", total)], coverage=expected, ordinary=[('CNY', total)],
+                 span=("2026-01-01 10:00:00", "2026-03-01 00:00:00" if future else "2026-01-01 10:00:00"))
     assert_coverage_branches(database, cid, expected)
 
 
