@@ -1231,7 +1231,7 @@ def _read_book(book, owner):
         if abs(moved) == row.amount and sides == {moved} and not other:
             found[number] = "in" if moved > 0 else "out", row
     if leans == {-1}:
-        alone = not any(item[4] for item in best)
+        alone = max(item[4] for item in best) * 50 <= top      # 一千多处相反里夹一两处相同，是同额的巧合
         # 没有一处相同时，十处相反且占一半即可：其余多是同一时刻的几笔排不出先后
         flagged = sum(row.direction in known for row, _moved in best[0][3].values())     # 负数行的标志不算数
         named = alone and _named_kinds(owner) == {"liability"}      # 标题写明是欠款账的，一处就够
@@ -1729,7 +1729,7 @@ def reconcile(tables, unread, source, kept=None):
                     row = table.rows[number]
                     serial = next((squash(row[index].text) for index, name in enumerate(area.names)
                                    if index < len(row) and re.fullmatch(r"(银行|交易)?流水号", squash(name))), "")
-                    if re.fullmatch(r"无|空|N/?A|NULL|NONE|NIL|[-0_./ —]*|([^0-9A-Za-z])\1*", serial, re.I):
+                    if _BLANK_WORD.fullmatch(serial):
                         serial = ""        # 占位的流水号不作依据
                     pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number), serial, area._read_row(number), area))
                 continue
@@ -1845,20 +1845,25 @@ def _balance_back(one, two):
     return (_side(out), _side(into)) == ("out", "in") and None not in (out.balance, into.balance) and into.balance == out.balance + into.amount
 
 
+_BLANK_WORD = re.compile(r"无|空|N/?A|NULL|NONE|NIL|[-0_./ —]*|([^0-9A-Za-z\u4e00-\u9fff])\1*", re.I)     # 占位的写法等于没有写
+
+
 def _same_party(one, two):
     """两行的对方是否相同；没有可比的为 None。两边都写了账号且不同的，户名相同也不算同一对方；一边没写账号的比户名。
     账号带星号或只有尾号的，对得上的部分不冲突、户名也不冲突就算相同。"""
     accounts, names = [], []
     for number, area in (one, two):
         out = area._read_row(number)
-        row, own = area.table.rows[number], {account_text(cell.text) for cell in out.own}
-        accounts.append({account_text(cell.text) for cell in out.peer or (*out.payer, *out.payee)} - own)
-        names.append({squash(row[index].text) for index, name in enumerate(area.names) if index < len(row)
-                      and re.search(r"(对方|对手|交易对手).*(户名|姓名|名称)", squash(name))} - {""})
+        row, ends = area.table.rows[number], out.peer or {"out": out.payee, "in": out.payer}.get(_side(out), ())     # 两端式的表，对方在本方的另一头
+        accounts.append({text for cell in ends if not _BLANK_WORD.fullmatch(text := account_text(cell.text))})
+        names.append({text for index, name in enumerate(map(squash, area.names)) if index < len(row)
+                      and re.search(r"(对方|对手).*(户名|姓名|名称)", name) and not re.search(r"开户行|银行|行名|机构|网点", name)
+                      and not _BLANK_WORD.fullmatch(text := squash(row[index].text))})
     same_name = bool(names[0] & names[1]) if all(names) else None
     if not all(accounts):
         return same_name
-    partly = any(_same_name(first, second) or min(len(first), len(second)) in range(3, 9) and (first.endswith(second) or second.endswith(first))
+    partly = any(_same_name(first, second) or len(short := min(first, second, key=len)) in range(4, 9) and len(set(short)) > 1
+                 and first.endswith(short) and second.endswith(short)
                  for first in accounts[0] for second in accounts[1])
     return bool(accounts[0] & accounts[1]) or partly and same_name is not False
 

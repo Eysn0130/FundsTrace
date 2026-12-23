@@ -480,6 +480,15 @@ def test_parties_are_compared_by_name_or_by_the_two_ends():
                                  ("6200000000001234,甲", "1234,", 0), ("6200000000001234,甲", "1234,乙", 2), ("6200000000001234,甲", "9999,甲", 2),
                                  ("6200000000001234,甲", ",甲", 0), ("6200000000001234,甲", ",", 2)):
         assert found(both, f"SYN-A1,{first},出,10.00,90.00,1", f"SYN-A1,{second},进,10.00,100.00,2") == wrong
+    assert found(both, "SYN-A1,6200000000000000,甲,出,10.00,90.00,1", "SYN-A1,0000,甲,进,10.00,100.00,2") == 0      # 占位账号等于没写，比户名
+    assert found(both, "SYN-A1,6200000000001111,甲,出,10.00,90.00,1", "SYN-A1,1111,甲,进,10.00,100.00,2") == 2      # 全是同一数字的尾号不作证
+    banks = "交易时间,本方账号,对方户名,对方开户行名称,收付标志,交易金额,账户余额"
+    assert found(banks, "SYN-A1,甲公司,某银行,出,10.00,90.00,1", "SYN-A1,乙公司,某银行,进,10.00,100.00,2") == 2
+    assert found(banks, "SYN-A1,-,某银行,出,10.00,90.00,1", "SYN-A1,-,某银行,进,10.00,100.00,2") == 2
+    ends = "交易时间,付款账号,收款账号,收付标志,交易金额,账户余额"
+    for other, same in (("SYN-B1", True), ("SYN-B2", False)):
+        [region] = tool.regions(tables("a.csv", table(ends, "2026-01-02 10:00:00,SYN-A1,SYN-B1,出,10.00,90.00", f"2026-01-02 10:00:30,{other},SYN-A1,进,10.00,100.00"))[0])
+        assert tool._same_party((2, region), (3, region)) is same
     ends = "交易时间,本方账号,付款账号,收款账号,交易金额,账户余额"
     assert found(ends, "SYN-A1,SYN-A1,SYN-B1,10.00,90.00,1", "SYN-A1,SYN-B1,SYN-A1,10.00,100.00,2") == 0
 
@@ -1120,6 +1129,15 @@ def day_by_day(*rows):
      (), "asset")])
 def test_savings_and_debt_are_told_apart_only_on_sufficient_grounds(rows, before, kind):
     assert books_of(*day_by_day(*rows), before=before) == [(len(rows), kind)]
+
+
+def test_one_chance_agreement_does_not_hide_a_reversed_book():
+    rows, left = [("出", "1.00", "1000.00", "")], 1000
+    for step in range(1, 61):
+        left += step if step != 30 else -step
+        rows.append(("出", f"{step}.00", f"{left}.00", "消费" if step % 5 else "取款"))
+    lines = [f"2026-01-02 {10 + place // 60}:{place % 60:02}:00,SYN-A1,SYN-B1,{','.join(row)}" for place, row in enumerate(rows)]
+    assert books_of(*lines, before=("信用卡对账单",)) == [(61, "liability")]
 
 
 def test_a_normal_book_of_equal_amounts_is_not_reversed():
