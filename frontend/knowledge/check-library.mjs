@@ -127,6 +127,12 @@ test('navigation_superseded_click',()=>assert.deepEqual(located,[]))
 window.FundsKnowledgeLocate('7',event)
 await Promise.resolve()
 test('fresh_click',()=>assert.deepEqual(located,[['7',{scope:'general',locator}]]))
+// The Agent is docked beside every page: a second citation is clicked while the knowledge page is open.
+window.FundsAppNavigation.page='knowledge'
+located.length=0
+window.FundsKnowledgeLocate('7',event)
+await Promise.resolve()
+test('click_beside_the_knowledge_page',()=>assert.deepEqual(located,[['7',{scope:'general',locator}]]))
 // Exercise the real desk bundle and history dialogs with a synthetic HTTP boundary.
 // Only layout, native popovers and modal presentation are stubbed in JSDOM.
 const {window:w}=new JSDOM('<section id="desk"></section>',{url:origin,runScripts:'outside-only',pretendToBeVisual:true})
@@ -311,6 +317,26 @@ w.dispatchEvent(new w.Event('focus'))
 await until(()=>root.textContent.includes('无法核对知识库会话'))
 assert.equal(root.querySelector('.workspace'),null)
 checks.push('unverifiable_foreground_fails_closed')
+// A page that holds no library (reloaded, or taken over) opens its own first, and the citation then names that binding.
+const cited=start=>requests.slice(start).filter(r=>r.op==='bind')
+handlers.shown(false)
+let from=requests.length
+status=()=>reply({busy:false})
+Object.assign(w.FundsAppNavigation,{page:'home',show(){handlers.shown(true);return true}})
+handlers.locate('7',{scope:'case',locator:'first'})
+await until(()=>cited(from).length===2)
+const [plain,first]=cited(from)
+assert.equal(plain.citation,undefined)
+assert.deepEqual([first.citation,first.page_binding],['first','p'+plain.request])
+assert.ok(first.request>plain.request)
+checks.push('citation_after_reload_binds_the_page_first')
+await until(live)
+from=requests.length
+handlers.locate('7',{scope:'case',locator:'second'})
+await until(()=>cited(from).length)
+assert.deepEqual([cited(from)[0].citation,cited(from)[0].page_binding],['second','p'+first.request])
+checks.push('second_citation_opens_from_the_knowledge_page')
+await until(live)
 handlers.shown(false)
 w.close()
 console.log('Library interaction checks',checks.length,'passed')

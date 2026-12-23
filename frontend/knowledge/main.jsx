@@ -420,8 +420,15 @@ function bind(){
   const waiting=text=>root.render(<div className="fallback"><Empty icon={LockSimple} title={text}/></div>)
   waiting(b.scope==='general'?'正在打开通用知识库…':'正在打开本案知识库…')
   const data={case:String(b.context.caseId || ''),generation,request:b.request,window:epoch,scope:b.scope}
-  settled.then(()=>{
+  settled.then(async()=>{
     if(!valid(b))return
+    if(b.cite&&!pageBinding){
+      // After a reload this page holds no library yet. The click opens the page, so it is bound like any other opening.
+      const opened=await post('bind',{...data})
+      if(!valid(b)||!opened.allowed)return opened
+      pageBinding=opened.page_binding
+      data.request=b.request=++requestId
+    }
     if(b.cite)Object.assign(data,{citation:b.cite.locator,page_binding:pageBinding})
     return post('bind',data)
   })
@@ -451,8 +458,16 @@ function bind(){
 }
 
 // The link was already claimed by rail.mjs (sourceLink) in the Agent frame's click.
-handlers.locate=(caseId,target)=>{
-  if(nav.page!=='home'||String(caseContext().caseId)!==caseId)return
+// The Agent stays beside every page, so a citation opens from any of them, the knowledge page included.
+handlers.locate=async(caseId,target)=>{
+  if(String(caseContext().caseId)!==caseId)return
+  if(visible){
+    const b=binding
+    if(b?.check&&!await b.check()||binding!==b||!visible||String(caseContext().caseId)!==caseId)return
+    if(waitingDraft(b))return b.notice?.('请先保存未写入的草稿。','warning')
+    citation=target
+    return bind()
+  }
   syncCase()
   citation=target
   if(!nav.show('knowledge'))citation=null
