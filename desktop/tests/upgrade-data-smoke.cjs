@@ -876,4 +876,4 @@ if (require.main === module) main().catch(error => {
 });
 module.exports = { fixtureCsv, facts, normalizeSnapshot, canvasSnapshot, assertOriginalSnapshot, byTradeNumber, settledRereads,
   fixtureRuns, priorLibrary, priorContents, restoredExpectation, assertRestored, verifyCaseNames, verifyFlowSources,
-  assertReceipt, verifyEmptyCases, workbenchCheckpoint };
+  assertReceipt, verifyEmptyCases, workbenchCheckpoint, exercise, currentStage: () => stage };
