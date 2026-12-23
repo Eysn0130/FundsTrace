@@ -522,7 +522,7 @@ def given_back(*rows, head=PLAIN + ",摘要"):
 
 @pytest.mark.parametrize("amount", ["10.00", "-10.00"])
 def test_a_debit_given_back_is_counted_on_neither_side(amount):
-    rows = day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", "转账"), ("出", amount, "100.00", "转账"), ("出", "7.00", "93.00", ""), ("进", "1.00", "94.00", ""))
+    rows = day_by_day(("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", "转账"), ("出", amount, "100.00", "转账退汇"), ("出", "7.00", "93.00", ""), ("进", "1.00", "94.00", ""))
     for lines in (rows, rows[::-1]):
         item, source = registered(table(PLAIN + ",摘要", *lines))
         pair = [record for record, line in zip(source.records, lines) if line in rows[1:3]]
@@ -573,9 +573,12 @@ def test_a_break_between_the_two_rows_proves_no_give_back():
 
 
 def test_a_book_of_payments_only_proves_no_give_back():
-    rows = [("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", ""), ("出", "7.00", "93.00", ""), ("出", "3.00", "90.00", "")]
-    assert given_back(*day_by_day(*rows)) == {4: "rebound_unproven"}
-    assert given_back(*day_by_day(*rows, ("进", "1.00", "91.00", ""))) == {3: "rebound", 4: "rebound"}
+    def rows(note):
+        return ("出", "5.00", "100.00", ""), ("出", "10.00", "90.00", ""), ("出", "10.00", "100.00", note), ("出", "7.00", "93.00", ""), ("出", "3.00", "90.00", "")
+    into = "进", "1.00", "91.00", ""
+    assert given_back(*day_by_day(*rows("退汇"))) == {4: "rebound_unproven"}
+    assert given_back(*day_by_day(*rows("退汇"), into)) == {3: "rebound", 4: "rebound"}
+    assert given_back(*day_by_day(*rows(""), into)) == {4: "rebound_unproven"}      # 隔了一天，也可能是中间漏了一笔两倍金额的收入
 
 
 def test_what_the_balances_cannot_settle_is_no_give_back():

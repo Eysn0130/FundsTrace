@@ -37,8 +37,8 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
-（正数、负数都算；中间夹有别的行时须同一对方、余额逐行接得上，并且流水号相同、两分钟以内或有冲正一类字样）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
-没有余额可证的、两行写了不同对方的，或整本账没有收付两向都接得上的（例如只导出付款），冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
+（正数、负数都算；须流水号相同、两分钟以内或有冲正一类字样；中间夹有别的行时还须同一对方、余额逐行接得上）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
+没有余额可证的、相隔较久又没有流水号和字样的、两行写了不同对方的，或整本账没有收付两向都接得上的（例如只导出付款），冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
 符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
@@ -1311,10 +1311,15 @@ def _only_shuffled(order, place, wrote):
 def _given_back(order, found, owner):
     """失败或撤销后的冲回：标志与被冲的那笔相同，余额却按同额退了回去。{冲回行: (被冲行, 去向)}。
     被冲的是紧挨的上一笔，或五十行内同额同对方的一笔；下一行须从退回后的余额接上，近旁没有同额的反向收付。
-    隔着别的行的，还须同一可靠流水号、相隔不超过两分钟或有冲正一类字样。不满足的，上一笔自己的变动没有余额可证的，
+    紧挨着的也可能是中间漏了一笔两倍金额的收入，所以都须同一可靠流水号、相隔不超过两分钟或有冲正一类字样。不满足的，上一笔自己的变动没有余额可证的，
     整本账没有收付两向都接得上的，为 rebound_unproven：不能认定，也不能计入。"""
     wrote, back = (lambda row: row.direction or row.minus), {}
     whole = {side for side, row in found.values() if wrote(row) == side} >= {"in", "out"}      # 只导出付款的账，中间缺了收入，不能认定
+
+    def near_by(first, row, ends):
+        apart = _seconds_apart(first, row)
+        return _same_serial(*ends) or apart is not None and abs(apart) <= 120 or any(area.says_cancelled(number) for number, area in ends)
+
     for place, row in enumerate(order):
         flag = wrote(row)
         if not flag or found.get(row.number, (flag,))[0] == flag:
@@ -1328,7 +1333,7 @@ def _given_back(order, found, owner):
             continue
         if first.amount == row.amount and wrote(first) == flag:
             if found.get(first.number, ("",))[0] == flag:
-                back[row.number] = first.number, "rebound" if whole and _same_party((first.number, owner[first.number]), (row.number, owner[row.number])) is not False else "rebound_unproven"
+                back[row.number] = first.number, "rebound" if whole and _same_party(*(ends := [(each.number, owner[each.number]) for each in (first, row)])) is not False and near_by(first, row, ends) else "rebound_unproven"
             elif first.number not in found:
                 back[row.number] = first.number, "rebound_unproven"
             continue
@@ -1336,9 +1341,7 @@ def _given_back(order, found, owner):
             first = order[start]
             if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
                     and _same_party(*(ends := [(each.number, owner[each.number]) for each in (first, row)])):
-                apart = _seconds_apart(first, row)
-                sure = whole and all(mid.number in found for mid in order[start + 1:place]) and (_same_serial(*ends) or apart is not None and abs(apart) <= 120 or any(area.says_cancelled(number) for number, area in ends))
-                if sure:
+                if whole and all(mid.number in found for mid in order[start + 1:place]) and near_by(first, row, ends):
                     back[row.number] = first.number, "rebound"
                     break
                 back.setdefault(row.number, (first.number, "rebound_unproven"))      # 再往前找有没有认得准的
