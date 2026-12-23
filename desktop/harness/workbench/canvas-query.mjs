@@ -54,7 +54,11 @@ export function canvasBridge(port, bootstrap, caseKey, signal) {
         if (type === 'ftdb.inserted' && !task.messageId) {
           task.messageId = message.messageId;
           clearTimeout(task.timer);
-          task.timer = setTimeout(() => revoke(id, true), 1_800_000);
+          // A tool call already under way may take a minute more.
+          task.timer = setTimeout(() => {
+            send({type:'ftdb.late', id});
+            task.timer = setTimeout(() => revoke(id, true), 90_000);
+          }, 1_710_000);
           return;
         }
         if (type === 'ftdb.claim') {

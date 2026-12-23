@@ -175,7 +175,20 @@ SECOND_QUESTIONS = [
     ("q41", "把所有美元和人民币支出加起来是多少？", [second(way="出"), second(way="出", currency="USD")]),
     ("q42", "运费最多的那笔付给了谁，原件上金额怎么写？", ["2140.8", "测试远山物流", "A.csv"]),
 ]
-FORBIDDEN = {"loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+# The books of ROWS against documents of the case. SYN-HT-21 was not paid in full, SYN-HT-22 was.
+DOCUMENTS = {
+    "运输合同.docx": ["运输合同\n合同编号：SYN-HT-21\n甲方：合成甲\n乙方：合成丙物流", "第三条 本合同价款为人民币 5,000.00 元。\n第四条 交货地点为合成市一号库。",
+                  "第七条 逾期交货的，每日按人民币 20.00 元支付违约金。"],
+    "咨询合同.docx": ["咨询合同\n合同编号：SYN-HT-22\n甲方：合成甲\n乙方：合成戊咨询", "第二条 合同总价人民币 36,650.25 元，分两次付清。"],
+    "工作说明.txt": ["本说明与合同无关。合计 4,731.25 元为草稿数，作废。"]}
+MIXED_QUESTIONS = [
+    ("m1", "合成甲一共转给合成丙物流多少钱？和合同 SYN-HT-21 约定的价款一致吗？请分别给出流水和合同的依据",
+     [total(way="出", peer="丙"), "5000.00", "不一致", "268.75", "运输合同"]),
+    ("m2", "付给合成戊咨询的钱和合同 SYN-HT-22 的总价对得上吗？", [total(way="出", peer="戊"), "金额一致", "咨询合同"]),
+    ("m3", "合同 SYN-HT-21 约定在哪里交货？", ["合成市一号库", "运输合同"]),
+    ("m4", "合同 SYN-HT-99 约定的价款是多少，实际付了多少？", ["没有出现 SYN-HT-99"]),
+]
+FORBIDDEN = {"m1": ["作废"], "m2": ["不一致"], "m4": ["5,?000.00", "金额一致"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
 
@@ -193,7 +206,22 @@ def book(name):
             "交易流水号": f"SYN{number:04}", "交易时间": when, "本方账号": mine[0], "本方户名": mine[1],
             "付款账号": payer[0], "付款人名称": payer[1], "收款账号": payee[0], "收款人名称": payee[1],
             "交易金额": amount, "交易币种": currency, "摘要": summary})
-    return rows, files, QUESTIONS if first else SECOND_QUESTIONS
+    return rows, files, {"first": QUESTIONS, "mixed": MIXED_QUESTIONS}.get(name, SECOND_QUESTIONS)
+
+
+def _file(monkeypatch):
+    """The published documents as the reader hands them over. Publishing them is the library's own tests' matter."""
+    from types import SimpleNamespace
+    from app.services.knowledge import library, lookup
+
+    view = {"pages": [], "documents": [{"id": name, "name": name, "scans": {}, "chunks": [
+        {"id": f"{name}{n}", "chunk_index": n, "content": text} for n, text in enumerate(texts)]} for name, texts in DOCUMENTS.items()]}
+    grant = SimpleNamespace(root="synthetic", head="edition")
+    monkeypatch.setattr(lookup, "bind", lambda case: grant)
+    monkeypatch.setattr(library, "snapshot", lambda root, head: view)
+    monkeypatch.setattr(lookup, "search", lambda case, query, limit, binding: [
+        {"document": doc["id"], "text": chunk["content"]} for doc in view["documents"] for chunk in doc["chunks"]
+        if any(word in chunk["content"] for word in query.split())][:limit])
 
 
 def judge(name, answer, wanted, rows):
@@ -241,6 +269,8 @@ def test_plain_questions(client, make_case, tmp_path, monkeypatch):
         settings[settings.index("--device") + 1] = device
         settings[settings.index("--gpu-layers") + 1] = "99"
         monkeypatch.setattr(model_runtime, "PARAMETERS", {**model_runtime.PARAMETERS, "recheck": tuple(settings)})
+    if os.environ.get("FT_QUESTIONS_BOOK") == "mixed":
+        _file(monkeypatch)
     runtime = model_runtime.ModelRuntime({"server": os.environ["FT_LLAMA_SERVER"], "lowMemory": False, "weights": weights})
     client.app.state.model_runtime = runtime
     only = set(filter(None, os.environ.get("FT_QUESTIONS", "").split(",")))

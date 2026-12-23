@@ -1,11 +1,12 @@
 """Who paid whom, told by the program, and the model's words held to it. Synthetic books with independent sums."""
+from datetime import date
 import json
 import os
 
 import pytest
 
 from app import analysis_snapshot
-from app.services import canvas_answer, canvas_flows, case_database, case_database_review as review
+from app.services import canvas_answer, canvas_dates, canvas_flows, case_database, case_database_review as review
 from test_canvas_questions import OWN, PEERS, ROWS, total
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
@@ -35,7 +36,7 @@ def ask(client, make_case):
             self.facts = canvas_flows.Facts()
             scope = {"case_id": cid, "canvas_id": 0, "session_id": "synthetic", "generation": 1,
                      "analysis_revision": analysis_snapshot.revision(cid)}
-            self.tools = {t.name[8:]: t for t in review.for_canvas(scope, lambda: True, self.facts, opened.append)}
+            self.tools = {t.name.removeprefix("case_db_").removeprefix("case_"): t for t in review.for_canvas(scope, lambda: True, self.facts, opened.append)}
 
         def __call__(self, **given):
             return self.tools["summary"].run(given)[0]
@@ -70,7 +71,7 @@ def test_totals_name_both_sides_and_keep_currencies_apart(ask):
 
 
 def test_conditions(ask):
-    assert f"| {money(total(way='出', time='2026-03'))} |" in ask()(payer="本方", date_from="2026-03-01", date_to="2026-03-31")
+    assert f"| {money(total(way='出', time='2026-03'))} |" in ask()(payer="本方", when="三月")
     assert "| 2026-03 | 合成甲 | 3 个对方 | CNY | 3 | 5,461.25 |" in ask()(payer="本方", by="月份")
     text = ask()(clock_from="19:00", order="时间从早到晚")
     assert text.count("SYN") == 2 and "SYN0008" in text and "SYN0014" in text
@@ -108,7 +109,7 @@ def test_nothing_found_and_a_name_the_case_has_not(ask):
 
 def test_a_condition_that_cannot_be_read_is_answered(ask):
     asked = ask()
-    for given in ({"payer": "本方", "payee": "他"}, {"date_from": "三月"}, {"over": "一万"}, {"by": "随便"}, {"amount": "1"}, {"limit": "3"}):
+    for given in ({"payer": "本方", "payee": "他"}, {"when": "周二"}, {"when": "最近"}, {"over": "一万"}, {"by": "随便"}, {"amount": "1"}, {"limit": "3"}):
         assert asked.tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
@@ -209,6 +210,42 @@ def test_a_follow_up_is_held_to_what_was_read_before(full):
 def test_the_cited_results_are_shown_first_and_the_marks_are_not(full):
     shown = full.answer("答案见 [[R3]]。合成乙商贸付给合成甲 71,000.00 元。")
     assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown and shown.index("| 付款方") < shown.index("71,000.00 元")
+
+
+@pytest.mark.parametrize("words, spans", [
+    ("三月", ["2025-03-01 2025-03-31", "2026-03-01 2026-03-31"]), ("2026年3月份", ["2026-03-01 2026-03-31"]),
+    ("2026-03-05", ["2026-03-05 2026-03-05"]), ("二〇二六年三月五日", ["2026-03-05 2026-03-05"]),
+    ("2026年2月", ["2026-02-01 2026-02-28"]), ("2026 年 4 月 1 日到 4 月 15 日", ["2026-04-01 2026-04-15"]),
+    ("2026年4月1日至15日", ["2026-04-01 2026-04-15"]), ("2025年12月到2月", ["2025-12-01 2026-02-28"]),
+    ("2026-04-01 至 2026-04-15", ["2026-04-01 2026-04-15"]), ("2026年第一季度", ["2026-01-01 2026-03-31"]),
+    ("2026年下半年", ["2026-07-01 2026-12-31"]), ("2026年三月底", ["2026-03-21 2026-03-31"]), ("2026", ["2026-01-01 2026-12-31"]),
+    ("2026年2月以后", ["2026-02-01 2026-03-27"]), ("2026年2月之前", ["2025-06-01 2026-01-31"]),
+    ("2026年2月3日之后", ["2026-02-04 2026-03-27"]), ("十一月十二日", ["2025-11-12 2025-11-12", "2026-11-12 2026-11-12"])])
+def test_the_program_reads_dates(words, spans):
+    found = canvas_dates.ranges(words, date(2025, 6, 1), date(2026, 3, 27))
+    assert [f"{a} {b}" for a, b in found] == spans
+
+
+@pytest.mark.parametrize("words", ["周二", "星期三", "上个月", "最近", "2026年2月30日", "2026年13月", "合成丁", "", "5"])
+def test_what_is_no_date_is_refused(words):
+    with pytest.raises(canvas_dates.Unread):
+        canvas_dates.ranges(words, date(2025, 6, 1), date(2026, 3, 27))
+
+
+def test_conditions_are_held_to_the_question(ask):
+    paid, received = canvas_flows.MONEY
+    asked = ask()
+    asked.facts.question = "他一共借出去多少钱？"
+    assert "方向选反了" in asked(money=received) and "| CNY | 4 | 87,000.00 |" in asked(money=received)
+    asked = ask()
+    asked.facts.question = "戊咨询的服务费付了吗，他还收过什么"
+    assert "“合成戊咨询”是本案的对方" in asked(money=received)
+    asked = ask()
+    asked.facts.question = "咨询费一共付出多少？"
+    assert "36,500.00" in asked(money=paid, summary="咨询费")
+    asked = ask()
+    asked.facts.question = "收他钱最多的是谁？"
+    assert "方向选反了" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
 
 
 def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):

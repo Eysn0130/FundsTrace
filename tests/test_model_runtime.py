@@ -602,16 +602,20 @@ def test_every_lease_prepares_the_review_tree_before_its_provider_exists(lab, mo
         pass
 
 
-@pytest.mark.parametrize("cores,idle,free,platform,expected", [
-    (8, 8, 20, "win32", 8), (8, 7, 20, "win32", 6), (8, 4, 20, "win32", 4),
-    (16, 12, 16, "win32", 8), (6, 8, 20, "win32", 6), (2, 8, 20, "win32", 2),
-    (8, 8, 15, "win32", 4), (8, 8, None, "win32", 4), (8, 8, 20, "darwin", 4),
+@pytest.mark.parametrize("cpus,physical,platform,expected", [
+    (16, 8, "win32", 8), (32, 16, "win32", 8), (12, 6, "win32", 5), (8, 4, "win32", 4), (16, 6, "win32", 5),
+    (2, 1, "win32", 2), (16, None, "win32", 4), (16, 8, "darwin", 4),
 ])
-def test_qwen_workers_respect_the_live_host_budget(monkeypatch, cores, idle, free, platform, expected):
-    from app import write_resources
-    monkeypatch.setattr(write_resources, "idle_cpus", lambda: idle)
-    monkeypatch.setattr(write_resources, "available_bytes", lambda: free and free * 1024**3)
-    assert mr._qwen_workers(cores, platform) == expected
+def test_qwen_workers_follow_the_physical_cores(cpus, physical, platform, expected):
+    assert mr._qwen_workers(cpus, platform, physical) == expected
+
+
+def test_only_the_fastest_class_of_cores_is_counted():
+    def core(speed):
+        return (0).to_bytes(4, "little") + (48).to_bytes(4, "little") + bytes([1, speed]) + bytes(38)
+    assert mr._fast_cores(core(0) * 8) == 8
+    assert mr._fast_cores(core(1) * 6 + core(0) * 8) == 6
+    assert mr._fast_cores(b"") is None and mr._fast_cores(bytes(48)) is None
 
 
 def test_qwen_uses_its_own_frozen_worker_budget(lab, monkeypatch):

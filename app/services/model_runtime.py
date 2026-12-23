@@ -17,6 +17,7 @@ the models' memory while none is in use (hold_for_write()).
 """
 from collections.abc import Mapping
 from contextlib import contextmanager
+import ctypes
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import json
@@ -460,18 +461,46 @@ def _total_memory():
         return None
 
 
-def _qwen_workers(cpus, platform):
-    """Choose once so the launch and its receipt always describe the same process."""
-    baseline = min(4, cpus)
-    if platform != "win32" or cpus < 6:
-        return baseline
-    from .. import write_resources
+def _windows_cores(kernel):
+    """Physical cores of the fastest class: a slow core in the pool holds every other one up."""
+    size = ctypes.c_uint32()
+    kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))
+    if not 0 < size.value <= 1 << 20:
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    if not kernel.GetLogicalProcessorInformationEx(0, buffer, ctypes.byref(size)):
+        return None
+    return _fast_cores(buffer.raw[:size.value])
 
-    # Keep the conservative budget while memory is tight, or on an unknown host.
-    if (write_resources.available_bytes() or 0) < 16 * 1024**3:
+
+def _fast_cores(raw):
+    """RelationProcessorCore records: DWORD kind, DWORD size, BYTE flags, BYTE efficiency class."""
+    classes, at = [], 0
+    while at + 10 <= len(raw):
+        length = int.from_bytes(raw[at + 4:at + 8], "little")
+        if length < 10:
+            return None
+        classes.append(raw[at + 9])
+        at += length
+    return classes.count(max(classes)) if classes else None
+
+
+def _physical_cores():
+    try:
+        return _windows_cores(ctypes.windll.kernel32) if sys.platform == "win32" else None
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return None
+
+
+def _qwen_workers(cpus, platform, physical=None):
+    """Choose once so the launch and its receipt always describe the same process.
+
+    Measured on an eight-core Windows processor: eight workers read a prompt about a quarter faster than four.
+    Below eight cores one is left to the window. An unknown processor keeps four."""
+    baseline = min(4, cpus)
+    if platform != "win32" or not physical:
         return baseline
-    idle = min(cpus, write_resources.idle_cpus())
-    return 8 if idle >= 8 else 6 if idle >= 6 else baseline
+    return max(baseline, min(8, physical if physical >= 8 else physical - 1))
 
 
 class ModelRuntime:
@@ -494,7 +523,7 @@ class ModelRuntime:
         # The two first answers keep their measured batch and worker limits.
         cpus = os.cpu_count() or 1
         self._threads = min(4, cpus)
-        self._qwen_threads = _qwen_workers(cpus, sys.platform)
+        self._qwen_threads = _qwen_workers(cpus, sys.platform, _physical_cores())
         self._lease_lock = Lock()
         self._start_lock = Lock()
         self._state = Lock()

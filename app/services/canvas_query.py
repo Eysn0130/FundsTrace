@@ -68,20 +68,25 @@ class _Task:
         with self.serial:
             if not self.active():
                 raise HTTPException(409)
-            if (not isinstance(params, dict) or set(params) != {"name", "arguments"}
+            if (not isinstance(params, dict) or set(params) - {"question"} != {"name", "arguments"}
+                    or type(params.get("question", "")) is not str
                     or not isinstance(params["name"], str) or params["name"] not in (*self.tools, canvas_answer.ANSWER_TOOL)
                     or not isinstance(params["arguments"], dict)):
                 raise HTTPException(400)
+            self.facts.question = params.get("question", self.facts.question)[:2000]
             if params["name"] == canvas_answer.ANSWER_TOOL:
                 # Never offered to the model: the host hands in the answer before it is shown.
                 said = params["arguments"].get("text")
-                if set(params["arguments"]) != {"text"} or type(said) is not str:
+                late = params["arguments"].get("late", False)
+                if set(params["arguments"]) - {"late"} != {"text"} or type(said) is not str or type(late) is not bool:
                     raise HTTPException(400)
-                if not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
+                if late and not self.facts.blocks:
+                    return {"content": [{"type": "text", "text": ""}]}
+                if not late and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
                     return {"content": [{"type": "text", "text": ""}], "again": again}
-                if self.described and not self.facts.used:
+                if not late and self.described and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     self.tools["case_db_summary"].run({})
                     self.tools["case_db_summary"].run({"by": "对方"})

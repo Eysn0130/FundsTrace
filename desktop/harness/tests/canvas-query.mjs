@@ -80,7 +80,7 @@ async function runAgent() {
   await ready.promise;
 
   const prefix = 'mcp__fundstrace__case_db_';
-  const names = ['summary', 'drill', 'query', 'schema'].map(key => prefix + key);
+  const names = ['summary', 'drill', 'query', 'schema'].map(key => prefix + key).concat('mcp__fundstrace__case_library_search');
   const plan = [
     ['schema', {}],
     ['query', {sql:rivals}],

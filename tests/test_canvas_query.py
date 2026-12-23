@@ -40,7 +40,7 @@ def send(desktop, payload, status=200):
 def register(desktop, owner):
     result = send(desktop, {"method": "tools/list", **owner})
     assert [t["name"] for t in result["tools"]] == [
-        "case_db_summary", "case_db_drill", "case_db_query", "case_db_schema"]
+        "case_db_summary", "case_db_drill", "case_library_search", "case_db_query", "case_db_schema"]
     assert all(t["inputSchema"]["additionalProperties"] is False for t in result["tools"])
     return result["grant"]
 

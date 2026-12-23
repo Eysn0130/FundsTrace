@@ -34,11 +34,13 @@ for (const [from,to] of [[child,channel],[channel,child]]) {
   from.connected=true;
   from.send=m=>queueMicrotask(()=>to.emit('message',structuredClone(m)));
 }
+let offered;
+child.on('message',m=>{if(m.type==='ftdb.ready')offered=m.id;});
 const {isAgentLoopRequest}=await sdk('dsh-llm');
 await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,createMcpToolDefinition,isAgentLoopRequest}); }});
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
-const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_db_';
-const management='mcp__fundstrace__open_management_tools';
+const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_';
+const management='mcp__fundstrace__open_other_tools';
 const observed=[], issues=[], grants=new Map(), requests=[];
 let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
@@ -66,9 +68,9 @@ class Receiver extends LlmAdapter {
     if (pause && text==='hold') { pause.started.resolve(); await pause.resume.promise; }
     const program=text?.startsWith('ptc ')&&opts.tools?.some(t=>t.name==='run_code');
     if (!opts.purpose && (program || (tools && (text?.startsWith('ask') || text?.startsWith('open')))) && opts.messages.at(-1).role!=='tool') {
-      const id=randomUUID(), name=program?'run_code':text.startsWith('open')?management:prefix+'schema';
+      const id=randomUUID(), name=program?'run_code':text.startsWith('open')?management:prefix+'db_schema';
       const code=text==='ptc follow'?'inspect(typeof printed === "undefined" ? "no state" : printed);':
-        (text==='ptc ordinary'?'':'const printed=await tools.'+prefix+'schema({});inspect(printed);')+
+        (text==='ptc ordinary'?'':'const printed=await tools.'+prefix+'db_schema({});inspect(printed);')+
         (text==='ptc success'?'':'throw new Error("synthetic ordinary error");');
       const args=program?JSON.stringify({description:'Inspect synthetic schema locally',code}):'{}';
       yield {type:'block-start',index:0,blockType:'tool-call'};
@@ -94,11 +96,12 @@ const api=http.createServer(async (req,res)=>{
     if(b.method==='tools/list'){
       const grant=b.grant ?? randomUUID();
       grants.set(grant,b);
-      return json({grant,tools:['summary','drill','query','schema'].map(name=>({name:'case_db_'+name,description:name,
+      return json({grant,tools:['db_summary','db_drill','library_search','db_query','db_schema'].map(name=>({name:'case_'+name,description:name,
         inputSchema:{type:'object',properties:{},additionalProperties:false}}))});
     }
     if(b.method==='revoke'){grants.delete(b.grant);return json({});}
     if(!valid||!grants.has(b.grant))return res.writeHead(409).end('{}');
+    if(b.params?.arguments.late)return json({content:[{type:'text',text:requests.length?'found so far':''}]});
     if(b.params?.name==='case_db_answer')return json(b.params.arguments.text==='not read'?{content:[{type:'text',text:''}],again:'look again'}:
       {content:[{type:'text',text:b.params.arguments.text}]});
     if(b.method==='tools/call')requests.push(grants.get(b.grant).generation);
@@ -186,8 +189,21 @@ try{
     assert.equal(events.filter(e=>e.type==='user/message'&&e.data.source.kind==='fundstrace-recheck').length,1);
     recheck='read';
   });
+  for(const [name,read] of [['after a read',true],['before any',false]])await scenario('the time limit '+name,async()=>{
+    pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
+    if(read)beforeSend=()=>child.send({type:'ftdb.late',id:offered});
+    await ask(read?'ask':'hold');
+    if(!read){await pause.started.promise;child.send({type:'ftdb.late',id:offered});await tick();}
+    await drain();
+    const events=await agent.session.readEvents();
+    const said=events.filter(e=>e.type==='assistant/message').at(-1).data.message.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+    assert.equal(said,read?'found so far':'');
+    const ends=events.filter(e=>e.type==='turn/end');
+    assert.equal(ends.length,1);
+    assert.deepEqual(ends[0].data.reason,{kind:'aborted',reason:{kind:'hook',reason:'fundstrace/canvas-query-expired'}});
+  });
   await scenario('management tools stay out until asked for, per question',async()=>{
-    const keep=['ask_user_question','pwsh','skill'], hidden=['schedule_create','subagent','workflow'];
+    const keep=['ask_user_question'], hidden=['pwsh','schedule_create','skill','subagent','workflow'];
     const register=name=>ctx.tools.register({name,description:name,
       parameters:{type:'object',properties:{}},output:{schema:{type:'string'},render:()=>[]},
       async execute(){throw Error('unrequested tool');}});
@@ -195,16 +211,16 @@ try{
     const catalogs=[];
     let loaded=false;
     dispose.push(ctx.on('llm/stream',(request,next)=>{
-      catalogs.push(request.tools.map(t=>t.name).filter(n=>!n.startsWith(prefix)).sort());
+      catalogs.push(request.tools.map(t=>t.name).filter(n=>!n.startsWith('mcp__fundstrace__case_')).sort());
       // One of ours and one of a plugin's own, both loaded in the middle of the turn.
       if(!loaded){loaded=true;dispose.push(register('plugin_manager'),register('wiki_search'));}
       return next();
     }));
     try{
       await ask('ask 一共花了多少');await drain();
-      const usual=[...keep,'wiki_search',management].sort(), all=[...usual,...hidden,'plugin_manager'].sort();
-      assert.deepEqual(catalogs.splice(0),[[...keep,management].sort(),usual]);
-      assert.deepEqual(observed.map(x=>[x.tools,x.skill,x.marked]),[[4,true,false],[4,true,true]]);
+      const usual=[...keep,management].sort(), late=['plugin_manager','wiki_search'], all=[...usual,...late,...hidden].sort();
+      assert.deepEqual(catalogs.splice(0),[usual,[...usual,...late].sort()]);
+      assert.deepEqual(observed.map(x=>[x.tools,x.skill,x.marked]),[[5,true,false],[5,true,true]]);
       assert.equal(requests.length,1);
       await ask('open 每天提醒我');await drain();
       assert.deepEqual(catalogs.splice(0),[usual,all]);
@@ -324,7 +340,7 @@ try{
       assert.deepEqual(observed.flatMap(o=>o.inputs),['hold',...expected]);
       if(!both)assert.ok(!observed.some(o=>o.users.includes('ask B')));
       assert.deepEqual(requests,both?[first,ticket]:[kind==='same window'?generation:ticket]);
-      assert.deepEqual(observed.filter(o=>o.inputs.includes('ask C')).map(o=>[o.tools,o.skill]),[[4,true]]);
+      assert.deepEqual(observed.filter(o=>o.inputs.includes('ask C')).map(o=>[o.tools,o.skill]),[[5,true]]);
       const events=await agent.session.readEvents();
       assert.equal(events.filter(e=>e.type==='user/message'&&e.data.id===next.id).length,1);
       // Check each actual tool tail, not the marker from a prior reply.
@@ -362,7 +378,7 @@ try{
         assert.ok([...grants.values()].some(g=>g.generation===ticket));
         await ask(null,{kind:'remove'},randomUUID(),{ticket});
         assert.deepEqual(queuedTexts(),[]);
-      }else assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===4).length,1);
+      }else assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===5).length,1);
     }finally{finish.resolve();}
   });
   for(const kind of ['stop then unbind','stop then resume','stop then remove','unbind before delivery',
@@ -457,7 +473,7 @@ try{
         e.data.message.content.filter(b=>b.type==='tool-call').map(b=>b.id));
       assert.equal(calls.length,requests.length);
       assert.deepEqual(tails,delivered?calls.slice(1):calls);
-      assert.ok(observed.every(o=>o.tools===4&&o.skill));
+      assert.ok(observed.every(o=>o.tools===5&&o.skill));
       assert.deepEqual(issues,[]);
       assert.deepEqual(queuedTexts(),[]);
       assert.ok(!ctx.tools.getAll(agent).some(t=>t.name.startsWith(prefix)));
@@ -514,7 +530,7 @@ try{
     if(kind==='expired last')second();
     pause.resume.resolve();await settled();
     assert.deepEqual(queuedTexts(),[]);
-    const active=observed.filter(o=>o.tools===4&&o.text!=='hold');
+    const active=observed.filter(o=>o.tools===5&&o.text!=='hold');
     const inputs=active.flatMap(o=>o.inputs);
     for(const text of ['ask B','ask C']){
       const expired=text==='ask B'?(interrupted||kind==='expired first'):kind==='expired last';
@@ -534,7 +550,7 @@ try{
     await ask(next,null,randomUUID(),{mode:'steer'});
     pause.resume.resolve();await drain();
     assert.ok(!observed.some(o=>o.users.includes('ask old')));
-    assert.equal(observed.filter(o=>o.inputs.includes(next)&&o.tools===4&&o.skill).length,1);
+    assert.equal(observed.filter(o=>o.inputs.includes(next)&&o.tools===5&&o.skill).length,1);
     assert.deepEqual(requests,next==='ask new'?[generation]:[]);
   });
   for(const kind of ['keep','verify','remove','expire','stop','user stop'])await scenario('two windows '+kind,async()=>{
@@ -552,7 +568,7 @@ try{
     blocked.resume.resolve();blocked=null;
     await drain();await tick();await drain();
     const keep=kind==='keep'||kind==='verify';
-    assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===4).length,Number(keep));
+    assert.equal(observed.filter(o=>o.text==='ask B'&&o.marked&&o.tools===5).length,Number(keep));
     assert.equal(observed.some(o=>o.text==='ask A'&&o.marked),false);
     assert.deepEqual(requests,keep?[first,ticket]:[first]);
     if(!keep)assert.ok(!observed.some(o=>o.text==='ask B'));
@@ -607,7 +623,7 @@ try{
     pause.resume.resolve();await drain();
     const wanted=!['remove','stale'].includes(kind);
     assert.equal(requests.length,Number(wanted));
-    if(wanted)assert.ok(observed.some(o=>o.tools===4&&o.skill&&o.marked));
+    if(wanted)assert.ok(observed.some(o=>o.tools===5&&o.skill&&o.marked));
   });
   await scenario('rejected edit preserves original',async()=>{
     pause={started:Promise.withResolvers(),resume:Promise.withResolvers()};
@@ -615,7 +631,7 @@ try{
     const result=await submit(null,{kind:'edit',content:[{type:'text',text:' '}]})();
     assert.equal(result.ok,false);
     pause.resume.resolve();await drain();
-    assert.ok(observed.some(o=>o.text==='ask B' && o.marked && o.tools===4));
+    assert.ok(observed.some(o=>o.text==='ask B' && o.marked && o.tools===5));
   });
   await scenario('rejection',async()=>{
     const r=await submit([{type:'file',receiptId:'expired'}])();

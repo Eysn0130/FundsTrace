@@ -90,7 +90,7 @@ window.__ModuleLoader__.load({
           const end = turn.end?.data.reason;
           if (end?.kind !== 'aborted' || end.reason.kind !== 'hook'
               || end.reason.reason !== 'fundstrace/canvas-query-expired') return null;
-          return createElement('div', {role:'status'}, '本次查证授权已到期，分析未完成。如需继续，请重新提问。');
+          return createElement('div', {role:'status'}, '已超时停止，未查完。');
         }));
         document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
         if (!previewing) ctx.effect(() => {

@@ -9,7 +9,7 @@ import json
 import re
 
 from .. import principal_ledger
-from . import case_database as database, case_database_drill as drill
+from . import canvas_dates, case_database as database, case_database_drill as drill
 
 OWN = "本方"
 OWN_WORDS = ("本方账户", "全部本方账户", "这个账户", "该账户", "本账户", "账户本人", "本方", "本人", "他", "她", "我")
@@ -29,15 +29,15 @@ _TEXTS = {
     "currency": "币种代码，如 CNY、USD。没指明就不填，结果会分币种列",
     "summary": "用户点名的摘要原字，如 运费。支出、收入不填这里", "trade_no": "用户说的交易流水号，如带字母的号码", "file": "材料名或文件名里含有的字",
 }
-_DATE, _CLOCK = r"\d{4}-\d{2}-\d{2}", r"([01]\d|2[0-3]):[0-5]\d"
+_CLOCK = r"([01]\d|2[0-3]):[0-5]\d"
 _AMOUNTS = {"over": (">", "超过，不含本数"), "at_least": (">=", "不低于"), "under": ("<", "不到，不含本数"),
             "at_most": ("<=", "不高于")}
 SCHEMA = {"type": "object", "additionalProperties": False, "required": [], "properties": {
     "money": {"type": "string", "enum": list(MONEY), "description":
               "本方是付钱还是收钱。花了、支出、转出、谁收了他的钱选前一个，收入、进账、谁给了他钱选后一个，两边都问就不填"},
     **{name: {"type": "string", "maxLength": 60, "description": text} for name, text in _TEXTS.items()},
-    "date_from": {"type": "string", "description": "起始日期，如 2026-03-01"},
-    "date_to": {"type": "string", "description": "截止日期，含当天，如 2026-03-31"},
+    "when": {"type": "string", "maxLength": 40, "description":
+             "用户说的日期或时间段，照原话写，" + canvas_dates.SAMPLES + "。没说年份就不写年份。人名里的字不算"},
     "clock_from": {"type": "string", "description": "每天的起始时刻，如 19:00"},
     "clock_to": {"type": "string", "description": "每天的截止时刻，如 23:59"},
     **{name: {"type": "string", "description": "金额" + text} for name, (_, text) in _AMOUNTS.items()},
@@ -48,7 +48,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": [], "prop
     "original": {"type": "boolean", "description": "问原件怎么写的时填 true"},
 }}
 DESCRIPTION = ("查钱的来往，合计和明细都由程序算好：一共多少、几笔、谁最多、跟谁来往、某段时间、某个摘要、某个流水号、最大或最后一笔、原件在哪。"
-               "直接用，不必先查表结构。没说哪个账户就不填，默认本案全部本方账户，不要反问用户。没说年份时先不填日期，按月份分组看。")
+               "直接用，不必先查表结构。没说哪个账户就不填，默认本案全部本方账户，不要反问用户。")
 
 
 @dataclass(frozen=True)
@@ -90,6 +90,13 @@ class Facts:
     currencies: set = field(default_factory=set)
     # The other sides met most often, to tell a name from a word of the question.
     parties: list = field(default_factory=list)
+    # The person's own words, and what the program has already objected to in reading them.
+    question: str = ""
+    objected: set = field(default_factory=set)
+    # The last whole sum between two sides, and what the case's documents say (canvas_library).
+    latest: object = None
+    library: int = 0
+    agreed: object = None
     # What was read for the last question of the same session that read anything.
     earlier: object = None
 
@@ -125,7 +132,7 @@ def _arguments(target):
     for name in _TEXTS:
         if len(given.get(name, "")) > 60:
             raise Refused(f"{name} 太长。")
-    for names, shape, sample in ((("date_from", "date_to"), _DATE, "2026-03-01"), (("clock_from", "clock_to"), _CLOCK, "19:00")):
+    for names, shape, sample in ((("clock_from", "clock_to"), _CLOCK, "19:00"),):
         for name in names:
             if name in given and not re.fullmatch(shape, given[name]):
                 raise Refused(f"{name} 请写成 {sample}。")
@@ -147,6 +154,11 @@ def _arguments(target):
     if given.get("payer") in OWN_WORDS and given.get("payee") in OWN_WORDS:
         raise Refused("付款方和收款方不能都填本方。只填问到的那一边。")
     return given
+
+
+# Only words that leave no doubt. A question with both, or neither, is not judged.
+_PAID = re.compile(r"借出|借给|花了|花出|花得|花掉|支出|转出|付出|付给|转给|打给|汇给|给出去|流出|出账|给了谁|收了?[他她]的?钱|[他她]付")
+_RECEIVED = re.compile(r"收入|进账|收进|收款|收到|转入|打进来|转进来|汇进来|进来|流入|入账|给[他她](?:打|转|汇|付|的钱)|[他她]收(?!的钱)|收了?多少")
 
 
 def _settled(given, own):
@@ -222,9 +234,11 @@ def _where(given):
             [number, *([int(number)] if number.isdecimal() and len(number) < 16 else [])], f"流水号：{number}")
     if "file" in given:
         add("(contains(coalesce(file,''),?) or contains(coalesce(sheet,''),?))", [given["file"]] * 2, f"文件含“{given['file']}”")
-    for name, sign, words in (("date_from", ">=", "起"), ("date_to", "<=", "止")):
-        if name in given:
-            add(f'"time"::date{sign}?::date', [given[name]], f"{given[name]} {words}")
+    if "when" in given:
+        spans = given["when"]
+        add("(" + " or ".join(['"time"::date between ?::date and ?::date'] * len(spans)) + ")",
+            [str(day) for span in spans for day in span],
+            "时间：" + "、".join(f"{a}" if a == b else f"{a} 至 {b}" for a, b in spans))
     clocks = [given.get("clock_from"), given.get("clock_to")]
     if any(clocks):
         start, stop = clocks[0] or "00:00", clocks[1] or "23:59"
@@ -268,13 +282,14 @@ class Flows:
                 f"结果编号 [[R{len(self.facts.blocks)}]]，答复用到哪几个结果就写上哪几个编号。"
                 + "要看原件原格，用同样条件加 original 再查一次，不要去找文件。"
                 + ("先看条件是否填错，填错就改条件再查。" + (
-                    f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else "") if empty else ""))
+                    self._parties()) if empty else ""))
         return block + note
 
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
         given = _settled(given, facts.own)
+        self._checked(db, given)
         where, params, said = _where(given)
         found = db.execute(_BASE + f"select count(*) from base where {where}", params).fetchone()[0]
         accounts, first, last = db.execute(
@@ -291,9 +306,13 @@ class Flows:
                     notes.insert(0, f"本案流水里没有出现“{_text(value)}”。")
             return "\n\n".join([f"**没有查到符合条件的流水**：{_text_long(said) or '本案没有生效流水'}{span}", *notes]), []
         title = f"**{_text_long(said) or '本案全部往来'}**{span}"
+        self.sums = set()
         if given.get("by") == RETURNED:
             return "\n\n".join([title, self._returned(db, where, params), *notes]), []
         parts = [title, self._totals(db, given.get("by", "不分组"), where, params, notes)]
+        # Only an unfiltered sum can be set against a contract's price.
+        if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"}:
+            facts.latest = next(iter(self.sums)) if len(self.sums) == 1 else None
         side = next((name for name in ("payer", "payee") if given.get(name) in OWN_WORDS), None)
         if given.get("by") == "对方" and side:
             # "谁收他的钱" and "谁给他钱" are easily taken for each other. Both are named, each in full words.
@@ -311,6 +330,42 @@ class Flows:
             parts.append(listed)
         return "\n\n".join(parts + notes), places
 
+    def _checked(self, db, given):
+        """The conditions held to the person's own words, where these leave no doubt. Each objection is made once."""
+        facts, asked = self.facts, re.sub(r"\s", "", self.facts.question)
+        if "when" in given:
+            first, last = db.execute('select min("time")::date,max("time")::date from ledger_rows').fetchone()
+            try:
+                if not first:
+                    raise canvas_dates.Unread("本案流水都没有登记时间，不能按时间查。")
+                given["when"] = canvas_dates.ranges(given["when"], first, last)
+            except canvas_dates.Unread as error:
+                raise Refused(f"{error}{self._parties()}") from None
+        out, into = bool(_PAID.search(asked)), bool(_RECEIVED.search(asked))
+        side = next((name for name in ("payer", "payee") if name in given and (
+            given[name] in OWN_WORDS or given[name] in facts.own)), None)
+        if out != into and side and side != ("payer" if out else "payee"):
+            self._object("side", "用户问的是" + ("本方付出、别人收的钱" if out else "本方收进、别人付的钱")
+                         + "，方向选反了。改 money 再查。摘要、对方等条件也按用户的话补上。")
+        if not {"payer", "payee", "party", "trade_no"} & {
+                name for name in given if given[name] not in OWN_WORDS} and given.get("by") not in ("对方", RETURNED):
+            words = {row[0] for row in db.execute("select distinct summary from ledger_rows where summary is not null limit 500").fetchall()}
+            rest = asked
+            for word in sorted(filter(None, words), key=len, reverse=True):
+                rest = rest.replace(word, " ")
+            named = [name for name in facts.parties if any(name[at:] in rest for at in range(len(name) - 1))]
+            # A tail shared by several names names none of them.
+            if len(named) == 1:
+                self._object("party", f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词。把它填进 payer、payee 或 party 再查。")
+
+    def _object(self, kind, words):
+        if kind not in self.facts.objected:
+            self.facts.objected.add(kind)
+            raise Refused(words)
+
+    def _parties(self):
+        return f"本案出现过的对方有：{'、'.join(self.facts.parties)}。" if self.facts.parties else ""
+
     def _left_out(self, db, given, where, params):
         """Records the conditions could not decide, so that leaving them out is said."""
         notes = []
@@ -320,8 +375,8 @@ class Flows:
             count = db.execute(_BASE + f"select count(*) from base where way is null and {sql}", values).fetchone()[0]
             if count:
                 notes.append(f"另有 {count} 条流水方向未定，没有计入。")
-        if {"date_from", "date_to", "clock_from", "clock_to"} & given.keys():
-            rest = {key: value for key, value in given.items() if not key.startswith(("date", "clock"))}
+        if {"when", "clock_from", "clock_to"} & given.keys():
+            rest = {key: value for key, value in given.items() if not key.startswith(("when", "clock"))}
             sql, values, _ = _where(rest)
             count = db.execute(_BASE + f'select count(*) from base where "time" is null and {sql}', values).fetchone()[0]
             if count:
@@ -361,6 +416,7 @@ class Flows:
         payer, payee = (own, peer) if one["way"] == "出" else (peer, own)
         total = Total(payer, payee, one["way"], one["currency"] or "未写", one["total"], one["transactions"])
         self.facts.totals.add(total)
+        self.sums.add(total)
         self.facts.counts.add(one["transactions"])
         return total
 
@@ -404,6 +460,8 @@ class Flows:
             sides = {"出": (shown_own, shown_peer), "入": (shown_peer, shown_own)}.get(one["way"], ("方向未定", "方向未定"))
             extra = [_text(one[GROUPS[by][0]])] if by in ("月份", "摘要") else []
             lines.append([*extra, *sides, _text(one["currency"] or "未写"), str(one["transactions"]), _money(one["total"])])
+        if pending:
+            self.sums.add(None)  # A sum still to be settled is set against nothing.
         said = self._leaders(rows, by)
         chosen, distinct = db.execute(_BASE + f"select count(*),count(distinct fact_key) from base where {where}", params).fetchone()
         self.facts.counts |= {chosen, distinct, len(rows)}

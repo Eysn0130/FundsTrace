@@ -540,7 +540,7 @@ def test_canvas_opens_a_record_by_its_number_and_an_empty_answer_names_the_exten
     assert "100.01" in _ask(tools, "drill", handle=lines[0].split()[0])
     assert "不等于没有发生。本案共 7 条流水" in _ask(
         tools, "query", sql="select flow_no from ledger_rows where \"time\"<'2025-01-01'")
-    assert "没有查到符合条件的流水" in _ask(tools, "summary", date_to="2024-12-31")
+    assert "没有查到符合条件的流水" in _ask(tools, "summary", when="2024年")
     lent = _tools(scope)
     _ask(lent, "schema")
     # The background review keeps to handles it was given: its schema has no such form, nor does the reader accept one.

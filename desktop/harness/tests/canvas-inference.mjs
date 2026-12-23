@@ -47,8 +47,8 @@ const sidecar=await listen((req,res,raw)=>{
   if(b.method==='tools/list'){
     grants.add(b.grant);
     history.push(b.grant);
-    return json({grant:b.grant,tools:['summary','drill','query','schema'].map(s=>({
-      name:'case_db_'+s,description:s,inputSchema:{type:'object',properties:{}}}))});
+    return json({grant:b.grant,tools:['db_summary','db_drill','library_search','db_query','db_schema'].map(s=>({
+      name:'case_'+s,description:s,inputSchema:{type:'object',properties:{}}}))});
   }
   if(!grants.has(b.grant))return res.writeHead(409).end('{}');
   if(b.method==='revoke'){grants.delete(b.grant);return json({});}

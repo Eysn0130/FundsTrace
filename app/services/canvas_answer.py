@@ -7,7 +7,7 @@ does not agree, or that cannot be read, is left out; nothing is lost with it, as
 from decimal import Decimal
 import re
 
-from . import canvas_flows
+from . import canvas_flows, canvas_library
 from .canvas_flows import Flow, OWN_WORDS
 
 ANSWER_TOOL = "case_db_answer"
@@ -32,6 +32,8 @@ _NOT = re.compile(r"没有|没(?=[给收付转还退])|未(?!知|查完|核|写|
 _TOOL_TALK = re.compile(r"case_db|flow_no|fact_key|handle|下钻|D ?编号|调用|SQL|工具", re.I)
 # Offers, openings, parts of the day the clock already says, and conclusions the books cannot carry.
 _IDLE = re.compile(r"如需|如果您|请告[知诉]|请提供|我可以|我来|需要.*吗|完美|好的|[:：]\W*$|凌晨|[早晚]上|[上下中]午|傍晚|夜里|还清|结清|全额|欠")
+_MATCHED = re.compile(r"一致|相符|吻合|相等|差额|对得上|对不上")
+_DOCUMENT = re.compile(r"合同|协议|约定|条款|价款|资料|笔录|知识库")
 SENTENCE_LINES = 3
 NOTHING = "这次没有得到能与流水核对的结果，请换个说法再问。"
 _CITED = re.compile(r"\[{1,2}\s*R(\d{1,3})\s*\]{1,2}")
@@ -124,7 +126,8 @@ class _Reader:
     def _agrees(self, sentence):
         """Whether the sentence may stand beside the program's result."""
         facts, pair = self.facts, None
-        if _TOOL_TALK.search(sentence):
+        # What a document says, and whether it matches, is quoted and compared by the program alone.
+        if _TOOL_TALK.search(sentence) or _MATCHED.search(sentence) or facts.library and _DOCUMENT.search(sentence):
             return False
         clauses = [part for part in re.split(r"，|,(?!\d{3})", sentence) if part.strip()]
         if _NOT.search(sentence) and _RELATION.search(sentence) or re.search(r"没有(?:查到|找到)", sentence):
@@ -213,12 +216,18 @@ def amounts_of(clause):
     return _amounts(_NOISE.sub(" ", _DATES.sub(" ", clause)))
 
 
+_PAID = re.compile(r"(?:转|付|打|汇|收)(?:给|了|到|过|款)|多少钱|流水")
 _ASKS = re.compile(r"请问|请提供|请告[知诉]|请确认|哪一?[个年位家]|是指|您想|需要我")
 
 
 def again(facts, text, described=False):
     """What to tell the model when its answer should not be the last word, else None."""
     text = _CITED.sub("", text).strip()
+    asked = facts.question
+    if (canvas_library.numbers(asked) or canvas_library.ABOUT.search(asked)) and not facts.library and (facts.used or described):
+        return "用户还问到合同等资料。用 case_library_search 查原文，再用一两句话回答。"
+    if facts.library and not facts.flows and not facts.totals and not facts.empties and _PAID.search(asked):
+        return "用户还问了实际转了多少钱。用 case_db_summary 查流水，再用一两句话回答。"
     if not text and (facts.used or described):
         return "还没有答复用户。要查就接着调用 case_db_summary，查够了就用一两句话回答。" + _reminder(facts)
     if not facts.used:
@@ -226,7 +235,7 @@ def again(facts, text, described=False):
                 if described and _ASKS.search(text) else None)
     if _ASKS.search(text) and facts.empties and not facts.totals:
         return "先别问用户。改条件再查一次，条件写全人名，不确定的条件不填。" + _reminder(facts)
-    if re.search(r"\w", text) and not _Reader(facts).kept(text) and (amounts_of(text) or _RELATION.search(text)):
+    if not facts.library and re.search(r"\w", text) and not _Reader(facts).kept(text) and (amounts_of(text) or _RELATION.search(text)):
         return ("刚才写的金额、付款方或收款方与查到的结果对不上，没有显示给用户。看清结果里谁付给谁，"
                 "方向查反了就换 money 再查，然后用一两句话回答。")
     return None
@@ -256,4 +265,7 @@ def answer(facts, text):
     if not blocks and (listed := canvas_flows.listing(facts)):
         blocks = [listed]
     said = _Reader(facts).kept(text)
-    return "\n\n".join([*blocks, *([said] if said else [])]) or NOTHING
+    if facts.library:
+        # Both sides of the question are shown, whichever the model cited.
+        blocks = [one for one in dict.fromkeys(facts.blocks) if one in blocks or one in facts.blocks[-3:]]
+    return "\n\n".join(filter(None, [*blocks, canvas_library.compared(facts), said])) or NOTHING
