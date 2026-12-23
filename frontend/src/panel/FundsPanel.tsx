@@ -11,6 +11,8 @@ import { FeedbackBoundary, type FundsFeedbackPort } from '../feedback/Feedback';
 
 
 type Filters = { account: string; kw: string; page: number };
+/** Totals a newer service reports with the case; an older one leaves them out and their cells stay away. */
+type DenseStats = CaseStats & { tmin?: string | null; tmax?: string | null; undecided_groups?: ReadonlyArray<{ currency: string; count: number }> | null; currency_counts?: ReadonlyArray<{ currency: string; count: number }> };
 const emptyFilters: Filters = { account: '', kw: '', page: 1 };
 export type FundsQueryDraft = Readonly<{ filters: Filters; account: string; keyword: string }>;
 type WorkspacePresentation = { initialDraft?: FundsQueryDraft; onDraftChange?: (draft: FundsQueryDraft) => void; caseActions?: ReactNode; retained?: boolean; navigationPending?: boolean; openImportRequest?: { importId: string; sequence: number }; importSettlement?: { importId: string; sequence: number } };
@@ -38,7 +40,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
   const { context, client, actions } = session;
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
-  const [ledgerRead, setLedgerRead] = useState<{ stats: CaseStats; page: FlowPage; revision: number } | null>(null);
+  const [ledgerRead, setLedgerRead] = useState<{ stats: DenseStats; page: FlowPage; revision: number } | null>(null);
   const { stats, page } = ledgerRead?.revision === revision ? ledgerRead : { stats: null, page: null };
   const [loading, setLoading] = useState(false);
   const ledger = useRef<HTMLDivElement>(null);
@@ -150,6 +152,12 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     finally { if (!signal.aborted) setGraphBusy(false); }
   };
   const totals = stats?.amount_totals || [];
+  const count = (value: number) => value.toLocaleString('zh-CN');
+  const currencyCount = (currency: string | null) => stats?.currency_counts?.find(item => item.currency === (currency ?? ''))?.count;
+  const cover = stats?.import_coverage;
+  const coverage = cover ? [['未解读', cover.unresolved_records], ['非资金', cover.non_monetary_records], ['已撤销', cover.cancelled_records ?? 0], ['未计入', cover.excluded_flows ?? 0]]
+    .filter((item): item is [string, number] => Number(item[1]) > 0).map(([label, value]) => `${label} ${count(value)}`) : [];
+  const ledgerNotes = !!page?.items.some(row => row.source_ledger);
   const edited = filters.account !== accountDraft.trim() || filters.kw !== keywordDraft.trim();
   const applied = Boolean(filters.account || filters.kw);
   const reset = () => {
@@ -169,9 +177,7 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
           <p className="description">{workspace ? <>案件 ID <span className="mono">{context.caseId}</span>{workspace.retained && <span className="work-retained">工作已保留</span>}</> : '核对交易明细，再进入关系图谱追踪资金流向。'}</p>
         </div>
         <div className="heading-actions">
-          <button className="button secondary" onClick={openHistory} aria-haspopup="dialog">
-            {workspace && <img className="ui-icon" src="/static/ui-icons/import-clock.svg" alt="" />}导入记录
-          </button>
+          <button className="button secondary" onClick={openHistory} aria-haspopup="dialog">{workspace && <img className="ui-icon" src="/static/ui-icons/import-clock.svg" alt="" />}导入记录</button>
           <button className="button primary" onClick={openImport} aria-haspopup="dialog">
             {workspace ? <img className="ui-icon" src="/static/ui-icons/upload.svg" alt="" /> : <span aria-hidden="true">＋</span>} 导入流水
           </button>
@@ -184,46 +190,65 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
       {!actions?.openGraph && <p className="muted">宿主未提供图谱导航能力。</p>}
       {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重新加载</button></div>}
       {graphError && <div role="alert" className="error-banner">{graphError}</div>}
-      <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}><div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${stats.funds.observation_count.toLocaleString('zh-CN')} 条` : '—' : `${stats.flows.toLocaleString('zh-CN')} 笔` : '—'}</strong></div><div><span>涉及账户</span><strong>{stats ? stats.accounts.toLocaleString('zh-CN') : '—'}</strong></div><div><span>导入批次</span><strong>{stats ? stats.batches.toLocaleString('zh-CN') : '—'}</strong></div><div className="money-fact"><span>交易金额合计 <small>按币种</small></span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small></span>)}</strong></div></section>
+      <section className="case-facts" aria-label="案件汇总" title={stats?.flows === null ? '显示来源观察数量；同笔关系尚未确定，事件笔数和累计金额未确定。' : '当前有效交易，已确认同笔只计一次，两侧账本同一笔也只计一次；来源行和各自余额见来源追溯。'}>
+        <div><span>{stats?.flows === null ? '来源观察' : '有效交易笔数'}</span><strong>{stats ? stats.flows == null ? stats.funds ? `${count(stats.funds.observation_count)} 条` : '—' : `${count(stats.flows)} 笔` : '—'}</strong>
+          {stats?.flows != null && stats.funds && <small>来源记录 {count(stats.funds.observation_count)} 条{stats.funds.confirmed_event_count ? ` · 同笔 ${count(stats.funds.confirmed_event_count)} 笔` : ''}{stats.funds.folded_observation_count ? ` · 对侧 ${count(stats.funds.folded_observation_count)} 条` : ''}</small>}</div>
+        <div><span>涉及账户</span><strong>{stats ? count(stats.accounts) : '—'}</strong>
+          {stats?.resolution && <small>卡账主体 {count(stats.resolution.entities)}{stats.resolution.conflicts ? ` · 冲突 ${count(stats.resolution.conflicts)}` : ''}</small>}</div>
+        <div><span>导入批次</span><strong>{stats ? count(stats.batches) : '—'}</strong>
+          {coverage.length > 0 && <small>{coverage.join(' · ')}</small>}</div>
+        {stats?.undecided_groups && <div><span>待认定组数</span><strong className="pending-groups">{!stats.undecided_groups.length ? '0' : stats.undecided_groups.map(group => <span key={group.currency} className="currency-total">{count(group.count)} <small>{group.currency || '未标注币种'}</small></span>)}</strong></div>}
+        {(stats?.tmin || stats?.tmax) && <div><span>交易时间范围</span><strong className="range-fact">{displayTime(stats.tmin ?? null)} – {displayTime(stats.tmax ?? null)}</strong></div>}
+        <div className="money-fact"><span>交易金额合计</span><strong>{!stats ? '—' : !totals.length ? (stats.flows === 0 ? '暂无交易' : '金额待定') : totals.map(total => <span key={total.currency} className="currency-total">{total.amount == null ? '金额待定' : formatMoney(total.amount)} <small>{total.currency || '未标注币种'}</small>{currencyCount(total.currency) != null && <small className="currency-count">{count(currencyCount(total.currency)!)} 笔</small>}</span>)}</strong></div>
+      </section>
       {!!stats?.event_summary?.conflict_entries && <p className="source-note">{stats.event_summary.conflict_entries} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留。请在导入记录中核对原行与原值。</p>}
       <section className="transactions" aria-label="流水明细" data-columns={fullColumns ? 'all' : 'compact'}>
         <div className="table-heading">
           <h2>交易明细 <span>{page?.total.toLocaleString('zh-CN') ?? '—'}</span></h2>
-          {workspace && !!page?.items.length && <button type="button" className="text-button ledger-columns"
-            aria-pressed={fullColumns} aria-label="显示流水号和摘要" onClick={() => setFullColumns(value => !value)}>
-            {fullColumns ? '精简列' : '全部列'}
-          </button>}
           <form className="filters" role="search" aria-label="筛选流水" onSubmit={search}>
             <label><span className="sr-only">账号筛选</span><input ref={accountInput} aria-label="账号筛选" placeholder="付款或收款账号" value={accountDraft} onChange={event => setAccountDraft(event.target.value)} /></label>
             <label className="keyword-filter"><span className="sr-only">摘要或流水号</span><input aria-label="摘要或流水号" placeholder="摘要或流水号" value={keywordDraft} onChange={event => setKeywordDraft(event.target.value)} /></label>
             <button className="button secondary" disabled={loading}>查询</button>
             {(applied || edited) && <button type="button" className="text-button" aria-label="清除筛选" onClick={reset}>重置</button>}
           </form>
+          {workspace && !!page?.items.length && <button type="button" className="button secondary ledger-columns"
+            aria-pressed={fullColumns} aria-label="显示流水号和摘要" onClick={() => setFullColumns(value => !value)}>全部列</button>}
         </div>
         <div className="table-scroll" role="region" ref={ledger} tabIndex={0} aria-label="可横向滚动的流水明细" aria-busy={loading}>
           <table className={workspace ? "flow-table workbench-table" : "flow-table"}>
             <thead><tr>
-              <th scope="col">交易时间</th><th scope="col">付款方</th><th scope="col" className="flow-arrow" aria-label="流向" />
-              <th scope="col">收款方</th><th scope="col" className="summary-heading">摘要</th>
-              <th scope="col" className="align-right money-heading">交易金额</th><th scope="col">操作</th>
+              <th scope="col">交易时间</th><th scope="col">付款户名</th><th scope="col">付款账号</th><th scope="col" className="flow-arrow" aria-label="流向" />
+              <th scope="col">收款户名</th><th scope="col">收款账号</th>
+              <th scope="col" className="align-right balance-heading">余额</th>
+              <th scope="col" className="summary-heading">摘要</th>
+              <th scope="col" className="extra-column">渠道</th><th scope="col" className="extra-column">流水号</th>
+              <th scope="col" className="extra-column">付款行</th><th scope="col" className="extra-column">收款行</th>
+              {ledgerNotes && <th scope="col">来源记账</th>}
+              <th scope="col" className="align-right money-heading">交易金额</th><th scope="col"><span className="sr-only">操作</span></th>
             </tr></thead>
-            <tbody>{page?.items.map(row => <tr key={row.id}>
-              <td className="mono time-cell">{displayTime(row.trade_time)}<small title={row.trade_no}>{row.trade_no || '无流水号'}</small></td>
-              <td>{row.payer_name || '未标注户名'}<small className="mono">{row.payer_display_account || row.payer_account}</small></td>
+            <tbody>{page?.items.map(row => <tr key={row.id} onClick={event => {
+              if ((event.target as Element).closest('button') || event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
+              setSelectedFlow(row);
+            }}>
+              <td className="mono time-cell">{displayTime(row.trade_time)}</td>
+              <td className="party-cell" title={row.payer_name}>{row.payer_name || '未标注户名'}</td>
+              <td className="mono account-cell" title={row.payer_display_account || row.payer_account}>{row.payer_display_account || row.payer_account}</td>
               <td className="flow-arrow">{row.source_ledger?.direction === 'unknown' ? <span aria-label="方向未提供">—</span> : <span aria-label="付给">→</span>}</td>
-              <td>{row.payee_name || '未标注户名'}<small className="mono">{row.payee_display_account || row.payee_account}</small></td>
-              <td className="summary-cell"><span title={row.summary}>{row.summary || '—'}</span></td>
-              <td className="align-right money-cell mono">
-                <span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small>
-                {row.source_ledger && <small className="ledger-source">{sourceLedgerText(row)}</small>}
-              </td>
-              <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对 <span aria-hidden="true">↗</span></button></td>
+              <td className="party-cell" title={row.payee_name}>{row.payee_name || '未标注户名'}</td>
+              <td className="mono account-cell" title={row.payee_display_account || row.payee_account}>{row.payee_display_account || row.payee_account}</td>
+              <td className="align-right mono balance-cell">{row.balance == null ? '' : formatMoney(row.balance)}</td>
+              <td className="summary-cell"><span title={row.summary}>{row.summary}</span></td>
+              <td className="extra-column">{row.channel}</td>
+              <td className="mono extra-column" title={row.trade_no}>{row.trade_no}</td>
+              <td className="extra-column">{row.payer_bank}</td><td className="extra-column">{row.payee_bank}</td>
+              {ledgerNotes && <td className="ledger-source" title={sourceLedgerText(row)}>{sourceLedgerText(row)}</td>}
+              <td className="align-right money-cell mono"><span className="ledger-amount">{row.amount == null ? '—' : formatMoney(row.amount)}</span><small>{row.currency || '未标注币种'}</small></td>
+              <td><button className="row-action" aria-haspopup="dialog" aria-label={'核对流水 ' + (row.trade_no || row.id)} onClick={() => setSelectedFlow(row)}>核对</button></td>
             </tr>)}</tbody>
           </table>
-        {loading ? <div role="status" className="empty-state"><span className="loading-mark" />正在加载当前案件流水…</div> : page && !page.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden="true">▤</span><h3>{filters.account || filters.kw ? '没有符合筛选条件的流水' : '当前案件还没有流水'}</h3><p>{filters.account || filters.kw ? '调整账号或关键词后重新查询。' : '导入银行或支付机构流水，先检查字段映射和金额预览。'}</p>{!filters.account && !filters.kw && <button className="button primary" onClick={openImport}>导入第一份流水</button>}</div> : null}</div>
-        <footer className={workspace ? "table-footer workbench-footer" : "table-footer"}><span role="status">{edited ? '条件已改，待查询 · ' : applied ? '已筛选 · ' : ''}{page ? `显示 ${page.total ? (page.page - 1) * page.page_size + 1 : 0}–${Math.min(page.page * page.page_size, page.total)} 条记录，共 ${page.total.toLocaleString('zh-CN')} 条记录` : '等待加载'}</span><div><button className="page-button" aria-label="上一页" disabled={loading || filters.page <= 1} onClick={() => setFilters(value => ({ ...value, page: value.page - 1 }))}>←</button><span>第 {filters.page} / {totalPages} 页</span><button className="page-button" aria-label="下一页" disabled={loading || filters.page >= totalPages} onClick={() => setFilters(value => ({ ...value, page: value.page + 1 }))}>→</button></div></footer>
+        {loading ? <div role="status" className="empty-state"><span className="loading-mark" />正在加载当前案件流水…</div> : page && !page.items.length ? <div className="empty-state"><span className="empty-symbol" aria-hidden="true">▤</span><h3>{filters.account || filters.kw ? '没有符合筛选条件的流水' : '当前案件还没有流水'}</h3>{!filters.account && !filters.kw && <button className="button primary" onClick={openImport}>导入第一份流水</button>}</div> : null}</div>
+        <footer className={workspace ? "table-footer workbench-footer" : "table-footer"}><span role="status">{edited ? '条件已改，待查询 · ' : applied ? '已筛选 · ' : ''}{page ? `${page.total ? (page.page - 1) * page.page_size + 1 : 0}–${Math.min(page.page * page.page_size, page.total)}，共 ${page.total.toLocaleString('zh-CN')} 条` : '等待加载'}</span><div><button className="page-button" aria-label="上一页" disabled={loading || filters.page <= 1} onClick={() => setFilters(value => ({ ...value, page: value.page - 1 }))}>←</button><span>第 {filters.page} / {totalPages} 页</span><button className="page-button" aria-label="下一页" disabled={loading || filters.page >= totalPages} onClick={() => setFilters(value => ({ ...value, page: value.page + 1 }))}>→</button></div></footer>
       </section>
-      {!workspace && <footer className="workspace-footnote">金额保留原始精度，可在流水核对中查看来源。</footer>}
 
     </section>
     {active && historyOpen && <ImportHistoryDialog key={JSON.stringify([historyImportId, revision])} target={context} client={client} scopeSignal={session.signal} importId={historyImportId} actions={actions} onShowAll={openHistory} onClose={() => { setHistoryOpen(false); setHistoryImportId(undefined); setReload(value => value + 1); }} onOpen={session => { setImportOpen(true); setResumeSession(session); setReturnToHistory(true); setHistoryOpen(false); }} />}

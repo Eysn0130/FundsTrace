@@ -20,7 +20,10 @@ function accountRow(value: unknown): value is AccountRow & Record<string, unknow
   return record(value) && identifier(value.account) && typeof value.name === 'string'
     && (value.display_account === undefined || typeof value.display_account === 'string')
     && ['account_number', 'bank', 'kind', 'status'].every(key => value[key] === undefined || typeof value[key] === 'string')
-    && ['cards', 'names'].every(key => value[key] === undefined || Array.isArray(value[key]) && value[key].every((item: unknown) => typeof item === 'string'))
+    && ['cnt', 'in_cnt', 'out_cnt'].every(key => value[key] === undefined || value[key] === null || count(value[key]))
+    && ['in_totals', 'out_totals'].every(key => value[key] === undefined || totals(value[key]))
+    && ['tmin', 'tmax'].every(key => value[key] === undefined || nullableString(value[key]))
+    && ['cards', 'names', 'banks'].every(key => value[key] === undefined || Array.isArray(value[key]) && value[key].every((item: unknown) => typeof item === 'string'))
     && nullableString(value.id_no) && nullableString(value.identity_updated_at) && nullableString(value.photo_at)
     && typeof value.is_main === 'boolean' && (value.main_source === null || value.main_source === 'auto' || value.main_source === 'manual')
     && nullableString(value.main_marked_at) && typeof value.has_flows === 'boolean';
@@ -55,6 +58,12 @@ export function isAccountSuggestions(value: unknown): value is AccountSuggestion
 export const accountRegistryApi: AccountRegistryApi = {
   async list(caseId, query, signal) {
     const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}) }, signal);
+    if (!isAccountPage(result) || result.case_id !== caseId || result.source !== query.source || result.page !== query.page
+      || (query.accountExact && (result.total > 1 || result.items.some(item => item.account !== query.q)))) throw new Error('账户列表响应不完整或案件不一致，请重新加载。');
+    return result;
+  },
+  async activity(caseId, query, signal) {
+    const result = await get('/api/account-registry', { case_id: caseId, source: query.source, q: query.q, page: String(query.page), page_size: String(query.pageSize), ...(query.accountExact ? { account_exact: 'true' } : {}), with_activity: 'true' }, signal);
     if (!isAccountPage(result) || result.case_id !== caseId || result.source !== query.source || result.page !== query.page
       || (query.accountExact && (result.total > 1 || result.items.some(item => item.account !== query.q)))) throw new Error('账户列表响应不完整或案件不一致，请重新加载。');
     return result;
