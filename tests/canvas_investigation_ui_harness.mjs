@@ -481,15 +481,16 @@ for (const mode of ['layout', 'history', 'export', 'drag']) test(`ending playbac
   assert.equal(h.currentVisible(), h.state.lastGraph);
 });
 
-test('path step displays unresolved bounds instead of an observation sum', async () => {
+test('path step displays one amount as currently decided and names open same-payment groups', async () => {
   const h = fixture(); await h.api.execute('findGraphPaths');
   h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';
   const search = h.element('pathSearch').click(); await flush();
   h.respond(0, {complete:true, paths:[{accounts:['A','B'],currency:'CNY',steps:[{
-    source:'A',target:'B',amount:null,count:null,flow_ids:[],funds:{status:'bounded',count:{lower:0,upper:2},
+    source:'A',target:'B',amount:'200.00',count:2,undecided_groups:1,flow_ids:[],funds:{status:'bounded',count:{lower:0,upper:2},
       totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]}}]}],flows:[]});
   await search;
-  assert.match(h.element('pathResults').innerHTML, /CNY 0\.00–200\.00（待核）/);
+  assert.match(h.element('pathResults').innerHTML, /200\.00<br><small class="muted">待认定 1 组</);
+  assert.doesNotMatch(h.element('pathResults').innerHTML, /–200\.00|（待核）/);
 });
 
 test('strict paths print each compared credit and debit time and count the steps left open or found debit first', async () => {
