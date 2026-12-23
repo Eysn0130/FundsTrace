@@ -469,7 +469,8 @@ def _stated_numbers(rows, text, kind):
             for match in _LABEL_START[kind].finditer(cell):
                 # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
                 if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
-                        or own is not None and cell[match.start() - 1] in "0123456789、。/()[]【】和及与"
+                        or own is not None and re.search(r"[0-9、。/()\[\]【】]$|[0-9)\]】]\s*(?:以?及|和|与)$",
+                                                        cell[own:match.start()])
                         and not re.search("对方|对手|对端", cell[own:match.start()])):
                     own = match.end()
                     places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
