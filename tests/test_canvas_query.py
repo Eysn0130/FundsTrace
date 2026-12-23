@@ -88,7 +88,7 @@ def test_canvas_desktop_registration(books, client, desktop, make_case):
     said = call(desktop, fresh, "answer", text="一共 123,456.00 元。")
     assert said.startswith("这一问没有重新查账") and "123,456" not in said
     apart = register(desktop, {**owner, "sessionId": str(uuid4())})
-    assert "没有与本案流水核对" in call(desktop, apart, "answer", text="一共 123,456.00 元。")
+    assert "不能当作查账结果" in call(desktop, apart, "answer", text="一共 123,456.00 元。")
     send(desktop, {"method": "revoke", "grant": grant})
     call(desktop, grant, "schema", 409)
     slow = register(desktop, {**owner, "generation": 3})
@@ -165,6 +165,15 @@ def test_a_question_that_read_nothing_is_answered_with_the_whole_case(books, des
     assert call(desktop, grant, "answer", text="您指的是哪个账户？") == ""
     shown = call(desktop, grant, "answer", text="您指的是哪个账户？")
     assert "**本案全部往来**" in shown and "| SYN-A | SYN-B | CNY |" in shown
+
+
+def test_going_round_with_one_tool_does_not_shut_the_others(books, desktop, client):
+    grant = register(desktop, binding(client, books[0]))
+    texts = [call(desktop, grant, "summary", payer="本方") for _ in range(5)]
+    assert "已经查过" in texts[3] and texts[4].startswith("已经查够了")
+    searched = send(desktop, {"method": "tools/call", "grant": grant, "params": {
+        "name": "case_library_search", "arguments": {"query": "SYN-HT-1"}, "question": "和合同 SYN-HT-1 对得上吗"}})
+    assert "知识库" in searched["content"][0]["text"]
 
 
 def test_verify_before_model_rechecks_revision_and_read_original(books, desktop, client, database):

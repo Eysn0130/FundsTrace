@@ -61,7 +61,7 @@ def _point(text, year=None, month=None):
 
 _PERIOD = "凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|深夜|半夜"
 _CLOCK = rf"(?:({_PERIOD})的?)?(\d{{1,2}})(?::(\d{{2}})(?::\d{{2}})?|[点时]钟?(?:(半)|(\d{{1,2}})分?)?)"
-_CLOCKS = re.compile(rf"(?:每天|每晚|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?P<next>第二天|次日|隔天|翌日)?的?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间|为止|止)?")
+_CLOCKS = re.compile(rf"(?:每天|(?P<nightly>每晚)|从)?{_CLOCK}(?P<after>以后|之后|后|起)?(?:(?:到|至|~|～|-|—+)(?P<next>第二天|次日|隔天|翌日)?的?{_CLOCK})?(?P<before>以前|之前|前)?(?:之间|期间|为止|止)?")
 _EVENING = ("下午", "傍晚", "晚上", "夜里", "深夜")
 
 
@@ -80,7 +80,7 @@ def _until(begin, start, stop, following):
     """The second of two clocks. 晚上7点到9点 stays in the evening, 晚上10点到2点 runs past midnight."""
     if not stop[0] and not following and int(start[1]) != 12 and (start[0] == "中午" or start[0] in _EVENING and begin >= "12:00"):
         same = _clock(start[0], *stop[1:])
-        if same > begin or same == "00:00":
+        if same > begin or int(stop[1]) == 12 and same < "01:00":
             return same
     end = _clock(*stop)
     if following and end >= begin or end < begin and not following and stop[0] not in ("凌晨", "半夜") and begin < "18:00":
@@ -94,9 +94,14 @@ def clocks(text):
     match = _CLOCKS.search(plain)
     if not match:
         return text, None, None
-    start, stop = match.groups()[:5], match.groups()[7:12]
+    start, stop = match.groups()[1:6], match.groups()[8:13]
+    if match["nightly"]:
+        start = ("晚上" if start[0] is None else start[0], *start[1:])
     rest = plain[:match.start()] + plain[match.end():]
     begin = _clock(*start)
+    if begin < "01:00" and (not stop[1] and (match["after"] or match["before"]) or rest and int(start[1]) != 0 and start[0] != "凌晨"):
+        # 晚上12点以后 has no end, and the night of 3月5日 at twelve is the 6th.
+        raise Unread("半夜十二点前后请写清起止，如 3月6日 00:00 到 05:00。")
     if stop[1]:
         return rest, begin, _until(begin, start, stop, match["next"])
     if match["after"]:

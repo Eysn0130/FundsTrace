@@ -1,7 +1,7 @@
 """The person's own questions about the books, put as who paid and who was paid, and answered by the program.
 
 The local model fills in the conditions. The amounts, currencies, sides and counts of the answer are written here
-from the ledger, never by the model: `canvas_answer` holds what it says beside them to these same facts.
+from the ledger, never by the model: `canvas_answer` puts the answer together from these results.
 """
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -59,6 +59,7 @@ class Flow:
     payee: str
     currency: str
     amount: Decimal | None
+    state: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,8 @@ class Facts:
     blocks: list = field(default_factory=list)
     # Records a free query or a drill showed.
     flows: dict = field(default_factory=dict)
+    listed: set = field(default_factory=set)  # Those a result lists already.
+    unshown: bool = False  # The last thing read were bare numbers of a free query, which are not shown.
     empties: int = 0
     used: bool = False
     own: set = field(default_factory=set)
@@ -87,7 +90,7 @@ class Facts:
     question: str = ""
     objected: set = field(default_factory=set)
     # {(payer, payee): [whole sums]}, None among them where records had to be left out. With the documents' side
-    # it is what canvas_library compares.
+    # it is what canvas_library sets side by side.
     paid: dict = field(default_factory=dict)
     documents: list = field(default_factory=list)
     agreed: object = None
@@ -120,7 +123,11 @@ def repeated(facts, block):
 
 def _text(value):
     # A cell is shown as text: it may not become a picture or a link of the page.
-    return re.sub(r"(?<=\])(?=[(\[])", " ", database._cell(value, 60).replace("<", "＜").replace("`", "'")) if value is not None else "未写"
+    return plain(database._cell(value, 60)) if value is not None else "未写"
+
+
+def plain(text):
+    return re.sub(r"(?<=\])(?=[(\[:])|(?<=!)(?=\[)", " ", text.replace("<", "＜").replace("`", "'"))
 
 
 def _money(value):
@@ -286,7 +293,7 @@ class Flows:
         self.facts, self.opened = facts, opened
 
     def read(self, snap, target):
-        """(text for the model, numbers of its receipt). The same text is what the person is shown."""
+        """The text for the model. Less its last paragraph it is what the person is shown."""
         given = _arguments(target)
         with database.checked_read(snap, "select flow_no from ledger_rows"):
             block, places = self._block(snap.connection, given)
@@ -302,8 +309,9 @@ class Flows:
                       + "；".join(f"{_text(head)} = {_text(value)}" for _, head, value in cells["列号、原表头、原值"]))
         empty = block.startswith("**没有查到")
         if again := repeated(self.facts, block):
-            return again, {"rows": block.count("\n| ")}
+            return again
         self.facts.blocks.append(block)
+        self.facts.unshown = False
         database.record(snap.case_id, digest_text=database.digest(json.dumps(target, ensure_ascii=False, sort_keys=True)),
                         tables=("ledger_rows", "source_records", "pending_members"), rows=block.count("\n| "), outcome="ok")
         note = ("\n\n以上结果由程序原样显示给用户，你写的话不会显示。还缺什么就接着查，查够了就只写用到的结果编号来结束，"
@@ -341,7 +349,10 @@ class Flows:
             return "\n\n".join([title, self._returned(db, where, params), *notes]), []
         parts = [title, self._totals(db, given.get("by", "不分组"), where, params, notes)]
         # Only an unfiltered sum can be set against a contract's price, and only one nothing was left out of.
-        if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"}:
+        named = [given[name] for name in ("payer", "payee", "party") if name in given]
+        if not given.keys() - {"payer", "payee", "party", "by", "order", "limit", "original"} and not db.execute(
+                # One account of a person is not all the person paid.
+                "select count(*) from ledger_rows where list_has_any([own_account,own_card,peer_account],?::varchar[])", [named]).fetchone()[0]:
             fresh = {}
             for one in self._grouped(db, "不分组", where, params):
                 total = self._total(one)
@@ -400,6 +411,7 @@ class Flows:
         side = next((name for name in ("payer", "payee") if name in given and (
             given[name] in OWN_WORDS or given[name] in facts.own)), None)
         if out != into and side and side != ("payer" if out else "payee"):
+            facts.objected.add("summary")  # Said along with this one.
             self._object("side", "用户问的是" + ("本方付出、别人收的钱" if out else "本方收进、别人付的钱")
                          + "，方向选反了。改 money 再查。摘要、对方等条件也按用户的话补上。")
         if not {"payer", "payee", "party", "trade_no"} & {
@@ -412,6 +424,14 @@ class Flows:
             # A tail shared by several names names none of them.
             if len(named) == 1:
                 self._object("party", f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词。把它填进 payer、payee 或 party 再查。")
+        if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected:
+            words = [row[0] for row in db.execute("""select summary from ledger_rows where nullif(trim(summary),'') is not null
+                group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
+            # 借出去 is asked of what the books call 借款.
+            meant = [word for word in words if len(word) > 1 and word in asked] or [
+                word for word in words if "借" in word and "借" in asked and "还" not in word]
+            if len(meant) == 1:
+                self._object("summary", f"用户问的可能只是摘要写作“{database._cell(meant[0], 20)}”的流水。是就填 summary 再查，不是就照原条件再查一次。")
 
     def _object(self, kind, words):
         if kind not in self.facts.objected:
@@ -552,6 +572,7 @@ class Flows:
             order by {"currency nulls last," if by_amount else ""} place""", [*params, limit]).fetchall()
         lines, places, many = [], [], {}
         for flow, when, payer, payee, way, currency, amount, summary, trade, source, record, sheet, line, conflicted, pending, place, count in rows:
+            self.facts.listed.add(flow)
             many[currency if by_amount else ""] = count
             state = "、".join(word for word, on in (("冲突", conflicted), ("待核", pending)) if on)
             lines.append([str(when) if when else "未写", _text(payer) if payer else "方向未定", _text(payee) if payee else "方向未定",
@@ -587,10 +608,12 @@ class Flows:
         """The records a free query or a drill showed, with both sides as the ledger has them."""
         with database.checked_read(snap, "select flow_no from ledger_rows"):
             scope(snap.connection, self.facts)
-            rows = snap.connection.execute(_BASE + """select flow_no,"time",payer_label,payee_label,currency,amount from base
+            rows = snap.connection.execute(_BASE + """select flow_no,"time",payer_label,payee_label,currency,amount,fact_key is null,pending from base
                 where flow_no in (select unnest(?::bigint[]))""", [list(flows)[:200]]).fetchall()
-        for flow, when, payer, payee, currency, amount in rows:
-            self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount)
+        self.facts.unshown = False
+        for flow, when, payer, payee, currency, amount, conflicted, pending in rows:
+            self.facts.flows[flow] = Flow(flow, str(when)[:10] if when else "", payer or "", payee or "", currency or "未写", amount,
+                                          "冲突" if conflicted else "待核" if pending else "")
 
     def queried(self, snap, columns, rows):
         """A free query answers with the records it names. Its other numbers carry the model's own labels and are not shown."""
@@ -598,7 +621,9 @@ class Flows:
         names = [name.lower() for name in columns]
         if "flow_no" in names:
             self.seen(snap, {row[names.index("flow_no")] for row in rows if type(row[names.index("flow_no")]) is int})
-        elif not rows:
+        elif rows:
+            self.facts.unshown = True
+        else:
             self.facts.empties += 1
 
 
@@ -618,12 +643,13 @@ def scope(db, facts):
 
 def listing(facts):
     """Records found by a free query only, as the program lists them."""
-    rows = sorted((f for f in facts.flows.values()), key=lambda f: (f.day, f.number))[:LIST_ROWS]
+    found = sorted((f for f in facts.flows.values() if f.number not in facts.listed), key=lambda f: (f.day, f.number))
+    rows = found[:LIST_ROWS]
     if not rows:
         return ""
-    return "**查到的流水**\n\n" + _table(["日期", "付款方", "收款方", "币种", "金额"], [
+    return "**查到的流水**\n\n" + _table(["日期", "付款方", "收款方", "币种", "金额", "状态"], [
         [f.day or "未写", _text(f.payer or "方向未定"), _text(f.payee or "方向未定"), _text(f.currency),
-         "未写" if f.amount is None else format(f.amount, ",f")] for f in rows]) + (
-             f"\n\n另有 {len(facts.flows) - len(rows)} 笔未列。" if len(facts.flows) > len(rows) else "")
+         "未写" if f.amount is None else format(f.amount, ",f"), f.state] for f in rows]) + (
+             f"\n\n另有 {len(found) - len(rows)} 笔未列。" if len(found) > len(rows) else "")
 
 

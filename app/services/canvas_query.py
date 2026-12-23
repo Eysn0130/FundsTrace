@@ -22,6 +22,7 @@ class _Task:
         self.case_id, self.case_key = cid, case_key
         self.sources = set()
         self.described = self.retried = False
+        self.rounds = {}  # How often each tool was asked for what it had given.
         self.canvas = canvas
         self.expiry = monotonic() + 1800
         self.closed = Event()
@@ -94,19 +95,21 @@ class _Task:
                 if not late and not self.retried and (again := canvas_answer.again(self.facts, said, self.described)):
                     # Asked back once. The host keeps the first answer from the person and lets the model go on.
                     self.retried = True
+                    self.rounds = {}
                     return {"content": [{"type": "text", "text": ""}], "again": again}
-                if not late and self.described and not self.facts.used:
+                if not late and (self.described or not said.strip()) and not self.facts.used:
                     # It turned to the books and then read nothing: the case as a whole still answers.
                     for whole in ({}, {"by": "对方"}):
                         self._run("case_db_summary", whole)
                 return {"content": [{"type": "text", "text": canvas_answer.answer(self.facts, said)}]}
-            if self.facts.repeats >= 3:
-                # Told each time that it had read this already, it still goes round.
+            if self.rounds.get(params["name"], 0) >= 3:
+                # Told each time that it had read this already, it still goes round with the same tool.
                 return {"content": [{"type": "text", "text": "已经查够了，不要再调用工具，直接结束答复。"}]}
             self.described = self.described or params["name"] == "case_db_schema"
             return {"content": [{"type": "text", "text": self._run(params["name"], params["arguments"])}]}
 
     def _run(self, name, arguments):
+        before = self.facts.repeats
         try:
             text, _ = self.tools[name].run(arguments)
         except ReviewToolFailure as error:
@@ -116,6 +119,7 @@ class _Task:
             raise HTTPException(409) from None
         if not self.active():
             raise HTTPException(409)
+        self.rounds[name] = self.rounds.get(name, 0) + self.facts.repeats - before
         return text
 
 

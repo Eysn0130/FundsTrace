@@ -180,7 +180,8 @@ def test_canvas_turns_consume_one_ticket_each(channel, lab, monkeypatch, desktop
     post(None, 200)
     post(ticket(grant), 200)
     another = register(desktop, owner)
-    post(ticket(another), 200)
+    # Another question of the same case begins with what the model has read already.
+    post(ticket(another), 200, True)
     late = ticket(grant)
     send(desktop, {"method": "revoke", "grant": grant})
     post(late, 403)

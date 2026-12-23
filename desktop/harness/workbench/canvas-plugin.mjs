@@ -14,6 +14,7 @@ const attemptHeader = 'x-ft-canvas-attempt';
 const names = ['case_db_summary', 'case_db_drill', 'case_library_search', 'case_db_query', 'case_db_schema'];
 const local = selection => selection?.provider === localProvider && selection.model === 'qwen35-9b';
 const late = Symbol('late');
+const ENOUGH = 60;  // Characters: more than the numbers of the results it was asked for.
 const unavailable = () => Error('本次查证已失效，请核对案件、画布和本机模型后重新提问。');
 const guidance = '问题提到合同、协议、笔录，用 case_library_search 查原文。'
   + '问金额、笔数、谁最多、来往、流水号和原件，用 case_db_summary 填条件，结论由程序算好并直接显示给用户。'
@@ -412,14 +413,18 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           return;
         }
         if (step.done) return;
-        const chunk = step.value;
+        let chunk = step.value;
         if (chunk.index > last) last = chunk.index;
         const kind = chunk.type === 'block-end' ? chunk.block.type : chunk.blockType;
         if (chunk.type === 'text-delta' || kind === 'text') {
           at ??= chunk.index;
           if (chunk.type === 'text-delta') parts.set(chunk.index, (parts.get(chunk.index) ?? '') + chunk.text);
           if (chunk.type === 'block-end') parts.set(chunk.index, chunk.block.text);
-          continue;
+          // Once it has read, the program's results are the answer. A processor
+          // would spend a minute on writing out what is never shown.
+          if (!task.reads?.size || calls || [...parts.values()].join('').length <= ENOUGH) continue;
+          void source.return?.().catch(() => {});
+          chunk = {type:'finish', reason:{kind:'stop'}};
         }
         if (chunk.type === 'tool-call-delta' || kind === 'tool-call') calls = true;
         if (chunk.type === 'finish' && !calls && ['stop','max-tokens'].includes(chunk.reason.kind)) {
@@ -427,12 +432,13 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           at ??= last + 1;
           if (!current(task)) throw unavailable();
           const checked = await exchange(task, 'ftdb.call',
-            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n')}}, request.signal);
+            {name:'case_db_answer', arguments:{text:[...parts.values()].join('\n\n')}, question:task.question}, request.signal);
           if (!current(task) || checked?.isError) throw unavailable();
           // One more step when nothing was read, nothing was said, or all of it disagreed.
           if (checked.again && !task.nudged) {
             task.nudged = checked.again;
             yield chunk;
+            if (chunk !== step.value) return;
             continue;
           }
           const text = checked.content[0].text;
@@ -441,6 +447,7 @@ export function mountQueries(ctx, channel, {createScope, createMcpToolDefinition
           yield {type:'block-end', index:at, block:{type:'text', text}};
         }
         yield chunk;
+        if (chunk !== step.value) return;
       }
     })();
   });

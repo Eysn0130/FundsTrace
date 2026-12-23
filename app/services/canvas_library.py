@@ -1,13 +1,13 @@
 """One case tool for the canvas: what the case's own documents say, quoted by the program.
 
 A question often sets the books against a contract. The model names the contract or the words to look for; the
-documents, the clauses and, where they leave no doubt, whether the agreed price equals what was paid are the
-program's. No amount or conclusion about a document is taken from the model's words.
+documents, the clauses and how the agreed price and what was paid differ are the program's. No amount or conclusion about a document is taken from the model's words.
 """
 from dataclasses import dataclass
 from decimal import Decimal
 import re
 
+from .canvas_flows import plain
 from .knowledge import library, lookup
 
 NAME = "case_library_search"
@@ -21,10 +21,9 @@ ABOUT = re.compile(r"合同(?!款)|协议|笔录|知识库|资料里|约定")
 _PRICE = re.compile(r"(?:合同|协议)?(?:总?价款|总价|总金额|总额)|合同金额|协议金额")
 # A price that is still open, partial or of another agreement settles nothing.
 _OPEN = re.compile(r"暂定|暂估|预计|不超过|不低于|以上|以下|约为|变更|调整|原定|原价|修订|补充|另行|若|如果|违约|赔偿|已付|未付|支付至|尾款|首付|预付|定金|%|％|不含|除外")
-# Said anywhere in the document, these may change or divide the price.
-_CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|解除|终止|折|优惠|减免|减价|扣减|抵扣|抵销|另付|追加|修订|补充协议")
-_PAYS = "买方|买受人|购买方|购货方|需方|采购方|付款方|付款人|委托方|委托人|定作方|定作人|承租方|承租人|发包方|发包人|受让方|受让人|托运方|托运人"
-_PAID = "卖方|出卖人|销售方|销货方|供方|供货方|收款方|收款人|受托方|受托人|承揽方|承揽人|出租方|出租人|承包方|承包人|转让方|出让方|转让人|承运方|承运人"
+# Said beside the price or anywhere else, these may change or divide it. The person is told which.
+_CHANGED = re.compile(r"第[一二三四五六七八九十\d]+[期次笔批]|分期|每[年季月周日天吨台件个次套米]|单价|改为|更改|变更|调整|作废|取消|无效|失效|草稿|解除|终止"
+                      r"|折|优惠|减免|减价|下调|上调|扣减|抵扣|抵销|另付|另计|增加|追加|修订|补充协议|协商|结算")
 CLAUSES, WIDTH, DOCUMENTS = 6, 220, 3
 
 
@@ -37,6 +36,7 @@ class Agreed:
     currency: str
     text: str
     open: str = ""  # Why this price is set against nothing.
+    hints: str = ""
 
 
 def numbers(text):
@@ -50,8 +50,8 @@ def _clauses(text):
 def _agreed(number, documents):
     from .canvas_answer import amounts_of
 
-    def left(why, amount=None, currency=""):
-        return Agreed(number, "", amount, currency, "", why)
+    def left(why):
+        return Agreed(number, "", None, "", "", why)
 
     if not documents:
         return None
@@ -63,8 +63,6 @@ def _agreed(number, documents):
         return left("合同是图像识别稿，数字以原图为准")
     if numbers(text) != [number]:
         return left("资料里还写有别的合同编号")
-    if match := _CHANGED.search(text):
-        return left(f"合同里写有“{match[0]}”，价款可能分次或有变动")
     priced = [one for one in clauses if _PRICE.search(one) and re.search(r"\d|[壹贰叁肆伍陆柒捌玖拾佰仟]", one)]
     found = set()
     for one in priced:
@@ -75,31 +73,21 @@ def _agreed(number, documents):
     if len(found) != 1:
         return left("合同里没有读到唯一的价款")
     (amount, currency), = found
-    return Agreed(number, doc["name"], amount, currency, text)
+    # What a late delivery costs is in every contract and changes nothing of its price.
+    rest = [one for one in clauses if not re.search(r"违约|逾期|滞纳|赔偿", one)]
+    hints = list(dict.fromkeys(match[0] for one in rest for match in _CHANGED.finditer(one)))[:4]
+    if any(set(amounts_of(one)) - found for one in rest):
+        hints.append("别的金额")
+    return Agreed(number, doc["name"], amount, currency, text, hints="、".join(hints))
 
 
-def _pays(text, payer, payee):
-    """Whether the contract names `payer` as the side that pays `payee`, and nothing in it says otherwise."""
-    text = re.sub(r"[ \t\u3000*“”\"]", "", text)
-    for letter in "甲乙丙丁":
-        if match := re.search(rf"{letter}方(?:[（(][^）)\n]{{0,16}}[）)])?[:：为是](?P<name>{re.escape(payer)}|{re.escape(payee)})(?![\w])", text):
-            # 甲方（买方）：name keeps its role beside the name.
-            text = text.replace(match[0], f"{match[0]}\n").replace(f"{letter}方", match["name"])
-
-    def role(name, words):
-        name = re.escape(name)
-        return re.search(rf"(?:{words})[）)]?(?:{name})?[:：为是]?{name}|{name}[（(][^）)\n]{{0,12}}(?:{words})", text)
-
-    def gives(one, other):
-        return re.search(rf"{re.escape(one)}[^。；;\n]{{0,8}}[向给]{re.escape(other)}[^。；;\n]{{0,16}}付", text)
-
-    says = role(payer, _PAYS) or role(payee, _PAID) or gives(payer, payee)
-    denies = role(payer, _PAID) or role(payee, _PAYS) or gives(payee, payer)
-    return bool(says and not denies)
+def _names(text, name):
+    """Whether the contract names this party itself, not one whose name only begins alike."""
+    return bool(re.search(re.escape(name) + r"(?:(?!\w)|(?=[与和及向给应的为是在将需须按于付支]))", text))
 
 
 def _quoted(doc, clauses):
-    clauses = [re.sub(r"(?<=\])(?=[(\[])", " ", one.replace("<", "＜").replace("`", "'")) for one in clauses]
+    clauses = [plain(one) for one in clauses]
     cut = [one if len(one) <= WIDTH else one[:WIDTH] + "……" for one in clauses[:CLAUSES]]
     name = re.sub(r"[\r\n*`\[\]<>|]", " ", doc["name"])
     return "\n".join([f"**资料《{name}》**" + ("（图像识别稿，数字以原图为准）" if doc.get("scans") else ""), "",
@@ -146,24 +134,28 @@ def look(case, query, facts):
 
 
 def compared(facts):
-    """Whether what was paid equals the agreed price, stated only where both sides are certain. Else why it is not."""
+    """The two numbers side by side, and by how much they differ. Whether they are one and the same money is the
+    person's to say: no wording of a contract is read for that."""
     agreed = facts.agreed
     if not agreed or not facts.paid:
         return ""
-    why, sums = agreed.open, []
-    if not why:
-        named = {pair: sums for pair, sums in facts.paid.items() if all(name in agreed.text for name in pair)}
-        fit = [sums for pair, sums in named.items() if _pays(agreed.text, *pair)]
-        if len(fit) != 1:
-            why = "合同没有写明由谁付给谁，或与查到的付款方向不同" if named else "合同双方与查到的收付双方对不上"
-        elif None in (sums := fit[0]):
-            why = "有流水待核或没有计入，合计还不确定"
-        elif len(sums) != 1 or sums[0].currency.upper() != agreed.currency:
-            why = "币种不同"
-    if why:
-        return f"没有比对合同 {agreed.number} 与流水的金额：{why}。请对照上面两边的原文。"
-    paid, = sums
-    gap = paid.amount - agreed.amount
-    said = (f"流水里 {paid.payer} 付给 {paid.payee} 合计 {paid.currency} {paid.amount:,.2f}（{paid.count} 笔），"
-            f"合同 {agreed.number} 约定价款 {agreed.currency} {agreed.amount:,.2f}：")
-    return said + ("**金额一致**。" if not gap else f"**金额不一致**，流水比约定{'多' if gap > 0 else '少'} {paid.currency} {abs(gap):,.2f}。")
+    lines = []
+    if not agreed.open:
+        for (payer, payee), sums in facts.paid.items():
+            if not (_names(agreed.text, payer) and _names(agreed.text, payee)):
+                continue
+            for paid in sums:
+                if paid is None:
+                    lines.append(f"流水里 {payer} 付给 {payee} 的合计还不确定，有待核或没有计入的，没有与合同比对。")
+                    continue
+                said = f"流水里 {payer} 付给 {payee} 合计 {paid.currency} {paid.amount:,.2f}（{paid.count} 笔），"
+                if paid.currency.upper() != agreed.currency:
+                    lines.append(said + "与合同币种不同，没有比对。")
+                    continue
+                gap = paid.amount - agreed.amount
+                lines.append(said + ("与合同价款**两数相等**。" if not gap else
+                                     f"比合同价款{'多' if gap > 0 else '少'} {paid.currency} {abs(gap):,.2f}，**两数不相等**。"))
+    if not lines:
+        return f"没有比对合同 {agreed.number} 与流水的金额：{agreed.open or '合同双方与查到的收付双方对不上'}。请对照上面两边的原文。"
+    return "\n\n".join([f"合同 {agreed.number} 写的价款是 {agreed.currency} {agreed.amount:,.2f}。", *lines,
+                        (f"合同里还写有“{agreed.hints}”，" if agreed.hints else "") + "这里只比数字，是不是同一笔款请看合同原文。"])

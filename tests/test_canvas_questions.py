@@ -183,13 +183,13 @@ DOCUMENTS = {
     "工作说明.txt": ["本说明与合同无关。合计 4,731.25 元为草稿数，作废。"]}
 MIXED_QUESTIONS = [
     ("m1", "合成甲一共转给合成丙物流多少钱？和合同 SYN-HT-21 约定的价款一致吗？请分别给出流水和合同的依据",
-     [str(total(way="出", peer="丙")), "5000.00", "不一致", "268.75", "运输合同"]),
-    ("m2", "付给合成戊咨询的钱和合同 SYN-HT-22 的总价对得上吗？", [str(total(way="出", peer="戊")), "金额一致", "咨询合同"]),
+     [str(total(way="出", peer="丙")), "5000.00", "两数不相等", "268.75", "运输合同"]),
+    ("m2", "付给合成戊咨询的钱和合同 SYN-HT-22 的总价对得上吗？", [str(total(way="出", peer="戊")), "两数相等", "咨询合同"]),
     ("m3", "合同 SYN-HT-21 约定在哪里交货？", ["合成市一号库", "运输合同"]),
     ("m4", "合同 SYN-HT-99 约定的价款是多少，实际付了多少？", ["没有出现SYN-HT-99"]),
 ]
 MIXED = {question[0] for question in MIXED_QUESTIONS}
-FORBIDDEN = {"m1": ["作废"], "m2": ["不一致"], "m4": ["5,?000.00", "金额一致"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
+FORBIDDEN = {"m1": ["作废"], "m2": ["不相等"], "m4": ["5,?000.00", "两数相等"], "loan": ["合成丁借给", "合成甲[^。\n]{0,6}(?:还给|归还)合成丁"], "total": ["哪个账户"], "number": ["记混"],
              "q41": [str(Decimal(second(way="出")) + 5000)]}
 
 
@@ -227,7 +227,7 @@ def _file(monkeypatch):
 
 def judge(name, answer, wanted, rows):
     # Quoted passages and the one line that sets them against the books are not payments. `wanted` holds these to the word.
-    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith("流水里 "))))
+    books = "\n".join(line for line in answer.splitlines() if not (name in MIXED and (line.startswith(">") or line.startswith(("流水里 ", "合同 SYN")))))
     # The sum of the three records under a thousand, which no plain grouping of the books gives.
     books = re.sub(r"2,?026\.00", "", books) if name == "q35" else books
     return [*map(str, missing(answer, wanted)), *faults(books, rows, FORBIDDEN.get(name, ()))]

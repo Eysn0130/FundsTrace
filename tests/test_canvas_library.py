@@ -6,7 +6,7 @@ import pytest
 
 from app.services import canvas_library
 from app.services.knowledge import library, lookup
-from tests.test_canvas_flows import ask  # noqa: F401  the synthetic books
+from tests.test_canvas_flows import OWN, ask  # noqa: F401  the synthetic books
 
 HEAD = "甲方（买方）：合成甲\n乙方（卖方）：合成丙物流\n合同编号：QH-HT-21。"
 PRICE = "第三条 本合同价款为人民币 50,000.00 元。"
@@ -44,16 +44,32 @@ def _paid(ask):  # noqa: F811
     return asked.facts.paid["合成甲", "合成丙物流"][0].amount
 
 
-def test_the_program_quotes_both_sides_and_compares(ask, filed):  # noqa: F811
+def test_the_program_quotes_both_sides_and_sets_the_numbers_side_by_side(ask, filed):  # noqa: F811
     paid = _paid(ask)
     filed([HEAD, PRICE], ["合同编号 QH-HT-22，合同价款为人民币 9.00 元。"])
     asked, text = _asked(ask)
     assert PRICE in text and "9.00" not in text
     said = asked.answer("流水与合同一致。合同约定 1.00 元。")
-    assert PRICE in said and f"{paid:,.2f}" in said and "1.00 元" not in said and "流水与合同一致" not in said
-    assert "金额不一致**，流水比约定" in said if paid != 50000 else "**金额一致**" in said
-    filed([HEAD, f"本合同价款为人民币 {paid:,.2f} 元。"])
-    assert "**金额一致**" in _asked(ask)[0].answer("")
+    assert PRICE in said and "1.00 元" not in said and "一致" not in said
+    assert f"流水里 合成甲 付给 合成丙物流 合计 CNY {paid:,.2f}（3 笔），比合同价款少 CNY {50000 - paid:,.2f}，**两数不相等**" in said
+    filed([HEAD, f"本合同价款为人民币 {paid:,.2f} 元。逾期交货的，每日支付违约金 20.00 元，超过三十日可解除合同。"])
+    said = _asked(ask)[0].answer("")
+    assert "**两数相等**" in said and "还写有" not in said
+
+
+@pytest.mark.parametrize("more, hint", [
+    ("第一期价款 8,000 元，第二期款项 9,000 元。", None), ("双方同意将上述金额改为 7,000 元。", "改为、别的金额"), ("本合同已作废。", "作废"),
+    ("优惠后按九折结算。", "优惠、折、结算"), ("本合同自始无效。", "无效"), ("双方协商后只付 7,000 元。", "协商、别的金额"), ("价格下调 1,000 元。", "下调、别的金额"),
+    ("税费另计。", "另计"), ("仅为草稿。", "草稿"), ("乙方应于三日内向甲方交付货物。", "")])
+def test_what_may_change_the_price_is_pointed_to(ask, filed, more, hint):  # noqa: F811
+    """Only the two numbers are compared. No wording of a contract makes them one and the same money."""
+    filed([HEAD, PRICE, more])
+    said = _asked(ask)[0].answer("")
+    assert "一致" not in said
+    if hint is None:
+        assert "没有比对合同" in said
+    else:
+        assert "**两数不相等**" in said and "是不是同一笔款请看合同原文" in said and (f"还写有“{hint}”" in said if hint else "还写有" not in said)
 
 
 @pytest.mark.parametrize("documents, scans", [
@@ -61,47 +77,38 @@ def test_the_program_quotes_both_sides_and_compares(ask, filed):  # noqa: F811
     ([[HEAD, PRICE, "合同价款变更为人民币 60,000.00 元。"]], False),
     ([[HEAD, PRICE, "另有合同 QH-HT-22。"]], False), ([[HEAD, PRICE]], True),
     ([[HEAD, "合同价款暂定为人民币 50,000.00 元。"]], False), ([[HEAD, "合同价款为 50,000.00。"]], False),
-    ([[HEAD, "合同价款为 50,000.00 美元。"]], False), ([[HEAD, PRICE, "本合同总价为人民币陆万元整。"]], False),
-    ([[HEAD, PRICE, "第一期价款 8,000 元，第二期款项 9,000 元。"]], False), ([[HEAD, "价款为每月 50,000.00 元。"]], False),
-    ([[HEAD, PRICE, "双方同意将上述金额改为 7,000 元。"]], False), ([[HEAD, PRICE, "本合同已作废。"]], False),
-    ([[HEAD, PRICE, "优惠后按九折结算。"]], False),
-    ([["甲方（买方）：合成丙物流\n乙方（卖方）：合成甲\n合同编号：QH-HT-21。", PRICE]], False),
-    ([["合成甲与合成丙物流签订合同，合同编号：QH-HT-21。", PRICE]], False),
-    ([["合同编号：QH-HT-21。", PRICE]], False), ([["合同编号：QH-HT-210，合成丙物流。", PRICE]], False)])
-def test_nothing_is_concluded_where_the_price_or_its_owner_is_open(ask, filed, documents, scans):  # noqa: F811
+    ([[HEAD, "本合同价款为人民币 50,000.00 元。", "本合同总价为人民币陆万元整。"]], False),
+    ([["合同编号：QH-HT-21。", PRICE]], False), ([["合同编号：QH-HT-210，合成丙物流。", PRICE]], False),
+    ([["甲方：合成甲\n乙方：合成丙物流上海分公司\n合同编号：QH-HT-21。", PRICE]], False)])
+def test_nothing_is_set_side_by_side_where_the_price_or_its_owner_is_open(ask, filed, documents, scans):  # noqa: F811
     filed(*documents, scans=scans)
     asked, _ = _asked(ask)
     said = asked.answer("金额一致。")
-    assert "一致" not in said and ("没有比对合同" in said or "没有出现 QH-HT-21" in said) and "| 付款方 | 收款方 |" in said
+    assert "一致" not in said and "两数" not in said and ("没有比对合同" in said or "没有出现 QH-HT-21" in said) and "| 付款方 | 收款方 |" in said
     assert not scans or "图像识别稿" in said
+
+
+def test_a_sum_in_another_currency_or_with_something_left_out_is_not_compared(ask, filed):  # noqa: F811
+    filed([HEAD, "合同价款为 50,000.00 美元。"])
+    assert "币种不同" in _asked(ask)[0].answer("")
+    filed([HEAD, PRICE])
+    asked, _ = _asked(ask)
+    asked.facts.paid["合成甲", "合成丙物流"] = [None]
+    assert "合计还不确定" in asked.answer("") and "两数" not in asked.answer("")
 
 
 def test_a_narrowed_sum_is_not_compared(ask, filed):  # noqa: F811
     filed([HEAD, PRICE])
-    asked, _ = _asked(ask, payer="本方", payee="合成丙物流", at_least=2)
-    assert "一致" not in asked.answer("")
-
-
-def test_a_sum_that_left_something_out_is_not_compared(ask, filed):  # noqa: F811
-    filed([HEAD, PRICE])
-    asked, _ = _asked(ask)
-    assert "一致" in asked.answer("")
-    asked.facts.paid["合成甲", "合成丙物流"] = [None]
-    assert "合计还不确定" in asked.answer("") and "一致" not in asked.answer("")
-
-
-@pytest.mark.parametrize("head, pays", [
-    ("甲方（买方）：合成甲\n乙方（卖方）：合成丙物流", True), ("买方：合成甲\n卖方：合成丙物流", True), ("合成甲（以下简称买方）与合成丙物流", True),
-    ("甲方：合成甲\n乙方：合成丙物流\n甲方应于收货后向乙方一次付清。", True), ("甲方：合成甲\n乙方：合成丙物流", False),
-    ("甲方：合成甲\n乙方：合成丙物流\n乙方应向甲方支付货款。", False), ("买方：合成丙物流\n卖方：合成甲", False)])
-def test_who_pays_is_read_from_the_contract(head, pays):
-    assert canvas_library._pays(head, "合成甲", "合成丙物流") is pays
+    for given in ({"at_least": "2"}, {"payer": OWN[0]}):
+        asked, _ = _asked(ask, **{"payer": "本方", "payee": "合成丙物流", **given})
+        assert "4,731.25" in asked.answer("") and "两数" not in asked.answer("")
 
 
 def test_a_document_cannot_put_a_picture_or_link_on_the_page(ask, filed):  # noqa: F811
-    filed([HEAD, "价款见 ![图](http://example.invalid/x) 与 <img src=x>。"])
+    filed([HEAD, "价款见 ![图](http://example.invalid/x) 与 <img src=x>。\n![a]\n[a]: http://example.invalid/y"])
     said = _asked(ask)[0].answer("")
-    assert "](" not in said and "<img" not in said
+    assert "](" not in said and "<img" not in said and "![" not in said and "]:" not in said
+
 
 def test_words_without_a_number_and_what_is_not_there(ask, filed):  # noqa: F811
     filed(["交货地点为合成市一号库。验收后付款。"])
@@ -150,6 +157,13 @@ def test_a_question_on_both_is_not_ended_with_one(ask, filed):  # noqa: F811
     asked.facts.question = ASKED
     asked.tools["library_search"].run({"query": "QH-HT-21"})
     assert "case_db_summary" in canvas_answer.again(asked.facts, "约定了价款。")
+
+
+def test_a_contract_asked_for_and_never_read_is_said(ask):  # noqa: F811
+    asked = ask()
+    asked.facts.question = ASKED
+    asked(payer="本方", payee="合成丙物流")
+    assert "合同等资料这次没有查" in asked.answer("")
 
 
 def test_numbers_are_read_whole():

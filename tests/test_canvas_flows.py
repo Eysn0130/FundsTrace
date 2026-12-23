@@ -170,12 +170,18 @@ def test_the_own_side_in_words(ask):
         assert ask().tools["summary"].run(given)[1]["numbers"] == {"refused": 1}, given
 
 
+SAID = ["他付给合成丁 700.00 USD。", "合成乙商贸最多。", "一共 3 笔。", "最后一笔在三月。", "合成丁没有还钱。", "他没有打过钱给合成丁。", "都还清了。", "两边金额一致。",
+        "合成丁涉嫌洗钱。"]
+
+
 def test_a_follow_up_that_reads_nothing_repeats_the_results_before(full):
     later = canvas_flows.Facts(earlier=full.facts)
-    assert canvas_answer.again(later, "合成丁付给他 700.00 USD。") and not canvas_answer.again(later, "不客气。")
-    text = canvas_answer.answer(later, "他付给合成丁 700.00 USD。")
-    assert text.startswith("这一问没有重新查账") and "他付给合成丁" not in text and "| 付款方 |" in text
-    assert canvas_answer.answer(later, "不客气。") == "不客气。"
+    for said in SAID:
+        text = canvas_answer.answer(later, said)
+        assert canvas_answer.again(later, said) and text.startswith("这一问没有重新查账") and said not in text and "| 付款方 |" in text
+        assert canvas_answer.answer(canvas_flows.Facts(), said).endswith("不能当作查账结果。")
+    later.question = "谢谢你！"
+    assert canvas_answer.answer(later, "不客气。") == "不客气。" and not canvas_answer.again(later, "不客气。")
     assert canvas_answer.answer(canvas_flows.Facts(), " ") == canvas_answer.NOTHING
 
 
@@ -183,17 +189,40 @@ def test_of_many_results_the_cited_are_shown_and_a_short_answer_leaves_none_out(
     shown = full.answer("[[R3]]")
     assert shown.count("| 付款方 | 收款方 |") == 1 and "R3" not in shown
     asked = ask()
-    asked(payer="本方", currency="HKD"), asked(payer="本方"), asked(payee="本方")
-    shown = asked.answer("[[R2]]")
+    asked(payer="本方"), asked(payee="本方")
+    shown = asked.answer("[[R1]]")
     assert "**付款方：本方**" in shown and "**收款方：本方**" in shown
 
+
+def test_what_an_answer_leaves_out_is_named(ask):
+    asked = ask()
+    asked(payer="本方", payee="合成丙物流"), asked(payer="本方", payee="合成己")
+    shown = asked.answer("[[R1]]")
+    assert "没有查到流水：付款方：本方；收款方：合成己。" in shown and "没有出现“合成己”" in shown and "4,731.25" in shown
+    for name in ("合成乙商贸", "合成丁", "合成戊咨询"):
+        asked(payer="本方", payee=name)
+    for cited, left in (("[[R5]]", 3), ("", 1)):
+        shown = asked.answer(cited)
+        assert f"另有 {left} 项查到的结果没有列出：付款方：本方；收款方：合成丙物流" in shown
+
+
+def test_a_free_query_beside_a_result_is_shown_too(ask):
+    asked = ask()
+    asked(payer="本方", payee="合成丙物流")
+    asked.query("select flow_no from ledger_rows where summary='借款'")
+    shown = asked.answer("[[R1]]")
+    assert "4,731.25" in shown and "| 2026-01-09 | 合成甲 | 合成丁 | CNY | 8,000.00 |" in shown
+    asked.query("select count(*) from ledger_rows")
+    assert "flow_no" in canvas_answer.again(asked.facts, "") and "只得到汇总数字" in asked.answer("")
+    asked(payer="本方", payee="合成戊咨询")
+    assert not canvas_answer.again(asked.facts, "")
 
 def test_an_answer_too_long_says_what_it_leaves_out(ask):
     asked = ask()
     asked()
     asked.facts.blocks += ["长" * 30_000, "多" * 30_000]
     shown = asked.answer("")
-    assert "长" in shown and "多" * 9 not in shown and "另有 1 项没有列出" in shown
+    assert "长" in shown and "多" * 200 not in shown and "另有 1 项查到的结果没有列出" in shown
 
 
 @pytest.mark.parametrize("words, spans", [
@@ -219,13 +248,15 @@ def test_the_program_reads_dates(words, spans):
     ("3月5日晚上十点", ("3月5日", "22:00", "22:59")), ("23:41:09", ("", "23:41", "23:41")), ("零点到凌晨5点", ("", "00:00", "05:00")),
     ("晚上10点到次日2点", ("", "22:00", "02:00")), ("晚上11点到1点", ("", "23:00", "01:00")), ("夜里1点到5点", ("", "01:00", "05:00")),
     ("晚上10点到2点", ("", "22:00", "02:00")), ("下午3点到5点", ("", "15:00", "17:00")), ("中午11点到1点", ("", "11:00", "13:00")),
-    ("晚上12点到2点", ("", "00:00", "02:00")), ("晚上8点到12点", ("", "20:00", "00:00")), ("晚上7点到9点", ("", "19:00", "21:00")),
+    ("晚上12点到2点", ("", "00:00", "02:00")), ("晚上8点到12点", ("", "20:00", "00:00")), ("晚上11点半到12点半", ("", "23:30", "00:30")), ("每晚10点到2点", ("", "22:00", "02:00")),
+    ("3月5日零点到5点", ("3月5日", "00:00", "05:00")), ("晚上7点到9点", ("", "19:00", "21:00")),
     ("三月", ("三月", None, None)), ("2026年3月5日", ("2026年3月5日", None, None)), ("2026-03-05 至 2026-04-01", ("2026-03-05 至 2026-04-01", None, None))])
 def test_a_time_of_day_is_read_apart_from_the_day(words, found):
     assert canvas_dates.clocks(words) == found
 
 
-@pytest.mark.parametrize("words", ["10点到2点", "上午9点到3点", "晚上10点到次日23点"])
+@pytest.mark.parametrize("words", ["10点到2点", "上午9点到3点", "晚上10点到次日23点", "晚上12点以后", "半夜12点以后", "零点以后",
+                                   "3月5日晚上12点以后", "3月5日晚上12点到2点"])
 def test_a_time_of_day_that_reads_two_ways_is_refused(words):
     with pytest.raises(canvas_dates.Unread):
         canvas_dates.clocks(words)
@@ -278,26 +309,32 @@ def test_conditions_are_held_to_the_question(ask):
     assert "方向选反了" in asked(money=received, by="对方") and "合成戊咨询" in asked(money=paid, by="对方")
 
 
+def test_a_question_on_loans_is_pointed_to_what_the_books_call_loans(ask):
+    asked, paid = ask(), list(canvas_flows.MONEY)[0]
+    asked.facts.question = "他一共借出去多少钱，借给谁了？"
+    assert "“借款”" in asked(money=paid) and "36,500.00" in asked(money=paid, order="金额从大到小")
+    assert "8,000.00" in asked(money=paid, summary="借款")
+
+
 def test_an_answer_is_handed_back_only_when_it_answers_nothing(full):
     again = canvas_answer.again
     assert not again(full.facts, "") and not again(full.facts, "合成丁付给他 3,000.00 USD。")
     none = canvas_flows.Facts()
-    assert not again(none, "你好") and not again(none, "") and again(none, "请问是哪个账户？", True) and again(none, "", True)
+    assert not again(none, "你好") and again(none, "") and again(none, "请问是哪个账户？", True) and again(none, "", True)
     missed = canvas_flows.Facts(used=True, empties=1, parties=["合成丁"], blocks=["**没有查到符合条件的流水**"])
     assert "合成丁" in again(missed, "请问您指的是谁？") and not again(missed, "没有查到。")
 
 
 def test_an_answer_without_the_case_is_left_alone(ask):
     asked = ask()
+    asked.facts.question = "你好"
     assert asked.answer("你好，可以问我流水。") == "你好，可以问我流水。"
-    for text in ("大约 5,000 元。", "他一共付出五万元。", "一共花了 5w。"):
-        assert "没有与本案流水核对" in asked.answer(text)
 
 
 def test_numbers_of_a_free_query_are_not_shown_under_the_models_labels(ask):
     asked = ask()
     asked.query("select count(*) as 转给合成丁的笔数 from ledger_rows")
-    assert "flow_no" in canvas_answer.again(asked.facts, "[[R1]]") and asked.answer("转给合成丁 14 笔。") == canvas_answer.NOTHING
+    assert "flow_no" in canvas_answer.again(asked.facts, "[[R1]]") and "14" not in asked.answer("转给合成丁 14 笔。")
 
 
 def test_a_currency_in_words_and_what_has_none(ask):

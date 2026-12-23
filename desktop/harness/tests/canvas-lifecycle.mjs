@@ -41,6 +41,7 @@ await ctx.plugin({inject,apply(scope) { mountQueries(scope,channel,{createScope,
 const provider='fundstrace-local',model='qwen35-9b',address='http://127.0.0.1:49122/v1';
 const marker='SYNTHETIC-ONLY-41999', prefix='mcp__fundstrace__case_';
 const management='mcp__fundstrace__open_other_tools';
+const written=[];
 const observed=[], issues=[], grants=new Map(), requests=[];
 let rejectQuery, blocked, pause, beforeSend, summary, tail, recheck='read', valid=true;
 ctx.on('agent/error',({error})=>issues.push(error.message));
@@ -82,6 +83,7 @@ class Receiver extends LlmAdapter {
     const answer=opts.purpose==='compaction'?summary:opts.messages.at(-1).source?.kind==='fundstrace-recheck'?recheck:tail;
     yield {type:'block-start',index:0,blockType:'text'};
     yield {type:'text-delta',index:0,text:answer};
+    if(!opts.purpose)written.push(answer.length);
     yield {type:'block-end',index:0,block:{type:'text',text:answer}};
     yield {type:'finish',reason:{kind:'stop'}};
   }
@@ -188,6 +190,16 @@ try{
     assert.equal(events.filter(e=>e.type==='turn/end').length,1);
     assert.equal(events.filter(e=>e.type==='user/message'&&e.data.source.kind==='fundstrace-recheck').length,1);
     recheck='read';
+  });
+  for(const [question,length] of [['ask long',200],['ask short',20],['long, nothing read',200]])await scenario('what is not shown is not written out: '+question,async()=>{
+    tail='x'.repeat(length);written.length=0;
+    await ask(question);await drain();
+    const events=await agent.session.readEvents();
+    assert.equal(events.filter(e=>e.type==='assistant/message').at(-1).data.message.content.at(-1).text,tail);
+    assert.equal(events.filter(e=>e.type==='turn/end').length,1);
+    // The model's own stream was left after its first words only where the case had been read.
+    assert.deepEqual(written,question==='ask long'?[]:[length]);
+    tail='answer';
   });
   await scenario('a title asks the model nothing',async()=>{
     for(const [text,title] of [['Generate:\n'+JSON.stringify([{seq:1,text:'  他一共\n花了多少钱？'}]),'他一共 花了多少钱？'],['unreadable','案件问答']]){
