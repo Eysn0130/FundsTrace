@@ -409,6 +409,9 @@ def test_single_reader_admission_waits_and_releases_after_success_or_exception(
         def __exit__(self, *args):
             return gate.__exit__(*args)
 
+        def _is_owned(self):
+            return gate._is_owned()
+
     def paused(sql, params=None):
         result = query(sql, params)
         if getattr(labels, 'value', '') == 'first' and '_funds_page_keys as materialized' in sql:

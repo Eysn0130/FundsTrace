@@ -68,7 +68,7 @@ def test_until_a_case_is_read_every_reader_counts_as_written(client, make_case, 
         _two_exports(client, off)
         expected = _canvas(client, off), _totals(client, off)
 
-    def broken(case_id):
+    def broken(case_id, *_):
         raise MemoryError("synthetic") if state == "memory" else RuntimeError("synthetic")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(account_identity, "_read" if state == "waiting" else "_joined",
@@ -383,7 +383,7 @@ def test_a_failed_read_after_an_untouched_write_leaves_the_identities_standing(c
 
     tried = []
 
-    def short(case_id):
+    def short(case_id, *_):
         tried.append(case_id)
         raise db.duckdb.OutOfMemoryException("synthetic")
     with pytest.MonkeyPatch.context() as patch:
