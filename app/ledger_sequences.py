@@ -684,7 +684,7 @@ def _suspect(ledger):
         before = moments[number - 1] if number else None
         if not (before and moment.linked and before.state == "joined"):
             if before:
-                over += _broken(moment.start, ("end", number), before, 1)
+                over += _broken(before.end, ("end", number), before, 1)
             over += _broken(moment.start, ("begin", number), moment, 0)
         for item in moment.classes:
             for step in item.steps:

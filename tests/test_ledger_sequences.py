@@ -322,6 +322,18 @@ def test_a_round_printed_again_with_only_its_date_does_not_close_the_day(apart):
     assert ledger.proofs["after"].verdict == "several"
 
 
+@pytest.mark.parametrize("quiet", [80000, 90000])
+def test_a_copy_is_as_doubtful_however_long_the_account_rests_after_it(quiet):
+    """The last rows of an export printed again two seconds on, and nothing for most of a day or longer."""
+    ledger = rebuild([at(0, -1, 100, "before"), at(1000, -10, 90, "p"), at(1005, +10, 100, "q"), at(1007, -10, 90, "copy"),
+                      at(1007 + quiet, -7, 93, "after")])
+    assert ledger.proofs["copy"].verdict == "several"
+    ledger = rebuild([at(0, -1, 100, "before"), at(1000, -10, 90, 1), at(1001, +20, 110, 2), at(1002, -10, 100, 3),
+                      at(1002, -10, 90, "copy 1"), at(1003, +20, 110, "copy 2"), at(1003 + quiet, -7, 93, "after")])
+    assert ledger.span(DAY + 1000 * SECOND, DAY + 1002 * SECOND).state == "undecided"
+    assert ledger.proofs["copy 1"].verdict == ledger.proofs["copy 2"].verdict == "several"
+
+
 def test_a_second_print_beside_the_interval_leaves_the_interval_undecided():
     """The way back was lost a minute after, or before, the second with two equal rows."""
     rows = [at(0, -1, 100, "before"), at(1, -10, 90, 1), at(1, +10, 100, 2), at(1, -10, 90, 3), at(600, -7, 93, "after")]
