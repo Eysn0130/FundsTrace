@@ -695,6 +695,8 @@ def for_app(app):
     with _creation:
         queue = getattr(app.state, "decision_queue", None)
         if queue is None:
+            # The domains register their feeds when loaded.
+            from . import pair_group, trace_route  # noqa: F401
             queue = app.state.decision_queue = DecisionQueue(
                 lambda: getattr(app.state, "model_runtime", None) or _ABSENT, app)
         return queue
