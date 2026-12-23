@@ -1608,6 +1608,15 @@ test('a case reopens on the canvas it last showed, unless a link names one or th
   assert.equal(h.state.canvasId, 0);
   assert.equal(await h.context.doSearch(), true);
   assert.ok(h.reads.filter(r => r.key === 'flows' || r.key === 'graph').every(r => (r.url.searchParams.get('canvas_id') || '0') === '0'));
+  // Once the workbench is open, a canvas chosen while an earlier screen is still loading is recorded like any other;
+  // only the opening of the workbench itself waits for its end.
+  h = workbench(key => key === 'canvases' ? [] : before[key]); kept = await opened(h, '?case_id=' + cid, {});
+  for (const [screen, recorded] of [[{ context: h.context.caseContext(), dirty: false }, true], [{ context: h.context.caseContext(), dirty: false, startup: Promise.resolve(true) }, false]]) {
+    kept.length = 0; h.state.firstScreen = screen;
+    h.context.activateCanvas(31); h.context.activateCanvas(0);
+    assert.deepEqual(kept, recorded ? [[cid, 31], [cid, 0]] : []);
+    delete h.state.firstScreen;
+  }
   // A link to the default canvas is a link: the memory does not overrule it, and the default canvas becomes the last shown.
   let asked = 0;
   h = workbench(key => key === 'canvases' ? [{ id: 987654, name: 'Synthetic' }] : before[key]);

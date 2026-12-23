@@ -1041,8 +1041,9 @@ function activateCanvas(id) {
   if (state.graph) state.graph.clear();
   state.graphInited = false;
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
-  // An opening records its canvas when it completes, not while it may still fail.
-  if (!state.firstScreen) window.FundsCanvasMemory?.remember(state.caseId, id);
+  // The opening of the workbench records its canvas when it completes, not while it may still fail. A canvas chosen
+  // while an earlier screen is still loading is a choice like any other.
+  if (!state.firstScreen?.startup) window.FundsCanvasMemory?.remember(state.caseId, id);
   // Batch data is case-wide, but every row, menu and confirmation also
   // captures this canvas generation. Retire those callbacks before yielding.
   resetBatchView({ refresh: true });

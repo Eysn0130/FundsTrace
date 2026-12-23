@@ -56,7 +56,7 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   useEffect(() => setKnownCurrencies([]), [revision]);
   const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean; revision: number } | null>(null);
   const drawn = useRef(pageData); drawn.current = pageData;
-  const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact ? pageData.response : null;
+  const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact && pageData.revision === revision ? pageData.response : null;
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [selectedAccount, setSelectedAccount] = useState('');
