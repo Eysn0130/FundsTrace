@@ -9,16 +9,13 @@ const count = value => FundsMoney.count(value);
 const sourceSummary = stats => [stats?.flows == null ? stats?.funds ? `来源观察 ${count(stats.funds.observation_count)} 条` : '笔数待定' : `${count(stats.flows)} 笔`,
   ...(stats?.amount_totals || []).map(total => total.amount == null ? `${total.currency || '未标注币种'} 金额待定` : money(total.amount, total.currency))].join(' · ');
 const percent = value => new Intl.NumberFormat('zh-CN', { style: 'percent', maximumSignificantDigits: 15, useGrouping: false }).format(value);
-const fundsMoney = (funds, amount, currency) => funds && window.FundsFacts ? esc(window.FundsFacts.totals(funds)) : money(amount, currency);
+const settledMoney = (amount, currency) => amount == null ? esc(`${currency || '未标注币种'} 金额待定`) : money(amount, currency);
+// Possible same payments a finding still counts apart; nothing when none is open.
+const undecidedNote = item => item.undecided_groups ? `<span class="hint">待认定 ${count(item.undecided_groups)} 组</span>` : '';
 const dimensionValue = row => {
   const dimension = row.dim || row.dimension;
-  if (row.metric_basis === 'observation_clue') {
-    if (dimension === 'total') return fundsMoney(row.funds);
-    if (dimension === 'cnt' && window.FundsFacts) return esc(window.FundsFacts.count(row.funds));
-    return `${dimension === 'avg_amount' ? money(row.observation_value, row.currency) : esc(row.observation_value)}（观察线索，待核）`;
-  }
-  if (['total', 'avg_amount'].includes(dimension)) return money(row.value, row.currency);
-  return esc(String(row.value)) + (['cnt', 'night', 'round'].includes(dimension) ? ' 笔' : dimension === 'counter_size' ? ' 个' : '');
+  if (['total', 'avg_amount'].includes(dimension)) return settledMoney(row.value, row.currency) + undecidedNote(row);
+  return esc(String(row.value)) + (['cnt', 'night', 'round'].includes(dimension) ? ' 笔' : dimension === 'counter_size' ? ' 个' : '') + undecidedNote(row);
 };
 const dimensionLabel = row => ({ cnt: '交易笔数异常多', night: '深夜交易笔数异常多', round: '整额交易笔数异常多',
   counter_size: '交易对手数异常多', total: '交易总额异常大', avg_amount: '单笔均额异常' }[row.dim || row.dimension] || row.explain || '统计维度');
@@ -392,14 +389,14 @@ function pairedFlows(pairs) {
     const from = esc(incoming.from_display_account || incoming.from || incoming.from_acct_display_account || incoming.from_acct || '—');
     const entries = outgoing.map(flow => {
       const to = esc(flow.to_display_account || flow.to_acct_display_account || flow.to || flow.to_acct);
-      return `<div>${fundsMoney(flow.funds, flow.amount, flow.currency)}<span class="hint"> → ${to}${timeSourceNote(flow.time_source, '出账')}</span></div>`;
+      return `<div>${settledMoney(flow.amount, flow.currency)}<span class="hint"> → ${to}${timeSourceNote(flow.time_source, '出账')}</span></div>`;
     });
-    const difference = item.diff == null ? '差额待核' : `差额 ${money(item.diff, item.currency)}`;
+    const difference = `差额 ${settledMoney(item.diff, item.currency)}`;
     const cells = [
       ['mono', esc(item.display_account || item.account)],
-      ['amt', `${fundsMoney(incoming.funds, incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(incoming.time || '')}${timeSourceNote(incoming.time_source, '入账')}</span>`],
+      ['amt', `${settledMoney(incoming.amount, incoming.currency)}<span class="hint">${from} ${esc(incoming.time || '')}${timeSourceNote(incoming.time_source, '入账')}</span>`],
       ['amt', entries.join('')],
-      ['amt', `${fundsMoney(item.out_funds, item.out_total, item.currency)}<span class="hint">${difference}</span>`],
+      ['amt', `${settledMoney(item.out_total, item.currency)}<span class="hint">${difference}</span>${undecidedNote(item)}`],
       ['analysis-delay', `${esc(item.max_delay_min)} 分钟`],
       ['analysis-table-action', '<button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button>'],
     ];
@@ -439,7 +436,7 @@ function renderResultCategory(name) {
         ['analysis-sequence', index + 1],
         ['analysis-loop', esc(closed.join(' → '))],
         ['analysis-hops', `${esc(item.len)} 跳`],
-        ['amt', fundsMoney(item.funds, item.total, item.currency)],
+        ['amt', settledMoney(item.total, item.currency) + undecidedNote(item)],
         ['amt', ratio, ratioTitle],
         ['analysis-timing', timing + (item.temporal_status === 'unknown' ? '（时序未确定）' : '')],
         ['analysis-table-action', `<button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button><button class="btn small btn-track" type="button" data-canvas="${esc(canvasName)}" title="把这条闭环的 ${esc(item.len)} 笔流水放到独立画布（不与已有上图混在一起）">一键上图</button>`],
@@ -465,10 +462,10 @@ function renderResultCategory(name) {
     content = card(`${matched(value.src_name || value.src_display_account || value.src, value.src_accounts)} → ${matched(value.dst_name || value.dst_display_account || value.dst, value.dst_accounts)} · 最大 ${esc(value.max_hops)} 跳 · ${timeOrder ? '时间优先' : '金额优先'}`, boundedScope,
       value.paths.length ? tbl(headings, value.paths.map((item, index) => {
         const span = `${esc(item.start_time || '—')} → ${esc(item.end_time || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
-        const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${fundsMoney(leg.funds, leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
+        const legs = item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${settledMoney(leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('');
         const cells = [
           ['analysis-sequence', String(index + 1).padStart(2, '0')],
-          ['amt', fundsMoney(item.funds, item.total, item.currency)],
+          ['amt', settledMoney(item.total, item.currency) + undecidedNote(item)],
           ['analysis-hops', `${esc(item.hops)} 跳`],
           ['analysis-segment-times', span],
           ['analysis-legs', legs],
