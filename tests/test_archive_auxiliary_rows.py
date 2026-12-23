@@ -322,3 +322,15 @@ def test_a_ledger_line_of_another_width_is_never_material(client, database, make
                              and disposition='unresolved'""", [cid])
     assert held[0]["n"] >= 1
     assert not client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["financial_interpretation_complete"]
+
+
+@pytest.mark.parametrize("change", [False, True], ids=["same bytes", "material line added"])
+def test_a_package_with_uneven_material_is_booked_once(client, database, make_case, change):
+    cid = make_case("合成附表重复案")
+    seen = []
+    for extra in ([], [FREEZE_ROW[:-1]] if change else []):
+        view = preview(client, cid, archive([("ledger.csv", csv_bytes([TX_HEADER, *TX_ROWS])),
+                                             ("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1], *extra]))]))
+        assert complete(client, cid, view)["stage"] == "done"
+        seen.append(database.q_raw("select count(*) n, sum(amount) s from flows where case_id=?", [cid])[0])
+    assert seen[0] == seen[1] and seen[0]["n"] == len(TX_ROWS)
