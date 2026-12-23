@@ -581,3 +581,44 @@ def test_the_account_cards_sheet_lists_the_numbers_joined_to_an_account(client, 
         register(client, cid, _elsewhere())
         assert account_identity.wait_idle(120) and account_identity.unread(cid) == "pending"
         assert ACCOUNT not in sheet(cid) or sheet(cid)[ACCOUNT] is None
+
+
+def test_an_answer_about_a_ledger_read_from_two_exports_settles(client, make_case):
+    """Li Si's two exports are one ledger. Zhang San pays a card of hers no export owns, and the user
+    answers that the payment is a receipt on her account. Her name has one own account only while the two
+    exports are read as one: were the card made that account's on that ground, the reading would be
+    undone, the ground with it, and the case read again without end."""
+    from datetime import timedelta
+    from decimal import Decimal
+    from test_card_account_alias import _answer
+    from test_ledger_mirror_pairs import track_all
+    elsewhere, payer = "6222000099998888", "6217000000000777"
+    cid = make_case("readers answer about two exports")
+    rows = _busy()
+    stamp, _, _, _, balance, _ = rows[-1]
+    paid = stamp + timedelta(hours=1)
+    _two_exports(client, cid, rows + [(paid, payer, "贷", Decimal("333.33"), balance + Decimal("333.33"), "SYN-PAY-333")])
+    head = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+    register(client, cid, ("zhang.csv", (head + f"{paid - timedelta(seconds=30):%Y-%m-%d %H:%M:%S},{payer},张三,"
+                                         f"{elsewhere},李四,借,333.33,900.00,SYN-PAY-333\n").encode()))
+    assert account_identity.wait_idle(120)
+    track_all(client, cid)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    reads, read = [], account_identity._compared
+
+    def counted(case_id):
+        reads.append(case_id)
+        if len(reads) > 4:
+            raise RuntimeError("read without end")
+        return read(case_id)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(account_identity, "_compared", counted)
+        response = _answer(client, cid, "same", group)
+        assert response.status_code == 200, response.text
+        assert account_identity.wait_idle(120)
+    assert len(reads) <= 1 and account_identity.unread(cid) is None
+    assert db.q_raw("select member from standing_ledger_identities where case_id=?", [cid]) == [{"member": CARD}]
+    assert not db.q_raw("select 1 from mirror_card_aliases where case_id=?", [cid])
+    # The answer itself stands: the payment and its receipt are one transfer.
+    assert client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"] == []
+    assert _totals(client, cid)[0]["upper"] == 61

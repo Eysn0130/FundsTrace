@@ -25,7 +25,7 @@ no rule joins it, and the records that state one leg more than once.
 """
 from bisect import bisect_left
 from collections import Counter
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, time
 from decimal import Decimal
 from itertools import combinations, product
@@ -1939,6 +1939,19 @@ def read_later(case_id):
         _tried.discard(case_id)
     if enabled():
         _queue([case_id])
+
+
+@contextmanager
+def as_written(case_id):
+    """In the caller's transaction: no identity of the case stands for what is read inside."""
+    from . import db
+    standing = db.q_raw("select 1 from ledger_identity_state where case_id=? and policy=?", [case_id, POLICY])
+    if standing:
+        db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY + "+aside", case_id])
+    yield
+    # A failure inside ends the transaction, and the update with it.
+    if standing:
+        db.x("update ledger_identity_state set policy=? where case_id=?", [POLICY, case_id])
 
 
 def readings_changed(case_id):

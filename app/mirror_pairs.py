@@ -4208,7 +4208,12 @@ def rebuild(case_id):
     # relation the records of those answers now stand.
     from . import account_identity, account_keys, event_resolution
     aliased = account_keys.refresh(case_id)
-    if _judged_cards(case_id):
+    # Whether an answer makes a card an account's is asked of the records as written: an alias that
+    # held only because two exports were read as one ledger would unsettle that very reading, which
+    # would then be read, taken up and unsettled again without end.
+    with account_identity.as_written(case_id):
+        judged = _judged_cards(case_id)
+    if judged:
         aliased = True
         # Identities read under the former aliases no longer fit the records: what was derived
         # under them is derived again with each record as written, until the case is read.
