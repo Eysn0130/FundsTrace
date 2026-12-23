@@ -162,6 +162,39 @@ jobs:
             echo "::notice title=未选中用例::没有测试文件按名称对应本次改动，只检查了接口契约和固定 G6。"
           fi
 
+  # A library made by the prior release, opened by this code: every fact must read the same.
+  # Needs no installer, so it runs with and without the full regressions.
+  upgrade:
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PRIOR_COMMIT: fcbdf87540eeca3e0581b159c6a85f3f2023dcd1  # v0.1.17, desktop/upgrade-baseline.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - name: Install locked dependencies of both versions
+        run: |
+          git fetch --depth 1 origin "$PRIOR_COMMIT"
+          mkdir "$RUNNER_TEMP/prior"
+          git archive "$PRIOR_COMMIT" | tar -x -C "$RUNNER_TEMP/prior"
+          python -m pip install --disable-pip-version-check uv==0.11.5
+          uv venv --python 3.11
+          uv pip sync --python .venv/bin/python --require-hashes requirements-desktop.lock
+          uv venv --python 3.11 "$RUNNER_TEMP/prior-venv"
+          uv pip sync --python "$RUNNER_TEMP/prior-venv/bin/python" --require-hashes "$RUNNER_TEMP/prior/requirements-desktop.lock"
+      - name: Open the prior release's library with this code
+        run: node desktop/tests/upgrade-source-check.cjs "$RUNNER_TEMP/prior" "$RUNNER_TEMP/prior-venv/bin/python"
+
   react:
     needs: plan
     if: needs.plan.outputs.react == 'true'
@@ -219,7 +252,7 @@ jobs:
     # it as waiting, and the PR cannot merge. scripts/ci.py rejects a name that does not fit.
     name: ${{ needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'false' && '自身检查（全量待车次）' || 'PR required' }}
     if: ${{ always() }}
-    needs: [plan, python, affected, react, desktop]
+    needs: [plan, python, affected, upgrade, react, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
