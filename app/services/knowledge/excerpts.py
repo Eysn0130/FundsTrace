@@ -354,17 +354,6 @@ def _plain(text):
     return re.sub(r"[‐-―−－﹣]", "-", unicodedata.normalize("NFKC", text)).casefold()
 
 
-_ASKING = re.compile(r"什么|多少|是否|怎么|如何|哪[个些里]?|谁|吗|呢|请问|有没有|了|的|是|为|[^\u4e00-\u9fffA-Za-z0-9]+")
-
-
-def _words(question):
-    """Pairs of neighbouring characters the question uses, without its asking words and record numbers."""
-    for start, end, owner in reversed(list(amount_binding.mentions(question))):
-        if owner.number:
-            question = question[:start] + " " + question[end:]
-    return {part[i:i + 2] for part in _ASKING.split(question) for i in range(len(part) - 1)}
-
-
 def _score(text, words):
     return sum(word in text for word in words)
 
@@ -380,14 +369,41 @@ def _hits(text, words):
     return spans
 
 
+def _doubted(listed):
+    """{row: the line above that puts it in doubt}, and the rows that speak of the lines around them."""
+    under, lead = {}, None
+    for i, row in enumerate(listed):
+        opened = evidence.governs(row.text)
+        if opened is not None:
+            lead = i if opened else None
+        elif lead is not None:
+            under[i] = lead
+    return under, [i for i, row in enumerate(listed) if evidence.RECANTS.search(row.text)]
+
+
+def _listing(ident, blocks, listed, chosen, asked=None):
+    """The chosen rows in their order, with the lines that put them in doubt."""
+    under, recants = _doubted(listed)
+    chosen = sorted({*chosen, *(under[i] for i in chosen if i in under), *recants})
+    for i in chosen:
+        row = listed[i]
+        numbered = [owner for owner in _named_in(row) if owner.number]
+        other = bool(asked and numbered) and not asked.named(numbered)
+        yield {"id": ident, "position": (row.block, row.start, row.end), "where": _where(blocks[row.block], row),
+               "text": row.shown or row.text, "bare": not numbered, "other": other,
+               "free": not (other or recants or i in under or i in under.values())}
+
+
 def ranked(listed, documents, question):
     """The nearest sentence comes first, and the question's words are marked. The others keep their order."""
-    words = _words(evidence.SourceNames(documents).pattern.sub(" ", question))
+    words = evidence.question_words(evidence.SourceNames(documents).pattern.sub(" ", question))
     rows = listed["rows"]
     for row in rows:
         row["hits"] = _hits(row["text"], words)
-    if rows:
-        first = max(range(len(rows)), key=lambda i: (_score(rows[i]["text"], words), -i))
+    # A sentence of another record, or one that a line above it or beside it puts in doubt, stays where it stands.
+    free = [i for i, row in enumerate(rows) if row["free"]]
+    if free:
+        first = max(free, key=lambda i: (_score(rows[i]["text"], words), -i))
         rows.insert(0, rows.pop(first))
     return listed
 
@@ -398,7 +414,7 @@ def nearest(folder, documents, question, retrieved):
     plain = names.pattern.sub(" ", question)
     if any(owner.number for owner in amount_binding.subjects(plain)):
         return None
-    words, found, opened, scans = _words(plain), [], [], []
+    words, found, opened, scans, texts = evidence.question_words(plain), [], [], [], []
     for doc in documents:
         if doc["id"] not in retrieved:
             continue
@@ -409,15 +425,25 @@ def nearest(folder, documents, question, retrieved):
             blocks = reread(folder, doc)
         except (OSError, ValueError):
             return None
-        near = [(_score(row.shown or row.text, words), row) for row in units(doc["name"], blocks)
-                if row.readable and len(row.shown or row.text) <= MAX_ROW]
-        near = [(score, row) for score, row in near if score]
+        listed = units(doc["name"], blocks)
+        near = [(score, i) for i, row in enumerate(listed) if row.readable and len(row.shown or row.text) <= MAX_ROW
+                and (score := _score(row.shown or row.text, words))]
         if not near:
             opened.append(doc["id"])
-        found += [(score, {"id": doc["id"], "position": (row.block, row.start, row.end), "where": _where(blocks[row.block], row),
-                           "text": row.shown or row.text, "bare": False}) for score, row in near]
-    rows = [row for _, row in sorted(found, key=lambda item: -item[0])[:MAX_NEAR]]
-    notes = [(text, ids[:MAX_FILES]) for text, ids in ((OPEN, [] if rows else opened), (SCANNED, scans)) if ids]
+        found += [(score, len(texts), i) for score, i in near]
+        texts.append((doc["id"], blocks, listed))
+    rows, best = [], sorted(found, key=lambda item: -item[0])[:MAX_NEAR]
+    for number, (ident, blocks, listed) in enumerate(texts):
+        if chosen := {i for _, n, i in best if n == number}:
+            # The number written above a sentence tells whose it is.
+            chosen |= {above for i in chosen if (above := next((k for k in range(i, -1, -1) if any(
+                owner.number for owner in _named_in(listed[k]))), None)) is not None}
+            block = list(_listing(ident, blocks, listed, chosen))
+            if len(rows) + len(block) > MAX_ROWS or any(len(row["text"]) > MAX_ROW for row in block):
+                opened.append(ident)
+                continue
+            rows += block
+    notes = [(text, ids[:MAX_FILES]) for text, ids in ((OPEN, opened if not rows else []), (SCANNED, scans)) if ids]
     return {"lead": NEAREST, "rows": rows, "notes": notes} if rows or notes else None
 
 
@@ -452,7 +478,7 @@ def collect(folder, documents, question, retrieved=(), *, statement=False):
     # Every asked number has to be in these originals. Otherwise one record would stand in for the missing other.
     if not all(any(want.matches(owner) for _, here in found.values() for owner in here) for want in owners):
         return None
-    words = _words(names.pattern.sub(" ", question))
+    words = evidence.question_words(names.pattern.sub(" ", question))
     rows, many, elsewhere, unnumbered, partial, size = [], [], [], [], [], 0
     scans = [doc["id"] for doc in documents if (doc.get("scans") or Path(doc["name"]).suffix.lower() in IMAGES)
              and (doc["id"] in found or doc["id"] in related or doc["id"] in retrieved)]
@@ -468,31 +494,27 @@ def collect(folder, documents, question, retrieved=(), *, statement=False):
         listed = units(doc["name"], blocks)
         picked, left = [], False
         if any(asked.named(_named_in(row)) for row in listed):
-            chosen, left = _selection(listed, asked)
-            picked = [(listed[i], bare) for i, bare in chosen]
-        if not picked or any(not row.readable or len(row.shown or row.text) > MAX_ROW for row, _ in picked):
+            picked, left = _selection(listed, asked)
+        chosen = {i for i, _ in picked}
+        if not chosen or any(not listed[i].readable or len(listed[i].shown or listed[i].text) > MAX_ROW for i in chosen):
             elsewhere.append(ident)
             continue
-        length = sum(len(row.shown or row.text) for row, _ in picked)
         if statement and all(any(want.matches(owner) for want in owners) for owner in found[ident][1] if owner.number):
-            taken = {id(row) for row, _ in picked}
             near = sorted(((_score(row.shown or row.text, words), i) for i, row in enumerate(listed)
-                           if id(row) not in taken and row.readable and not row.table and len(row.shown or row.text) <= MAX_ROW
+                           if i not in chosen and row.readable and not row.table and len(row.shown or row.text) <= MAX_ROW
                            and not _MONEY.search(row.text)), key=lambda item: -item[0])
-            keep = {i for score, i in near[:MAX_NEAR] if score}
-            order = {id(row): i for i, row in enumerate(listed)}
-            picked = sorted([*picked, *((listed[i], True) for i in keep)], key=lambda item: order[id(item[0])])
-            length = sum(len(row.shown or row.text) for row, _ in picked)
+            chosen |= {i for score, i in near[:MAX_NEAR] if score}
+        picked = list(_listing(ident, blocks, listed, chosen, asked))
+        length = sum(len(row["text"]) for row in picked)
         if len(rows) + len(picked) > MAX_ROWS or size + length > MAX_TEXT:
             many.append(ident)
             continue
         if left:
             unnumbered.append(ident)
-        if len(picked) < len(listed) or any(bare for _, bare in picked):
+        if len(picked) < len(listed) or any(row["bare"] for row in picked):
             partial.append(ident)
         size += length
-        rows += [{"id": ident, "position": (row.block, row.start, row.end), "where": _where(blocks[row.block], row),
-                  "text": row.shown or row.text, "bare": bare} for row, bare in picked]
+        rows += picked
     if not (rows or many or elsewhere or scans):
         return None
     notes = [(text, ids) for text, ids in ((MANY, many), (ELSEWHERE, elsewhere), (UNNUMBERED, unnumbered),

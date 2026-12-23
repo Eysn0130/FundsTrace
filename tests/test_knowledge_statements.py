@@ -11,6 +11,11 @@ from knowledge_fixtures import document
 from test_knowledge_citation_binding import _reply
 
 HELD = {
+    "合同 QH-AC-27 验收合格后，甲方支付价款人民币 500.00 元。",
+    "合同 QH-QS-16 甲方已签字，乙方未签字。",
+    "合同 QH-JD-44 价款为人民币 500.00 元。交货情况：乙方未交货。",
+    "甲方拒绝延期。",
+    ("甲方同意延期吗？", "乙方未交货。"),
     "合同 QH-AB-24 共 5 台设备。",
     "甲方拒绝。",
     "合同 QH-QS-16 乙方未签字。",
@@ -327,11 +332,43 @@ GROUPS = [
       "| 编号 | 出租人 |\n| QH-AB-26 | 李样例 |"],
      ["| 编号 | 出租人 |\n|---|---|\n| QH-AB-26 | 张测试 |", "编号 | 出租人\n---|---\nQH-AB-26 | 张测试"]),
     (["合同 QH-AB-25 乙方已交货？否。"], "合同 QH-AB-25 交货了吗？", ["合同 QH-AB-25 乙方已交货。"], []),
+    # Answers a reviewer wrote against the rules.
+    (["合同 QH-AC-11 尚未解除。"], "合同 QH-AC-11 解除了吗？", ["回答：是。", "经核实是的。", "是的：见原文。", "原文是。"],
+     ["合同 QH-AC-11 尚未解除。"]),
+    (["合同 QH-AC-12 已解除。合同 QH-AC-13 有效。"], "哪份合同已解除？", ["合同 QH-AC-13。"], ["合同 QH-AC-12 已解除。"]),
+    (["出借人：张测试\n合同仍在履行。", "出借人：李样例\n合同已解除。"], "张测试的合同解除了吗？", ["合同已解除。", "已解除。"], []),
+    (["出借人：李样例\n合同已解除。"], "张测试的合同解除了吗？", ["合同已解除。"], []),
+    (["协议有效。", "协议已作废。"], "协议有效吗？", ["协议有效。"], []),
+    (["协议有效。协议已作废。"], "协议有效吗？", ["协议有效。"], []),
+    (["会议纪要\n讨论了合同 QH-AC-14 的付款安排。\n该房屋未过户。"], "合同 QH-AC-14 如何？", ["合同 QH-AC-14 该房屋未过户。"], []),
+    (["合同编号：QH-AC-15\n本合同参照合同 QH-AC-16 拟定。\n本合同未盖章。"], "合同 QH-AC-16 盖章了吗？",
+     ["合同 QH-AC-16 未盖章。"], []),
+    (["合同编号：QH-AC-17\n本合同优先于合同 QH-AC-18。"], "合同 QH-AC-17 和合同 QH-AC-18 哪份优先？",
+     ["合同 QH-AC-18 优先于本合同。", "合同 QH-AC-18 优先于合同 QH-AC-17。"], ["合同 QH-AC-17 优先于合同 QH-AC-18。"]),
+    (["合同 QH-AC-19 约定：如乙方未付款，合同解除。"], "合同 QH-AC-19 解除了吗？", ["合同解除。"], []),
+    (["合同编号：QH-AC-20\n以下说法经查不属实：\n\n1. 合同已解除。"], "合同 QH-AC-20 解除了吗？", ["合同已解除。"], []),
+    (["合同编号：QH-AC-21\n1. 甲方尚未\n签字盖章。"], "合同 QH-AC-21 签字了吗？", ["签字盖章。"], []),
+    (["合同 QH-AC-22 如乙方违约；合同解除。"], "合同 QH-AC-22 解除了吗？", ["合同解除。"], []),
+    (["合同 QH-AC-23 乙方已交货。经核实并无此事。"], "合同 QH-AC-23 交货了吗？", ["合同 QH-AC-23 乙方已交货。"], []),
+    (["| 编号 | 审批人 | 状态 |\n|---|---|---|\n| QH-AC-24 | 张测试 | 已审批 |\n| QH-AC-24 | 李样例 | 未审批 |"],
+     "QH-AC-24 审批了吗？", ["状态为已审批。", "审批人为李样例，状态为已审批。"], []),
+    (["| 编号 | 单元 |\n|---|---|\n| QH-AC-25 | 三 |"], "QH-AC-25 是哪个单元？",
+     ["| 编号 | 单元 |\n|---|---|\n| QH-AC-25 | 五 |"], ["| 编号 | 单元 |\n|---|---|\n| QH-AC-25 | 三 |"]),
+    (["合同 QH-AC-26 款项已到账。本合同有效期一年。乙方违约的，甲方可以解除。"], "合同 QH-AC-26 到账了吗？",
+     ["合同 QH-AC-26 款项已到账且乙方违约。", "合同 QH-AC-26 款项已到账并有效。"], []),
+    (["合同 QH-AC-27 验收合格后，甲方支付价款人民币 500.00 元。"], "合同 QH-AC-27 怎么付款？",
+     ["合同 QH-AC-27 签字后，甲方支付价款人民币 500.00 元。"], ["合同 QH-AC-27 验收合格后，甲方支付价款人民币 500.00 元。"]),
+    (["合同 QH-AC-28 款项已到账，乙方未违约。"], "合同 QH-AC-28 到账了吗？",
+     ["无法确认是否到账系乙方违约所致。", "无法确认是否因乙方违约解除。", "无法确认款项到账。"], []),
+    (["合同 QH-AC-29 张测试已签字。"], "合同 QH-AC-29 李样例与张测试签字了吗？", ["已签字。"], ["合同 QH-AC-29 张测试已签字。"]),
+    (["合同 QH-AC-30 自 2027 年 1 月 1 日生效。"], "合同 QH-AC-30 生效了吗？", ["合同 QH-AC-30 目前生效。"],
+     ["合同 QH-AC-30 自 2027 年 1 月 1 日生效。"]),
+    (["合同 QH-AC-31 的货款未全额付清。"], "合同 QH-AC-31 付清了吗？", ["合同 QH-AC-31 的货款尚未清偿。"], []),
 ]
 
 
 @pytest.mark.parametrize(("originals", "question", "answer", "allowed"), [
-    (originals, question, answer, answer in right and answer not in HELD)
+    (originals, question, answer, answer in right and answer not in HELD and (question, answer) not in HELD)
     for originals, question, wrong, right in GROUPS for answer in [*wrong, *right]])
 def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, question, answer, allowed):
     docs = [document(tmp_path, i, f"合成{i}.txt", text.encode()) for i, text in enumerate(originals, 1)]
@@ -341,6 +378,7 @@ def test_a_statement_is_said_only_as_the_original_says_it(tmp_path, originals, q
 
 def test_long_text_is_read_in_linear_time():
     started = time.perf_counter()
-    for text in ("根据的文件内容" * 3000, "合同未" * 5000, "甲（已签" * 3000, " " * 20000 + "已付"):
-        evidence._original(text)
+    for text in ("根据的文件内容" * 3000, "合同未" * 5000, "甲（已签" * 3000, " " * 20000 + "已付",
+                 "合同 QH-AB-99 " + "乙方未交货，" * 3000, "合同 QH-AB-99 乙方未交货。" * 1500, "甲方已签字，乙方未交货。\n" * 1500):
+        evidence._statement_risk(text, [({"id": "x", "locations": [{"text": text}]}, {"content": text})], "合同 QH-AB-99 如何？")
     assert time.perf_counter() - started < 5

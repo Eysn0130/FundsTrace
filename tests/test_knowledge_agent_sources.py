@@ -149,3 +149,29 @@ def test_other_sentences_of_a_document_about_one_record_are_listed(tmp_path, ask
     ask(doc, "合同 QH-HT-93 乙方交货了吗？", "合同 QH-HT-93 乙方已交货。")
     rows = ask.provider.excerpts["rows"]
     assert (rows[0]["text"], rows[0]["bare"]) == ("乙方未交货。", True)
+
+
+def test_a_sentence_put_in_doubt_is_listed_with_the_line_that_doubts_it(tmp_path, ask):
+    doc = document(tmp_path, 1, "合成1.md", "合同编号：QH-HT-93\n\n以下说法不属实：\n\n乙方已经交货。\n\n合同正常。".encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "合同 QH-HT-93 乙方交货了吗？", "合同 QH-HT-93 乙方没有交货。")
+    texts = [row["text"] for row in ask.provider.excerpts["rows"]]
+    assert texts.index("以下说法不属实：") < texts.index("乙方已经交货。")
+
+
+def test_a_sentence_of_another_record_is_never_the_nearest(tmp_path, ask):
+    doc = document(tmp_path, 1, "合成1.md", "合同 QH-HT-93 交货地点为甲仓。\n\n合同 QH-HT-94 已变更交货地点为乙仓，交货期限另定。".encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "合同 QH-HT-93 交货地点和交货期限变更了吗？", "合同 QH-HT-93 已变更交货地点为乙仓。")
+    rows = ask.provider.excerpts["rows"]
+    assert [(row["text"][:12], row["bare"], row["other"]) for row in rows] == [
+        ("合同 QH-HT-93 ", False, False), ("合同 QH-HT-94 ", False, True)]
+
+
+def test_a_nearest_sentence_comes_with_the_number_above_it(tmp_path, ask):
+    text = "合同编号：QH-HT-93\n\n乙方未交货。\n\n合同编号：QH-HT-94\n\n乙方已交货。"
+    doc = document(tmp_path, 1, "合成1.md", text.encode())
+    engine.write(tmp_path / "view.json", {**summary([doc], "整理说明"), "documents": [doc]})
+    ask(doc, "乙方交货了吗？", "乙方已交货。")
+    rows = ask.provider.excerpts["rows"]
+    assert {row["text"] for row in rows} == set(text.split("\n\n")) and all(row["bare"] for row in rows if "方" in row["text"])

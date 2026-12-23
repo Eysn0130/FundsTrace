@@ -110,12 +110,14 @@ export function homeRoute(options,port,header,bootstrap,origin){
             const plain=value=>value.replace(/[\r\n]+/g,' ').replace(/[\\`*_~<>[\]|#&$]/g,'\\$&')
             // The words the question uses stand out in bold. Only the sentence itself is escaped text.
             const marked=({text:value,hits=[]})=>{
+              // Offsets count characters, and a rare name character takes two places in a string.
+              const chars=[...value],cut=(from,to)=>plain(chars.slice(from,to).join(''))
               let shown='',at=0
               for(const [start,end] of hits){
-                if(!(start>=at&&end>start&&end<=value.length))continue
-                shown+=plain(value.slice(at,start))+'**'+plain(value.slice(start,end))+'**';at=end
+                if(!(start>=at&&end>start&&end<=chars.length))continue
+                shown+=cut(at,start)+'**'+cut(start,end)+'**';at=end
               }
-              return shown+plain(value.slice(at))
+              return shown+cut(at)
             }
             const link=({name,ordinal,position,locator})=>{
               const point=position?'-b'+position.join('-'):''
@@ -129,7 +131,7 @@ export function homeRoute(options,port,header,bootstrap,origin){
             if(res.excerpts){
               // The originals' own sentences. Their symbols are text here, never Markdown.
               const {lead,rows,notes}=res.excerpts
-              text+=['',...rows.length?[lead,rows.map(row=>'- “'+marked(row)+'”'+(row.bare?'（原句未写编号）':' ')+link(row)).join('\n')]:[],
+              text+=['',...rows.length?[lead,rows.map(row=>'- “'+marked(row)+'”'+(row.other?'（原句写的是其他编号）':row.bare?'（原句未写编号）':' ')+link(row)).join('\n')]:[],
                 ...notes.map(note=>note.text+'\n\n'+note.files.map(link).join('　')),'原文摘录'+edition].join('\n\n')
             }else text+='\n\n'+res.caption+edition+'\n\n'+res.references.map(link).join('　')
           }
