@@ -1,0 +1,42 @@
+/* Menu and decision dialog shared by the case, ledger and account pages.
+   Sizes and states follow .toolbar-menu and .feedback-confirm on the canvas. */
+.funds-trace .more-menu { position: relative; display: inline-flex; flex: none; }
+.funds-trace .more-menu-trigger {
+  display: inline-flex; align-items: center; justify-content: center; width: var(--workbench-control); height: var(--workbench-control); padding: 0;
+  border: 1px solid var(--border-strong); border-radius: var(--control-radius); background: var(--surface-control); color: var(--text-primary);
+  transition: var(--workbench-transition);
+}
+.funds-trace .more-menu-trigger img { width: 16px; height: 16px; filter: var(--icon-filter); }
+.funds-trace .more-menu-trigger:hover:not(:disabled) { background: var(--workbench-hover); }
+.funds-trace .more-menu-trigger[aria-expanded="true"] { border-color: var(--accent); background: var(--selection-surface); }
+.funds-trace .more-menu-trigger[aria-expanded="true"] img { filter: var(--icon-accent-filter); }
+.funds-trace .more-menu-trigger:disabled { opacity: .5; }
+.funds-trace .more-menu-list {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: max-content; min-width: 200px; max-width: min(280px, calc(100vw - 16px)); padding: 5px;
+  border: 1px solid var(--border); border-radius: var(--menu-radius); background: var(--surface-raised); color: var(--text-primary);
+  box-shadow: var(--menu-shadow); transform-origin: top right; animation: more-menu-enter var(--motion-menu) var(--interaction-ease);
+}
+.funds-trace .more-menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; border-radius: var(--control-radius);
+  background: transparent; color: var(--text-primary); font-size: var(--font-size-body); line-height: var(--line-height-body); text-align: left; white-space: nowrap;
+}
+.funds-trace .more-menu-item img { width: 18px; height: 18px; flex: none; filter: var(--icon-filter); }
+.funds-trace .more-menu-item:is(:hover,:focus-visible):not(:disabled) { background: var(--selection-surface); outline: none; }
+.funds-trace .more-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--focus-ring); }
+.funds-trace .more-menu-item:is(:hover,:focus-visible):not(:disabled) img { filter: var(--icon-accent-filter); }
+.funds-trace .more-menu-item:disabled { color: var(--muted); opacity: .5; }
+.funds-trace .more-menu-item.danger { color: var(--state-danger); }
+.funds-trace .more-menu-item.danger img, .funds-trace .more-menu-item.danger:is(:hover,:focus-visible):not(:disabled) img { filter: var(--icon-danger-filter); }
+.funds-trace .more-menu-separator { height: 1px; margin: 4px 7px; background: var(--border); }
+@keyframes more-menu-enter { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+
+.funds-trace .modal.confirm-dialog { width: 440px; max-width: calc(100vw - 24px); padding: 16px; scrollbar-gutter: auto; }
+.funds-trace .modal.confirm-dialog .modal-heading { position: static; padding: 0; border: 0; background: transparent; }
+.funds-trace .modal.confirm-dialog .modal-heading h2 { font-size: 16px; line-height: 1.5; font-weight: 600; }
+.funds-trace .modal.confirm-dialog .modal-heading .icon-button { display: none; }
+.funds-trace .modal.confirm-dialog .confirm-message { margin-top: 14px; color: var(--text-primary); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.funds-trace .modal.confirm-dialog .confirm-message + p { margin: 10px 0 0; }
+.funds-trace .modal.confirm-dialog .modal-footer { position: static; display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; padding: 0; border: 0; background: transparent; }
+.funds-trace .modal.confirm-dialog .button.danger { color: var(--state-danger); }
+.funds-trace .modal.confirm-dialog .button.danger:hover:not(:disabled) { background: var(--state-danger-surface); }
+@media (prefers-reduced-motion: reduce) { .funds-trace .more-menu-list { animation: none; } }

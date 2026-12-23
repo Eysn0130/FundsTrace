@@ -33,7 +33,7 @@
 .account-workspace .aw-draft-note .aw-text-button { margin-left: 12px; font-size: var(--font-size-meta); }
 .account-workspace .aw-columns {
   display: grid; gap: var(--space-12); flex: 1 0 268px; min-height: 0;
-  grid-template-columns: minmax(0, 1fr) clamp(340px, 38%, 486px); grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(360px, 36%, 520px); grid-template-rows: minmax(0, 1fr);
 }
 .account-workspace :is(.aw-list,.aw-profile) {
   min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: var(--menu-radius);
@@ -65,28 +65,28 @@
 .account-workspace .aw-search-field:focus-within { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
 .account-workspace .aw-table-scroll { flex: 1; min-height: 0; overflow: auto; scroll-padding-top: var(--workbench-table-head); }
 .account-workspace .aw-table-scroll:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
-.account-workspace .aw-account-table { table-layout: fixed; min-width: 402px; }
-.account-workspace .aw-account-table th:first-child { width: 44%; padding-left: 14px; }
-.account-workspace .aw-account-table th:last-child { width: 95px; }
-.account-workspace .aw-account-table td { padding-block: 4px; }
+.account-workspace .aw-account-table { min-width: 0; white-space: nowrap; }
+.account-workspace .aw-account-table th:first-child { padding-left: 14px; }
+.account-workspace .aw-account-table tbody td { height: 34px; padding-block: 0; }
 .account-workspace .aw-account-table tr:not(:has(button:disabled)) td { cursor: pointer; }
 .account-workspace .aw-account-table .selected { background: var(--selection-surface); }
 .account-workspace .aw-account-table .selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
-.account-workspace .aw-account-table td:first-child { padding: 0; }
-.account-workspace .aw-account-table small { display: block; color: var(--muted); font-size: var(--font-size-meta); line-height: var(--line-height-meta); }
+.account-workspace .aw-account-table td:first-child { padding: 0; max-width: 220px; }
+.account-workspace .aw-account-table :is(td,th):last-child { width: 99%; }
 .account-workspace .aw-account-select {
-  display: flex; align-items: center; padding: 4px 8px 4px 14px; border: 0; background: none;
-  color: var(--text-primary); width: 100%; min-height: 47px; text-align: left;
+  display: block; padding: 0 8px 0 14px; border: 0; background: none; overflow: hidden; text-overflow: ellipsis;
+  color: var(--text-primary); width: 100%; height: 33px; text-align: left; white-space: nowrap;
 }
 .account-workspace .aw-account-select:focus-visible { outline-offset: -3px; }
-.account-workspace .aw-account-select > span { min-width: 0; overflow-wrap: anywhere; }
-.account-workspace .aw-account-select strong { display: block; font-weight: 500; }
+.account-workspace .aw-account-select strong { font-weight: 500; }
 .account-workspace .selected .aw-account-select strong { font-weight: 600; }
-.account-workspace .aw-account-table .mono { font-size: var(--font-size-meta); }
-.account-workspace .aw-account-table .aw-modified { color: var(--state-warning); }
-.account-workspace .aw-row-end { display: flex; gap: 4px; justify-content: space-between; align-items: center; }
-.account-workspace .aw-row-end .aw-icon { opacity: .48; }
-.account-workspace .aw-account-table tr:is(.selected,:hover,:focus-within) .aw-icon { filter: var(--icon-accent-filter); opacity: 1; }
+.account-workspace .aw-account-table .mono { font-size: var(--font-size-meta); color: var(--muted); }
+.account-workspace .aw-account-table .aw-modified { color: var(--state-warning); font-size: var(--font-size-meta); }
+.account-workspace .aw-account-table td > .aw-icon { display: block; filter: var(--icon-accent-filter); }
+.account-workspace .aw-account-table .aw-number { text-align: right; }
+.account-workspace .aw-account-table td.aw-number { color: var(--text-primary); }
+.account-workspace .aw-account-table td.aw-number > span + span { margin-left: var(--space-8); }
+.account-workspace .aw-account-table td.aw-number small { display: inline; color: var(--muted); }
 .account-workspace .aw-main-label { white-space: nowrap; font-size: var(--font-size-meta); color: var(--state-success); }
 .account-workspace .aw-missing { font-size: var(--font-size-meta); color: var(--muted); }
 .account-workspace .aw-empty {
@@ -116,7 +116,6 @@
 .account-workspace .aw-profile-account { display: flex; gap: 6px; align-items: center; }
 .account-workspace .aw-profile-account > span { min-width: 0; overflow-wrap: anywhere; }
 .account-workspace .aw-profile-account > button { flex: none; width: 28px; }
-.account-workspace .aw-profile-scope { margin-top: 4px; font-size: var(--font-size-meta); color: var(--muted); }
 .account-workspace :is(.aw-photo-section,.aw-identity-editor,.aw-main-section,.aw-transactions) {
   padding-block: 10px; margin-top: 0; border-top: 1px solid var(--border);
 }
@@ -129,8 +128,6 @@
 .account-workspace .aw-photo > img:not(.aw-icon) { width: 100%; height: 100%; object-fit: contain; }
 .account-workspace .aw-photo > .aw-icon { width: 22px; height: 22px; }
 .account-workspace .aw-photo-controls > div:last-child { min-width: 0; }
-.account-workspace .aw-photo-controls p { font-size: var(--font-size-meta); color: var(--muted); line-height: var(--line-height-meta); margin-bottom: 4px; }
-.account-workspace .aw-photo-controls p span { white-space: nowrap; }
 .account-workspace .aw-file-label { cursor: pointer; position: relative; overflow: hidden; }
 .account-workspace .aw-file-label input[type=file] { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .account-workspace .aw-file-label:focus-within { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
@@ -148,26 +145,30 @@
 .account-workspace .aw-main-section h3 { display: inline-block; min-width: 68px; }
 .account-workspace .aw-main-badge { display: inline-block; color: var(--muted); font-size: var(--font-size-meta); }
 .account-workspace .aw-main-badge.active { color: var(--state-success); }
-.account-workspace .aw-main-section p { color: var(--muted); font-size: var(--font-size-meta); }
-.account-workspace .aw-main-section p:not(:empty) { margin-top: 4px; }
 .account-workspace .aw-main-buttons { display: flex; align-items: end; gap: 6px; flex-direction: column; flex: none; }
 .account-workspace .aw-main-buttons .aw-button, .account-workspace .aw-photo-controls .aw-button { padding-block: 3px; font-size: var(--font-size-meta); }
-.account-workspace .aw-transactions dl { margin: 6px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); }
-.account-workspace .aw-transactions dl > div { padding: 3px 0; border-bottom: 1px solid var(--workbench-divider); }
-.account-workspace .aw-transactions dl > div:nth-child(n+4) { display: grid; grid-column: 1 / -1; gap: 8px; grid-template-columns: 1fr minmax(0,1.75fr); }
-.account-workspace .aw-transactions dd { margin: 0; font-size: var(--font-size-meta); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.account-workspace .aw-transactions dl > div:nth-child(-n+3) dd { font-size: 14px; text-align: left; font-weight: 600; }
+.account-workspace .aw-facts { display: flex; flex-wrap: wrap; gap: 6px var(--space-16); margin: 6px 0 0; }
+.account-workspace .aw-facts > div { white-space: nowrap; }
+.account-workspace .aw-facts dd { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.account-workspace .aw-facts dd.mono { font-size: var(--font-size-meta); font-weight: 500; }
+.account-workspace .aw-transactions > p { margin-top: 8px; color: var(--muted); font-size: var(--font-size-meta); }
+.account-workspace .aw-peer-scroll { overflow-x: auto; scrollbar-width: thin; }
+.account-workspace .aw-money-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--font-size-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.account-workspace .aw-money-table :is(th,td) { height: 28px; padding: 0 0 0 var(--space-12); border-bottom: 1px solid var(--workbench-divider); text-align: right; font-weight: 400; }
+.account-workspace .aw-money-table :is(th,td):first-child { padding-left: 0; text-align: left; }
+.account-workspace .aw-money-table thead th { color: var(--muted); }
+.account-workspace .aw-money-table tbody th { color: var(--text-primary); }
+.account-workspace .aw-money-table td.mono { color: var(--text-primary); }
+.account-workspace .aw-money-table td > span { display: block; }
+.account-workspace .aw-money-table small { color: var(--muted); }
+.account-workspace .aw-peer-table tbody th { max-width: 180px; padding-block: 4px; line-height: 18px; }
+.account-workspace .aw-peer-table tbody th > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.account-workspace .aw-peer-table tbody th > .mono { color: var(--muted); }
 .account-workspace .aw-counterparties { margin-top: 6px; color: var(--muted); font-size: var(--font-size-meta); overflow-wrap: anywhere; }
 .account-workspace .aw-counterparties summary { cursor: pointer; color: var(--accent-link); padding: 5px 0; }
-.account-workspace .aw-counterparties > div { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--border); }
-.account-workspace .aw-counterparties strong { font-size: var(--font-size-body); font-weight: 500; }
-.account-workspace .aw-counterparties small { color: var(--muted); }
-.account-workspace .aw-footnote { flex: none; padding: 6px 0; color: var(--muted); font-size: var(--font-size-meta); }
 .account-workspace .modal { color: var(--text-primary); background: var(--surface-raised); border: 1px solid var(--border-strong); box-shadow: 0 20px 90px var(--shadow-color); }
 .account-workspace .modal::backdrop { background: var(--overlay-scrim); }
 .account-workspace .modal-heading, .account-workspace .modal-footer { border-color: var(--border-strong); background: var(--surface-raised); }
-.account-workspace .aw-confirm { padding: var(--space-24) var(--space-24) 0; font-size: var(--font-size-body); color: var(--text-primary); }
-.account-workspace .aw-confirm p + p { margin-top: var(--space-12); font-size: var(--font-size-body); }
 .account-workspace .aw-crop { padding: 21px 25px 0; font-size: 14px; }
 .account-workspace .aw-crop > p { color: var(--text-primary); margin-bottom: 14px; }
 .account-workspace .aw-crop-image { position: relative; max-width: 100%; margin: 0 auto 21px; overflow: hidden; background: var(--surface); }

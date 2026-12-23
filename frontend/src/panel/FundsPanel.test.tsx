@@ -483,7 +483,7 @@ describe('selected transaction summaries in existing panel', () => {
     expect(screen.queryByRole('button', {name:/本金|来源份额/})).toBeNull();
     fireEvent.click(screen.getByRole('button',{name:'核对流水 HOST-1'}));
     expect(await screen.findByRole('dialog',{name:'流水核对'})).toBeTruthy();
-    expect(screen.getByText('73.25')).toBeTruthy();
+    expect(within(screen.getByRole('dialog',{name:'流水核对'})).getByText('73.25')).toBeTruthy();
     await waitFor(() => expect(sources).toHaveBeenCalledWith('9007199254740993',1,expect.any(AbortSignal)));
     expect(statistics).toHaveBeenCalledTimes(1); expect(flows).toHaveBeenCalledTimes(1);
   });

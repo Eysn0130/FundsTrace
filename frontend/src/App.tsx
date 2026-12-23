@@ -5,6 +5,7 @@ import { api as defaultApi, ApiError, type FundsApi } from './lib/api';
 import { AccountWorkspace } from './accounts/AccountWorkspace';
 import type { AccountWorkspaceActions } from './accounts/types';
 import { Modal } from './components/Modal';
+import { MenuItem, MenuSeparator, MoreMenu } from './components/MoreMenu';
 import { EntityPicker, type EntityPickerSearch } from './components/EntityPicker';
 import { changeChannel, createHttpFundsSession, notifyChange, withdrawalOutcome, type WithdrawalCheck } from './adapters/http';
 import { createBrowserFundsActions } from './standalone/browserActions';
@@ -46,6 +47,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const notifiedImports = useRef(new Set<string>());
   const settledImports = useRef(new Set<string>());
   const [cases, setCases] = useState<Case[]>([]);
+  const [caseCounts, setCaseCounts] = useState<Record<string, number>>({});
   const [selectedId, setSelectedId] = useState('');
   const [generation, setGeneration] = useState(0);
   const [casesLoading, setCasesLoading] = useState(true);
@@ -61,10 +63,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const [listReload, setListReload] = useState(0);
   const [creating, setCreating] = useState(false);
   const [caseInfoOpen, setCaseInfoOpen] = useState(false);
-  const [caseActionsOpen, setCaseActionsOpen] = useState(false);
-  const caseActionsMenu = useRef<HTMLDetailsElement>(null);
-  const caseActionsSummary = useRef<HTMLElement>(null);
-  useEffect(() => { setCaseInfoOpen(false); setCaseActionsOpen(false); }, [selectedId, generation]);
+  useEffect(() => { setCaseInfoOpen(false); }, [selectedId, generation]);
   const [caseName, setCaseName] = useState('');
   const [createError, setCreateError] = useState('');
   const [createBusy, setCreateBusy] = useState(false);
@@ -77,17 +76,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   const nextImportSettlement = useRef(0);
   const bridge = useRef<WorkspaceBridge | null>(null);
   const queryDrafts = useRef(new Map<string, FundsQueryDraft>());
-  const retainedCaseIds = hostContext?.retainedCaseIds ?? [];
   const pageActive = !embedded || hostContext?.active !== false;
-  useEffect(() => { if (operationBusy || !pageActive || surface !== 'cases') setCaseActionsOpen(false); }, [operationBusy, pageActive, surface]);
-  useEffect(() => {
-    if (!caseActionsOpen) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !caseActionsMenu.current?.contains(event.target)) setCaseActionsOpen(false);
-    };
-    document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
-  }, [caseActionsOpen]);
   const [connection, setConnection] = useState<{ binding: ReturnType<typeof createHttpFundsSession>; feedback: ReturnType<typeof createFeedbackChannel>; transport: FundsApi; actionsFactory: typeof actionsForCase } | null>(null);
   const currentBinding = useRef<ReturnType<typeof createHttpFundsSession> | null>(null);
   const nextBinding = useRef(0);
@@ -324,6 +313,20 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     window.history.replaceState(null, '', url);
   }, [selectedId, embedded]);
   useEffect(() => {
+    if (!cases.length) return;
+    const controller = new AbortController();
+    // Counting every case can be slow: the list is drawn first, then this fills in. An older service returns no counts.
+    void (async () => {
+      try {
+        const response = await fetch('/api/v1/cases?with_counts=true', { signal: controller.signal });
+        const items: unknown = response.ok ? (await response.json())?.items : null;
+        if (controller.signal.aborted || !Array.isArray(items)) return;
+        setCaseCounts(Object.fromEntries(items.filter(item => typeof item?.id === 'string' && Number.isSafeInteger(item.flow_count)).map(item => [item.id, item.flow_count])));
+      } catch { /* The list stays as drawn. */ }
+    })();
+    return () => controller.abort();
+  }, [cases, dataRevision]);
+  useEffect(() => {
     const controller = new AbortController(); let active = true;
     setCasesLoading(true);
     api.cases(controller.signal).then(result => {
@@ -409,7 +412,6 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
   };
   const runOperation = async (action: 'import' | 'export' | 'delete') => {
     if (operationBusy) return;
-    closeCaseActions(true);
     setOperationBusy(true); setError('');
     try {
       if (embedded && bridge.current) await bridge.current.request('case-action', { action }, lifetime.current.signal);
@@ -418,7 +420,6 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
     finally { if (!lifetime.current.signal.aborted) setOperationBusy(false); }
   };
   const chooseCase = async (id: string) => {
-    closeCaseActions();
     setOperationBusy(true); setError('');
     try { await selectCase(id); }
     catch (reason) { if ((reason as Error).name !== 'AbortError') setError((reason as Error).message); }
@@ -466,24 +467,13 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       viewFlows: (account,signal) => request('account-action',{action:'view-flows',account},signal),
     };
   }, []);
-  function closeCaseActions(restoreFocus = false) {
-    setCaseActionsOpen(false);
-    if (restoreFocus) caseActionsSummary.current?.focus({ preventScroll: true });
-  }
-  const caseActions = <details ref={caseActionsMenu} className="case-actions" open={caseActionsOpen}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) closeCaseActions(); }}
-    onKeyDown={event => { if (event.key === 'Escape' && caseActionsOpen) { event.preventDefault(); event.stopPropagation(); closeCaseActions(true); } }}>
-    <summary ref={caseActionsSummary} aria-disabled={operationBusy} aria-expanded={caseActionsOpen}
-      onClick={event => { event.preventDefault(); if (!operationBusy) setCaseActionsOpen(value => !value); }}>
-      案件操作 <img className="ui-icon" src="/static/ui-icons/chevron-down.svg" alt="" />
-    </summary>
-    <div className="case-actions-menu">
-      <button disabled={operationBusy} onClick={() => { closeCaseActions(true); setCaseInfoOpen(true); }}><img className="ui-icon" src="/static/ui-icons/list.svg" alt="" />案件信息</button>
-      <button disabled={operationBusy} onClick={() => void runOperation('export')}><img className="ui-icon" src="/static/ui-icons/download.svg" alt="" />导出案件包</button>
-      <hr />
-      <button className="danger-text" disabled={operationBusy} onClick={() => void runOperation('delete')}><img className="ui-icon" src="/static/ui-icons/trash.svg" alt="" />删除案件…</button>
-    </div>
-  </details>;
+  const retainedCaseIds = hostContext?.retainedCaseIds ?? [];
+  const caseActions = <MoreMenu disabled={operationBusy || !pageActive || surface !== 'cases'} resetKey={`${selectedId}:${generation}`}>
+    <MenuItem icon="list" opens="dialog" onSelect={() => setCaseInfoOpen(true)}>案件信息</MenuItem>
+    <MenuItem icon="download" onSelect={() => void runOperation('export')}>导出案件包</MenuItem>
+    <MenuSeparator />
+    <MenuItem icon="trash" danger onSelect={() => void runOperation('delete')}>删除案件…</MenuItem>
+  </MoreMenu>;
   const normalizeCaseQuery = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase();
   const visibleCases = cases.filter(item => caseQuery.id ? item.id === caseQuery.id : [item.name, item.id].some(value => normalizeCaseQuery(value).includes(normalizeCaseQuery(caseQuery.text))));
   const searchCaseSuggestions: EntityPickerSearch = async ({ query, offset, limit, signal }) => {
@@ -540,6 +530,7 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
             <span className="case-label"><span>{item.name}</span><small>案件 ID {item.id}
               {selectedId === item.id ? ' · 当前案件' : retainedCaseIds.includes(item.id) ? ' · 工作已保留' : ''}
             </small></span>
+            {caseCounts[item.id] != null && <span className="case-count">{caseCounts[item.id].toLocaleString('zh-CN')} 笔</span>}
           </button>)}
         {!casesLoading && !cases.length && <p className="sidebar-hint">新建案件或导入案件包后开始核对。</p>}
         {!casesLoading && !!cases.length && !visibleCases.length && <p className="sidebar-hint">没有匹配的案件。</p>}

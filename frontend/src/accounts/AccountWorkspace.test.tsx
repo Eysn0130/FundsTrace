@@ -135,9 +135,8 @@ describe('AccountWorkspace', () => {
     expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(2);
     expect(within(details()).getByText('9,999,999,999,999,999.99')).toBeTruthy();
     expect(within(details()).getByText('0.01')).toBeTruthy();
-    expect(within(details()).getByText('收入合计（USD）')).toBeTruthy();
+    expect(within(details()).getByRole('rowheader', { name: 'USD' })).toBeTruthy();
     expect(within(details()).getByText('2026-01-01 10:00:00')).toBeTruthy();
-    expect(within(details()).getByText(/无需上图即可维护资料/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `选择账户 ${accountB}` })); await ready();
     await waitFor(() => expect(within(details()).getByText(accountB)).toBeTruthy());
     expect(h.api.profile).toHaveBeenLastCalledWith('1', accountB, expect.any(AbortSignal));
@@ -194,7 +193,7 @@ describe('AccountWorkspace', () => {
     const reconcile = screen.getByRole('button', { name: '核对状态' }); fireEvent.click(reconcile);
     expect(reconcile.getAttribute('aria-busy')).toBe('true');
     expect(screen.getByRole('status').textContent).toBe('正在核对写入结果…');
-    await act(async () => check.resolve()); await screen.findByText('已核对写入结果，资料将重新加载。');
+    await act(async () => check.resolve()); await waitFor(() => expect(screen.queryByText(/有 1 项写入结果尚未确认/)).toBeNull());
     expect(h.actions.mutate).toHaveBeenCalledOnce(); expect(h.actions.reconcile).toHaveBeenCalledWith('delayed-identity', expect.any(AbortSignal));
   });
 
@@ -223,17 +222,17 @@ describe('AccountWorkspace', () => {
     h.actions.mutate = vi.fn(async payload => { if (payload.kind === 'identity-set' && !payload.idNo) removed = true; });
     render(<AccountWorkspace {...h.props} />); await ready();
     fireEvent.click(screen.getByRole('tab', { name: '身份证对照记录' }));
-    await screen.findByText('显示 1–30 条，共 31 条');
+    await screen.findByText('1–30，共 31 条');
     fireEvent.click(screen.getByRole('button', { name: '账户下一页' }));
-    await screen.findByText('显示 31–31 条，共 31 条'); await ready();
+    await screen.findByText('31–31，共 31 条'); await ready();
     fireEvent.click(screen.getByRole('button', { name: '清除身份证号…' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认清除身份证号' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除' }));
     await waitFor(() => expect(h.api.list).toHaveBeenLastCalledWith('1', { source: 'identity', q: '', page: 1, pageSize: 30 }, expect.any(AbortSignal)));
-    expect(screen.queryByText('显示 31–30 条，共 30 条')).toBeNull();
+    expect(screen.queryByText('31–30，共 30 条')).toBeNull();
     expect(screen.queryByText('第 2 / 1 页')).toBeNull();
     expect(screen.queryByRole('heading', { name: '暂无身份证对照记录' })).toBeNull();
     await act(async () => correctedPage.resolve({ case_id: '1', source: 'identity', total: 30, page: 1, page_size: 30, items: firstThirty }));
-    await screen.findByText('显示 1–30 条，共 30 条');
+    await screen.findByText('1–30，共 30 条');
     expect(screen.getByText('第 1 / 1 页')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(30);
   });
@@ -243,8 +242,6 @@ describe('AccountWorkspace', () => {
     h.api.profile = async () => profile(accountA, '1', { has_flows: false, id_no: '00000020000101000X', cnt: 0, in_cnt: 0, out_cnt: 0, in_totals: [], out_totals: [], in_amt: '0.00', out_amt: '0.00', tmin: null, tmax: null });
     render(<AccountWorkspace {...h.props} />); await ready();
     expect(within(details()).getAllByText('0.00')).toHaveLength(2);
-    expect(within(details()).getByText(/本案暂无该账户的导入流水/)).toBeTruthy();
-    expect(within(details()).getByText(/主账号从本案流水账户设置/)).toBeTruthy();
     expect((screen.getByRole('button', { name: '设为主账号' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: '查看流水' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText('身份证号') as HTMLInputElement).value).toBe('00000020000101000X');
@@ -263,7 +260,7 @@ describe('AccountWorkspace', () => {
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '清除身份证号…' }));
     expect(h.actions.mutate).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '确认清除身份证号' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除' }));
     await waitFor(() => expect(h.actions.mutate).toHaveBeenLastCalledWith({ kind: 'identity-set', account: accountA, idNo: '' }, expect.any(AbortSignal)));
   });
 
@@ -308,7 +305,7 @@ describe('AccountWorkspace', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: '放弃本案未提交修改' })).getByRole('button', { name: '取消' }));
     expect((screen.getByRole('button', { name: '导入身份证对照表' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '放弃本案未提交修改' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认放弃本案修改' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(screen.queryByRole('button', { name: '放弃本案未提交修改' })).toBeNull();
     expect((screen.getByRole('button', { name: '主账号管理' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: '导入身份证对照表' }) as HTMLButtonElement).disabled).toBe(false);
@@ -329,8 +326,8 @@ describe('AccountWorkspace', () => {
     await act(async () => download.resolve()); await ready();
     fireEvent.click(screen.getByRole('button', { name: '放弃本案未提交修改' }));
     rerender(<AccountWorkspace {...h.props} unresolvedOperations={[{ operationId: 'pending-main', account: accountA, kind: 'main-set' }]} />);
-    expect((screen.getByRole('button', { name: '确认放弃本案修改' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '确认放弃本案修改' }));
+    const accept = within(screen.getByRole('dialog', { name: '放弃本案未提交修改' })).getByRole<HTMLButtonElement>('button', { name: '放弃修改' });
+    expect(accept.disabled).toBe(true); fireEvent.click(accept);
     expect(screen.getByRole('dialog', { name: '放弃本案未提交修改' })).toBeTruthy();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '取消' }));
     expect((screen.getByRole('button', { name: '放弃本案未提交修改' }) as HTMLButtonElement).disabled).toBe(true);
@@ -436,7 +433,7 @@ describe('AccountWorkspace', () => {
       expect((screen.getByRole('button', { name: '移除照片' }) as HTMLButtonElement).disabled).toBe(false);
     });
     fireEvent.click(screen.getByRole('button', { name: '移除照片' })); expect(h.actions.mutate).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: '确认移除照片' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除' }));
     await waitFor(() => expect(h.actions.mutate).toHaveBeenLastCalledWith({ kind: 'photo-clear', account: accountA }, expect.any(AbortSignal)));
   });
 
@@ -529,6 +526,30 @@ describe('AccountWorkspace', () => {
     expect(await screen.findByText(/账户列表与当前案件不一致/)).toBeTruthy();
     expect(h.api.profile).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: `选择账户 ${accountA}` })).toBeNull();
   });
+  it('draws the list first, then fills counts, totals and period from the activity read without adding them up', async () => {
+    const h = fixture(), detail = deferred<Awaited<ReturnType<AccountRegistryApi['list']>>>();
+    const activity = vi.fn<NonNullable<AccountRegistryApi['activity']>>(() => detail.promise); h.api.activity = activity;
+    render(<AccountWorkspace {...h.props} />); await ready();
+    expect(screen.queryByRole('columnheader', { name: '笔数' })).toBeNull();
+    expect(activity).toHaveBeenCalledWith('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, expect.any(AbortSignal));
+    const plain = await h.api.list('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, new AbortController().signal);
+    await act(async () => detail.resolve({ ...plain, items: plain.items.map((item, index) => ({ ...item, cnt: index + 2, in_cnt: 1, out_cnt: index + 1,
+      in_totals: [{ currency: 'CNY', amount: '9999999999999999.99' }, { currency: 'USD', amount: null }], out_totals: [], tmin: '2026-01-01 10:00:00', tmax: '2026-01-02 10:00:00', banks: ['合成银行'] })) }));
+    expect(screen.getByRole('columnheader', { name: '笔数' })).toBeTruthy(); expect(screen.getByRole('columnheader', { name: '开户行' })).toBeTruthy();
+    const row = screen.getByRole('button', { name: '选择账户 ' + accountA }).closest('tr')!;
+    expect(row.textContent).toContain('9,999,999,999,999,999.99'); expect(row.textContent).toContain('2026-01-01');
+    expect(row.textContent).not.toMatch(/0\.00|NaN/);
+  });
+
+  it('keeps the drawn list when the activity read fails or answers for other rows', async () => {
+    for (const answer of ['reject', 'other'] as const) {
+      const h = fixture(); const plain = await h.api.list('1', { source: 'flows', q: '', page: 1, pageSize: 30 }, new AbortController().signal);
+      h.api.activity = vi.fn(async () => { if (answer === 'reject') throw new Error('合成读取失败'); return { ...plain, items: plain.items.map(item => ({ ...item, account: item.account + '-X', cnt: 9 })) }; });
+      const view = render(<AccountWorkspace {...h.props} />); await ready(); await act(async () => {});
+      expect(screen.queryByRole('columnheader', { name: '笔数' })).toBeNull(); expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getAllByRole('button', { name: /^选择账户 / })).toHaveLength(plain.items.length); view.unmount();
+    }
+  });
 });
 
 describe('registry list and profile handoff', () => {
@@ -542,7 +563,7 @@ describe('registry list and profile handoff', () => {
     fireEvent.change(screen.getByLabelText('身份证号'), { target:{ value:'00000020000101000X' } });
     fireEvent.click(screen.getByRole('button', {name:'返回账户列表'}));
     expect(document.activeElement).toBe(row);
-    expect(row.textContent).toContain(accountB);
+    expect(row.closest('tr')!.textContent).toContain(accountB);
     expect(row.closest('tr')!.textContent).toContain('有未提交修改');
     fireEvent.click(row);
     expect(screen.getByLabelText<HTMLInputElement>('身份证号').value).toBe('00000020000101000X');
@@ -567,7 +588,8 @@ describe('registry list and profile handoff', () => {
     const h = fixture();
     h.api.profile = async () => profile(accountA, '1', {in_cnt:null,out_cnt:0,in_totals:[],out_totals:[],in_amt:null,out_amt:'0.00'});
     render(<AccountWorkspace {...h.props} />); await ready();
-    expect(within(details()).getByText('收入合计').nextElementSibling?.textContent).toBe('—');
-    expect(within(details()).getByText('支出合计').nextElementSibling?.textContent).toBe('0.00');
+    expect(within(details()).getByText('收入笔数').nextElementSibling?.textContent).toBe('—');
+    expect(within(details()).getByText('支出笔数').nextElementSibling?.textContent).toBe('0');
+    expect(within(within(details()).getByRole('table', { name: '收支合计' })).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['—', '0.00']);
   });
 });
