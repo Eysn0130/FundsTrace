@@ -1305,17 +1305,21 @@ def _leg_folds(case_id, joined, links=(), *, withheld=frozenset()):
     flows = sorted(flow_id for records, *_ in groups for flow_id in records)
     for start in range(0, len(flows), 16384):
         batch = flows[start:start + 16384]
-        for row in _query("""select fs.flow_id,fs.source_id,r.member_path,
+        # The narrow links are the build side: with the journal there, its JSON would be the hash table.
+        for row in _query("""with links as materialized (
+                    select fs.flow_id,fs.source_id,fs.source_row from flow_sources fs
+                    join import_source_operations op
+                        on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+                    where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])))
+                select fs.flow_id,fs.source_id,r.member_path,
                 case when fs.flow_id in (select unnest(?::bigint[]))
                           or contains(r.details_json,'independent_voucher_reference')
                      then json_extract_string(r.details_json,'$.source_field_evidence') end cells,
                 json_extract_string(r.details_json,'$.source_field_evidence_limited') limited,
                 json_extract_string(r.details_json,'$.trade_no_basis') basis
-                from flow_sources fs
-                join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))""",
-                            [[flow for flow in batch if flow in serials], case_id, batch]):
+                from import_records r join links fs on r.source_id=fs.source_id and r.record_no=fs.source_row
+                where r.case_id=?""",
+                            [case_id, batch, [flow for flow in batch if flow in serials], case_id]):
             tables.setdefault(row["flow_id"], []).append((row["source_id"], row["member_path"]))
             if row["cells"]:
                 cells = json.loads(row["cells"])
