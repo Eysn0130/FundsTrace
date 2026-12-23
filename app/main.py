@@ -441,9 +441,12 @@ def import_progress(import_id: str, case_id: Optional[int] = None):
 def account_registry(case_id: int = Query(1, ge=1, le=2147483647),
                      source: Literal["flows", "identity"] = "flows", q: str = "",
                      page: int = Query(1, ge=1, le=2147483647),
-                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False):
+                     page_size: int = Query(30, ge=1, le=100), account_exact: bool = False,
+                     sort: Literal["account", "count", "in_amount", "out_amount"] = "account",
+                     order: Optional[Literal["asc", "desc"]] = None, currency: Optional[str] = Query(None, max_length=100),
+                     with_activity: bool = False):
     try:
-        return account_service.list_registry(case_id, source, q, page, page_size, account_exact)
+        return account_service.list_registry(case_id, source, q, page, page_size, account_exact, sort, order, currency, with_activity)
     except ServiceError as error:
         raise HTTPException(error.status, error.message) from None
 

@@ -1072,16 +1072,19 @@ def run_all(case_id, params=None):
     # report overview counts. The pure helpers only read these row dictionaries.
     from . import db
     from .import_coverage import import_coverage
+    from .services.cases import undecided_group_count
     with db._lock:
         flows = load_flows(case_id)
         coverage = import_coverage(case_id)
+        undecided = undecided_group_count(case_id)
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
     funds = funds_projection.summarize_rows(flows)
-    fields = funds_projection.public_fields(funds)
+    # The case page's own count and money; the bounded range stays in ``funds``.
+    fields = funds_projection.transaction_fields(flows)
     out = {"case_id": case_id, "funds": funds, "statistics_policy": funds_projection.POLICY, "subjects": subjects, "algorithms": list(algorithms), "money_contract": MONEY_CONTRACT,
            "source_snapshot": {"flows": fields["cnt"], "accounts": len(accounts), "import_coverage": coverage,
                "funds": funds, "amount_total": fields["total"], "amount_totals": fields["amount_totals"],
-               "statistics_policy": funds_projection.POLICY}}
+               "undecided_group_count": undecided, "statistics_policy": funds_projection.POLICY}}
     if "cycles" in algorithms:
         out["cycles"] = find_cycles(case_id, max_len=p.get("cycle_max_len", 4), max_cycles=p.get("cycle_max", 30),
                                     window_days=p.get("cycle_window_days", 7), min_total=p.get("cycle_min_total", 0),
