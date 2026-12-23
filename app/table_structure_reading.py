@@ -469,7 +469,8 @@ def _stated_numbers(rows, text, kind):
             for match in _LABEL_START[kind].finditer(cell):
                 # At the start of a cell or after a separator, or behind another own number (卡号：…（账号：…）).
                 if (match.start() == 0 or cell[match.start() - 1].isspace() or cell[match.start() - 1] in ",;|"
-                        or own is not None and not re.search("对方|对手|对端|旧|原|子$", cell[own:match.start()])):
+                        or own is not None and cell[match.start() - 1] in "0123456789、。/()[]【】和及与"
+                        and not re.search("对方|对手|对端", cell[own:match.start()])):
                     own = match.end()
                     places.append((column, cell[own:own + _STATED_LENGTH], match[1]))
             label = cell.rstrip(":").strip()
@@ -478,9 +479,10 @@ def _stated_numbers(rows, text, kind):
             for index, written, label in places:
                 if read := _whole_number(written):
                     after = next((value for value in cells[index:] if value), "")
-                    if (re.fullmatch(r"[0-9*][0-9* \-]*(?:\([^()]*\))?", _hidden(after))
+                    if (re.fullmatch(r"[0-9*][0-9* \-]{2,}(?:\([^()]*\))?", _hidden(after))
                             and _number_key(after) != _number_key(read[0])
-                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}|(?:19|20)[0-9]{{2}}|156", after if _digits(read[0]) >= 15 else "")
+                            and not re.fullmatch(rf"{_SPAN}|{_YEAR_MONTH}", after)
+                            and not (_digits(read[0]) >= 15 and re.fullmatch("(?:19|20)[0-9]{2}|156", after))
                             and _WRITTEN_TIME.sub("", after).strip()):
                         # The next cell may hold the number's rest.
                         read = (f"{read[0]} {after}"[:64], False, f"{read[2]} {after}")

@@ -881,7 +881,7 @@ def _own_number_currency_row(rows):
                 or re.search(rf"[#(\[/,、；:\-]\s*{plain}", note)
                 # Whatever stands before a kind of account (对公美元一般户, 外汇资本金账户).
                 or re.search(rf"{_longest_first(_foreign_currency_names())}[\u4e00-\u9fff]{{0,6}}(?:户|卡|通|资本金|保证金|存款|结算|活期|定期|储蓄)"
-                             r"|外汇[\u4e00-\u9fff]{0,6}(?:户|活期|定期)|现汇户|日币|美圆|[双全]币", note)
+                             r"|外汇[\u4e00-\u9fff]{0,6}(?:户|活期|定期)|现汇户|(?:(?<![当每今明])日币|美圆)(?:账|帐|户|卡|现|活期|定期|存款|结算)|[双全]币", note)
                 or re.search(rf"(?<![\u4e00-\u9fffA-Z]){_foreign_currency_alternatives()}{use}", note)):
             return number
     return None
