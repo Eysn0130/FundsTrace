@@ -3557,14 +3557,20 @@ def _decisions(case_id, absent=False):
                 or row["present"] and row["proof_revision"] == revision]
     found = _rebound(case_id, {(row["source_id"], int(row["source_row"])) for row in rows
                                if not row["present"] and row["source_id"]})
-    grouped, gone = {}, {}
+    grouped, gone, homes = {}, {}, defaultdict(list)
+    for row in sorted(rows, key=lambda item: (item["source_id"], item["source_row"])):
+        homes[row["decision_id"], row["flow_id"]].append(
+            (row["source_id"], int(row["source_row"])) if row["source_id"] else ("", int(row["flow_id"])))
     for row in rows:
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
                                                        "sides": {}})
         flow_id = int(row["flow_id"]) if row["present"] else found.get((row["source_id"], int(row["source_row"])))
         if flow_id is None and absent:
-            origin = (row["source_id"], int(row["source_row"])) if row["source_id"] else ("", int(row["flow_id"]))
-            flow_id = gone.setdefault(origin, -len(gone) - 1)
+            # One record of several sources is one member: any source found again names it.
+            origins = homes[row["decision_id"], row["flow_id"]]
+            flow_id = next((found[origin] for origin in origins if origin in found), None)
+            if flow_id is None:
+                flow_id = gone.setdefault(origins[0], -len(gone) - 1)
         if flow_id is not None:
             item["sides"][flow_id] = row["side"]
     return grouped
