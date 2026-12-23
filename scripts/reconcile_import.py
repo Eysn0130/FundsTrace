@@ -37,7 +37,7 @@ docs/automatic-import.md 之前，与其中「方向与余额链不符时方向�
 列为待看。对方写了且不同的不算冲正，先比账号，没写全的比户名。同一时刻的先后靠邻行的余额判断，同额很多又缺行的账里可能判反。
 
 同一本账里标志相同、金额相同的两行，余额先变动、后退回原值，且下一行从退回后的余额接上，后一行是失败或撤销后的冲回
-（正数、负数都算；中间夹有别的行时须同一对方，并且流水号相同、两分钟以内或有冲正一类字样）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
+（正数、负数都算；中间夹有别的行时须同一对方、余额逐行接得上，并且流水号相同、两分钟以内或有冲正一类字样）：两行都不计入，计入的报 ``hold:rebound``；被冲那一笔自己的变动
 没有余额可证的、两行写了不同对方的，或整本账没有收付两向都接得上的（例如只导出付款），冲回行进 2+1，计入的报 ``hold:rebound_unproven``。同一时刻的几笔换个先后就都
 符合标志的，只是原件没有按先后排，不算冲回。两笔同额付出之间恰好漏了一笔两倍金额的收入时，余额与冲回完全一样，分不开。
 
@@ -1332,13 +1332,16 @@ def _given_back(order, found, owner):
             elif first.number not in found:
                 back[row.number] = first.number, "rebound_unproven"
             continue
-        for first in order[max(place - 50, 0):place][::-1]:
+        for start in range(place - 1, max(place - 50, 0) - 1, -1):
+            first = order[start]
             if first.amount == row.amount and wrote(first) == flag and found.get(first.number, ("",))[0] == flag \
                     and _same_party(*(ends := [(each.number, owner[each.number]) for each in (first, row)])):
                 apart = _seconds_apart(first, row)
-                sure = whole and (_same_serial(*ends) or apart is not None and abs(apart) <= 120 or any(area.says_cancelled(number) for number, area in ends))
-                back[row.number] = first.number, "rebound" if sure else "rebound_unproven"
-                break
+                sure = whole and all(mid.number in found for mid in order[start + 1:place]) and (_same_serial(*ends) or apart is not None and abs(apart) <= 120 or any(area.says_cancelled(number) for number, area in ends))
+                if sure:
+                    back[row.number] = first.number, "rebound"
+                    break
+                back.setdefault(row.number, (first.number, "rebound_unproven"))      # 再往前找有没有认得准的
     return back
 
 
@@ -1360,11 +1363,11 @@ def _votes(moves, owner):
         area = owner[number]
         row = area.table.rows[number]
         text = "".join(squash(row[index].text) for index, name in enumerate(area.names)
-                       if index < len(row) and (area.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言", name)))
+                       if index < len(row) and (area.heads[index].role == "note" or re.search(r"摘要|说明|备注|附言|交易(类型|种类)", name)))
         if "结息" in text and side == "in" and entry.moment and entry.balance > 0:
             interest[entry.moment.day] = entry.amount / entry.balance
-        elif re.search(r"取款|取现|消费(?!贷)|手续费|年费", text) and not re.search(r"退|冲正|撤销|还款|贷款|放款", text):
-            votes["asset" if side == "out" else "liability"] += 1
+        elif re.search(r"取款|取现|消费(?!贷)|零售交易|手续费|年费", text) and not re.search(r"退|冲|撤销|还款|贷款|放款|收回|归还|偿还|入账|返|减免|抵扣", text):
+            votes["asset" if side == "out" else "liability"] += 2 if "零售交易" in text and side == "in" else 1    # 零售交易是信用卡账单的分类
     days = sorted(interest)
     low = [interest[later] * 365 < Decimal("0.01") * (later - earlier).days for earlier, later in zip(days, days[1:])]
     if low.count(True) >= 2 and low.count(True) > 10 * low.count(False):
