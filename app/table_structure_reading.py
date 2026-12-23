@@ -199,6 +199,8 @@ TOTAL_QUESTION_COUNT = "_total_line_questions"
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
 TOTAL_UNMOVED_TEXT = "本行余额空缺或没有按本行金额变动，又与各行之和对不上"
+TOTAL_UNORDERED_TEXT = "本行余额像按本行金额变动，但表内看不出流水是先旧后新，不能证明动过账"
+TOTAL_ONE_ROW_TEXT = "只与一行流水同额，看不出是合计还是另一笔"
 TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
@@ -852,9 +854,20 @@ _PARTY_SPELLINGS = {"账号/卡号": "账号", "卡号/账号": "账号", "账�
 PARTY_UNTOLD = "(归属待定)"
 
 
-def party_upper_row(row, text):
-    """Whether a row holds a cell naming a party over the labels below it."""
-    return any(plain(text(cell)) in _PARTY_GROUPS for cell in row or ())
+# A short label speaking of the other party in words the groups do not know
+# (对方客户信息, 收付款方): whose the accounts below it are stays untold.
+_OTHER_PARTY = re.compile(r"对方|对手|对端|收付款[方人]")
+_LABEL = re.compile(r"[^\d:：,，。;；!！?？]{2,20}")
+
+
+def _names_party(label):
+    return label in _PARTY_GROUPS or bool(_OTHER_PARTY.search(label) and _LABEL.fullmatch(label))
+
+
+def party_upper_row(row, lower, text):
+    """Whether a row holds a cell naming a party and the next row plain party labels."""
+    return (any(_names_party(plain(text(cell))) for cell in row or ())
+            and any(plain(text(cell)) in _PARTY_LEAVES for cell in lower or ()))
 
 
 def party_header(upper, lower, upper_row, merges, text):
@@ -862,33 +875,53 @@ def party_header(upper, lower, upper_row, merges, text):
 
     A merged cell covers its merge; without one, the plain party labels from
     its own column up to the next written upper cell, another label or a
-    label already taken. A lower cell left blank keeps the upper label, and a
+    label already taken. Where an unclaimed account stands to its left, the
+    label may as well be centred: neither side is assigned. So with a label
+    of words not known, and with every label when the merges cannot be read
+    (``merges`` None). A lower cell left blank keeps the upper label, and a
     movement parent keeps its sides (发生额·收入).
     """
     width = max(len(upper), len(lower))
     above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
     below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
-    if not any(label in _PARTY_GROUPS for label in above) or not any(leaf in _PARTY_LEAVES for leaf in below):
+    if not any(map(_names_party, above)) or not any(leaf in _PARTY_LEAVES for leaf in below):
         return None
-    spans = {left: right for left, first, right, last in merges if first == last == upper_row and left < right}
+    spans = {left: right for left, first, right, last in merges or () if first == last == upper_row and left < right}
     parent = {}
+    if merges is None:
+        parent.update((column, None) for column, leaf in enumerate(below, 1) if leaf in _PARTY_LEAVES)
+        above = [""] * width
     for column, label in enumerate(above, 1):
         if column in spans:
-            parent.update((covered, label) for covered in range(column, min(spans[column], width) + 1))
-        elif label in _PARTY_GROUPS:
+            covered = range(column, min(spans[column], width) + 1)
+            if label in _PARTY_GROUPS or not _names_party(label):
+                parent.update((place, label) for place in covered)
+            elif len(covered) >= sum(map(bool, below)):
+                # A title over the whole table names no group of columns.
+                continue
+            else:
+                parent.update((place, None) for place in covered if below[place - 1] in _PARTY_LEAVES)
+        elif _names_party(label):
             taken = set()
             for covered in range(column, width + 1):
                 leaf = below[covered - 1]
                 if covered > column and above[covered - 1] or leaf not in _PARTY_LEAVES or leaf in taken:
                     break
                 taken.add(leaf)
-                parent[covered] = label
-            if taken and not taken & _PARTY_ACCOUNTS:
-                # The label may stand over the middle of its columns.
-                for covered in range(column - 1, 0, -1):
-                    if above[covered - 1] or covered in parent or below[covered - 1] not in _PARTY_LEAVES - taken:
-                        break
-                    parent[covered] = None
+                parent[covered] = label if label in _PARTY_GROUPS else None
+            # The label may stand over the middle or the end of its columns.
+            left, seen = [], {below[column - 1]}
+            for covered in range(column - 1, 0, -1):
+                leaf = below[covered - 1]
+                if not taken or above[covered - 1] or parent.get(covered) or leaf not in _PARTY_LEAVES - seen:
+                    break
+                seen.add(leaf)
+                left.append(covered)
+            if any(below[covered - 1] in _PARTY_ACCOUNTS for covered in left):
+                parent.update((covered, None) for covered in left)
+                parent.update((covered, None) for covered in range(column, column + len(taken)))
+            elif not taken & _PARTY_ACCOUNTS:
+                parent.update((covered, None) for covered in left)
         elif label in _MOVEMENT_PARENTS:
             for covered in range(column, width + 1):
                 if covered > column and above[covered - 1] or _child_side(below[covered - 1]) is None:
@@ -901,6 +934,7 @@ def party_header(upper, lower, upper_row, merges, text):
         if not leaf:
             labels.append(text(upper[column - 1]) if column <= len(upper) else "")
         elif label is None:
+            bound = bound or leaf in _PARTY_ACCOUNTS
             labels.append(written + PARTY_UNTOLD)
         elif label in _PARTY_GROUPS and leaf in _PARTY_LEAVES:
             bound = True
@@ -956,6 +990,11 @@ def total_cell(text):
     text = plain(text)
     return bool(_TOTAL_CELL.fullmatch(text) or stated_totals_and_parties() and len(text) <= 40
                 and not _RUNNING_TOTAL_CELL.fullmatch(text) and _STATED_TOTAL.fullmatch(text))
+
+
+def plain_total_cell(text):
+    """Whether a cell says only 合计, 小计 or 本页合计, as before F82."""
+    return bool(_TOTAL_CELL.fullmatch(plain(text)))
 
 
 _RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")

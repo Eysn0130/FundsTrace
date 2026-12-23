@@ -19,6 +19,7 @@ export function ImportProgress({ value, visualValue = value, label, active = fal
 /** Whether a settled file or member was read and none of its rows is a transaction of the case, new or already there. */
 export function bookedNothing(node?: ImportTreeNode) {
   const counts = node?.dispositions;
+  if (node?.empty) return true;
   return !!counts && Object.values(counts).some(Boolean) && !counts.imported && !counts.duplicate && !counts.removed && !counts.cancelled;
 }
 /** How many files under a settled source booked nothing. Attachments and unread members are told apart already. */
@@ -27,6 +28,11 @@ export function filesBookedNothing(node: ImportTreeNode): number {
   return node.kind === 'folder' || node.kind === 'archive' ? node.children.reduce((total, child) => total + filesBookedNothing(child), 0)
     : bookedNothing(node) ? 1 : 0;
 }
+/** How many files under a settled source could not be read. */
+export function filesUnread(node: ImportTreeNode): number {
+  return node.children.length ? node.children.reduce((total, child) => total + filesUnread(child), 0) : node.failure ? 1 : 0;
+}
+const onlyAttachments = (node: ImportTreeNode): boolean => node.children.length ? node.children.every(onlyAttachments) : !!node.attachment && !node.failure;
 export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
@@ -40,7 +46,7 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
     if (item.loadingMembers && node?.memberPaths.length) return { label: '读取中', icon: 'import-loader', tone: 'muted', active: false };
     if (node?.memberPaths.length && item.job?.member_results === undefined) return { label: '成员处置待核对', icon: 'import-clock', tone: 'warning', active: false };
     const counts = node?.dispositions ?? {}, unresolved = (counts.unresolved ?? 0) + (counts.review ?? 0);
-    if (node?.attachment) {
+    if (node && onlyAttachments(node)) {
       const retained = !unresolved && counts.auxiliary;
       return { label: retained ? '附件已保留' : '附件待核对', icon: retained ? 'import-circle-check' : 'import-clock',
         tone: retained ? 'success' : 'warning', active: false };
