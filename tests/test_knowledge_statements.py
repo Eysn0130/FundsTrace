@@ -507,6 +507,25 @@ def test_a_slip_with_its_names_on_the_left_is_one_row(tmp_path, kind, name, cell
     assert held != (allowed and first is not None)
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "csv"])
+@pytest.mark.parametrize("rows,allowed", [
+    ([["流水号", "合同编号", "交易状态"], ["202606010001", "QH-AF-18", "交易失败"]], False),
+    ([["交易流水号", "202606010001"], ["合同编号", "QH-AF-18"], ["交易状态", "交易失败"]], False),
+    ([["回单编号", "HD-2026-001"], ["交易状态", "交易失败"], ["附言", "合同 QH-AF-18 货款"]], False),
+    ([["合同编号", "2026年付款状态"], ["QH-AF-18", "失败"]], False),
+    ([["合同编号", "QH-AF-19"], ["交易状态", "交易成功"], ["合同编号", "QH-AF-18"], ["交易状态", "交易失败"]], False),
+    ([["合同编号", "QH-AF-19"], ["交易状态", "交易失败"], ["合同编号", "QH-AF-18"], ["交易状态", "交易成功"]], True),
+    ([["流水号", "合同编号", "交易状态"], ["202606010001", "QH-AF-18", "交易成功"]], True),
+    ([["流水号", "合同编号", "交易状态"], ["202606010001", "QH-AF-19", "交易失败"]], True),
+])
+def test_a_row_belongs_to_every_number_it_names(tmp_path, kind, rows, allowed):
+    docs = [document(tmp_path, 1, "说明.txt", "合同 QH-AF-18 货款已支付。".encode()),
+            document(tmp_path, 2, f"台账.{kind}", _ledger(kind, rows))]
+    held = evidence.verified_answer(tmp_path, docs, [_reply(doc, chunk) for doc in docs for chunk in doc["chunks"]],
+                                    "合同 QH-AF-18 货款支付了吗？", "合同 QH-AF-18 货款已支付。")[2]
+    assert held != allowed
+
+
 @pytest.mark.parametrize("column,cell", [("付款日期", "尚未付款"), ("付款时间", "待付"), ("付款人", "张测试（已撤回）")])
 def test_a_date_or_a_name_column_may_hold_a_remark(tmp_path, column, cell):
     for value, allowed in ((cell, False), ("2026-06-01" if column != "付款人" else "张测试", True)):
