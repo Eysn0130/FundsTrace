@@ -204,9 +204,9 @@ function BoundFundsPanel({ session, workspace, active, revision }: { session: Fu
     const column = refocus.current;
     if (loading || !column) return;
     refocus.current = null;
-    // The table is away while it reads; the order's own heading takes the focus back unless the user moved on.
+    // The table is away while it reads; the order's own heading takes the focus back unless the user moved on, in this page or out of it.
     const owner = ledger.current?.ownerDocument;
-    if (owner && (!owner.activeElement || owner.activeElement === owner.body)) ledger.current?.querySelector<HTMLButtonElement>(`th[data-sort="${column}"] button`)?.focus();
+    if (owner?.hasFocus() && (!owner.activeElement || owner.activeElement === owner.body)) ledger.current?.querySelector<HTMLButtonElement>(`th[data-sort="${column}"] button`)?.focus();
   }, [loading]);
   const sorted = (column: 'time' | 'amount') => sort.startsWith(column) ? sort.endsWith('asc') ? 'ascending' : 'descending' : undefined;
   const columnsButton = workspace && !!page?.items.length && <button type="button" className="button secondary ledger-columns"

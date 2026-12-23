@@ -52,6 +52,8 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
   const [knownCurrencies, setKnownCurrencies] = useState<readonly string[]>([]);
   const [orderError, setOrderError] = useState('');
   const refocus = useRef<AccountOrder['sort'] | null>(null);
+  // A withdrawn batch can take a currency with it.
+  useEffect(() => setKnownCurrencies([]), [revision]);
   const [pageData, setPageData] = useState<{ response: AccountPage; q: string; accountExact?: boolean } | null>(null);
   const page = pageData?.response.case_id === context.caseId && pageData.response.source === source && pageData.response.page === query.page && pageData.q === query.q && pageData.accountExact === query.accountExact ? pageData.response : null;
   const [listLoading, setListLoading] = useState(true);
@@ -306,9 +308,9 @@ function BoundAccountWorkspace({ context, cases, onSelectCase, revision, actions
     const column = showTotals && refocus.current;
     if (!column) return;
     refocus.current = null;
-    // The headings lose their buttons while the list reads; the order's own heading takes the focus back unless the user moved on.
+    // The headings lose their buttons while the list reads; the order's own heading takes the focus back unless the user moved on, in this page or out of it.
     const owner = listViewport.current?.ownerDocument;
-    if (owner && (!owner.activeElement || owner.activeElement === owner.body)) listViewport.current?.querySelector<HTMLButtonElement>(`th[data-sort="${column}"] button`)?.focus();
+    if (owner?.hasFocus() && (!owner.activeElement || owner.activeElement === owner.body)) listViewport.current?.querySelector<HTMLButtonElement>(`th[data-sort="${column}"] button`)?.focus();
   }, [showTotals, page]);
   const seen = [...new Set((page?.items ?? []).flatMap(item => [...item.in_totals ?? [], ...item.out_totals ?? []].map(total => total.currency ?? '')))];
   // One page shows only some of the case's currencies: every one met while this case is open stays a choice.
