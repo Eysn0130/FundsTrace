@@ -7248,7 +7248,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "declared": declared, "flagged_negative": bool(sign and sign.get("flagged_negative")),
         "wording": table_amount_sign.spending(text), "kind_wording": table_amount_sign.spending(book.get("type")),
-        "balance_kind": book.get("kind"), "table": book.get("table"),
+        "balance_kind": book.get("kind"), "table": book.get("table"), "columns": book.get("names"),
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
         "column": sign["column"] if sign else None, "witness": sign.get("witness") if sign else None,
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
@@ -11372,7 +11372,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # Another header, or the same one under a new title, starts another table.
                     named, kind = table_amount_sign.titles(sign_notes), table_amount_sign.balance_kind([*sign_notes, *region_header])
                     same = sign_book is not None and region_header == sign_book["columns"] and named <= sign_titles
-                    sign_book = {"header": document["header_rows"][-1:], "columns": region_header,
+                    sign_book = {"header": document["header_rows"][-1:], "columns": region_header, "names": str(region_header),
                                  "table": sign_book["table"] if same else index,
                                  "kind": kind or (sign_book["kind"] if same else None)}
                     sign_titles |= named
