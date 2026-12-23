@@ -252,25 +252,26 @@ def _asked_way(question, own, parties):
 _REPAID = re.compile(r"还(?!有|借|是|剩|想|会|能|在|没借)")
 
 
-def _ours(value, own):
-    return value in OWN_WORDS or any(value.lower() in name.lower() for name in own)
+def _ours(value, own, parties):
+    # A shop may have its keeper's name in its own: a party's whole name is that party's.
+    return value in OWN_WORDS or value in own or value not in parties and any(value.lower() in name.lower() for name in own)
 
 
-def _settled(given, own):
+def _settled(given, own, parties):
     """The conditions with `money` put as payer or payee."""
     side = MONEY.get(given.pop("money", None))
     if side is None:
         return given
     other = "payee" if side == "payer" else "payer"
-    if (side not in given or _ours(given[side], own)) and not (other in given and _ours(given[other], own)):
+    if (side not in given or _ours(given[side], own, parties)) and not (other in given and _ours(given[other], own, parties)):
         given.setdefault(side, OWN)
-        if given.get("by") != RETURNED and other not in given and given.get("party", OWN) not in OWN_WORDS and not _ours(given["party"], own):
+        if given.get("by") != RETURNED and other not in given and given.get("party", OWN) not in OWN_WORDS and not _ours(given["party"], own, parties):
             given[other] = given.pop("party")  # The same records, and the other direction is told along with them.
         return given
     # The two say opposite things. Neither is guessed at: both directions are shown, each with its sides named.
     named = [given.pop(name) for name in ("payer", "payee") if name in given]
     if named := [name for name in named if name not in OWN_WORDS]:
-        given.setdefault("party", next((name for name in named if not _ours(name, own)), named[0]))
+        given.setdefault("party", next((name for name in named if not _ours(name, own, parties)), named[0]))
     return given
 
 
@@ -399,7 +400,7 @@ class Flows:
     def _block(self, db, given):
         facts = self.facts
         scope(db, facts)
-        given = _settled(given, facts.own)
+        given = _settled(given, facts.own, facts.parties)
         self._checked(db, given)
         if given.get("by") == RETURNED:
             # A pair has one record each way: the own side on one side only would leave half of every pair.
@@ -462,7 +463,7 @@ class Flows:
             if leaders := self._leaders(self._grouped(db, "对方", sql, values), "对方"):
                 parts.append("反过来看，" + "；".join(leaders) + "。")
         back = self._back(db, given)
-        if not _ours(given.get("party", OWN), facts.own) and not {"payer", "payee"} & given.keys():
+        if not _ours(given.get("party", OWN), facts.own, facts.parties) and not {"payer", "payee"} & given.keys():
             ways = {row[0] for row in db.execute(_BASE + f"select distinct way from base where {where}", params).fetchall()}
             if len(ways) == 1 and None not in ways:
                 one_way = {k: v for k, v in given.items() if k not in ("party", "by")}
@@ -482,7 +483,7 @@ class Flows:
 
     def _back(self, db, given, told=True):
         """The other direction under the same conditions: one side of a dealing is easily taken for the whole of it."""
-        named = [name for name in ("payer", "payee") if not _ours(given.get(name, OWN), self.facts.own)]
+        named = [name for name in ("payer", "payee") if not _ours(given.get(name, OWN), self.facts.own, self.facts.parties)]
         # Asked for what went out and what came in, and given one of them: the other half is part of the answer.
         half = not named and "party" not in given and len({"payer", "payee"} & given.keys()) == 1 and (
             _PAID_WORD.search(self.facts.question) and _RECEIVED_WORD.search(self.facts.question))
@@ -490,8 +491,12 @@ class Flows:
             return ""
         swapped = {"payer": "payee", "payee": "payer"}
         # 借款 comes back as 还款: held to the one word, the books would seem to say it never did.
-        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items() if k != "summary"})
-        lead = "反过来看（不限摘要），" if "summary" in given else "反过来看，"
+        free = "summary" in given and (not half or "借" in given["summary"])
+        sql, values, _ = _where({swapped.get(k, k): v for k, v in given.items() if k != "summary" or not free})
+        # The person may have meant the condition for the one way only, so it is named beside the other.
+        held = _where({k: v for k, v in given.items() if k not in ("payer", "payee", "party") and (k != "summary" or not free)})[2]
+        kept = [*([f"同样只算 {_text_long(held)}"] if held else []), *(["不限摘要"] if free else [])]
+        lead = "反过来看" + (f"（{'；'.join(kept)}）" if kept else "") + "，"
         totals = self._grouped(db, "不分组", sql, values)
         back = [(self._total(one), self._shown(one, [one], "不分组"),
                  (f"，另有 {one['excluded']} 条有冲突未计入" if one["excluded"] else "")
@@ -500,7 +505,7 @@ class Flows:
         back = [f"{sides[t.way == '入']} 付给 {sides[t.way != '入']} {_text(t.currency)} {_money(t.amount)}（{t.count} 笔{left}）"
                 for t, sides, left in back if t.way]
         if not back:
-            return lead + ("同一时间内" if {"when", "clock_from", "clock_to"} & given.keys() else "") + "按同样条件没有查到流水。" if told else ""
+            return lead + "按同样条件没有查到流水。" if told else ""
         # A repayment is asked of the one side and stands on the other: so few are shown with their dates.
         return lead + "；".join(back) + "。" + (
             "\n\n" + self._listed(db, ORDERS["时间从早到晚"], FEW, sql, values, None)[0] if few else "")
@@ -554,11 +559,10 @@ class Flows:
             if len(named) == 1 and "party" not in facts.objected:
                 facts.objected.add("party")
                 doubts.append(f"用户提到的“{named[0]}”是本案的对方，不是日期或别的词，这次没有填进 payer、payee 或 party")
-        if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected:
+        if not {"summary", "trade_no", "file", "original"} & given.keys() and given.get("by") not in ("摘要", RETURNED) and "party" not in facts.objected and not repaid:
             words = [row[0] for row in db.execute("""select summary from ledger_rows where nullif(trim(summary),'') is not null
                 group by 1 order by count(*) desc, 1 limit 500""").fetchall()]
             # 借出去 is asked of what the books call 借款.
-            words = [word for word in words if not (repaid and "借" in word)]
             meant = [word for word in words if len(word) > 1 and word in asked] or [
                 word for word in words if "借" in word and "借" in asked and "还" not in word]
             if len(meant) == 1 and "summary" not in facts.objected:

@@ -483,7 +483,7 @@ def test_a_loan_is_never_told_as_unpaid_for_the_word_it_came_back_under(ask):
                   {"payer": "合成甲", "payee": "合成丁", "by": canvas_flows.RETURNED}, {"payer": "合成甲", "payee": "合成丁"}):
         text = ask()(summary="借款", **given)
         assert "2026-03-19" in text and "没有" not in text, given
-    assert "同一时间内按同样条件没有查到流水" in ask()(payee="合成丁", summary="借款", when="2026年1月")
+    assert "反过来看（同样只算 时间：2026-01-01 至 2026-01-31；不限摘要），按同样条件没有查到流水" in ask()(payee="合成丁", summary="借款", when="2026年1月")
 
 
 @pytest.mark.parametrize("question", ["他一共借出去多少钱，还有谁？", "他还借出去多少钱？", "他还借钱给别人吗？"])
@@ -496,7 +496,8 @@ def test_the_word_for_a_loan_is_asked_for(ask, question):
 @pytest.mark.parametrize("money", list(canvas_flows.MONEY))
 @pytest.mark.parametrize("question", [
     "他借出去的钱还了没有？", "他借出去的钱，别人有没有还？", "他借出去的钱有没有还的？", "他借出去的钱还上没有？", "他借出去的钱还完了吗？",
-    "他借出去的钱还回来多少？", "这几笔借款还了没有？", "他的借款都还清了吗？"])
+    "他借出去的钱还回来多少？", "这几笔借款还了没有？", "他的借款都还清了吗？",
+    "他的借款和还款各有多少？", "他的借款都还款了吗？", "他借出去多少，收到还款多少？"])
 def test_a_question_of_repayment_is_never_held_to_the_loan(ask, question, money):
     asked = ask()
     asked.facts.question = question
@@ -524,3 +525,18 @@ def test_a_question_of_both_ways_is_never_answered_by_half(ask):
         assert "反过来看" in text and all(amount in text for amount in whole), (money, whole)
     asked.facts.question = "这个账户一共转出去多少钱？"
     assert "反过来看" not in asked(money=paid)
+
+
+def test_the_other_way_says_which_conditions_it_was_held_to(ask):
+    paid, _ = canvas_flows.MONEY
+    for question, given, told in (("超过一万的转出有几笔，收入一共多少？", {"over": "10000"}, "金额超过 10,000"),
+                                  ("三月转出多少，一月收入多少？", {"when": "2026年3月"}, "时间：2026-03-01 至 2026-03-31"),
+                                  ("人民币转出多少，美元收入多少？", {"currency": "CNY"}, "币种：CNY")):
+        asked = ask()
+        asked.facts.question = question
+        assert f"反过来看（同样只算 {told}）" in asked(money=paid, **given)
+
+
+def test_a_party_whose_name_is_part_of_the_own_name_is_still_the_party():
+    own, parties = ["合成区丁某小吃店"], ["丁某"]
+    assert not canvas_flows._ours("丁某", own, parties) and canvas_flows._ours("小吃店", own, parties)
