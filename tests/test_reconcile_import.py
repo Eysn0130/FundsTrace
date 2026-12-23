@@ -377,6 +377,24 @@ def test_readable_rows_left_out_are_listed_by_reason():
     for code in ("matched_cancellation", "reversal_pair"):
         report = report_of(BOOK, disposition="non_transaction", reason_code=code, flow_id=None)
         assert not report.review and report.info["left_out_cancelled_pair"] == 1
+
+
+@pytest.mark.parametrize("first, second, head, proved", [
+    (("出", "10.00", "转开"), ("进", "10.00", "转开"), "摘要", False), (("出", "10.00", "转账"), ("进", "10.00", "退汇"), "交易类型", True),
+    (("出", "10.00", "转账"), ("进", "10.00", "冲正"), "摘要", True), (("出", "10.00", "转账"), ("出", "-10.00", "转账"), "摘要", True),
+    (("出", "10.00", "否"), ("进", "10.00", "是"), "是否冲正", True), (("出", "10.00", "否"), ("进", "10.00", "否"), "是否冲正", False),
+    (("出", "10.00", "退休公司"), ("进", "10.00", "退休公司"), "对方名称", False)])
+def test_a_cancelled_pair_needs_a_word_or_a_minus(first, second, head, proved):
+    rows = [f"2026-01-02 10:00:00,SYN-A1,SYN-B1,{flag},{amount},{left},{note},SYN-7" for (flag, amount, note), left in ((first, "90.00"), (second, "100.00"))]
+    changes = {"disposition": "non_transaction", "reason_code": "reversal_pair", "flow_id": None}
+    item, source = registered(table(f"{PLAIN},{head},交易流水号", *rows))
+    for record in source.records:
+        record.update(changes)
+    report = tool.reconcile([item], {}, source)
+    assert report.wrong["pair_without_evidence"] == (0 if proved else 2)
+
+
+def test_rows_left_out_without_anything_counted():
     report = report_of(table(PLAIN, ROW), disposition="unresolved", reason_code="x", flow_id=None)
     assert report.review == {"held:unresolved:x": 1, "nothing_counted": 1}
 

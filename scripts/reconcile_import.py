@@ -28,6 +28,9 @@ docs/automatic-import.md 写明的口径另行判断，金额用 Decimal 重算�
 以上两条和可用余额不佐证「标记」栏（``flag_unclear``），依据是 2026-12-23 的口径裁定；裁定写进
 docs/automatic-import.md 之前，与其中「方向与余额链不符时方向不变」一条不一致，以裁定为准。
 
+按冲正对不计入的两行，至少一行要写明冲正、撤销、退汇一类字样或写成负数，否则为 ``pair_without_evidence``：
+两行都是写明成功的正常收付时，流水号相同也不是冲正。
+
 同一张表、同一账户、同一币种为一本账。整本账按时间先后排列，余额变动绝大多数与标志相反的列为待看
 ``book_reversed``，并按类核对：``asset`` 是账单标题写明或取款、消费、低息结息能证明的存款账，没有一处与标志相同，整本以余额为准，
 登记仍照标志的每行报 ``book_direction``；``liability`` 是余额为欠款的信用卡、贷款，照标志；``unclear`` 凭摘要
@@ -664,6 +667,21 @@ class Region:
             texts += [text for row in region.notes() for text in row]
             region = region.previous
         return any(whole.search(account_text(_apart(text))) for text in texts)
+
+    def cancels(self, number):
+        """这一行自己写明是冲正、撤销、退汇一类，或金额写成负数。"""
+        row, out = self.table.rows[number], self.read(number)
+        if out.minus or out.signed is not None and out.signed < 0:
+            return True
+        for index, name in enumerate(map(squash, self.names)):
+            text = squash(row[index].text) if index < len(row) else ""
+            if re.search(r"冲|撤销|抹账|退", name):
+                if re.fullmatch(r"是|Y|YES|TRUE|1|已.*", text, re.I):
+                    return True
+            elif (self.heads[index].role in {"note", "status"} or re.search(r"摘要|说明|备注|附言|用途|类型|状态|标[志记识]", name)) \
+                    and re.search(r"冲正|冲销|冲账|冲帐|抹账|抹帐|撤销|退|反交易|红字|reversal|cancel|refund", text, re.I):
+                return True
+        return False
 
     def stated_currency(self):
         """表前写明的外币；没有写或写的是人民币为 ""。"""
@@ -1541,7 +1559,7 @@ def reconcile(tables, unread, source, kept=None):
         _rows_kept(report, table, records, {area.header for area in areas} | headers)
         _headers_are_not_data(report, table, areas, headers)
         area_of = {number: area for area in areas for number in area.numbers()}
-        readings, dispositions, chains, uses = {}, {}, defaultdict(list), defaultdict(list)
+        readings, dispositions, chains, uses, pairs = {}, {}, defaultdict(list), defaultdict(list), defaultdict(list)
         for record in records:
             number = int(record["source_row"])
             dispositions[number] = record["disposition"]
@@ -1562,6 +1580,9 @@ def reconcile(tables, unread, source, kept=None):
                 report.info[f"minus_by_{out.settled}" if out.settled else "minus_undecided"] += 1
             if record["disposition"] not in {"imported", "duplicate"}:
                 _left_out(report, area, record, out, (member, number))
+                if record["reason_code"] in {"matched_cancellation", "reversal_pair"} and out.amount:
+                    own = tuple(account_text(cell.text) for cell in out.own)
+                    pairs[own, out.currency, abs(out.amount), record["reason_code"]].append((number, area.cancels(number)))
                 continue
             if record["flow_id"] is None:
                 report.add("wrong", "flow_missing", member, number)
@@ -1585,6 +1606,10 @@ def reconcile(tables, unread, source, kept=None):
                 owes = area.turned.get(number, ("",))[0] == "liability"   # 余额是欠款，付出使余额增加
                 chains[area.header].append((number, record["self_account"], record["currency"],
                                             record["amount"] if (side == "in") != owes else -record["amount"], record["balance"]))
+        for rows in pairs.values():     # 一对里至少一行要写明冲正、退汇，或写成负数；流水号相同不算依据
+            unproved = [number for number, proved in rows if not proved]
+            for number in unproved[:max(len(rows) - 2 * (len(rows) - len(unproved)), 0)]:
+                report.add("wrong", "pair_without_evidence", member, number)
         for numbers in uses.values():
             _merged(report, table, area_of, numbers)
         for area in areas:
