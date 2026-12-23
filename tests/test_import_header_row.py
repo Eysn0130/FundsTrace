@@ -111,15 +111,16 @@ def test_a_table_without_a_known_heading_is_opened_asked_and_booked(
 
 @pytest.mark.parametrize("packed", [False, True], ids=["alone", "archive"])
 @pytest.mark.parametrize("lines", [[AMOUNT, *ROWS, TOTAL], [AMOUNT, ROWS[0], AMOUNT, *ROWS[1:]]])
-def test_an_open_table_stays_whole_and_books_nothing(client, make_case, lines, packed):
+def test_a_table_the_whole_of_which_does_not_bear_the_heading_out_books_nothing(client, make_case, lines, packed):
+    # Its heading row names all but the amount: the row is kept so that the user can name that column, no more.
     from test_import_assessed_fields import _zip
 
     case = make_case()
     view = preview(client, case, _zip({"明细.csv": _csv(*lines)}) if packed else _csv(*lines),
                    filename="合成.zip" if packed else "合成.csv")
     summary = view["table_summary"]
-    assert (summary["accepted"], summary["unresolved"]) == (0, len(lines))
-    assert summary["documents"][0]["header_rows"] == []
+    assert summary["accepted"] == 0 and summary["reason_counts"]["missing_amount"] == len(ROWS)
+    assert summary["documents"][0]["header_rows"][:1] == [1]
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     assert "unrecognized_members" not in stored["request_json"]
     job = complete(client, case, view)

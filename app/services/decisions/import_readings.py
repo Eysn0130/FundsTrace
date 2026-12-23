@@ -595,8 +595,7 @@ def open_header(rows, profile):
     if not fits or any(names != fits[0][1] for _number, names in fits):
         return None
     number, names = fits[0]
-    above = [text for line, cells in written.items() if line < number for text in cells.values()]
-    if any(_upper_level(text) for text in above if not re.search(r"[:：]\s*\S", text)):
+    if any(not _title_or_note(text) for line, cells in written.items() if line < number for text in cells.values()):
         return None
     return number
 
