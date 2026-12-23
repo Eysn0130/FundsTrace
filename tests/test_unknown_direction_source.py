@@ -161,10 +161,10 @@ def test_bound_own_account_card_query_and_graph_keep_unknown_separate(client, ma
     assert client.get(base + "/stats").json()["amount_total"] == "10.25"
 
 
-def test_unknown_direction_beside_a_booked_negative_under_the_amount_sign_reading(client, make_case):
-    """Review L4 counterpart: the -2.30 with 出 is a booked payment; it is a
-    negative read by its sign, so the unflagged 12.34 of the same region is
-    written income (D4 step 2; its balances neither prove nor contradict it)."""
+def test_unknown_direction_beside_an_open_negative_under_the_amount_sign_reading(client, make_case):
+    """Review L4 counterpart: the ledger's other 出 is positive and no balance
+    proves the 出 -2.30, so it may be a payment or one taken back (2026-12-23);
+    a sign that is not read says nothing of the unflagged 12.34 either."""
     cid = make_case("SYN unknown direction beside a booked negative")
     rows = [unknown("10.00", 收付标志="出", 交易对手账卡号="SYN-COUNTER", 交易余额="100.00"),
             unknown("12.34", 交易时间="2026-01-01 10:01:00", 交易余额="90.00"),
@@ -173,10 +173,11 @@ def test_unknown_direction_beside_a_booked_negative_under_the_amount_sign_readin
     view, _ = add_source(client, cid, raw, name)
     items = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert sorted((row["trade_no"], row["payer_account"], row["payee_account"], row["amount"]) for row in items) == [
-        ("SYN-UNKNOWN--2.30", "SYN-UNORIENTED", "SYN-COUNTER", "2.30"),
+        ("SYN-UNKNOWN--2.30", "SYN-UNORIENTED", "SYN-COUNTER", "-2.30"),
         ("SYN-UNKNOWN-10.00", "SYN-UNORIENTED", "SYN-COUNTER", "10.00"),
-        ("SYN-UNKNOWN-12.34", "", "SYN-UNORIENTED", "12.34")]
-    assert not any(row.get("source_ledger") for row in items)
+        ("SYN-UNKNOWN-12.34", "", "", "12.34")]
+    assert sorted(row["trade_no"] for row in items if row.get("source_ledger")) == [
+        "SYN-UNKNOWN--2.30", "SYN-UNKNOWN-12.34"]
 
 
 def test_unknown_direction_retains_prior_balance_uncertainty_for_known_postings(client, make_case,

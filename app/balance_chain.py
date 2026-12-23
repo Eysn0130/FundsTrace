@@ -55,8 +55,8 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     row, as it proves posting order (coordinator ruling 2026-12-04): one exact
     link, hidden-row coincidence accepted. A filtered export misleads it only
     when the rows it hides net, to the cent, to twice the amount the other way;
-    a written, consistent direction is never overturned (D4 step 6), so the
-    chain decides only rows nothing else decides. ``breaks`` lists each index
+    a split column's written direction is never overturned (D4 step 6), and a
+    written flag only by its whole ledger (table_amount_sign.flagged_books). ``breaks`` lists each index
     ``i`` whose link to ``i - 1`` closes in neither direction, or where a
     definite clock would run backwards in every reading the run allows; it
     does not depend on which orientation a segment takes. ``proved(i)``: the

@@ -84,9 +84,20 @@ def _oracle(layout, combo):
     # (review B1); only reversal and refund wording holds a negative.
     held = sign == "-" and wording in {"reversal", "refund"}
     if sign == "+" and flag:
-        return flag, "flag"                       # A written direction stands (step 2, item 6).
-    if sign == "-" and not held and flag in (None, "out"):
-        return "out", "sign"                      # The sign alone, or agreeing with the flag.
+        # A written direction stands unless the ledger's balances contradict it (step 2). Then its
+        # anchor and this row are the whole ledger, and one purchase does not show whether the balance is
+        # money held or owed. Reversal and refund wording speaks against no flag: a row left out explains it.
+        if not chain or chain == flag or wording in {"reversal", "refund"}:
+            return flag, "flag"
+        return "question", None
+    if sign == "-" and not held and flag is None:
+        return "out", "sign"                      # The sign alone.
+    if sign == "-" and not held and flag == "in" and chain == "in":
+        return "question", None  # 进 with a minus that adds money: nothing but one balance says so.
+    if sign == "-" and not held and flag == "out":
+        # A ledger whose only 出 is negative and whose 进 is positive: the minus is notation. One balance
+        # that reads it as received may be a row left out, and waits.
+        return ("question", None) if chain == "in" else ("out", "chain" if chain else "sign")
     # A conflict, an unwritten positive (each region holds a contradicted
     # sign reading, so no plus sign counts as written), or a held negative.
     return (chain, "chain") if chain else ("question", None)
